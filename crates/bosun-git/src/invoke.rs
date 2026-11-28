@@ -34,8 +34,11 @@ impl Git {
     /// fsmonitor off, no terminal prompt, no optional locks, none of the inherited variables
     /// that redirect git to another repository, standard input closed and both outputs piped.
     /// Callers that need more than [`Git::run`] and [`Git::optional`] start from this.
+    ///
+    /// Every command built here is counted by the [`crate::SpawnWatch`]es of its directory.
     #[must_use]
     pub fn command(&self) -> Command {
+        crate::spawns::note(&self.repo);
         let mut command = crate::child::command("git");
         command.arg("-C").arg(&self.repo);
         #[cfg(not(mutant = "mutant_git_repo_hooks"))]
@@ -159,6 +162,7 @@ impl Git {
         args: &[&str],
         stdin: Option<&[u8]>,
     ) -> Result<std::process::Output, Error> {
+        crate::spawns::name(args);
         command.args(args);
         if stdin.is_some() {
             command.stdin(Stdio::piped());

@@ -701,6 +701,7 @@ fn start_loops(
             live: live.clone(),
             free_space: Arc::new(executor::Disk),
             forge: Arc::new(executor::GhForge),
+            timings: Arc::default(),
         };
         crate::log::log!("bosund: repository {name}: the loop runs");
         loops.push(tokio::spawn(

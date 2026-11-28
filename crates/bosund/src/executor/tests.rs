@@ -49,6 +49,7 @@ mod lfs;
 mod moved;
 mod notify;
 mod probes;
+mod profile;
 mod recovery;
 mod refusals;
 mod removal;
@@ -421,6 +422,8 @@ struct Scene {
     live: Arc<crate::executor::Live>,
     /// The waiting cards the loop publishes (#5).
     blockers: Arc<crate::blockers::Blockers>,
+    /// The timing of the loop's steps (#255).
+    timings: Arc<crate::executor::timing::Timings>,
 }
 
 impl Scene {
@@ -630,6 +633,7 @@ impl Scene {
             forge: None,
             live: Arc::default(),
             blockers: Arc::default(),
+            timings: Arc::default(),
             dir,
         }
     }
@@ -877,6 +881,7 @@ impl Scene {
                 .forge
                 .clone()
                 .unwrap_or_else(|| Arc::new(landing::FakeForge::default())),
+            timings: self.timings.clone(),
         };
         (options, deps)
     }
@@ -980,6 +985,60 @@ async fn wait_until(
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// One deadline for every wait of a scene (#255): a wait gets what is left of it, not a limit
+/// of its own, so a scene whose early steps ran slowly on a loaded machine is not failed by a
+/// later wait while its whole is still within its limit.
+struct SceneDeadline {
+    /// When the scene started.
+    start: Instant,
+    /// When its waits give up.
+    at: Instant,
+}
+
+impl SceneDeadline {
+    /// A deadline `limit` from now, stretched by `BOSUN_TEST_SLOWDOWN`.
+    fn new(limit: Duration) -> Self {
+        let start = Instant::now();
+        Self {
+            start,
+            at: start + scaled(limit),
+        }
+    }
+
+    /// When a wait that would end at `own` ends: at the deadline if that is sooner.
+    fn cap(&self, own: Instant) -> Instant {
+        own.min(self.at)
+    }
+}
+
+/// Waits until `check` holds; panics, naming `what` and the seconds since the scene started,
+/// once `deadline` has passed.
+async fn wait_by(what: &str, deadline: &SceneDeadline, mut check: impl AsyncFnMut() -> bool) {
+    // Mutant (`mutant_test_wait_own_limit`): the wait has a fixed 200 ms of its own instead of
+    // what is left of the scene's deadline.
+    let until = if cfg!(mutant = "mutant_test_wait_own_limit") {
+        Instant::now() + Duration::from_millis(200)
+    } else {
+        deadline.at
+    };
+    while !check().await {
+        assert!(
+            Instant::now() < until,
+            "timed out waiting for {what}, {:.1} s into the scene",
+            deadline.start.elapsed().as_secs_f64()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits until `path` exists, by the scene's `deadline`.
+async fn wait_file_by(path: &Path, deadline: &SceneDeadline) {
+    wait_by(&path.display().to_string(), deadline, async || {
+        path.exists()
+    })
+    .await;
 }
 
 /// Waits until `path` exists. The limit leaves room for a loaded machine: the whole suite runs
@@ -1110,10 +1169,15 @@ async fn seven_items(scene: Scene) {
             "commit seven.txt seven".to_owned(),
         ],
     );
+    // Every wait of the scene by one deadline (#255). Not the old final limit of 180 s: in a
+    // full run of the suite both forms of this scene were still waiting for item 7 then, where
+    // the limits of their own each wait had let only nextest's 240 s end them. 225 s is the
+    // most that leaves the scene's assertions time before nextest terminates it.
+    let deadline = SceneDeadline::new(Duration::from_secs(225));
     let (task, watcher) = scene.start(None);
 
     // During item 1's session: an edit, an addition and a reorder.
-    wait_file(&flag("flag1")).await;
+    wait_file_by(&flag("flag1"), &deadline).await;
     let mut cards = scene.cards();
     let at = |cards: &[Card], id: u64| cards.iter().position(|c| c.id.0 == id).unwrap();
     let four = at(&cards, 4);
@@ -1132,7 +1196,7 @@ async fn seven_items(scene: Scene) {
     std::fs::write(flag("release1"), "").unwrap();
 
     // During item 6's session its card's verdict is edited.
-    wait_file(&flag("flag6")).await;
+    wait_file_by(&flag("flag6"), &deadline).await;
     let mut cards = scene.cards();
     let six = at(&cards, 6);
     cards[six].body = cards[six].body.replace("test -f six.txt", "false");
@@ -1140,21 +1204,21 @@ async fn seven_items(scene: Scene) {
     std::fs::write(flag("release6"), "").unwrap();
 
     // During item 7's session the policy changes.
-    wait_file(&flag("flag7")).await;
+    wait_file_by(&flag("flag7"), &deadline).await;
     std::fs::write(
         &scene.config_path,
         scene.config_text("'docs/frozen', 'tests/harness'"),
     )
     .unwrap();
-    let deadline = Instant::now() + scaled(Duration::from_secs(15));
-    while Instant::now() < deadline && !terminal(scene.state(7).await) {
+    let until = deadline.cap(Instant::now() + scaled(Duration::from_secs(15)));
+    while Instant::now() < until && !terminal(scene.state(7).await) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // A loop that missed the change gets its session released, and must not reach Done.
     std::fs::write(flag("release7"), "").unwrap();
 
     let mut states = BTreeMap::new();
-    wait_for("every item to end", Duration::from_secs(180), async || {
+    wait_by("every item to end", &deadline, async || {
         for n in 1..=7 {
             states.insert(n, scene.state(n).await);
         }
@@ -1621,6 +1685,17 @@ async fn ended(scene: &Scene, card: u64, limit: Duration) -> State {
     state.unwrap()
 }
 
+/// Waits for item `card` to end, by the scene's `deadline`.
+async fn ended_by(scene: &Scene, card: u64, deadline: &SceneDeadline) -> State {
+    let mut state = None;
+    wait_by(&format!("item {card} to end"), deadline, async || {
+        state = scene.state(card).await;
+        terminal(state)
+    })
+    .await;
+    state.unwrap()
+}
+
 fn modes(runs: &[bosun_store::RunRow]) -> Vec<(u32, SpawnMode)> {
     runs.iter().map(|r| (r.attempt, r.mode)).collect()
 }
@@ -1752,8 +1827,11 @@ async fn a_failing_resume_starts_a_fresh_session_from_the_last_commit() {
             "commit one.txt one".to_owned(),
         ],
     );
+    // The scene's one wait by its deadline (#255): 180 s, the longest scene deadline, where it
+    // had 60 s, too short for a claim, three sessions and a verdict among the other scenes.
+    let deadline = SceneDeadline::new(Duration::from_secs(180));
     let (task, watcher) = scene.start(None);
-    let state = ended(&scene, 1, Duration::from_secs(60)).await;
+    let state = ended_by(&scene, 1, &deadline).await;
     task.abort();
     watcher.abort();
     // The loose file would fail the clean-tree precondition had the tree not been reset.

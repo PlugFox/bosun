@@ -153,6 +153,7 @@ mod session;
 mod sweep;
 #[cfg(test)]
 mod tests;
+pub(crate) mod timing;
 mod verdict;
 mod workspace;
 
@@ -358,6 +359,8 @@ pub(crate) struct Deps {
     pub(crate) free_space: Arc<dyn bosun_git::worktree::FreeSpace + Send + Sync>,
     /// The pull requests of the `pr` landing mode (#8): `gh` ([`GhForge`]) in the daemon.
     pub(crate) forge: Arc<dyn forge::Forge>,
+    /// The timing of each attempt's steps (#255), in memory only.
+    pub(crate) timings: Arc<timing::Timings>,
 }
 
 impl fmt::Debug for Deps {
@@ -995,12 +998,33 @@ impl Loop {
                 }
                 pending.extend(follow);
             } else {
-                if let Err(e) = self.record(&stepped).await {
+                let before = cur.item.attempt.as_ref().map(|a| a.number);
+                let recorded = {
+                    let attempt = stepped
+                        .item
+                        .attempt
+                        .as_ref()
+                        .map_or(stepped.item.attempts + 1, |a| a.number);
+                    let shared = self.shared.clone();
+                    let _t = shared.deps.timings.span(
+                        &stepped.item.id,
+                        attempt,
+                        timing::Step::StoreWrite,
+                    );
+                    self.record(&stepped).await
+                };
+                if let Err(e) = recorded {
                     self.refused_in_flight(e).await;
                     return;
                 }
                 if let Some(cur) = self.current.as_mut() {
                     cur.item = stepped.item.clone();
+                }
+                // A new attempt ends the one before it (#255).
+                if let Some(before) = before
+                    && stepped.item.attempt.as_ref().map(|a| a.number) != Some(before)
+                {
+                    self.attempt_ended(&stepped.item.id, before);
                 }
                 pending.extend(self.perform(&stepped.transition.effects).await);
             }
@@ -1137,8 +1161,21 @@ impl Loop {
         let item = cur.item.id.clone();
         let key = effect.key.to_string();
         let done = self.done_tx.clone();
+        // The attempt the claim leads to (#255); in worktree mode the worktrees' git counts too.
+        let attempt = cur.item.attempts + 1;
+        if let Some((repo, _)) = lookup(&config, &self.shared.options.repo) {
+            let mut dirs = vec![repo.path.clone()];
+            dirs.extend(repo.worktree.as_ref().map(|w| w.root.clone()));
+            self.shared.deps.timings.count_git_in(dirs);
+        }
         let handle = tokio::spawn(async move {
-            let outcome = claim::claim(&shared, &config, card, &item, &key, kill_rx).await;
+            let outcome = {
+                let _t = shared
+                    .deps
+                    .timings
+                    .span(&item, attempt, timing::Step::Claim);
+                claim::claim(&shared, &config, card, &item, &key, attempt, kill_rx).await
+            };
             let _ = done.send(Done::Claim { item, outcome });
         });
         if let Some(old) = cur.task.replace(Task { kill, handle }) {
@@ -1297,6 +1334,14 @@ impl Loop {
     /// with git's configuration at claim on the attempt's row, for crash recovery (#68). A
     /// snapshot that cannot be taken leaves none, and the attempt fails its preconditions.
     async fn record_guards(&mut self, attempt: u32, claimed: &Claimed) {
+        let shared = self.shared.clone();
+        let Some(item) = self.current.as_ref().map(|c| c.item.id.clone()) else {
+            return;
+        };
+        let _t = shared
+            .deps
+            .timings
+            .span(&item, attempt, timing::Step::Guards);
         let path = claimed.workdir.clone();
         let ignored =
             match blocking(move || bosun_git::Ignored::capture(&bosun_git::Git::new(path))).await {
@@ -1386,8 +1431,17 @@ impl Loop {
                 first_failing,
                 unready,
             };
-            let (mut event, failing) =
-                verdict::verdict(&shared, &config, &claimed, &spec, kill_rx).await;
+            let (mut event, failing) = {
+                // Mutant (`mutant_timing_drops_verdict_step`): the verdict's span is never
+                // recorded.
+                let _t = (!cfg!(mutant = "mutant_timing_drops_verdict_step")).then(|| {
+                    shared
+                        .deps
+                        .timings
+                        .span(&item, attempt, timing::Step::Verdict)
+                });
+                verdict::verdict(&shared, &config, &claimed, &spec, kill_rx).await
+            };
             if let Some(census) = &census
                 && let Event::Verdict {
                     result: bosun_core::RunResult::Pass,
@@ -1482,6 +1536,22 @@ impl Loop {
 
     /// The verdict's preconditions and guards, and a last look at the hashes.
     async fn preconditions(&mut self, attempt: u32) -> Event {
+        let shared = self.shared.clone();
+        let Some(item) = self.current.as_ref().map(|c| c.item.id.clone()) else {
+            return Event::Preconditions {
+                attempt,
+                passed: false,
+            };
+        };
+        let _t = shared
+            .deps
+            .timings
+            .span(&item, attempt, timing::Step::Preconditions);
+        self.check_preconditions(attempt).await
+    }
+
+    /// [`Loop::preconditions`], untimed.
+    async fn check_preconditions(&mut self, attempt: u32) -> Event {
         let Some(cur) = self.current.as_ref() else {
             return Event::Preconditions {
                 attempt,
@@ -1769,6 +1839,12 @@ impl Loop {
                 let path = repo.path.clone();
                 let base = claimed.base.clone();
                 let item = cur.item.id.clone();
+                let attempt = cur.item.attempt.as_ref().map_or(0, |a| a.number);
+                let shared = self.shared.clone();
+                let _t = shared
+                    .deps
+                    .timings
+                    .span(&item, attempt, timing::Step::SetAside);
                 if let Err(e) = blocking(move || git::set_aside(&path, &base, &item)).await {
                     self.shared
                         .trouble(format!("the checkout could not be restored: {e}"));
@@ -1776,6 +1852,17 @@ impl Loop {
             }
         }
         drop(cur.power.take());
+        // The item left the loop: its attempts end (#255).
+        for line in self.shared.deps.timings.end_item(&cur.item.id) {
+            crate::log::log!("bosund: repository {}: {line}", self.shared.options.repo);
+        }
+    }
+
+    /// `attempt` of `item` has ended: its timing's log line (#255).
+    fn attempt_ended(&self, item: &ItemId, attempt: u32) {
+        if let Some(line) = self.shared.deps.timings.end(item, attempt) {
+            crate::log::log!("bosund: repository {}: {line}", self.shared.options.repo);
+        }
     }
 
     /// Releases what `item` holds of the lease manager (#8); nothing happens when it holds
@@ -2172,7 +2259,15 @@ impl Loop {
             self.no_probe_this_poll();
             return;
         };
-        match self.ready_to_claim(repo, identity).await {
+        let ready = {
+            let shared = self.shared.clone();
+            let _t = shared
+                .deps
+                .timings
+                .span(next, 0, timing::Step::ReadyToClaim);
+            self.ready_to_claim(repo, identity).await
+        };
+        match ready {
             Err(e) => {
                 // Cleared before the refusal is told: no probe runs while the claim is refused.
                 self.no_probe_this_poll();
@@ -2370,6 +2465,12 @@ impl Loop {
         {
             return cached.clone();
         }
+        let shared = self.shared.clone();
+        let _t = shared.deps.timings.span(
+            &item_id(&self.shared.options.repo, card.id),
+            0,
+            timing::Step::Lint,
+        );
         let card_owned = card.clone();
         let resources = lint_resources(repo, &self.shared.deps.leases.names());
         let repo = repo.clone();

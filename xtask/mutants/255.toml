@@ -1,0 +1,25 @@
+# #255: the timing of an attempt's steps, the git spawn watch, the read-once preconditions and
+# the scene deadline of the slowest scenes.
+[[mutant]]
+name = "mutant_timing_drops_verdict_step"
+breaks = "the verdict's span is never recorded: the attempt's record has no verdict"
+package = "bosund"
+test = "executor::tests::profile::every_step_of_an_attempt_is_timed"
+
+[[mutant]]
+name = "mutant_git_spawn_watch_counts_everything"
+breaks = "a spawn watch counts every git command of the process, wherever it runs"
+package = "bosun-git"
+test = "spawns::tests::the_spawn_watch_counts_only_commands_under_its_directory"
+
+[[mutant]]
+name = "mutant_git_preconditions_duplicate_spawns"
+breaks = "the preconditions read HEAD and the log a second time: one attempt spawns more git than counted"
+package = "bosund"
+test = "executor::tests::profile::one_attempt_spawns_at_most_the_counted_git_processes"
+
+[[mutant]]
+name = "mutant_test_wait_own_limit"
+breaks = "a scene's wait has a 200 ms limit of its own instead of what is left of the scene's deadline"
+package = "bosund"
+test = "executor::tests::timing::a_wait_gets_only_what_is_left_of_the_scene_deadline"

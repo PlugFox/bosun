@@ -123,10 +123,32 @@ impl fmt::Display for Reason {
 ///
 /// A git command fails or prints something unexpected.
 pub fn check(git: &Git, base: &Base, expected: &Expected) -> Result<Vec<Reason>, Error> {
+    let head = base::head(git)?;
+    let commits = log(git, base)?;
+    check_at(git, base, &head, &commits, expected)
+}
+
+/// The sha and message of each commit of `base..HEAD`, newest first: what [`log`] reads.
+pub type Commits = [(String, String)];
+
+/// [`check`] with HEAD and the commits since the base already read (#255): `head` is the
+/// commit HEAD resolves to and `commits` are [`log`]'s, read once by a caller that needs them
+/// too, so neither is read again.
+///
+/// # Errors
+///
+/// A git command fails or prints something unexpected.
+pub fn check_at(
+    git: &Git,
+    base: &Base,
+    head: &str,
+    commits: &Commits,
+    expected: &Expected,
+) -> Result<Vec<Reason>, Error> {
     let mut reasons = clean_tree(git)?;
-    reasons.extend(ancestry(git, base)?);
+    reasons.extend(ancestry_at(git, base, head)?);
     reasons.extend(refs(git, base)?);
-    reasons.extend(messages(git, base, expected)?);
+    reasons.extend(messages_in(commits, expected));
     Ok(reasons)
 }
 
@@ -175,11 +197,22 @@ pub fn ancestry(git: &Git, base: &Base) -> Result<Vec<Reason>, Error> {
     if cfg!(mutant = "mutant_git_skip_ancestry") {
         return Ok(Vec::new());
     }
-    let head = base::head(git)?;
-    if !git.test(&["merge-base", "--is-ancestor", &base.head, &head])? {
+    ancestry_at(git, base, &base::head(git)?)
+}
+
+/// [`ancestry`] with `head`, the commit HEAD resolves to, already read.
+///
+/// # Errors
+///
+/// A git command fails, or the base commit no longer exists.
+pub fn ancestry_at(git: &Git, base: &Base, head: &str) -> Result<Vec<Reason>, Error> {
+    if cfg!(mutant = "mutant_git_skip_ancestry") {
+        return Ok(Vec::new());
+    }
+    if !git.test(&["merge-base", "--is-ancestor", &base.head, head])? {
         return Ok(vec![Reason::NotDescendant {
             base: base.head.clone(),
-            head,
+            head: head.to_owned(),
         }]);
     }
     if head == base.head {
@@ -243,15 +276,27 @@ pub fn messages(git: &Git, base: &Base, expected: &Expected) -> Result<Vec<Reaso
     if cfg!(mutant = "mutant_git_skip_message_check") {
         return Ok(Vec::new());
     }
-    let mut reasons = Vec::new();
-    for (sha, body) in log(git, base)? {
-        reasons.extend(message::problems(&sha, &body, expected));
+    Ok(messages_in(&log(git, base)?, expected))
+}
+
+/// [`messages`] of `commits`, [`log`]'s already read.
+#[must_use]
+pub fn messages_in(commits: &Commits, expected: &Expected) -> Vec<Reason> {
+    if cfg!(mutant = "mutant_git_skip_message_check") {
+        return Vec::new();
     }
-    Ok(reasons)
+    commits
+        .iter()
+        .flat_map(|(sha, body)| message::problems(sha, body, expected))
+        .collect()
 }
 
 /// The sha and message of every commit since the base (`base..HEAD`), newest first.
-pub(crate) fn log(git: &Git, base: &Base) -> Result<Vec<(String, String)>, Error> {
+///
+/// # Errors
+///
+/// A git command fails or prints a record it cannot split.
+pub fn log(git: &Git, base: &Base) -> Result<Vec<(String, String)>, Error> {
     let range = format!("{}..HEAD", base.head);
     let log = git.run(
         &[

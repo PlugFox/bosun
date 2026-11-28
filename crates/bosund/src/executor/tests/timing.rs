@@ -58,3 +58,31 @@ async fn the_daily_cap_scene_started_at_23_59_local_runs_after_midnight() {
 
     super::control::daily_cap_scene(minutes).await;
 }
+
+/// A wait gets what is left of its scene's deadline (#255): with a deadline of 1 s, a wait
+/// started 400 ms in whose check holds at 700 ms passes (`mutant_test_wait_own_limit` gives the
+/// wait 200 ms of its own: it times out at 600 ms).
+#[tokio::test]
+async fn a_wait_gets_only_what_is_left_of_the_scene_deadline() {
+    let deadline = SceneDeadline::new(Duration::from_secs(1));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    wait_by("the flag", &deadline, async || {
+        deadline.start.elapsed() >= Duration::from_millis(700)
+    })
+    .await;
+    assert!(deadline.start.elapsed() < scaled(Duration::from_secs(1)));
+}
+
+/// A wait after the scene's deadline panics at its first look, naming what it waited for.
+#[tokio::test]
+#[should_panic(expected = "timed out waiting for the late flag")]
+async fn a_wait_after_the_scene_deadline_panics_at_once() {
+    let deadline = SceneDeadline::new(Duration::from_millis(100));
+    tokio::time::sleep(scaled(Duration::from_millis(150))).await;
+    let looked = Instant::now();
+    wait_by("the late flag", &deadline, async || {
+        assert!(looked.elapsed() < Duration::from_millis(100), "it waited");
+        false
+    })
+    .await;
+}

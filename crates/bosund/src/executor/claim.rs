@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::checkout::UserCheckout;
+use super::timing::Step;
 use super::workspace::{Unopened, Workspace};
 use super::{
     ClaimOutcome, Claimed, ItemWorktree, Shared, Signal, blocking, git, identity, lookup, now_ms,
@@ -89,6 +90,7 @@ pub(crate) async fn claim(
     card: Card,
     item: &ItemId,
     key: &str,
+    attempt: u32,
     mut kill: watch::Receiver<Signal>,
 ) -> ClaimOutcome {
     let Some((repo, identity)) = lookup(config, &shared.options.repo) else {
@@ -149,6 +151,7 @@ pub(crate) async fn claim(
     let on_board = BTreeSet::from([card.id.0]);
     let (lint_card, lint_repo) = (card.clone(), repo.clone());
     let resources = super::lint_resources(repo, &shared.deps.leases.names());
+    let lint_span = shared.deps.timings.span(item, attempt, Step::Lint);
     let lint = blocking(move || {
         // The re-read card's blockers were checked against the whole board before the claim;
         // here only the card itself is linted again.
@@ -160,6 +163,7 @@ pub(crate) async fn claim(
         lint
     })
     .await;
+    drop(lint_span);
     if !lint.claimable() {
         return ClaimOutcome::Lint(lint.findings.iter().map(ToString::to_string).collect());
     }
@@ -167,7 +171,17 @@ pub(crate) async fn claim(
     // Worktree mode (#8, E19): the item's leases, then its worktree off the daemon's clone;
     // else the checkout.
     let Some(workspace) = Workspace::of(repo) else {
-        return confirm(shared, config, repo, snapshot, item, key, &mut kill, None).await;
+        return confirm(
+            shared,
+            config,
+            repo,
+            snapshot,
+            (item, attempt),
+            key,
+            &mut kill,
+            None,
+        )
+        .await;
     };
     // E1: the setup, the base verdict and every teardown of the claim run under the shared
     // build, so they run under the item's leases; a confirmed claim keeps them for its first
@@ -196,7 +210,17 @@ pub(crate) async fn claim(
     };
     let close = Some((opened.workspace.clone(), opened.worktree.clone()));
     let opened = Some(opened);
-    let mut outcome = confirm(shared, config, repo, snapshot, item, key, &mut kill, opened).await;
+    let mut outcome = confirm(
+        shared,
+        config,
+        repo,
+        snapshot,
+        (item, attempt),
+        key,
+        &mut kill,
+        opened,
+    )
+    .await;
     // Confirmed after the kill was raised (a cancel past the base verdict): the loop let go of
     // the item and drops this outcome, so nobody else would close its worktree.
     let dropped = *kill.borrow() != Signal::Run
@@ -350,22 +374,28 @@ async fn confirm(
     config: &Config,
     repo: &Repo,
     snapshot: Snapshot,
-    item: &ItemId,
+    (item, attempt): (&ItemId, u32),
     key: &str,
     kill: &mut watch::Receiver<Signal>,
     opened: Option<ItemWorktree>,
 ) -> ClaimOutcome {
+    let timings = &shared.deps.timings;
     let workdir: PathBuf = opened
         .as_ref()
         .map_or_else(|| repo.path.clone(), |o| o.worktree.path.clone());
     let path = workdir.clone();
-    let base = match blocking(move || Base::capture(&Git::new(path))).await {
+    let captured = {
+        let _t = timings.span(item, attempt, Step::BaseCapture);
+        blocking(move || Base::capture(&Git::new(path))).await
+    };
+    let base = match captured {
         Ok(base) => base,
         Err(e) => return ClaimOutcome::Failed(format!("the base cannot be captured: {e}")),
     };
 
     // D7: a verdict that already passes on the base commit is wrongly specified.
     if !cfg!(mutant = "mutant_loop_skip_base_verdict") {
+        let _t = timings.span(item, attempt, Step::BaseVerdict);
         // Worktree mode: in a checkout of the base commit of its own; the item's worktree, with
         // what its setup made, is not touched.
         // Mutant (`mutant_loop_base_verdict_in_item_worktree`): it runs in the item's worktree,
@@ -413,7 +443,11 @@ async fn confirm(
     // Git's own configuration (#59), after the verdict on the base commit: what the guards
     // compare with before every verdict of the item.
     let path = workdir.clone();
-    let git_config = match blocking(move || GitConfig::capture(&Git::new(path))).await {
+    let captured = {
+        let _t = timings.span(item, attempt, Step::GitConfigCapture);
+        blocking(move || GitConfig::capture(&Git::new(path))).await
+    };
+    let git_config = match captured {
         Ok(git_config) => git_config,
         Err(e) => {
             return ClaimOutcome::Failed(format!("git's configuration cannot be recorded: {e}"));

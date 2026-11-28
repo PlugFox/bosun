@@ -72,8 +72,12 @@ pub(crate) fn merge_base(git: &Git, head: &str, target: &str) -> Result<String, 
 /// whatever messages they have) are never judged as the agent's. The refs and the stash are
 /// `base`'s own, as captured.
 pub(crate) fn item_base(git: &Git, base: &Base, target: &str) -> Result<Base, Error> {
-    let head = head(git)?;
-    let start = merge_base(git, &head, target)?;
+    item_base_at(git, base, target, &head(git)?)
+}
+
+/// [`item_base`] with `head`, the commit HEAD resolves to, already read.
+fn item_base_at(git: &Git, base: &Base, target: &str, head: &str) -> Result<Base, Error> {
+    let start = merge_base(git, head, target)?;
     Ok(Base {
         head: start,
         ..base.clone()
@@ -86,6 +90,9 @@ pub(crate) fn item_base(git: &Git, base: &Base, target: &str) -> Result<Base, Er
 /// clean tree is not one of them: what is not committed is listed in [`Checked::uncommitted`]
 /// instead, and the item's commits start at [`item_base`], while the claim's own head must
 /// still be an ancestor of HEAD.
+///
+/// HEAD and the commits since the base are read once (#255): the co-author scan and the
+/// message check both take the one log.
 pub(crate) fn preconditions(
     repo: &Path,
     base: &Base,
@@ -95,44 +102,49 @@ pub(crate) fn preconditions(
 ) -> Result<Checked, Error> {
     let git = Git::new(repo);
     let claim = base;
+    let head = head(&git)?;
     let own;
     let base = match target {
         Some(target) => {
-            own = item_base(&git, base, target)?;
+            own = item_base_at(&git, base, target, &head)?;
             &own
         }
         None => base,
     };
+    let commits = bosun_git::log(&git, base)?;
+    // Mutant (`mutant_git_preconditions_duplicate_spawns`): HEAD and the log are read a second
+    // time, their output unused, as before #255.
+    if cfg!(mutant = "mutant_git_preconditions_duplicate_spawns") {
+        let _ = git.run(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], None);
+        let _ = git.run(
+            &["log", "--format=%B", &format!("{}..{head}", base.head)],
+            None,
+        );
+    }
     let mut expected = Expected {
         item: BTreeSet::from([item.to_string()]),
         run: runs.iter().map(|r| run_label(r.attempt, r.spawn)).collect(),
         session: runs.iter().map(|r| r.session_key.clone()).collect(),
         co_authored_by: BTreeSet::new(),
     };
-    if let Ok(head) = head(&git) {
-        let log = git.run(
-            &["log", "--format=%B", &format!("{}..{head}", base.head)],
-            None,
-        )?;
-        expected.co_authored_by = CO_AUTHOR
-            .captures_iter(&log)
-            .map(|c| c[1].to_owned())
-            .filter(|v| PROVIDER_CO_AUTHOR.is_match(v))
-            .collect();
-    }
+    expected.co_authored_by = commits
+        .iter()
+        .flat_map(|(_, body)| CO_AUTHOR.captures_iter(body).map(|c| c[1].to_owned()))
+        .filter(|v| PROVIDER_CO_AUTHOR.is_match(v))
+        .collect();
     if target.is_none() {
         return Ok(Checked {
-            reasons: bosun_git::check(&git, base, &expected)?,
+            reasons: bosun_git::check_at(&git, base, &head, &commits, &expected)?,
             uncommitted: Vec::new(),
         });
     }
     // History below the claim's head rewritten; else no commit of the item's own.
-    let mut reasons = bosun_git::ancestry(&git, claim)?;
+    let mut reasons = bosun_git::ancestry_at(&git, claim, &head)?;
     if reasons.is_empty() {
-        reasons = bosun_git::ancestry(&git, base)?;
+        reasons = bosun_git::ancestry_at(&git, base, &head)?;
     }
     reasons.extend(bosun_git::refs(&git, base)?);
-    reasons.extend(bosun_git::messages(&git, base, &expected)?);
+    reasons.extend(bosun_git::messages_in(&commits, &expected));
     let mut uncommitted: Vec<String> = Vec::new();
     for reason in bosun_git::clean_tree(&git)? {
         if let Reason::Dirty { entries } = reason {

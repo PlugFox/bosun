@@ -74,6 +74,11 @@
 //! commit's tree; [`census::compare`] lists the kept counters that dropped and the capped ones
 //! that rose between the item's base and the judged commit.
 //!
+//! # Counting git processes (#255)
+//!
+//! [`watch_spawns`] counts the commands [`Git::command`] builds under a directory, with their
+//! subcommands, for as long as the [`SpawnWatch`] lives.
+//!
 //! # Tracked files (#11 D)
 //!
 //! [`tracked::all`] lists every file of a revision's tree, read-only, and [`tracked::files`] those
@@ -97,6 +102,7 @@ mod precondition;
 mod protect;
 mod refusal;
 mod snapshot;
+mod spawns;
 #[cfg(test)]
 mod tests;
 pub mod tracked;
@@ -106,10 +112,14 @@ pub mod worktree;
 pub use base::Base;
 pub use invoke::{Error, Git, NO_HOOKS};
 pub use message::Expected;
-pub use precondition::{Reason, ancestry, check, clean_tree, messages, refs};
+pub use precondition::{
+    Commits, Reason, ancestry, ancestry_at, check, check_at, clean_tree, log, messages,
+    messages_in, refs,
+};
 pub use protect::protected;
 pub use refusal::{KNOWN_BUILD_NAMES, Refusal};
 pub use snapshot::{GitConfig, Ignored, config, ignored};
+pub use spawns::{SpawnWatch, UNKNOWN as UNKNOWN_SUBCOMMAND, watch_spawns};
 pub use trailer::{
     CHECKOUT_VAR, HOOK_NAMES, Hooks, ITEM_VAR, Ident, MARKER_VAR, Missing, RUN_VAR, SESSION_VAR,
     Trailers, missing,

@@ -81,6 +81,7 @@ use tokio::sync::watch;
 
 use super::breaker::SessionEnd;
 use super::park::ChildSlot;
+use super::timing::Step;
 use super::verdict::killed;
 use super::{Claimed, Shared, Signal, blocking, git, identity, lookup, now_ms, workspace};
 use crate::agent::{Binding, Recovering, Tool, tool_of};
@@ -809,6 +810,10 @@ pub(crate) async fn session(
     // Fail closed before spawn (#2, rule 2): a refusal here is Needs you as `identity`, with
     // the refusal logged (#99).
     let bundle = {
+        let _t = shared
+            .deps
+            .timings
+            .span(&run.item, run.attempt, Step::Identity);
         let (repo, name, identity) = (repo.path.clone(), repo.identity.clone(), identity.clone());
         let shared = shared.clone();
         blocking(move || {
@@ -829,6 +834,11 @@ pub(crate) async fn session(
         }
     };
 
+    // C4-C11 of #255: everything up to the spawn.
+    let prepare = shared
+        .deps
+        .timings
+        .span(&run.item, run.attempt, Step::SessionPrepare);
     let session_id = match run.mode {
         SpawnMode::Resume => match resumed_id(shared, run).await {
             Some(id) => id,
@@ -1063,6 +1073,8 @@ pub(crate) async fn session(
             return crash;
         }
     }
+    let spawning = Instant::now();
+    drop(prepare);
     let spawned = match &shim_dir {
         Some(dir) => spawn_under_shim(shared, run, &spec, dir).await,
         None => shared
@@ -1126,6 +1138,7 @@ pub(crate) async fn session(
         await_hello: true,
         consumed: (0, 0),
         spawned_at: Some(spawned_at),
+        spawning,
     };
     follow(shared, run, following, spawned, kill).await
 }
@@ -1170,6 +1183,8 @@ struct Following {
     /// Right after the spawn returned, for the fast-death breaker (#7); `None` for a session a
     /// previous daemon started ([`attach`]), which never counts toward it.
     spawned_at: Option<Instant>,
+    /// When the spawn began, the start of the session's span (#255).
+    spawning: Instant,
 }
 
 /// Follows a running session to its end: reads both streams (the live entries, the tail, the
@@ -1197,7 +1212,13 @@ async fn follow(
         await_hello,
         mut consumed,
         spawned_at,
+        spawning,
     } = following;
+    let session_span = shared
+        .deps
+        .timings
+        .span(&run.item, run.attempt, Step::Session)
+        .since(spawning);
     let said_hello = |credential: &Option<crate::agent::Issued>| {
         credential
             .as_ref()
@@ -1312,6 +1333,7 @@ async fn follow(
             }
         }
     };
+    drop(session_span);
     // The child has exited or is being killed: no wake check may take it for dead now.
     set_child(&run.child, None);
     let lived = spawned_at.map_or(Duration::ZERO, |at| at.elapsed());
@@ -1344,6 +1366,10 @@ async fn follow(
     // credential.
     // A session that ended before the timeout must have said hello too.
     let missed = missed || (awaiting_hello && status.is_some() && !said_hello(&credential));
+    let drain = shared
+        .deps
+        .timings
+        .span(&run.item, run.attempt, Step::Drain);
     // Whatever the session left running in its container goes with it, and so do its
     // credential and its files.
     let _ = tree.kill_tree();
@@ -1395,6 +1421,7 @@ async fn follow(
         None => false,
     };
     drop(session_dir);
+    drop(drain);
     let ended = status.is_some();
     // How it ended, for the fast-death breaker (#7): a re-attached session outlived a daemon.
     let end_of = |exit: Exit| SessionEnd {
@@ -1638,6 +1665,7 @@ pub(crate) async fn attach(
         await_hello: false,
         consumed: (process.stdout_offset, process.stderr_offset),
         spawned_at: None,
+        spawning: Instant::now(),
     };
     follow(shared, run, following, spawned, kill).await
 }
@@ -1896,6 +1924,10 @@ async fn end(
     git_repo: &Git,
     denials: &[Denial],
 ) {
+    let _t = shared
+        .deps
+        .timings
+        .span(&run.item, run.attempt, Step::SessionEnd);
     let (head, commits) = {
         let git_repo = git_repo.clone();
         let start = start_head.map(str::to_owned);

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::card::{Card, Column, ItemId, Owned};
+use crate::card::{Card, Column, Draft, ItemId, Owned};
 
 /// A source of cards and a projection of the daemon's states onto it (#5).
 ///
@@ -75,6 +75,25 @@ pub trait Queue {
     ///
     /// [`QueueError::NotFound`] when the item has no card; otherwise the board cannot be read.
     fn lint_target(&self, item: ItemId) -> Result<Card, QueueError>;
+
+    /// Creates a draft card in **Backlog** titled `title` whose body starts with the marker of
+    /// `key` ([`crate::marker::embed`]) followed by `body`, unless a draft whose body starts
+    /// with that marker exists already, and answers that card either way: a replay after a
+    /// lost answer, or after a crash before the caller recorded the card, never makes a second
+    /// one. A draft is never claimed: drafts are ignored outside Backlog and fail lint in
+    /// Ready.
+    ///
+    /// The default is for boards that cannot create cards (the test doubles).
+    ///
+    /// # Errors
+    ///
+    /// [`QueueError::InvalidKey`] when `key` is not [`crate::marker::valid_key`];
+    /// [`QueueError::Setup`] when the board cannot or must not hold the draft; otherwise the
+    /// write failed.
+    fn create_draft(&self, key: &str, title: &str, body: &str) -> Result<Draft, QueueError> {
+        let _ = (key, title, body);
+        Err(QueueError::Setup("this board cannot create cards".into()))
+    }
 
     /// The remote board's quota as last seen, for the poll pace (#60, #106): `None` for a
     /// backend with no quota (the local file) or before any response reported one.

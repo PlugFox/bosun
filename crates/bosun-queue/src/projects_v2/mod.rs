@@ -57,6 +57,16 @@
 //!   name, then `addLabelsToLabelable`); a label the repository lacks is
 //!   [`QueueError::Setup`], since creating labels is the user's. [`Queue::remove_label`]
 //!   removes one by its node id.
+//! - **Drafts.** [`Queue::create_draft`] (heat's proposals) pages the draft items of the
+//!   first bound project (`Drafts`, archived ones included: a draft the user put away must not
+//!   come back) for one whose body's first line is the marker of the key, and adds one
+//!   (`addProjectV2DraftIssue`) only when there is none. No Status is written: an item
+//!   without one is in Backlog, and drafts are ignored in every column anyway. A public
+//!   project is refused with [`QueueError::Setup`]: a proposal quotes paths, test names and
+//!   commands of a repository that may be private. A draft records no author the backend can
+//!   compare (unlike `viewerDidAuthor` on comments), so any draft carrying the marker counts;
+//!   that is safe, since a forged marker can only keep a proposal from being published, never
+//!   put text on the board. The answer's `card_key` is `draft:<project item node id>`.
 //! - **Claim.** [`crate::claim()`] runs on these writes and on [`Queue::lint_target`] as the
 //!   re-read.
 //! - **Typed errors.** A secondary rate limit (a 403 or 429 with `Retry-After`, or a message
@@ -82,7 +92,7 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Value, json};
 
-use crate::card::{Card, Column, Comment, ItemId, Owned};
+use crate::card::{Card, Column, Comment, Draft, ItemId, Owned};
 use crate::marker::{self, valid_key};
 use crate::queue::{Changes, Cursor, Gone, Keyed, Queue, QueueError, RateLimited};
 
@@ -405,6 +415,31 @@ const LABEL: &str = "query Label($owner: String!, $name: String!, $label: String
 const ADD_LABELS: &str = "mutation AddLabels($labelable: ID!, $labels: [ID!]!) {
   addLabelsToLabelable(input: {labelableId: $labelable, labelIds: $labels}) {
     clientMutationId
+  }
+}";
+
+/// The draft items of a project with their bodies, and whether the project is public: the
+/// lookup of [`Queue::create_draft`].
+const DRAFTS: &str = "query Drafts($project: ID!, $first: Int!, $after: String) {
+  node(id: $project) {
+    ... on ProjectV2 {
+      public
+      items(first: $first, after: $after) {
+        nodes {
+          id
+          type
+          isArchived
+          content { __typename ... on DraftIssue { body } }
+        }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  }
+}";
+
+const ADD_DRAFT: &str = "mutation AddDraft($project: ID!, $title: String!, $body: String!) {
+  addProjectV2DraftIssue(input: {projectId: $project, title: $title, body: $body}) {
+    projectItem { id }
   }
 }";
 
@@ -1047,6 +1082,58 @@ impl<T: GraphQl> ProjectsV2<T> {
         }
         Ok(())
     }
+
+    /// The node id of the draft item on `project` whose body's first-line marker is `key`,
+    /// archived ones included; refuses a public project.
+    fn draft_by_key(&self, project: &Resolved, key: &str) -> Result<Option<String>, QueueError> {
+        let mut after = Value::Null;
+        let mut found = None;
+        loop {
+            let data = self.request(
+                DRAFTS,
+                &json!({ "project": project.id, "first": self.sizes.items, "after": after }),
+                &[],
+            )?;
+            let node = &data["node"];
+            if node.is_null() {
+                return Err(QueueError::Setup(format!(
+                    "project {} is gone or no longer visible to this identity",
+                    project.label
+                )));
+            }
+            // Mutant (#251): a public project is taken for a private one.
+            if node["public"].as_bool() != Some(false)
+                && !cfg!(mutant_queue_draft_on_public_project)
+            {
+                return Err(QueueError::Setup(format!(
+                    "project {} is public: no draft is created on it",
+                    project.label
+                )));
+            }
+            let items = &node["items"];
+            if found.is_none() && !cfg!(mutant_queue_draft_lookup_skipped) {
+                // Mutant (#251): no lookup by key, so every replay adds another draft.
+                found = items["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| {
+                        i["type"] == "DRAFT_ISSUE" || i["content"]["__typename"] == "DraftIssue"
+                    })
+                    .find(|i| {
+                        i["content"]["body"].as_str().is_some_and(|body| {
+                            marker::extract(&body.replace("\r\n", "\n"))
+                                .is_some_and(|(k, _)| k == key)
+                        })
+                    })
+                    .and_then(|i| i["id"].as_str().map(str::to_owned));
+            }
+            if found.is_some() || items["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+                return Ok(found);
+            }
+            after = items["pageInfo"]["endCursor"].clone();
+        }
+    }
 }
 
 impl<T: GraphQl> Queue for ProjectsV2<T> {
@@ -1219,6 +1306,42 @@ impl<T: GraphQl> Queue for ProjectsV2<T> {
                 .ok_or(QueueError::NotFound(item))?,
         };
         Ok(self.card(column, &located.issue, &mut PollStats::default()))
+    }
+
+    fn create_draft(&self, key: &str, title: &str, body: &str) -> Result<Draft, QueueError> {
+        if !valid_key(key) {
+            return Err(QueueError::InvalidKey(key.to_owned()));
+        }
+        let project = self.projects.first().ok_or_else(|| {
+            QueueError::Setup(format!(
+                "no project is bound to {}",
+                self.binding.repository
+            ))
+        })?;
+        let draft = |id: &str| Draft {
+            card_key: format!("draft:{id}"),
+            item: None,
+        };
+        if let Some(id) = self.draft_by_key(project, key)? {
+            return Ok(draft(&id));
+        }
+        let data = self.mutate(
+            ADD_DRAFT,
+            &json!({
+                "project": project.id,
+                "title": title,
+                "body": marker::embed(key, body),
+            }),
+        )?;
+        let id = data["addProjectV2DraftIssue"]["projectItem"]["id"]
+            .as_str()
+            .ok_or_else(|| {
+                QueueError::Setup(format!(
+                    "project {} is gone or no longer visible to this identity",
+                    project.label
+                ))
+            })?;
+        Ok(draft(id))
     }
 
     fn rate_limit(&self) -> Option<RateLimit> {

@@ -50,7 +50,8 @@ use bosun_git::Git;
 use bosun_identity::{Env, inherited};
 use bosun_queue::projects_v2::{Binding, GhCli, Pacer, ProjectRef, RESERVE_PERCENT};
 use bosun_queue::{
-    Card, Changes, Cursor, ItemId, LocalFile, Owned, ProjectsV2, Queue, QueueError, RateLimit,
+    Card, Changes, Cursor, Draft, ItemId, LocalFile, Owned, ProjectsV2, Queue, QueueError,
+    RateLimit,
 };
 
 use super::identity;
@@ -332,6 +333,12 @@ impl Queue for Lazy {
 
     fn lint_target(&self, item: ItemId) -> Result<Card, QueueError> {
         self.queue()?.lint_target(item)
+    }
+
+    // Mutant (`mutant_loop_lazy_draft_unsupported`): the trait's default, so no draft.
+    #[cfg(not(mutant_loop_lazy_draft_unsupported))]
+    fn create_draft(&self, key: &str, title: &str, body: &str) -> Result<Draft, QueueError> {
+        self.queue()?.create_draft(key, title, body)
     }
 
     /// The connected backend's quota; none before a connection (asking does not connect).

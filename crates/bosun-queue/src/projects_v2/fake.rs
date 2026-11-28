@@ -11,10 +11,11 @@
 //! ([`FakeGitHub::requests`]).
 //!
 //! The mutations the backend sends (`UpdateStatus`, `AddComment`, `UpdateComment`,
-//! `AddLabels`, `RemoveLabels`) are carried out as the viewer ([`FakeGitHub::set_viewer`]), the
+//! `AddLabels`, `RemoveLabels`, `AddDraft`) are carried out as the viewer ([`FakeGitHub::set_viewer`]), the
 //! login the token belongs to. A label exists in a repository once an issue of it carries the
 //! label or [`FakeGitHub::define_label`] made it; a repository is private unless
-//! [`FakeGitHub::set_visibility`] says otherwise. Faults are
+//! [`FakeGitHub::set_visibility`] says otherwise, and a project private unless
+//! [`FakeGitHub::set_project_public`] says otherwise. Faults are
 //! injected per operation: [`FakeGitHub::fail_next`] (a lost response, a secondary rate limit,
 //! a lost scope) and [`FakeGitHub::after_next`] (the user acting right after a request, before
 //! the backend's next one).
@@ -87,8 +88,8 @@ pub enum FakeItem<'a> {
     /// The issue `number` of the repository `owner/name`, in the Status option named so
     /// (`None`: no Status).
     Issue(&'a str, u64, Option<&'a str>),
-    /// A draft with this title, in the Status option named so.
-    Draft(&'a str, Option<&'a str>),
+    /// A draft with this title and body, in the Status option named so.
+    Draft(&'a str, &'a str, Option<&'a str>),
     /// The issue, archived.
     Archived(&'a str, u64),
 }
@@ -129,7 +130,8 @@ struct Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Content {
     Issue(String, u64),
-    Draft(String),
+    /// Title and body.
+    Draft(String, String),
 }
 
 #[derive(Debug)]
@@ -141,6 +143,8 @@ struct Project {
     /// (id, name).
     options: Vec<(String, String)>,
     items: Vec<Item>,
+    /// `public` of the project; private by default.
+    public: bool,
 }
 
 #[derive(Debug)]
@@ -283,6 +287,7 @@ impl FakeGitHub {
             field: "Status".to_owned(),
             options: Vec::new(),
             items: Vec::new(),
+            public: false,
         });
         let index = state.projects.len() - 1;
         drop(state);
@@ -379,7 +384,11 @@ impl FakeGitHub {
                 FakeItem::Archived(repository, number) => {
                     (Content::Issue(repository.to_owned(), number), None, true)
                 }
-                FakeItem::Draft(title, status) => (Content::Draft(title.to_owned()), status, false),
+                FakeItem::Draft(title, body, status) => (
+                    Content::Draft(title.to_owned(), body.to_owned()),
+                    status,
+                    false,
+                ),
             };
             if let Content::Issue(repository, number) = &content {
                 assert!(
@@ -438,6 +447,41 @@ impl FakeGitHub {
             .iter()
             .find(|(id, _)| *id == option)
             .map(|(_, name)| name.clone())
+    }
+
+    /// Makes the project public (`true`) or private; a new project is private.
+    pub fn set_project_public(&self, project: usize, public: bool) {
+        self.lock().projects[project].public = public;
+    }
+
+    /// The draft items of the project, in board order: (item node id, title, body, archived).
+    #[must_use]
+    pub fn drafts(&self, project: usize) -> Vec<(String, String, String, bool)> {
+        self.lock().projects[project]
+            .items
+            .iter()
+            .filter_map(|item| match &item.content {
+                Content::Draft(title, body) => {
+                    Some((item.id.clone(), title.clone(), body.clone(), item.archived))
+                }
+                Content::Issue(..) => None,
+            })
+            .collect()
+    }
+
+    /// Archives the project item with node id `item`, as the user would.
+    ///
+    /// # Panics
+    ///
+    /// The project has no such item.
+    pub fn archive_item(&self, project: usize, item: &str) {
+        let mut state = self.lock();
+        let found = state.projects[project]
+            .items
+            .iter_mut()
+            .find(|i| i.id == item)
+            .unwrap_or_else(|| panic!("the project has no item {item}"));
+        found.archived = true;
     }
 
     /// Deletes issue `number` of `repository`, and with it its cards.
@@ -596,6 +640,8 @@ impl GraphQl for FakeGitHub {
             "Label" => label_query(&state, variables),
             "AddLabels" => add_labels(&mut state, variables),
             "Visibility" => visibility(&state, variables),
+            "Drafts" => drafts(&state, variables),
+            "AddDraft" => add_draft(&mut state, variables),
             other => {
                 return Err(TransportError::Malformed(format!(
                     "the fake does not know the operation `{other}`"
@@ -713,7 +759,7 @@ fn items(state: &State, variables: &Value) -> Value {
         .iter()
         .map(|item| {
             let (kind, content) = match &item.content {
-                Content::Draft(_) => ("DRAFT_ISSUE", json!({ "__typename": "DraftIssue" })),
+                Content::Draft(..) => ("DRAFT_ISSUE", json!({ "__typename": "DraftIssue" })),
                 Content::Issue(repository, number) => {
                     let stored = &state.issues[&(repository.clone(), *number)];
                     (
@@ -1039,6 +1085,57 @@ fn visibility(state: &State, variables: &Value) -> Value {
         .get(&repository)
         .map_or("PRIVATE", String::as_str);
     json!({ "data": { "repository": { "visibility": visibility } } })
+}
+
+/// The project's items with the bodies of its drafts, and whether it is public.
+fn drafts(state: &State, variables: &Value) -> Value {
+    let id = var(variables, "project").as_str().unwrap_or_default();
+    let Some(project) = state.projects.iter().find(|p| p.id == id) else {
+        return json!({ "data": { "node": null } });
+    };
+    let nodes: Vec<Value> = project
+        .items
+        .iter()
+        .map(|item| {
+            let (kind, content) = match &item.content {
+                Content::Draft(_, body) => (
+                    "DRAFT_ISSUE",
+                    json!({ "__typename": "DraftIssue", "body": body }),
+                ),
+                Content::Issue(..) => ("ISSUE", json!({ "__typename": "Issue" })),
+            };
+            json!({
+                "id": item.id,
+                "type": kind,
+                "isArchived": item.archived,
+                "content": content,
+            })
+        })
+        .collect();
+    json!({ "data": { "node": {
+        "public": project.public,
+        "items": page(&nodes, variables),
+    } } })
+}
+
+/// A new draft item, last on the project and without a Status.
+fn add_draft(state: &mut State, variables: &Value) -> Value {
+    let text = |name: &str| var(variables, name).as_str().unwrap_or_default().to_owned();
+    let (project, title, body) = (text("project"), text("title"), text("body"));
+    let Some(index) = state.projects.iter().position(|p| p.id == project) else {
+        return json!({
+            "data": { "addProjectV2DraftIssue": null },
+            "errors": not_found("Could not resolve to a node."),
+        });
+    };
+    let id = state.id("PVTI");
+    state.projects[index].items.push(Item {
+        id: id.clone(),
+        archived: false,
+        status: None,
+        content: Content::Draft(title, body),
+    });
+    json!({ "data": { "addProjectV2DraftIssue": { "projectItem": { "id": id } } } })
 }
 
 fn remove_labels(state: &mut State, variables: &Value) -> Value {

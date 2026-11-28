@@ -706,6 +706,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   # #250: A1, the items that needed another attempt.
   "cfg(mutant_heat_a1_threshold_inf)",
   "cfg(mutant_heat_a1_counts_every_attempt)",
+  "cfg(mutant_queue_draft_lookup_skipped)",
+  "cfg(mutant_queue_draft_on_public_project)",
+  "cfg(mutant_loop_lazy_draft_unsupported)",
 ] }
 
 [workspace.lints.clippy]

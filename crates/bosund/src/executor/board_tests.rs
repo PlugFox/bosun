@@ -285,3 +285,39 @@ async fn ended_or_cancelled(scene: &Scene, card: u64, limit: Duration) -> State 
     .await;
     state.unwrap()
 }
+
+/// #251: the daemon's lazy board creates a draft through the backend it connects, once per key.
+#[test]
+fn a_lazy_board_creates_drafts_through_its_backend() {
+    use crate::executor::board::{Lazy, Shared};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.toml");
+    std::fs::write(&path, "").unwrap();
+    let file = path.clone();
+    let lazy = Lazy::new(Box::new(move || {
+        Ok(std::sync::Arc::new(bosun_queue::LocalFile::new(file.clone())) as Shared)
+    }));
+    let draft = lazy
+        .create_draft(
+            "proposal:1",
+            "A proposal",
+            "Why and how.
+",
+        )
+        .expect("create_draft through the lazy board");
+    assert_eq!(draft.item, Some(bosun_queue::ItemId(1)));
+    assert_eq!(
+        lazy.create_draft(
+            "proposal:1",
+            "A proposal",
+            "Why and how.
+"
+        )
+        .unwrap(),
+        draft
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("A proposal"), "{text}");
+    assert!(text.contains("draft = true"), "{text}");
+    assert_eq!(text.matches("[[card]]").count(), 1, "{text}");
+}

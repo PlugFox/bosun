@@ -41,6 +41,10 @@
 //! - **Columns** are matched ignoring case, with `-`, `_` and a space alike (`in-progress`).
 //! - Bodies read best as literal multi-line strings (`'''`), which need no escaping. A body
 //!   holding `'''` must use a basic string (`"""`, with `\` escapes) instead.
+//! - **Drafts the daemon creates** ([`Queue::create_draft`], heat's proposals) are appended at
+//!   the end of the file, in Backlog, with `draft = true` and the next free `id`; the body's
+//!   first line is the hidden key (`<!-- bosun:key=... -->`) by which a replay finds the card.
+//!   Do not edit that line: without it the proposal would be created again.
 //! - An unknown key, a missing `id`, `title` or `column`, or two cards with one `id` make the
 //!   file invalid: [`Queue::poll`] fails with [`QueueError::Invalid`] naming the card, and the
 //!   daemon keeps its last good view until the file is fixed.
@@ -77,7 +81,7 @@ use std::time::Duration;
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
-use crate::card::{Card, Column, Comment, ItemId, Owned};
+use crate::card::{Card, Column, Comment, Draft, ItemId, Owned};
 use crate::marker::{self, valid_key};
 use crate::queue::{Changes, Cursor, Keyed, Queue, QueueError};
 
@@ -226,6 +230,28 @@ author = {}",
         item: ItemId,
         mut edit: impl FnMut(&mut Table) -> bool,
     ) -> Result<(), QueueError> {
+        let mut missing = false;
+        self.edit_document(|document| {
+            missing = false;
+            let Some(table) = card_tables_mut(document).find(|t| card_id(t) == Some(item)) else {
+                missing = true;
+                return false;
+            };
+            edit(table)
+        })?;
+        if missing {
+            return Err(QueueError::NotFound(item));
+        }
+        Ok(())
+    }
+
+    /// Applies `edit` to the whole (valid) document, as described in the module docs: the same
+    /// optimistic concurrency and line endings as every daemon write. `edit` returns whether it
+    /// changed anything; nothing is written when it did not.
+    fn edit_document(
+        &self,
+        mut edit: impl FnMut(&mut DocumentMut) -> bool,
+    ) -> Result<(), QueueError> {
         let _guard = self
             .write
             .lock()
@@ -238,10 +264,7 @@ author = {}",
             let mut document = self.parse(&text)?;
             read_cards(&document)
                 .map_err(|why| QueueError::Invalid(format!("{}: {why}", self.path.display())))?;
-            let table = card_tables_mut(&mut document)
-                .find(|t| card_id(t) == Some(item))
-                .ok_or(QueueError::NotFound(item))?;
-            if !edit(table) {
+            if !edit(&mut document) {
                 return Ok(());
             }
             let mut out = document.to_string();
@@ -414,6 +437,87 @@ impl Queue for LocalFile {
             .find(|c| c.id == item)
             .ok_or(QueueError::NotFound(item))
     }
+
+    fn create_draft(&self, key: &str, title: &str, body: &str) -> Result<Draft, QueueError> {
+        if !valid_key(key) {
+            return Err(QueueError::InvalidKey(key.to_owned()));
+        }
+        // The id the last attempt of the edit found or appended.
+        let mut id = None;
+        self.edit_document(|document| {
+            if let Some(found) = card_with_marker(document, key) {
+                id = Some(found);
+                return false;
+            }
+            let next = card_tables_mut(document)
+                .filter_map(|t| card_id(t))
+                .map(|i| i.0)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let last = last_position(document);
+            let mut card = Table::new();
+            card.decor_mut()
+                .set_prefix(if last.is_some() { "\n" } else { "" });
+            card.set_position(Some(last.map_or(0, |p| p + 1)));
+            card.insert(
+                "id",
+                Item::Value(Value::from(i64::try_from(next).unwrap_or(i64::MAX))),
+            );
+            card.insert("title", string_item(title));
+            card.insert("column", string_item(Column::Backlog.name()));
+            card.insert("draft", Item::Value(Value::from(true)));
+            card.insert("body", string_item(&marker::embed(key, body)));
+            if let Some(value) = card.get_mut("draft").and_then(Item::as_value_mut) {
+                value.decor_mut().set_prefix(" ");
+            }
+            if let Some(value) = card.get_mut("id").and_then(Item::as_value_mut) {
+                value.decor_mut().set_prefix(" ");
+            }
+            let cards = document
+                .entry("card")
+                .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+            if let Some(array) = cards.as_array_of_tables_mut() {
+                array.push(card);
+            }
+            id = Some(ItemId(next));
+            true
+        })?;
+        let id = id.expect("the edit found or appended a card");
+        Ok(Draft {
+            card_key: id.to_string(),
+            item: Some(id),
+        })
+    }
+}
+
+/// The card whose body starts with the marker of `key`.
+fn card_with_marker(document: &mut DocumentMut, key: &str) -> Option<ItemId> {
+    if cfg!(mutant_queue_draft_lookup_skipped) {
+        // Mutant (#251): no lookup by key, so every replay appends another draft.
+        return None;
+    }
+    card_tables_mut(document).find_map(|t| {
+        let body = t.get("body").and_then(Item::as_str)?.replace("\r\n", "\n");
+        let (found, _) = marker::extract(&body)?;
+        (found == key).then(|| card_id(t)).flatten()
+    })
+}
+
+/// The largest document position of a table in the file, comments included.
+fn last_position(document: &mut DocumentMut) -> Option<isize> {
+    card_tables_mut(document)
+        .flat_map(|card| {
+            let comments = card
+                .get("comment")
+                .and_then(Item::as_array_of_tables)
+                .into_iter()
+                .flat_map(ArrayOfTables::iter)
+                .map(Table::position);
+            std::iter::once(card.position()).chain(comments.collect::<Vec<_>>())
+        })
+        .flatten()
+        .max()
 }
 
 /// The comment table with `key` on a card.
@@ -725,6 +829,11 @@ mod tests {
     }
 
     #[test]
+    fn suite_one_key_is_one_draft() {
+        testsuite::one_key_is_one_draft(&mut LocalHarness::new());
+    }
+
+    #[test]
     fn suite_runs_whole() {
         testsuite::run(LocalHarness::new);
     }
@@ -897,6 +1006,70 @@ mod tests {
             queue.add_label(ItemId(9), "restart"),
             Err(QueueError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn a_draft_is_appended_to_backlog_once_per_key() {
+        let original = FILE.replace('\n', "\r\n");
+        let (_dir, queue) = board(&original);
+        let first = queue
+            .create_draft("proposal:a", "Fix the flaky test", "Why.\nHow.\n")
+            .unwrap();
+        let again = queue
+            .create_draft("proposal:a", "Fix the flaky test", "Why.\nHow.\n")
+            .unwrap();
+        let other = queue
+            .create_draft("proposal:b", "Another", "Else.\n")
+            .unwrap();
+        assert_eq!(first, again, "a replay answers the same card");
+        assert_eq!(
+            first,
+            Draft {
+                card_key: "#3".into(),
+                item: Some(ItemId(3))
+            }
+        );
+        assert_eq!(other.item, Some(ItemId(4)));
+
+        let text = fs::read_to_string(queue.path()).unwrap();
+        assert!(
+            text.starts_with(&original),
+            "the user's cards, comment and line endings are kept: {text:?}"
+        );
+        assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
+        let added = &text[original.len()..];
+        let (three, four) = (added.find("id = 3").unwrap(), added.find("id = 4").unwrap());
+        assert!(three < four, "the new cards come last, in order: {added:?}");
+        // Poll reports board order: Backlog before Ready, the file's order within a column.
+        let cards = queue.poll(None).unwrap().cards;
+        let ids: Vec<u64> = cards.iter().map(|c| c.id.0).collect();
+        assert_eq!(ids, [2, 3, 4, 1]);
+        for card in &cards[1..3] {
+            assert_eq!(card.column, Column::Backlog);
+            assert!(card.draft, "{card:?}");
+        }
+        assert_eq!(cards[1].title, "Fix the flaky test");
+        let (key, rest) = marker::extract(&cards[1].body.replace("\r\n", "\n"))
+            .map(|(k, r)| (k, r.to_owned()))
+            .unwrap();
+        assert_eq!(
+            (key.as_str(), rest.as_str()),
+            ("proposal:a", "Why.\nHow.\n")
+        );
+    }
+
+    #[test]
+    fn a_draft_in_an_empty_file_is_card_1() {
+        let (_dir, queue) = board("");
+        let draft = queue.create_draft("k", "T", "b").unwrap();
+        assert_eq!(draft.item, Some(ItemId(1)));
+        assert!(matches!(
+            queue.create_draft("bad key", "T", "b"),
+            Err(QueueError::InvalidKey(_))
+        ));
+        let cards = queue.poll(None).unwrap().cards;
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].draft);
     }
 
     #[test]

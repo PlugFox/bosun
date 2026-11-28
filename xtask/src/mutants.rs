@@ -4690,6 +4690,32 @@ const MUTANTS: &[Mutant] = &[
         ),
         platform: None,
     },
+    Mutant {
+        name: "mutant_queue_draft_lookup_skipped",
+        issue: 251,
+        breaks: "create_draft does not look for the draft of its key, so a replay makes another",
+        package: "bosun-queue",
+        check: Check::Test("local::tests::a_draft_is_appended_to_backlog_once_per_key"),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_queue_draft_on_public_project",
+        issue: 251,
+        breaks: "create_draft ignores that the project is public and publishes the draft on it",
+        package: "bosun-queue",
+        check: Check::Test("projects_v2::tests::a_public_project_gets_no_draft"),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_loop_lazy_draft_unsupported",
+        issue: 251,
+        breaks: "the daemon's lazy board keeps the trait's default and creates no draft",
+        package: "bosund",
+        check: Check::Test(
+            "executor::tests::board_scenes::a_lazy_board_creates_drafts_through_its_backend",
+        ),
+        platform: None,
+    },
 ];
 
 /// The card of #11 (part D) that adds the tool detectors X1, T1 and M1 of #210 over the columns

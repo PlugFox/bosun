@@ -1,8 +1,9 @@
 //! The work queue (#5, #7, #51): the [`Queue`] trait, the item contract, the static card lint,
 //! the snapshot, and the backends as modules behind features.
 //!
-//! - [`Queue`]: `poll`, `project`, `comment`, `upsert_comment`, `lint_target`. A backend never
-//!   decides anything; every write is idempotent. [`Changes::since`] computes the deltas of a
+//! - [`Queue`]: `poll`, `project`, `comment`, `upsert_comment`, `add_label`, `remove_label`,
+//!   `create_draft` (a Backlog draft per key, for heat's proposals), `lint_target`,
+//!   `rate_limit`. A backend never decides anything; every write is idempotent. [`Changes::since`] computes the deltas of a
 //!   poll the same way for every backend.
 //! - [`contract`]: the fenced `bosun` block of a card's body, parsed into a [`Contract`].
 //! - [`lint`](mod@lint): the static checks of #5 (the "already passes on the base commit" check
@@ -40,7 +41,7 @@ pub mod projects_v2;
 #[cfg(any(test, feature = "testsuite"))]
 pub mod testsuite;
 
-pub use card::{Card, Column, Comment, ItemId, Owned};
+pub use card::{Card, Column, Comment, Draft, ItemId, Owned};
 pub use claim::{Claim, claim};
 pub use contract::{Budget, Contract, ContractError};
 pub use lint::{

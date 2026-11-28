@@ -185,6 +185,60 @@ fn suite_a_closed_card_is_read_closed() {
     testsuite::a_closed_card_is_read_closed(&mut FakeHarness::new());
 }
 
+#[test]
+fn suite_one_key_is_one_draft() {
+    testsuite::one_key_is_one_draft(&mut FakeHarness::new());
+}
+
+// Drafts (heat's proposals).
+
+#[test]
+fn a_draft_is_added_to_the_project_once_per_key() {
+    let harness = FakeHarness::new();
+    let (fake, queue) = (&harness.fake, &harness.queue);
+    put_issue(fake, 1);
+    fake.set_items(0, &[FakeItem::Issue(REPO, 1, Some("Ready"))]);
+
+    let first = queue
+        .create_draft("proposal:7", "Fix the flaky test", "Why.\nHow.\n")
+        .unwrap();
+    let again = queue
+        .create_draft("proposal:7", "Fix the flaky test", "Why.\nHow.\n")
+        .unwrap();
+    assert_eq!(first, again, "a replay answers the same card");
+    assert_eq!(fake.count("AddDraft"), 1, "{:?}", fake.requests());
+    let drafts = fake.drafts(0);
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    let (id, title, body, archived) = &drafts[0];
+    assert_eq!(first.card_key, format!("draft:{id}"));
+    assert_eq!(first.item, None);
+    assert_eq!(title, "Fix the flaky test");
+    assert_eq!(body, &marker::embed("proposal:7", "Why.\nHow.\n"));
+    assert!(!archived);
+
+    // The user put the draft away: it must not come back.
+    fake.archive_item(0, id);
+    let after = queue
+        .create_draft("proposal:7", "Fix the flaky test", "Why.\nHow.\n")
+        .unwrap();
+    assert_eq!(after, first);
+    assert_eq!(fake.count("AddDraft"), 1, "{:?}", fake.requests());
+    assert_eq!(fake.drafts(0).len(), 1);
+
+    let board = queue.poll(None).unwrap();
+    assert_eq!(order(&board), [1], "a draft is never a card");
+}
+
+#[test]
+fn a_public_project_gets_no_draft() {
+    let harness = FakeHarness::new();
+    harness.fake.set_project_public(0, true);
+    let error = setup_error(harness.queue.create_draft("proposal:7", "T", "B"));
+    assert!(error.contains("is public"), "{error}");
+    assert_eq!(harness.fake.count("AddDraft"), 0);
+    assert_eq!(harness.fake.drafts(0).len(), 0);
+}
+
 // Start-up resolution.
 
 #[test]
@@ -516,8 +570,8 @@ fn drafts_archived_items_other_repositories_and_unknown_options_are_left_out() {
     fake.set_items(
         project,
         &[
-            FakeItem::Draft("an idea", Some("Ready")),
-            FakeItem::Draft("another idea", Some("Backlog")),
+            FakeItem::Draft("an idea", "", Some("Ready")),
+            FakeItem::Draft("another idea", "", Some("Backlog")),
             FakeItem::Issue(REPO, 1, None),
             FakeItem::Archived(REPO, 2),
             FakeItem::Issue(OTHER_REPO, 1, Some("Ready")),

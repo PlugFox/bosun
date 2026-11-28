@@ -77,6 +77,7 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("remove_label_is_idempotent", remove_label_is_idempotent),
     ("add_label_is_idempotent", add_label_is_idempotent),
     ("a_closed_card_is_read_closed", a_closed_card_is_read_closed),
+    ("one_key_is_one_draft", one_key_is_one_draft),
 ];
 
 /// Runs every check, each on a fresh harness from `new`.
@@ -512,4 +513,56 @@ pub fn a_closed_card_is_read_closed(harness: &mut dyn Harness) {
             .expect("lint_target")
             .closed
     );
+}
+
+/// Two `create_draft` calls with one key answer the same card, and no card the daemon could
+/// claim appears: a draft is in Backlog, or not reported at all.
+///
+/// # Panics
+///
+/// When the backend fails the check.
+pub fn one_key_is_one_draft(harness: &mut dyn Harness) {
+    harness.user_writes(&[card(1, Column::Ready, "true")]);
+    let queue = harness.queue();
+    let first = queue
+        .create_draft(
+            "proposal:suite",
+            "A proposal",
+            "Why and how.
+",
+        )
+        .expect("create_draft");
+    let again = queue
+        .create_draft(
+            "proposal:suite",
+            "A proposal",
+            "Why and how.
+",
+        )
+        .expect("create_draft replayed");
+    assert_eq!(first, again, "a replay answers the same card");
+    let other = queue
+        .create_draft(
+            "proposal:other",
+            "Another",
+            "Else.
+",
+        )
+        .expect("create_draft of another key");
+    assert_ne!(first, other);
+    let board = poll(harness, None);
+    for card in &board.cards {
+        assert!(
+            card.id == ItemId(1) || (card.draft && card.column == Column::Backlog),
+            "a draft outside Backlog, or not a draft: {card:?}"
+        );
+    }
+    assert_eq!(
+        board.card(ItemId(1)).expect("the user's card").column,
+        Column::Ready
+    );
+    assert!(matches!(
+        queue.create_draft("not a key", "x", "y"),
+        Err(QueueError::InvalidKey(_))
+    ));
 }

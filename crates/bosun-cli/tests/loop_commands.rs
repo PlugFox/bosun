@@ -37,8 +37,8 @@ fn bin_dir() -> &'static Path {
             .to_path_buf();
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
         let mut build = Command::new(cargo);
-        // The packages of `.config/build-daemon.sh` and `tests/cli.rs`: one feature set, one
-        // build for both test binaries.
+        // The packages of `cargo xtask test-setup daemon` and `tests/cli.rs`: one feature set,
+        // one build for both test binaries.
         build
             .args(["build", "--locked"])
             .args(["--package", "bosund", "--package", "bosun-mcp"])

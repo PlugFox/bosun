@@ -9,6 +9,7 @@ mod deps;
 mod fixtures;
 mod mutants;
 mod sqlx;
+mod test_setup;
 mod unsafe_code;
 
 use std::process::ExitCode;
@@ -27,7 +28,10 @@ tasks:
                       build, and its check must be green without it and red with it
   sqlx-prepare [--check]
                       regenerate the sqlx offline cache `.sqlx/` against a database built by
-                      the store's migrations, or check that it is current (#19)";
+                      the store's migrations, or check that it is current (#19)
+  test-setup <helpers|daemon>
+                      nextest's setup scripts: build the binaries a set of tests runs, once
+                      per run, and export their paths through $NEXTEST_ENV";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,6 +41,7 @@ fn main() -> ExitCode {
         Some("lint-fixtures") => fixtures::run(&args[1..]),
         Some("mutants") => mutants::run(&args[1..]),
         Some("sqlx-prepare") => sqlx::run(&args[1..]),
+        Some("test-setup") => test_setup::run(&args[1..]),
         Some("help" | "-h" | "--help") => {
             println!("{USAGE}");
             Ok(())

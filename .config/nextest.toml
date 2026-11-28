@@ -16,9 +16,9 @@ scenes = { max-threads = 4 }
 # Builds `fake-agent`, `bosun-mcp` and `bosun-shim` once per run and exports their paths in
 # `BOSUN_TEST_FAKE_AGENT`, `BOSUN_TEST_BOSUN_MCP` and `BOSUN_TEST_BOSUN_SHIM`, which `built()`
 # in `crates/bosund/src/executor/tests.rs` takes instead of running `cargo build` in every
-# test process. Always a debug build, and `built()` takes the exported paths first: a
-# `--cargo-profile release` run uses these debug helpers too.
-command = "sh .config/build-helpers.sh"
+# test process (`xtask/src/test_setup.rs`). A cargo command, not a shell script: nextest runs
+# it without a shell, and from PowerShell on Windows `sh` is not on PATH.
+command = "cargo xtask test-setup helpers"
 slow-timeout = "10m"
 
 [scripts.setup.build-daemon]
@@ -26,7 +26,7 @@ slow-timeout = "10m"
 # daemon tests and exports their directory in `BOSUN_TEST_BIN_DIR`, which `bin_dir()` in
 # `crates/bosun-cli/tests/{cli,loop_commands}.rs` takes instead of running `cargo build` in
 # every test process. Always a debug build, as `build-helpers`.
-command = "sh .config/build-daemon.sh"
+command = "cargo xtask test-setup daemon"
 slow-timeout = "10m"
 
 [profile.default]

@@ -4542,6 +4542,26 @@ const MUTANTS: &[Mutant] = &[
         ),
         platform: None,
     },
+    // #247: the item report's body has one budget; the attempts take what the head and the
+    // summary leave, the latest first.
+    Mutant {
+        name: "mutant_report_attempts_unbudgeted",
+        issue: 247,
+        breaks: "the item report renders its attempts without the body's budget, and a body                  with long entries exceeds GitHub's cap",
+        package: "bosun-core",
+        check: Check::Test("publish::report::tests::maximal_facts_stay_under_the_cap"),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_report_drops_latest_attempt",
+        issue: 247,
+        breaks: "the item report's budget drops the latest attempt first and keeps the earliest",
+        package: "bosun-core",
+        check: Check::Test(
+            "publish::report::tests::many_mid_sized_entries_keep_the_body_under_the_cap",
+        ),
+        platform: None,
+    },
 ];
 
 /// The card of #11 (part D) that adds the tool detectors X1, T1 and M1 of #210 over the columns

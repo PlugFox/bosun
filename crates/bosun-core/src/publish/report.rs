@@ -4,8 +4,16 @@
 //! The default sections of stage 1: the outcome and its reason; the verdict, flaky tests,
 //! landing, diff, time parked and cost; the attempts; the agent's summary, quoted and marked
 //! as the agent's; the verdict output tails, collapsed. Every string the agent influenced is
-//! redacted and sanitised; every section has a budget, so the body stays under GitHub's
-//! [`BODY_CAP`], and the tails take what is left, truncated from the front.
+//! redacted and sanitised, and every part of a section is capped on its own.
+//!
+//! The caps alone do not bound their sum, so the body has one budget, [`BODY_CAP`] (GitHub's),
+//! spent in priority order: the head (title, state, detail, verdict, landing, diff, cost),
+//! then the agent's summary, then the attempts, then the tails. The head says what happened
+//! and is small; the summary is the one account of the work and is bounded by its own cap; the
+//! attempts are a history the database holds in full (`bosun item`), so they take what those
+//! two leave: from the latest backwards, each whole or not at all, the rest counted in one
+//! line. The latest attempt always fits, since the head's and the summary's caps leave far
+//! more than one attempt's caps. The tails take what is left, truncated from the front.
 
 use std::fmt::Write as _;
 
@@ -274,14 +282,30 @@ pub fn render_report(facts: &ReportFacts, options: ReportOptions) -> String {
     }
     body.push_str("\n\n");
     facts_list(&mut body, facts);
-    attempts(&mut body, &facts.attempts, options.refusals);
-    if let Some(summary) = &facts.summary {
-        body.push_str("\n\n");
-        body.push_str(&agent_section(summary));
-    }
-    tails(&mut body, &facts.attempts, options);
+    // The budget, in priority order: the head (above), then the agent's summary, then the
+    // attempts in what those two leave, then the tails in what is left after all three.
+    let summary = facts
+        .summary
+        .as_ref()
+        .map_or_default(|summary| format!("\n\n{}", agent_section(summary)));
+    // Room for the notice a public repository gets in place of its tails.
+    let notice = if options.tails { 0 } else { chars(TAILS_OFF) };
+    let budget = BODY_CAP.saturating_sub(chars(&body) + chars(&summary) + notice);
+    // Mutant (`mutant_report_attempts_unbudgeted`): the attempts are rendered without the
+    // budget.
+    let budget = if cfg!(mutant_report_attempts_unbudgeted) {
+        usize::MAX
+    } else {
+        budget
+    };
+    let shown = attempts(&mut body, &facts.attempts, options.refusals, budget);
+    body.push_str(&summary);
+    tails(&mut body, shown, options);
     body
 }
+
+/// What a public repository's report says in place of the verdict output tails.
+const TAILS_OFF: &str = "\n\n*Verdict output is not published on public repositories.*";
 
 /// The bullet list of facts: verdict, model asked, flaky tests, landing, diff, time parked, cost.
 fn facts_list(body: &mut String, facts: &ReportFacts) {
@@ -374,86 +398,132 @@ fn unready_runs(n: u32) -> String {
     }
 }
 
-/// The attempts, the latest [`ATTEMPTS_MAX`] of them; the reasons of a refusal only when
-/// `refusals`, else only that there was one.
-fn attempts(body: &mut String, attempts: &[AttemptFacts], refusals: bool) {
+/// The attempts, the latest [`ATTEMPTS_MAX`] of them, in at most `budget` characters: from the
+/// latest backwards, each whole or not at all, the earlier ones counted in one line. The
+/// latest is always shown (its own caps keep it far under any budget the head and the summary
+/// leave). The reasons of a refusal only when `refusals`, else only that there was one.
+/// Returns the attempts shown.
+fn attempts<'a>(
+    body: &mut String,
+    attempts: &'a [AttemptFacts],
+    refusals: bool,
+    budget: usize,
+) -> &'a [AttemptFacts] {
+    const HEADER: &str = "\n\n#### Attempts\n";
     if attempts.is_empty() {
-        return;
+        return attempts;
     }
-    body.push_str("\n\n#### Attempts\n");
-    let skipped = attempts.len().saturating_sub(ATTEMPTS_MAX);
-    if skipped > 0 {
-        let _ = write!(body, "\n- {skipped} earlier attempts not shown");
+    let candidates = &attempts[attempts.len().saturating_sub(ATTEMPTS_MAX)..];
+    let lines: Vec<String> = candidates
+        .iter()
+        .map(|attempt| attempt_line(attempt, refusals))
+        .collect();
+    let skipped_line = |skipped: usize| {
+        if skipped > 0 {
+            format!("\n- {skipped} earlier attempts not shown")
+        } else {
+            String::new()
+        }
+    };
+    // How many of the latest fit, with the count of the rest.
+    let mut shown = 1;
+    let mut used: usize = chars(&lines[lines.len() - 1]);
+    while shown < lines.len() {
+        let next = used + chars(&lines[lines.len() - 1 - shown]);
+        let total = chars(HEADER) + chars(&skipped_line(attempts.len() - shown - 1)) + next;
+        if total > budget {
+            break;
+        }
+        used = next;
+        shown += 1;
     }
-    for attempt in &attempts[skipped..] {
+    // Mutant (`mutant_report_drops_latest_attempt`): the budget keeps the earliest attempts
+    // and drops the latest first.
+    let first = if cfg!(mutant_report_drops_latest_attempt) {
+        0
+    } else {
+        lines.len() - shown
+    };
+    body.push_str(HEADER);
+    body.push_str(&skipped_line(attempts.len() - shown));
+    for line in &lines[first..first + shown] {
+        body.push_str(line);
+    }
+    &candidates[first..first + shown]
+}
+
+/// One attempt's line of the list, its leading line break included.
+fn attempt_line(attempt: &AttemptFacts, refusals: bool) -> String {
+    let mut line = String::new();
+    let body = &mut line;
+    let _ = write!(
+        body,
+        "\n- Attempt {}: {}",
+        attempt.number,
+        attempt.state.as_str()
+    );
+    if let Some(verdict) = &attempt.verdict {
+        let runs = match verdict.rerun {
+            Some(rerun) => format!("{}, then {}", run_text(verdict.first), run_text(rerun)),
+            None => run_text(verdict.first).to_owned(),
+        };
+        let _ = write!(body, ", verdict {runs}");
+        if attempt.unready > 0 {
+            let _ = write!(body, " (after {})", unready_runs(attempt.unready));
+        }
+        let _ = write!(body, " in {}", duration(verdict.duration_ms));
+        let line = sanitise_inline(&redact_head(&verdict.line, LINE_CAP), LINE_CAP);
+        if !line.is_empty() {
+            let _ = write!(body, ": {line}");
+        }
+    } else if attempt.unready > 0 {
+        // Every run so far was not ready: none judged.
+        let n = attempt.unready;
         let _ = write!(
             body,
-            "\n- Attempt {}: {}",
-            attempt.number,
-            attempt.state.as_str()
+            ", verdict not ready ({n} {})",
+            if n == 1 { "run" } else { "runs" }
         );
-        if let Some(verdict) = &attempt.verdict {
-            let runs = match verdict.rerun {
-                Some(rerun) => format!("{}, then {}", run_text(verdict.first), run_text(rerun)),
-                None => run_text(verdict.first).to_owned(),
-            };
-            let _ = write!(body, ", verdict {runs}");
-            if attempt.unready > 0 {
-                let _ = write!(body, " (after {})", unready_runs(attempt.unready));
+    }
+    if !attempt.refusal.is_empty() && !refusals {
+        body.push_str(", refused before its verdict (the reasons are in `bosun item`)");
+    } else if !attempt.refusal.is_empty() {
+        // Each reason capped, as many as fit the attempt's budget; the rest counted.
+        let mut reasons: Vec<String> = Vec::new();
+        let mut used = 0;
+        for reason in &attempt.refusal {
+            let text = sanitise_inline(&redact_head(reason, LINE_CAP), LINE_CAP);
+            if !reasons.is_empty() && used + chars(&text) > REFUSAL_CAP {
+                break;
             }
-            let _ = write!(body, " in {}", duration(verdict.duration_ms));
-            let line = sanitise_inline(&redact_head(&verdict.line, LINE_CAP), LINE_CAP);
-            if !line.is_empty() {
-                let _ = write!(body, ": {line}");
-            }
-        } else if attempt.unready > 0 {
-            // Every run so far was not ready: none judged.
-            let n = attempt.unready;
-            let _ = write!(
-                body,
-                ", verdict not ready ({n} {})",
-                if n == 1 { "run" } else { "runs" }
-            );
+            used += chars(&text);
+            reasons.push(text);
         }
-        if !attempt.refusal.is_empty() && !refusals {
-            body.push_str(", refused before its verdict (the reasons are in `bosun item`)");
-        } else if !attempt.refusal.is_empty() {
-            // Each reason capped, as many as fit the attempt's budget; the rest counted.
-            let mut reasons: Vec<String> = Vec::new();
-            let mut used = 0;
-            for reason in &attempt.refusal {
-                let text = sanitise_inline(&redact_head(reason, LINE_CAP), LINE_CAP);
-                if !reasons.is_empty() && used + chars(&text) > REFUSAL_CAP {
-                    break;
-                }
-                used += chars(&text);
-                reasons.push(text);
-            }
-            let _ = write!(body, ", refused before its verdict: {}", reasons.join("; "));
-            let more = attempt.refusal.len() - reasons.len();
-            if more > 0 {
-                let _ = write!(body, " and {more} more");
-            }
-        }
-        denials(body, &attempt.denials, refusals);
-        if let Some(model) = &attempt.model {
-            let _ = write!(body, "; model {}", name(model, ID_CAP));
-        }
-        if let Some(effort) = &attempt.effort {
-            let _ = write!(body, "; effort {}", name(effort, ID_CAP));
-        }
-        if !attempt.sessions.is_empty() {
-            let shown = &attempt.sessions[..attempt.sessions.len().min(SESSIONS_MAX)];
-            let _ = write!(body, "; sessions {}", names(shown, ID_CAP, false));
-            let more = attempt.sessions.len() - shown.len();
-            if more > 0 {
-                let _ = write!(body, " and {more} more");
-            }
-        }
-        if attempt.crash_retries > 0 {
-            let _ = write!(body, "; crash retries {}", attempt.crash_retries);
+        let _ = write!(body, ", refused before its verdict: {}", reasons.join("; "));
+        let more = attempt.refusal.len() - reasons.len();
+        if more > 0 {
+            let _ = write!(body, " and {more} more");
         }
     }
+    denials(body, &attempt.denials, refusals);
+    if let Some(model) = &attempt.model {
+        let _ = write!(body, "; model {}", name(model, ID_CAP));
+    }
+    if let Some(effort) = &attempt.effort {
+        let _ = write!(body, "; effort {}", name(effort, ID_CAP));
+    }
+    if !attempt.sessions.is_empty() {
+        let shown = &attempt.sessions[..attempt.sessions.len().min(SESSIONS_MAX)];
+        let _ = write!(body, "; sessions {}", names(shown, ID_CAP, false));
+        let more = attempt.sessions.len() - shown.len();
+        if more > 0 {
+            let _ = write!(body, " and {more} more");
+        }
+    }
+    if attempt.crash_retries > 0 {
+        let _ = write!(body, "; crash retries {}", attempt.crash_retries);
+    }
+    line
 }
 
 /// The agent's section: quoted, so nothing in it passes for the daemon's own text, and headed
@@ -550,10 +620,10 @@ fn quote(markdown: &str) -> String {
 }
 
 /// The verdict output tails, collapsed, in what is left of [`BODY_CAP`]: the latest
-/// attempt's tail is fitted first, and the attempts the list shows are the only ones looked at.
-fn tails(body: &mut String, attempts: &[AttemptFacts], options: ReportOptions) {
+/// attempt's tail is fitted first, and the attempts the list shows (`shown`) are the only ones
+/// looked at.
+fn tails(body: &mut String, shown: &[AttemptFacts], options: ReportOptions) {
     const HEADER: &str = "\n\n#### Verdict output";
-    let shown = &attempts[attempts.len().saturating_sub(ATTEMPTS_MAX)..];
     let has_tail = |a: &AttemptFacts| {
         a.verdict
             .as_ref()
@@ -563,7 +633,7 @@ fn tails(body: &mut String, attempts: &[AttemptFacts], options: ReportOptions) {
         return;
     }
     if !options.tails {
-        body.push_str("\n\n*Verdict output is not published on public repositories.*");
+        body.push_str(TAILS_OFF);
         return;
     }
     let mut remaining = BODY_CAP.saturating_sub(chars(body) + chars(HEADER));

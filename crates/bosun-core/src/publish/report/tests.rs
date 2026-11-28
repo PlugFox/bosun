@@ -337,8 +337,12 @@ fn a_200_kb_tail_renders_under_the_cap_and_keeps_its_last_lines() {
 
 #[test]
 fn maximal_facts_stay_under_the_cap() {
+    // The single fields far over their caps; each list entry just over the largest entry cap,
+    // the worst case: an entry far over its cap is elided or counted, and the body stays small.
     let big = "x".repeat(300_000);
     let lines = "a\n".repeat(150_000);
+    let long = "x".repeat(DETAIL_CAP + 100);
+    let long_lines = "a\n".repeat(DETAIL_CAP / 2 + 100);
     let many = |s: &str| vec![s.to_owned(); 500];
     let facts = ReportFacts {
         item: ItemId::new("owner/repo#1"),
@@ -357,7 +361,7 @@ fn maximal_facts_stay_under_the_cap() {
                 state: AttemptState::Fail,
                 model: Some(big.clone()),
                 effort: Some(big.clone()),
-                sessions: many(&big),
+                sessions: many(&long),
                 crash_retries: 3,
                 unready: u32::MAX,
                 verdict: Some(VerdictFacts {
@@ -367,17 +371,17 @@ fn maximal_facts_stay_under_the_cap() {
                     line: lines.clone(),
                     tail: lines.clone(),
                 }),
-                refusal: many(&lines),
-                denials: many(&big)
+                refusal: many(&long_lines),
+                denials: many(&long)
                     .into_iter()
                     .map(|target| DeniedCall {
-                        tool: big.clone(),
+                        tool: long.clone(),
                         target: Some(target),
                     })
                     .collect(),
             })
             .collect(),
-        flaky_tests: many(&big),
+        flaky_tests: many(&long),
         parked: vec![
             ParkedFacts {
                 reason: ParkReason::DailyCap,
@@ -388,23 +392,23 @@ fn maximal_facts_stay_under_the_cap() {
         landing: Some(Landing {
             mode: LandingMode::Pr,
             branch: big.clone(),
-            commits: many(&big),
+            commits: many(&long),
             pull_request: Some(u64::MAX),
         }),
         diff: Some(DiffStat {
             files: u32::MAX,
             insertions: u64::MAX,
             deletions: u64::MAX,
-            protected: many(&big),
+            protected: many(&long),
         }),
         summary: Some(AgentSummary {
             attempt: 1,
             head: big.clone(),
             done: lines.clone(),
-            decisions: many(&lines),
-            deviations: many(&big),
-            questions: many(&lines),
-            followups: many(&big),
+            decisions: many(&long_lines),
+            deviations: many(&long),
+            questions: many(&long_lines),
+            followups: many(&long),
         }),
         bill: Bill {
             eqv: f64::MAX,
@@ -420,6 +424,50 @@ fn maximal_facts_stay_under_the_cap() {
         let body = render_report(&facts, options);
         assert!(chars(&body) <= BODY_CAP, "{}", chars(&body));
     }
+}
+
+#[test]
+fn many_mid_sized_entries_keep_the_body_under_the_cap() {
+    // A real item's shape: every part within reach of its own cap, none of them absurd.
+    let over = |cap: usize| "y".repeat(cap + 100);
+    let list = || vec![over(ENTRY_CAP); LIST_MAX];
+    let mut facts = facts();
+    facts.attempts = (1..=20)
+        .map(|i| AttemptFacts {
+            refusal: vec![over(LINE_CAP); 3],
+            denials: vec![
+                DeniedCall {
+                    tool: "Bash".into(),
+                    target: Some(over(NAME_CAP)),
+                };
+                10
+            ],
+            sessions: (0..SESSIONS_MAX).map(|_| over(ID_CAP)).collect(),
+            ..attempt(i, AttemptState::Fail, &"z\n".repeat(TAIL_CAP))
+        })
+        .collect();
+    for attempt in &mut facts.attempts {
+        attempt.verdict.as_mut().unwrap().line = over(LINE_CAP);
+    }
+    facts.summary = Some(AgentSummary {
+        attempt: 20,
+        head: "0123abc".into(),
+        done: over(SUMMARY_CAP),
+        decisions: list(),
+        deviations: list(),
+        questions: list(),
+        followups: list(),
+    });
+    for options in [true, false].map(ReportOptions::for_repository) {
+        let body = render_report(&facts, options);
+        assert!(chars(&body) <= BODY_CAP, "{}", chars(&body));
+        assert!(body.contains("\n- Attempt 20: fail"), "{body}");
+        assert!(body.contains("#### Agent's summary"), "{body}");
+    }
+    // Off a public repository the attempts do not all fit: the earlier ones are counted.
+    let body = render_report(&facts, ReportOptions::for_repository(false));
+    assert!(body.contains("earlier attempts not shown"), "{body}");
+    assert!(!body.contains("\n- Attempt 1: fail"), "{body}");
 }
 
 #[test]

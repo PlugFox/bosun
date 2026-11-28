@@ -95,6 +95,7 @@
 //! kind = "device"
 //! probe = "adb get-state"       # run before each claim of a card that needs it; 0 is healthy
 //! probe_timeout = "10s"         # the probe's; default 10s, at most 60s
+//! quarantine_grace = "60s"      # its probe must pass again this soon after a run; at most 10m
 //!
 //! [resource.phone.artifact.app] # a file the verdict builds and pushes to the device (#44 C)
 //! local = "out/app"             # absolute, or relative to the verdict's working directory
@@ -226,6 +227,13 @@
 //!     outage probes again before its first claim and tells the outage once more. `probe_timeout`
 //!     (default `10s`, at most `60s`: a probe runs inside the loop's poll) bounds it; it is
 //!     refused without `probe`, and an empty `probe` is refused.
+//!     `quarantine_grace` (#206; default `60s`, at most `10m`, `0s` turns it off; refused
+//!     without `probe`): how soon after an item's lease on the resource ends its probe has to
+//!     pass again. Meanwhile the instance is watched: no card is claimed on it and no waiting
+//!     request is granted it. A probe that does not pass within the grace quarantines the
+//!     instance: it stays quarantined, for every identity of the daemon and across restarts,
+//!     even when the device answers again, and is cleared only by an operator. A retry on a
+//!     device that vanished after a run is usually another hang.
 //! - `notify`, and every other key of #4 that a later stage reads (`repo.<name>.report`,
 //!   `daemon.http_port`, ...), is accepted and ignored with a [`Notice`]. Any other section is
 //!   an error.
@@ -467,6 +475,10 @@ pub struct Resource {
     /// `probe_timeout`: how long the probe may run. Default [`PROBE_TIMEOUT`], at most
     /// [`PROBE_TIMEOUT_MAX`].
     pub probe_timeout: Duration,
+    /// `quarantine_grace` (#206): how long after an item's lease on the resource ends its
+    /// probe has to pass again before the instance is quarantined. Default
+    /// [`QUARANTINE_GRACE`], at most [`QUARANTINE_GRACE_MAX`]; zero: no watch.
+    pub quarantine_grace: Duration,
 }
 
 /// `[resource.<name>] probe_timeout`'s default.
@@ -474,6 +486,12 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The longest `[resource.<name>] probe_timeout`: a probe runs inside a repository's poll.
 pub const PROBE_TIMEOUT_MAX: Duration = Duration::from_secs(60);
+
+/// `[resource.<name>] quarantine_grace`'s default (#206).
+pub const QUARANTINE_GRACE: Duration = Duration::from_secs(60);
+
+/// The longest `[resource.<name>] quarantine_grace`.
+pub const QUARANTINE_GRACE_MAX: Duration = Duration::from_mins(10);
 
 /// `[resource.<name>.artifact.<artifact>]` (#44 C): a file the verdict builds and pushes to a
 /// device. The daemon never pushes it; it asks the device for its copy's digest after the run.

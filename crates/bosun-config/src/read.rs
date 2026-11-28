@@ -13,7 +13,8 @@ use crate::error::{Location, Notice, Problem};
 use crate::policy::{Census, Policy, relative_entry};
 use crate::{
     ARTIFACT_TIMEOUT, Artifact, Budget, Daemon, Landing, LandingMode, McpServer, PROBE_TIMEOUT,
-    PROBE_TIMEOUT_MAX, PullRequest, Queue, Resource, Sweep, Verdict,
+    PROBE_TIMEOUT_MAX, PullRequest, QUARANTINE_GRACE, QUARANTINE_GRACE_MAX, Queue, Resource, Sweep,
+    Verdict,
 };
 
 /// Sections of #4 that this version accepts and does not read.
@@ -982,8 +983,10 @@ impl Reader<'_> {
             artifacts: BTreeMap::new(),
             probe: None,
             probe_timeout: PROBE_TIMEOUT,
+            quarantine_grace: QUARANTINE_GRACE,
         };
         let mut probe_timeout_at = None;
+        let mut quarantine_grace_at = None;
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
             let what = format!("{path}.{key}");
@@ -1025,6 +1028,23 @@ impl Reader<'_> {
                         }
                     }
                 }
+                "quarantine_grace" => {
+                    quarantine_grace_at = Some(key_at);
+                    if let Some(grace) = self.duration_or_zero(item, &what) {
+                        if grace > QUARANTINE_GRACE_MAX {
+                            self.problem(
+                                key_at,
+                                format!(
+                                    "`{what}` is {}s; at most {}s",
+                                    grace.as_secs(),
+                                    QUARANTINE_GRACE_MAX.as_secs()
+                                ),
+                            );
+                        } else {
+                            resource.quarantine_grace = grace;
+                        }
+                    }
+                }
                 "artifact" => {
                     for (name, item, at) in self.named_tables(item, &what, key_at) {
                         if let Some(artifact) = self.artifact(&format!("{what}.{name}"), item, at) {
@@ -1036,7 +1056,7 @@ impl Reader<'_> {
                     key_at,
                     format!(
                         "unknown key `{path}.{other}`; a resource has `kind`, `capacity`, \
-                         `scope`, `probe`, `probe_timeout` and `artifact`"
+                         `scope`, `probe`, `probe_timeout`, `quarantine_grace` and `artifact`"
                     ),
                 ),
             }
@@ -1045,6 +1065,13 @@ impl Reader<'_> {
             && table.get("probe").is_none()
         {
             self.problem(at, format!("`{path}.probe_timeout` without `probe`"));
+        }
+        // Mutant (`mutant_config_quarantine_grace_without_probe`): it is accepted without one.
+        if let Some(at) = quarantine_grace_at
+            && table.get("probe").is_none()
+            && !cfg!(mutant = "mutant_config_quarantine_grace_without_probe")
+        {
+            self.problem(at, format!("`{path}.quarantine_grace` without `probe`"));
         }
         if kind.is_none() && table.get("kind").is_none() {
             self.problem(at, format!("`{path}` has no `kind`"));
@@ -1401,6 +1428,19 @@ impl Reader<'_> {
             );
         }
         value
+    }
+
+    /// A duration as [`Self::duration`] reads it, or zero (`"0s"`, `"0m"`, ...).
+    fn duration_or_zero(&mut self, item: &Item, what: &str) -> Option<Duration> {
+        if let Some(text) = item.as_str()
+            && let Some(count) =
+                text.strip_suffix(|c: char| DURATION_UNITS.iter().any(|(u, _)| *u == c))
+            && !count.is_empty()
+            && count.chars().all(|c| c == '0')
+        {
+            return Some(Duration::ZERO);
+        }
+        self.duration(item, what)
     }
 
     /// An array of strings, each with its position.

@@ -761,6 +761,59 @@ fn a_resource_artifact_needs_a_local_path_a_device_path_and_a_digest_command() {
     }
 }
 
+/// `quarantine_grace` (#206): `60s` by default, `0s` turns the watch off, at most `10m`, and
+/// refused without `probe` as `probe_timeout` is. `mutant_config_quarantine_grace_without_probe`
+/// accepts it without one.
+#[test]
+fn a_quarantine_grace_needs_a_probe_and_at_most_ten_minutes() {
+    let config = parse(
+        "[resource.rig]\n\
+         kind = 'device'\n\
+         probe = 'true'\n\
+         quarantine_grace = '10m'\n\
+         [resource.off]\n\
+         kind = 'device'\n\
+         probe = 'true'\n\
+         quarantine_grace = '0s'\n\
+         [resource.plain]\n\
+         kind = 'device'\n\
+         probe = 'true'\n",
+        &Local,
+    )
+    .unwrap();
+    assert_eq!(config.notices, []);
+    assert_eq!(
+        config.resources["rig"].quarantine_grace,
+        Duration::from_mins(10)
+    );
+    assert_eq!(config.resources["off"].quarantine_grace, Duration::ZERO);
+    assert_eq!(config.resources["plain"].quarantine_grace, QUARANTINE_GRACE);
+    assert_eq!(QUARANTINE_GRACE, Duration::from_secs(60));
+
+    let found = problems(
+        "[resource.a]\n\
+         kind = 'device'\n\
+         quarantine_grace = '30s'\n\
+         [resource.b]\n\
+         kind = 'device'\n\
+         probe = 'true'\n\
+         quarantine_grace = '11m'\n\
+         [resource.c]\n\
+         kind = 'device'\n\
+         probe = 'true'\n\
+         quarantine_grace = 'soon'\n",
+    );
+    let expected = [
+        "line 3, column 1: `resource.a.quarantine_grace` without `probe`",
+        "line 7, column 1: `resource.b.quarantine_grace` is 660s; at most 600s",
+        "line 11, column 20: `resource.c.quarantine_grace` is \"soon\"",
+    ];
+    assert_eq!(found.len(), expected.len(), "{found:#?}");
+    for (found, expected) in found.iter().zip(expected) {
+        assert!(found.starts_with(expected), "{found:?} is not {expected:?}");
+    }
+}
+
 #[test]
 fn a_resource_probe_has_a_command_and_a_timeout() {
     let config = parse(

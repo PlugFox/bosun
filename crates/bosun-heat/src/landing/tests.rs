@@ -261,7 +261,7 @@ fn a_proposal_seen_again_in_the_evaluation_that_lands_it_is_only_landed() {
     let item = stored(1, State::Done(Outcome::Pass), None);
     let items = [one(&item, Some(NOW - 60_000), Some(&body), None)];
 
-    let planned = plan(&findings, &existing, &items, NOW);
+    let planned = plan(&findings, &existing, &items, NOW, true);
     let writes = &planned.writes;
     assert!(writes.len() >= 2, "{writes:#?}");
     let (k, step, ..) = landing_of(&writes[..2]);
@@ -285,7 +285,7 @@ fn a_proposal_seen_again_in_the_evaluation_that_lands_it_is_only_landed() {
     assert_eq!(planned.summary.seen, 1);
 
     // Without the item, the proposal is seen again.
-    let planned = plan(&findings, &existing, &[], NOW);
+    let planned = plan(&findings, &existing, &[], NOW, true);
     assert!(
         planned
             .writes

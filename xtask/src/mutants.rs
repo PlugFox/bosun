@@ -4129,9 +4129,9 @@ const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mutant_heat_timer_at_start",
         issue: 227,
-        breaks: "the daemon's heat timer evaluates at its start, not an hour after",
+        breaks: "the daemon's heat timer ignores the stored last evaluation: every start                  evaluates again",
         package: "bosund",
-        check: Check::Test("heat::tests::the_first_evaluation_waits_an_hour_and_then_runs_daily"),
+        check: Check::Test("heat::tests::a_restart_does_not_evaluate_again"),
         platform: None,
     },
     Mutant {
@@ -4602,6 +4602,34 @@ const MUTANTS: &[Mutant] = &[
                  word reaches a proposal",
         package: "bosun-heat",
         check: Check::Test("detect::tools::tests::t1_scrubs_the_command_head"),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_stale_evaluation_promotes",
+        issue: 248,
+        breaks: "an evaluation without a newly finished session promotes, forgets and sees                  again as a fresh one does",
+        package: "bosun-heat",
+        check: Check::Test(
+            "reconcile::tests::an_evaluation_without_a_new_session_promotes_and_forgets_nothing",
+        ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_finished_session_not_due",
+        issue: 248,
+        breaks: "a newly finished session of a repository does not make its evaluation due",
+        package: "bosund",
+        check: Check::Test(
+            "heat::tests::a_finished_session_makes_an_evaluation_due_once_it_settled",
+        ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_failed_evaluation_retries_every_tick",
+        issue: 248,
+        breaks: "a failed heat evaluation is retried at every tick, not an hour later",
+        package: "bosund",
+        check: Check::Test("heat::tests::a_failed_evaluation_is_retried_after_an_hour"),
         platform: None,
     },
 ];

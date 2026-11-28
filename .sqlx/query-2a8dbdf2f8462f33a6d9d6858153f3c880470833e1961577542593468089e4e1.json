@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO heat_evaluation (repo_id, at_ms, run_ms, tried_ms, took_ms, error)\n         VALUES (?1, ?2, ?3, ?2, ?4, NULL)\n         ON CONFLICT (repo_id) DO UPDATE SET\n             at_ms = excluded.at_ms,\n             run_ms = coalesce(max(heat_evaluation.run_ms, excluded.run_ms),\n                               heat_evaluation.run_ms, excluded.run_ms),\n             tried_ms = excluded.tried_ms,\n             took_ms = excluded.took_ms,\n             error = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "2a8dbdf2f8462f33a6d9d6858153f3c880470833e1961577542593468089e4e1"
+}

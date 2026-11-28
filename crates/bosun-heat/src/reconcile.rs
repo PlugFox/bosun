@@ -4,8 +4,14 @@
 //!
 //! - A **sighting** is a row `open` with `seen_count = 1`, what [`Write::ProposalOpened`]
 //!   stores; a **proposal** is a row with `seen_count >= 2`. A finding becomes a proposal only
-//!   when two evaluations in a row see it: a sighting not seen again is forgotten (`expired`,
-//!   never listed and never counted).
+//!   when a second evaluation **that saw a newly finished session** of the loop in its
+//!   repository finds it again: a sighting such an evaluation does not find again is forgotten
+//!   (`expired`, never listed and never counted).
+//! - An evaluation is **fresh** when its repository finished a session since the last one
+//!   ([`reconcile_fresh`]). Only a fresh one counts what it finds again: one that is not opens
+//!   new sightings but promotes none (it counts them as `waiting`), forgets none and adds
+//!   nothing to a proposal's `seen_count`, so two evaluations over the same data count as one.
+//!   The expiry of proposals, the landings and the follow-ups do not depend on it.
 //! - A finding is matched with the rows by its dedup key ([`dedup_key`]); a subject never has
 //!   two active rows. A finding of an `open` proposal or a `published` one is seen again; a
 //!   `landed` one is left untouched (its frozen window is the follow-up's baseline).
@@ -14,7 +20,8 @@
 //!   since a refused write fails the whole batch.
 //! - Promotions are rate-limited: at most [`MAX_NEW`] per evaluation and [`MAX_ACTIVE`] active
 //!   proposals per repository, the largest estimated impact first, then by key. A candidate held
-//!   back stays a sighting and is a candidate again at the next evaluation that sees it.
+//!   back stays a sighting and is a candidate again at the next fresh evaluation that sees it.
+//!   With evaluations as frequent as finished sessions, [`MAX_ACTIVE`] is the limit that binds.
 //! - An `open` proposal not seen for two window lengths expires; `published` and `landed` ones
 //!   never do.
 //! - Evidence is stored as redacted lines, a JSON array of at most [`EVIDENCE_CAP`] bytes.
@@ -50,6 +57,8 @@ pub struct Summary {
     pub promoted: u64,
     /// Sightings seen again the limits held back.
     pub held_back: u64,
+    /// Sightings seen again by an evaluation that is not fresh, left as they are.
+    pub waiting: u64,
     /// Proposals seen again.
     pub seen: u64,
     /// Sightings not seen again, expired.
@@ -83,12 +92,30 @@ fn is_sighting(row: &ProposalRow) -> bool {
     row.state == ProposalState::Open && row.seen_count < 2
 }
 
-/// The writes that reconcile `findings`, one evaluation of one repository, with `existing`, the
-/// stored rows of that repository in every state, at `now_ms`. Deterministic for equal input.
+/// The writes that reconcile `findings`, one fresh evaluation of one repository, with
+/// `existing`, the stored rows of that repository in every state, at `now_ms`: the
+/// [`reconcile_fresh`] of an evaluation that saw a newly finished session. Deterministic for
+/// equal input.
+#[must_use]
+pub fn reconcile(findings: &[Finding], existing: &[ProposalRow], now_ms: i64) -> Reconciled {
+    reconcile_fresh(findings, existing, now_ms, true)
+}
+
+/// [`reconcile`] for an evaluation that is `fresh` (it saw a session of the repository that
+/// finished since the last evaluation) or not. One that is not promotes no sighting (each found
+/// again is `waiting`), forgets none and writes no [`Write::ProposalSeen`] for a proposal found
+/// again (which still counts as found, so it does not expire).
 #[must_use]
 // Long: the rules in order, each a few lines.
 #[allow(clippy::too_many_lines)]
-pub fn reconcile(findings: &[Finding], existing: &[ProposalRow], now_ms: i64) -> Reconciled {
+pub fn reconcile_fresh(
+    findings: &[Finding],
+    existing: &[ProposalRow],
+    now_ms: i64,
+    fresh: bool,
+) -> Reconciled {
+    // Mutant (`mutant_heat_stale_evaluation_promotes`): every evaluation is fresh.
+    let fresh = fresh || cfg!(mutant_heat_stale_evaluation_promotes);
     let mut summary = Summary::default();
     let mut writes = Vec::new();
 
@@ -148,10 +175,12 @@ pub fn reconcile(findings: &[Finding], existing: &[ProposalRow], now_ms: i64) ->
             matched.insert(&row.dedup_key);
             match row.state {
                 ProposalState::Landed => {}
+                _ if is_sighting(row) && !fresh => summary.waiting += 1,
                 _ if is_sighting(row) => candidates.push(Candidate {
                     key: &row.key,
                     impact: finding.impact_eqv_estimate,
                 }),
+                _ if !fresh => {}
                 _ => {
                     summary.seen += 1;
                     writes.push(Write::ProposalSeen {
@@ -191,7 +220,7 @@ pub fn reconcile(findings: &[Finding], existing: &[ProposalRow], now_ms: i64) ->
         }
     }
     for row in existing {
-        if is_sighting(row) && !matched.contains(row.dedup_key.as_str()) {
+        if fresh && is_sighting(row) && !matched.contains(row.dedup_key.as_str()) {
             summary.forgotten += 1;
             writes.push(expired(row, now_ms));
         }

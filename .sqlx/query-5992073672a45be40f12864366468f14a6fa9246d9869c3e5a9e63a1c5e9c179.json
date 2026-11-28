@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO heat_evaluation (repo_id, at_ms, run_ms, tried_ms, took_ms, error)\n         VALUES (?1, NULL, NULL, ?2, NULL, ?3)\n         ON CONFLICT (repo_id) DO UPDATE SET\n             tried_ms = excluded.tried_ms,\n             error = excluded.error",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5992073672a45be40f12864366468f14a6fa9246d9869c3e5a9e63a1c5e9c179"
+}

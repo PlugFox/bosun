@@ -399,7 +399,7 @@ pub(crate) async fn open(
         );
         let commit_task = commits.spawn();
         let heat = crate::heat::Heat::of(&store, repos.clone());
-        let heat_task = heat.spawn(plan.identity.clone(), now_ms());
+        let heat_task = heat.spawn(plan.identity.clone());
         // The identity's notification drainer (#9): its own store and credential store only.
         let notify = crate::notify::Handle::started(&plan.identity, &store, &everyone);
         let author_allowlist = config

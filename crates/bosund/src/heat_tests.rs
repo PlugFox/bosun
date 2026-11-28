@@ -2,8 +2,10 @@
 //! (`notify_tests::World`): `a` with repository `alpha`, `b` with `beta`, each its own store.
 //! Synthetic Claude transcripts of run sessions are ingested into `b` only.
 
-use bosun_core::{Ctx, Event, Item, ItemId, SpawnMode, Stepped, canonical_path, step, style_of};
-use bosun_store::{NewItem, RunStart, Write};
+use bosun_core::{
+    Ctx, Event, Exit, Item, ItemId, SpawnMode, Stepped, canonical_path, step, style_of,
+};
+use bosun_store::{NewItem, RunEnd, RunStart, Write};
 use serde_json::{Value, json};
 
 use crate::notify_tests::World;
@@ -181,6 +183,54 @@ async fn seed(world: &World, index: usize, base: usize) {
     world.ok("ingest.reingest", json!({"identity": "b"})).await;
 }
 
+/// Ends another session of the loop in `b`'s repository `index` (of its item of [`seed`]) at
+/// `ended_ms`: a `Write::Run` and its `Write::RunEnded`, so the next evaluation of the
+/// repository is fresh and counts what it finds again.
+async fn end_session_at(world: &World, index: usize, ended_ms: i64) {
+    let served = &world.state.identities["b"];
+    let (name, _) = &served.repos[index];
+    let item = ItemId::new(format!("{name}#1"));
+    let runs = served.store.reader().runs(&item).await.unwrap();
+    let spawn = u32::try_from(runs.len() + 1).unwrap();
+    served
+        .store
+        .writer()
+        .write(vec![
+            Write::Run(RunStart {
+                item: item.clone(),
+                attempt: 1,
+                spawn,
+                mode: SpawnMode::Fresh,
+                provider: "claude".to_owned(),
+                session_key: format!("00000000-0000-4000-8000-2480{index:04}{spawn:04}"),
+                started_ms: ended_ms - 1000,
+                start_sha: None,
+                effort: None,
+            }),
+            Write::RunEnded(RunEnd {
+                item,
+                attempt: 1,
+                spawn,
+                exit: Exit::Ok,
+                head_sha: None,
+                ended_ms,
+            }),
+        ])
+        .await
+        .unwrap();
+}
+
+/// Ends another session of `b`'s repository `index` now, later than every session before it.
+async fn end_session(world: &World, index: usize) {
+    let served = &world.state.identities["b"];
+    let key = &served.repos[index].1.key;
+    let now = crate::overview::now_ms();
+    let newest = bosun_heat::newest_session(served.store.reader(), key, i64::MAX)
+        .await
+        .unwrap();
+    end_session_at(world, index, newest.map_or(now, |n| now.max(n + 1))).await;
+}
+
 async fn evaluate(world: &World, identity: &str) -> Value {
     let result = world
         .ok("heat.evaluate", json!({"identity": identity}))
@@ -225,7 +275,18 @@ async fn an_evaluation_stores_proposals_only_in_the_identity_that_owns_the_repos
     assert_eq!(first["promoted"], 0, "{first}");
     assert_eq!(proposals(&world, "b").await, Vec::<Value>::new());
 
+    // Without a newly finished session the second call counts nothing again.
+    let unchanged = evaluate(&world, "b").await;
+    assert_eq!(unchanged["fresh"], false, "{unchanged}");
+    assert_eq!(unchanged["waiting"], 1, "{unchanged}");
+    assert_eq!(unchanged["promoted"], 0, "{unchanged}");
+    assert_eq!(unchanged["forgotten"], 0, "{unchanged}");
+    assert_eq!(unchanged["sightings"], 0, "{unchanged}");
+    assert_eq!(proposals(&world, "b").await, Vec::<Value>::new());
+
+    end_session(&world, 0).await;
     let second = evaluate(&world, "b").await;
+    assert_eq!(second["fresh"], true, "{second}");
     assert_eq!(second["promoted"], 1, "{second}");
     assert_eq!(second["sightings"], 0, "{second}");
     let listed = proposals(&world, "b").await;
@@ -266,6 +327,10 @@ async fn an_evaluation_stores_proposals_only_in_the_identity_that_owns_the_repos
         assert!(evidence.contains(&named.as_str()), "{evidence:?}");
     }
 
+    let again = evaluate(&world, "b").await;
+    assert_eq!(again["seen"], 0, "{again}");
+    assert_eq!(proposals(&world, "b").await[0]["seen_count"], 2);
+    end_session(&world, 0).await;
     let third = evaluate(&world, "b").await;
     assert_eq!(third["seen"], 1, "{third}");
     assert_eq!(third["sightings"], 0, "{third}");
@@ -300,6 +365,7 @@ async fn a_dismissed_proposal_leaves_the_list_and_needs_the_operator_token() {
     let world = World::new().await;
     seed_b(&world).await;
     evaluate(&world, "b").await;
+    end_session(&world, 0).await;
     let second = evaluate(&world, "b").await;
     assert_eq!(second["promoted"], 1, "{second}");
     let proposal = only(&world).await;
@@ -364,6 +430,7 @@ async fn a_manual_landing_is_recorded_with_an_annotation() {
     let world = World::new().await;
     seed_b(&world).await;
     evaluate(&world, "b").await;
+    end_session(&world, 0).await;
     let second = evaluate(&world, "b").await;
     assert_eq!(second["promoted"], 1, "{second}");
     let proposal = only(&world).await;
@@ -461,6 +528,7 @@ async fn a_due_followup_is_measured_by_an_evaluation_and_listed() {
     let world = World::new().await;
     seed_b(&world).await;
     evaluate(&world, "b").await;
+    end_session(&world, 0).await;
     evaluate(&world, "b").await;
     let key = only(&world).await["key"].as_str().unwrap().to_owned();
     let params = json!({"operator": crate::notify_tests::TOKEN, "identity": "b", "key": key});
@@ -475,7 +543,10 @@ async fn a_due_followup_is_measured_by_an_evaluation_and_listed() {
         .await
         .unwrap();
     assert_eq!(waiting.summary.measured, 0, "{waiting:?}");
-    assert!(waiting.writes.is_empty(), "{waiting:?}");
+    assert!(
+        matches!(&waiting.writes[..], [Write::HeatEvaluated { .. }]),
+        "{waiting:?}"
+    );
 
     let final_ms = landed_ms + 2 * 14 * DAY;
     let evaluation = bosun_heat::evaluate(reader, &repo, None, final_ms)
@@ -534,6 +605,7 @@ async fn an_evaluation_survives_a_repository_whose_documents_cannot_be_listed() 
         "{first}"
     );
 
+    end_session(&world, 0).await;
     let second = evaluate(&world, "b").await;
     assert_eq!(second["error"], Value::Null, "{second}");
     assert_eq!(second["promoted"], 1, "{second}");
@@ -554,6 +626,10 @@ async fn two_repositories_with_one_subject_get_two_proposals() {
     seed(&world, 1, 20).await;
 
     for (round, field) in [(0, "sightings"), (1, "promoted")] {
+        if round == 1 {
+            end_session(&world, 0).await;
+            end_session(&world, 1).await;
+        }
         let result = world.ok("heat.evaluate", json!({"identity": "b"})).await;
         let repos = result["repos"].as_array().unwrap();
         assert_eq!(repos.len(), 2, "{round}: {result}");
@@ -620,6 +696,7 @@ async fn waits_for_the_lock(world: &World, method: &str, params: Value, key: &st
 async fn promoted(world: &World) -> String {
     seed_b(world).await;
     evaluate(world, "b").await;
+    end_session(world, 0).await;
     let second = evaluate(world, "b").await;
     assert_eq!(second["promoted"], 1, "{second}");
     only(world).await["key"].as_str().unwrap().to_owned()
@@ -648,5 +725,66 @@ async fn a_land_waits_for_a_running_evaluation() {
     let params = json!({"operator": crate::notify_tests::TOKEN, "identity": "b", "key": key,
                         "sha": "abcdef1"});
     waits_for_the_lock(&world, "heat.land", params, &key, "landed").await;
+    world.close().await;
+}
+
+/// #248: the timer evaluates a repository at its first tick (no stored evaluation: a
+/// sighting, and the row stored), not at the next (nothing new), and `SETTLE_MS` after another
+/// session of it ended, at the next tick, freshly: the sighting is promoted.
+#[tokio::test]
+async fn a_finished_session_is_evaluated_at_the_next_tick() {
+    use crate::heat::SETTLE_MS;
+
+    let world = World::new().await;
+    seed_b(&world).await;
+    let served = &world.state.identities["b"];
+    let key = served.repos[0].1.key.clone();
+    let now = crate::overview::now_ms();
+
+    let first = served.heat.tick("b", now).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    let (evaluated, summary) = &first[0];
+    assert_eq!(evaluated, &key);
+    assert_eq!(summary.error, None, "{summary:?}");
+    assert!(summary.fresh, "{summary:?}");
+    assert_eq!(summary.sightings, 1, "{summary:?}");
+    let row = served
+        .store
+        .reader()
+        .heat_evaluation(&key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.at_ms, row.tried_ms, row.error.as_deref()),
+        (Some(now), now, None)
+    );
+    assert!(row.took_ms.is_some(), "{row:?}");
+
+    let second = served.heat.tick("b", now + 60_000).await;
+    assert!(second.is_empty(), "{second:?}");
+
+    let ended = now + 90_000;
+    end_session_at(&world, 0, ended).await;
+    let settling = served.heat.tick("b", ended + SETTLE_MS - 1).await;
+    assert!(settling.is_empty(), "{settling:?}");
+    let third = served.heat.tick("b", ended + SETTLE_MS).await;
+    assert_eq!(third.len(), 1, "{third:?}");
+    let summary = &third[0].1;
+    assert_eq!(summary.error, None, "{summary:?}");
+    assert!(summary.fresh, "{summary:?}");
+    assert_eq!(summary.promoted, 1, "{summary:?}");
+    assert_eq!(only(&world).await["seen_count"], 2);
+    let row = served
+        .store
+        .reader()
+        .heat_evaluation(&key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.run_ms, Some(ended), "{row:?}");
+
+    let fourth = served.heat.tick("b", ended + SETTLE_MS + 60_000).await;
+    assert!(fourth.is_empty(), "{fourth:?}");
     world.close().await;
 }

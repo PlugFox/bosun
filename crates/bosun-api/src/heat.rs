@@ -98,7 +98,10 @@ pub struct HeatEvaluation {
 }
 
 /// One repository's evaluation, in counts. A finding seen once is a sighting, not listed by
-/// `heat.list`; seen at the next evaluation again it is promoted to a proposal.
+/// `heat.list`; found again by a second evaluation **that saw a newly finished session** of the
+/// loop in the repository (a `fresh` one) it is promoted to a proposal. An evaluation that is
+/// not fresh opens new sightings only: it promotes none (they are `waiting`), forgets none and
+/// sees no proposal again, so asking twice changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HeatRepoEvaluation {
     pub repo: RepoRef,
@@ -110,6 +113,13 @@ pub struct HeatRepoEvaluation {
     pub promoted: u64,
     /// Sightings found again the rate limit held back (3 per evaluation, 10 active).
     pub held_back: u64,
+    /// Sightings found again by an evaluation that is not fresh, left as they are.
+    #[serde(default)]
+    pub waiting: u64,
+    /// Whether the evaluation saw a session of the repository that finished since the last
+    /// one (or is the repository's first): only then are findings counted again.
+    #[serde(default)]
+    pub fresh: bool,
     /// Proposals found again.
     pub seen: u64,
     /// Sightings not found again, forgotten.

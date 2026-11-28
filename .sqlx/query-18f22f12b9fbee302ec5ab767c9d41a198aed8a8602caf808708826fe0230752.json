@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.path, h.at_ms, h.run_ms, h.tried_ms, h.took_ms, h.error\n               FROM heat_evaluation h JOIN repo r ON r.id = h.repo_id\n               ORDER BY r.path",
+  "describe": {
+    "columns": [
+      {
+        "name": "path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "at_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "heat_evaluation",
+            "name": "at_ms"
+          }
+        }
+      },
+      {
+        "name": "run_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "heat_evaluation",
+            "name": "run_ms"
+          }
+        }
+      },
+      {
+        "name": "tried_ms",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "heat_evaluation",
+            "name": "tried_ms"
+          }
+        }
+      },
+      {
+        "name": "took_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "heat_evaluation",
+            "name": "took_ms"
+          }
+        }
+      },
+      {
+        "name": "error",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "heat_evaluation",
+            "name": "error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "18f22f12b9fbee302ec5ab767c9d41a198aed8a8602caf808708826fe0230752"
+}

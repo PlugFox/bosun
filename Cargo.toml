@@ -641,6 +641,10 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mutant_heat_followup_unscaled)",
   "cfg(mutant_heat_flag_never)",
   "cfg(mutant_heat_list_drops_outcome)",
+  # #248: heat evaluates per finished session, from stored state.
+  "cfg(mutant_heat_stale_evaluation_promotes)",
+  "cfg(mutant_heat_finished_session_not_due)",
+  "cfg(mutant_heat_failed_evaluation_retries_every_tick)",
   # #11 D (+ #44 D, #210): heat's loop detectors.
   "cfg(mutant_heat_f1_threshold_inf)",
   "cfg(mutant_heat_f2_threshold_inf)",

@@ -25,7 +25,7 @@ use bosun_core::{ItemId, Outcome, State};
 use bosun_store::{LandingRow, PrState, ProposalRow, ProposalStep, StoredItem, Write};
 
 use crate::detect::Finding;
-use crate::reconcile::{Reconciled, reconcile};
+use crate::reconcile::{Reconciled, reconcile_fresh};
 
 /// One item of the repository, with what the linking reads of it.
 #[derive(Debug, Clone, Copy)]
@@ -190,15 +190,17 @@ pub fn link(proposals: &[ProposalRow], items: &[LinkItem<'_>]) -> Vec<Write> {
 }
 
 /// The batch of one evaluation of one repository: the landings of `existing` by `items`
-/// ([`link`]), then the reconciliation of `findings` ([`reconcile`]) with the rows as they are
+/// ([`link`]), then the reconciliation of `findings` ([`reconcile_fresh`]) with the rows as they are
 /// after those landings, so a proposal that lands gets no other write in the batch (the
 /// machine refuses `Seen` and `Expired` on a landed row, and a refused write fails the batch).
+/// `fresh` is the evaluation's ([`reconcile_fresh`]); the landings do not depend on it.
 #[must_use]
 pub fn plan(
     findings: &[Finding],
     existing: &[ProposalRow],
     items: &[LinkItem<'_>],
     now_ms: i64,
+    fresh: bool,
 ) -> Reconciled {
     let landings = link(existing, items);
     let mut after: BTreeMap<&str, &ProposalStep> = BTreeMap::new();
@@ -235,7 +237,7 @@ pub fn plan(
     } else {
         &landed_rows
     };
-    let reconciled = reconcile(findings, rows, now_ms);
+    let reconciled = reconcile_fresh(findings, rows, now_ms, fresh);
     let mut summary = reconciled.summary;
     summary.landed = u64::try_from(after.len()).unwrap_or(u64::MAX);
     let mut writes = landings;

@@ -20,6 +20,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
 use crate::error::{Error, from_db, to_db};
+use crate::heat;
 use crate::notify::{self, NewChannel, NewNotice};
 use crate::proposal::{self, NewProposal, ProposalStep};
 use crate::read;
@@ -309,6 +310,24 @@ pub enum Write {
         ts_ms: i64,
         repo: String,
         text: String,
+    },
+    /// The evaluation of heat of the repository at path key `repo` written at `at_ms` (#248):
+    /// the last try and the last evaluation at `at_ms`, no error, `took_ms` the time it took to
+    /// read and detect, and the larger of the stored and `run_ms` as the watermark. Refused
+    /// when no repository has that path.
+    HeatEvaluated {
+        repo: String,
+        at_ms: i64,
+        run_ms: Option<i64>,
+        took_ms: Option<i64>,
+    },
+    /// A failed try of the evaluation of heat of the repository at path key `repo` at `at_ms`
+    /// and why (redacted, at most [`crate::HEAT_ERROR_CAP`] characters): the last evaluation
+    /// and the watermark stay. Refused when no repository has that path.
+    HeatEvaluationFailed {
+        repo: String,
+        at_ms: i64,
+        error: String,
     },
     /// Mutant `mutant_ingest_reingest_truncates` (#21): deletes every ingested row, as a
     /// reingest that truncates before it rebuilds would.
@@ -651,6 +670,15 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::ProposalSeen { key, at_ms } => proposal::seen(conn, &key, at_ms).await,
         Write::ProposalStep { key, step, at_ms } => proposal::step(conn, &key, &step, at_ms).await,
         Write::Annotation { ts_ms, repo, text } => annotation::add(conn, ts_ms, &repo, &text).await,
+        Write::HeatEvaluated {
+            repo,
+            at_ms,
+            run_ms,
+            took_ms,
+        } => heat::evaluated(conn, &repo, at_ms, run_ms, took_ms).await,
+        Write::HeatEvaluationFailed { repo, at_ms, error } => {
+            heat::failed(conn, &repo, at_ms, &error).await
+        }
         #[cfg(mutant_ingest_reingest_truncates)]
         Write::Truncate => {
             conn.execute(
@@ -967,6 +995,8 @@ async fn merge_repo(conn: &mut SqliteConnection, from: i64, into: i64) -> Result
            AND dedup_key IN (SELECT dedup_key FROM proposal
                              WHERE repo_id = ?2 AND state IN ('open', 'published', 'landed'))",
         "UPDATE proposal SET repo_id = ?2 WHERE repo_id = ?1",
+        // One row per repository: `into`'s wins, `from`'s is deleted below.
+        "UPDATE OR IGNORE heat_evaluation SET repo_id = ?2 WHERE repo_id = ?1",
     ] {
         sqlx::query(statement)
             .bind(from)
@@ -977,6 +1007,7 @@ async fn merge_repo(conn: &mut SqliteConnection, from: i64, into: i64) -> Result
     for statement in [
         r#"DELETE FROM "commit" WHERE repo_id = ?"#,
         "DELETE FROM run_commit WHERE repo_id = ?",
+        "DELETE FROM heat_evaluation WHERE repo_id = ?",
         "DELETE FROM repo WHERE id = ?",
     ] {
         sqlx::query(statement)

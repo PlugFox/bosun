@@ -2580,7 +2580,7 @@
       "type": "object"
     },
     "HeatRepoEvaluation": {
-      "description": "One repository's evaluation, in counts. A finding seen once is a sighting, not listed by\n`heat.list`; seen at the next evaluation again it is promoted to a proposal.",
+      "description": "One repository's evaluation, in counts. A finding seen once is a sighting, not listed by\n`heat.list`; found again by a second evaluation **that saw a newly finished session** of the\nloop in the repository (a `fresh` one) it is promoted to a proposal. An evaluation that is\nnot fresh opens new sightings only: it promotes none (they are `waiting`), forgets none and\nsees no proposal again, so asking twice changes nothing.",
       "properties": {
         "cooled_down": {
           "description": "Findings of a subject in its 90-day cooldown, dropped.",
@@ -2612,6 +2612,11 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "fresh": {
+          "default": false,
+          "description": "Whether the evaluation saw a session of the repository that finished since the last\none (or is the repository's first): only then are findings counted again.",
+          "type": "boolean"
         },
         "held_back": {
           "description": "Sightings found again the rate limit held back (3 per evaluation, 10 active).",
@@ -2663,6 +2668,13 @@
         },
         "skipped": {
           "description": "Findings of no known subject kind, or repeated.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "default": 0,
+          "description": "Sightings found again by an evaluation that is not fresh, left as they are.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

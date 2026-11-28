@@ -24,7 +24,8 @@
 //! with a threshold and a named remedy class, silent below a minimum sample.
 //!
 //! [`reconcile`] turns one evaluation's findings into the writes of heat's proposals: a
-//! finding is a proposal at the second evaluation in a row, deduplicated, cooled down and
+//! finding is a proposal at the second evaluation that saw a newly finished session of its
+//! repository ([`newest_session`], [`reconcile_fresh`]), deduplicated, cooled down and
 //! rate-limited. [`link`] links a proposal to the item that landed its remedy (its card's item,
 //! or a `Proposal: <key>` line in the card) and records the landing with an annotation
 //! ([`landed`]); an evaluation links the landings before it reconciles ([`plan`]). [`measure`]
@@ -56,10 +57,12 @@ pub use detect::{
     UNCHANGED_FILE_READ_BYTES, UNOPENED_DOCUMENTS, VerdictEvidence, WallEvidence, detect,
 };
 pub use estimate::{BYTES_PER_TOKEN, estimates};
-pub use evaluate::{Evaluation, WINDOW_MS, evaluate};
+pub use evaluate::{Evaluation, WINDOW_MS, evaluate, newest_session};
 pub use exact::{Scope, exact};
 pub use followup::{DIR_READ_BYTES_PER_CLOSED_ITEM, DetectorStanding, measure, scaled, standings};
 pub use items::item_row;
 pub use landing::{LinkItem, landed, link, plan};
 pub use metrics::{Exactness, Inputs, Metric, heat_metrics, metrics};
-pub use reconcile::{EVIDENCE_CAP, MAX_ACTIVE, MAX_NEW, Reconciled, Summary, reconcile};
+pub use reconcile::{
+    EVIDENCE_CAP, MAX_ACTIVE, MAX_NEW, Reconciled, Summary, reconcile, reconcile_fresh,
+};

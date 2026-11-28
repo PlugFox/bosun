@@ -18,7 +18,8 @@
 //!   of the credential-store entry of its secret and never the secret ([`NewChannel`]).
 //! - Heat's proposals (#11 D): one row per detector finding, deduplicated per repository and
 //!   subject, its lifecycle the machine of [`bosun_core::proposal`] ([`NewProposal`]); the
-//!   landing of one is an annotation of its repository ([`AnnotationRow`]).
+//!   landing of one is an annotation of its repository ([`AnnotationRow`]); the last
+//!   evaluation of each repository, its watermark and its last error ([`HeatEvaluationRow`]).
 //! - Readers use a read-only pool ([`Reader`]). Every derived number (cost, eqv) is computed at
 //!   query time from raw token counts and the price rows.
 //!
@@ -44,6 +45,7 @@
 mod activity;
 mod annotation;
 mod error;
+mod heat;
 mod link;
 mod notify;
 mod open;
@@ -56,6 +58,7 @@ mod writer;
 pub use activity::RecentSession;
 pub use annotation::AnnotationRow;
 pub use error::Error;
+pub use heat::{ERROR_CAP as HEAT_ERROR_CAP, HeatEvaluationRow};
 pub use link::{CommitLink, Link, LinkedSession};
 pub use notify::{ChannelRow, NewChannel, NewNotice, NoticeRow, valid_name as valid_channel_name};
 pub use proposal::{Guard, NewProposal, ProposalRow, ProposalStep};

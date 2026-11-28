@@ -3,8 +3,15 @@
 //! the landings of the stored proposals by the repository's done items ([`crate::link`]),
 //! and the reconciliation of their findings with the stored proposals ([`reconcile`]); then the
 //! follow-up of each landed proposal that is due ([`measure`]), over its frozen window and the
-//! window after its landing, each read again. The only part of heat's proposals that reads the store; it writes nothing: the daemon, the
-//! store's single writer, writes the returned batch in one transaction.
+//! window after its landing, each read again. The only part of heat's proposals that reads the
+//! store; it writes nothing: the daemon, the store's single writer, writes the returned batch in
+//! one transaction.
+//!
+//! An evaluation is **fresh** when the repository finished a session of the loop since the last
+//! stored evaluation ([`newest_session`] against the stored watermark, #248); only a fresh one
+//! counts its findings again ([`crate::reconcile_fresh`]). The batch ends with the
+//! [`Write::HeatEvaluated`] that stores the evaluation and its watermark, so the proposals and
+//! the watermark are written in one transaction.
 
 use bosun_core::PriceTable;
 use bosun_core::proposal::ProposalState;
@@ -29,12 +36,35 @@ pub struct Evaluation {
     pub summary: Summary,
     /// The detectors silent below the minimum sample, per provider.
     pub insufficient: Vec<Insufficient>,
+    /// Whether the evaluation saw a session of the repository that finished since the last
+    /// stored one (or is the first): only then is a finding counted again.
+    pub fresh: bool,
+    /// The newest finished session of the repository it saw ([`newest_session`]), its
+    /// watermark.
+    pub run_ms: Option<i64>,
+}
+
+/// The `ended_ms` of the newest session of the loop of the repository at path key `repo` that
+/// finished at or before `now_ms`; `None` when none did. The evaluation and the daemon's timer
+/// both compare it with the stored watermark.
+///
+/// # Errors
+///
+/// A store error.
+pub async fn newest_session(
+    reader: &Reader,
+    repo: &str,
+    now_ms: i64,
+) -> Result<Option<i64>, bosun_store::Error> {
+    reader.newest_run_end(repo, now_ms).await
 }
 
 /// Evaluates the repository at path key `repo` at `now_ms`, over `[now_ms - WINDOW_MS,
 /// now_ms)`, with the default thresholds. `documents` are the repository's tracked documents
 /// (repository-relative, `/`-separated), as the daemon listed them now; `None` when they could
 /// not be listed, which leaves U1 `insufficient`. A follow-up's windows see the same listing.
+/// The batch ends with [`Write::HeatEvaluated`] (its `took_ms` is `None`: the daemon measures
+/// it), also when it is otherwise empty.
 ///
 /// # Errors
 ///
@@ -66,6 +96,12 @@ pub async fn evaluate(
     };
     let detection = detect(&inputs, scope, &Thresholds::default());
     let existing = reader.proposals(Some(repo)).await?;
+    let newest = newest_session(reader, repo, now_ms).await?;
+    // An absent watermark is older than any session (`None < Some`).
+    let fresh = match reader.heat_evaluation(repo).await? {
+        Some(last) if last.at_ms.is_some() => newest > last.run_ms,
+        _ => true,
+    };
 
     // The done items of the repository, read only when a proposal could land.
     let mut done = Vec::new();
@@ -101,7 +137,7 @@ pub async fn evaluate(
             landing: landing.as_ref(),
         })
         .collect();
-    let mut reconciled = plan(&detection.findings, &existing, &items, now_ms);
+    let mut reconciled = plan(&detection.findings, &existing, &items, now_ms, fresh);
     // The follow-ups. A row landed by this batch is not due yet (one window after its landing),
     // and `plan` gives a landed row no other write.
     for row in existing.iter().filter(|row| due(row, now_ms)) {
@@ -122,10 +158,18 @@ pub async fn evaluate(
             reconciled.writes.push(write);
         }
     }
+    reconciled.writes.push(Write::HeatEvaluated {
+        repo: repo.to_owned(),
+        at_ms: now_ms,
+        run_ms: newest,
+        took_ms: None,
+    });
     Ok(Evaluation {
         writes: reconciled.writes,
         summary: reconciled.summary,
         insufficient: detection.insufficient,
+        fresh,
+        run_ms: newest,
     })
 }
 

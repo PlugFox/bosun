@@ -194,6 +194,55 @@ fn a_finding_seen_once_is_not_yet_a_proposal() {
     assert_eq!(gone.summary.forgotten, 1);
 }
 
+/// #248: an evaluation that saw no newly finished session of its repository counts nothing
+/// again: it opens a new finding's sighting, but a sighting found again waits (no promotion), a
+/// sighting not found again stays, and a proposal found again gets no `ProposalSeen` and does
+/// not expire. The same findings and rows in a fresh evaluation promote and forget
+/// (`mutant_heat_stale_evaluation_promotes` treats every evaluation as fresh).
+#[test]
+fn an_evaluation_without_a_new_session_promotes_and_forgets_nothing() {
+    let before = NOW - DAY;
+    let again = finding("src/again.rs", Some(100));
+    let gone = finding("src/gone.rs", Some(90));
+    let proposed = finding("src/proposed.rs", Some(80));
+    let new = finding("src/new.rs", Some(70));
+    let sighting = row(&again, before, ProposalState::Open, 1);
+    let unseen = row(&gone, before, ProposalState::Open, 1);
+    let proposal = row(&proposed, before, ProposalState::Open, 2);
+    let findings = [again.clone(), proposed.clone(), new.clone()];
+    let existing = [sighting.clone(), unseen.clone(), proposal.clone()];
+
+    let stale = super::reconcile_fresh(&findings, &existing, NOW, false);
+    assert!(seen_keys(&stale).is_empty(), "{:?}", stale.writes);
+    assert!(expired_keys(&stale).is_empty(), "{:?}", stale.writes);
+    let [opened_new] = opened(&stale)[..] else {
+        panic!("{:?}", stale.writes)
+    };
+    assert_eq!(opened_new.subject, "src/new.rs");
+    assert_eq!(stale.writes.len(), 1, "{:?}", stale.writes);
+    assert_eq!(stale.summary.findings, 3);
+    assert_eq!(stale.summary.sightings, 1);
+    assert_eq!(stale.summary.waiting, 1);
+    assert_eq!(stale.summary.promoted, 0);
+    assert_eq!(stale.summary.seen, 0);
+    assert_eq!(stale.summary.forgotten, 0);
+    assert_eq!(stale.summary.expired, 0);
+
+    let fresh = super::reconcile_fresh(&findings, &existing, NOW, true);
+    assert_eq!(fresh, reconcile(&findings, &existing, NOW));
+    let mut seen = seen_keys(&fresh);
+    seen.sort_unstable();
+    let mut expect = vec![sighting.key.as_str(), proposal.key.as_str()];
+    expect.sort_unstable();
+    assert_eq!(seen, expect, "{:?}", fresh.writes);
+    assert_eq!(expired_keys(&fresh), [unseen.key.as_str()]);
+    assert_eq!(opened(&fresh).len(), 1, "{:?}", fresh.writes);
+    assert_eq!(fresh.summary.waiting, 0);
+    assert_eq!(fresh.summary.promoted, 1);
+    assert_eq!(fresh.summary.seen, 1);
+    assert_eq!(fresh.summary.forgotten, 1);
+}
+
 /// #11 D: at most 3 promotions per evaluation and 10 active proposals per repository, the
 /// largest estimated impact first (`None` last), then by key; a held-back candidate gets no
 /// write (`mutant_heat_no_rate_limit` promotes every candidate).

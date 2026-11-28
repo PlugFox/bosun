@@ -17,14 +17,18 @@
 //! writes (`heat.dismiss`, `heat.land`) hold the same mutex around their read and write, so an
 //! evaluation's batch never carries a step for a proposal the user moved after it read them.
 //!
-//! Besides `heat.evaluate`, a daily timer per identity ([`Heat::spawn`]) evaluates each of its
-//! repositories through the same handle and mutex: the first time [`FIRST_DELAY_MS`] after the
-//! daemon's start (a daemon restarted often must not evaluate at every start), then every
-//! [`DAY_MS`] ([`due`]). The time of the last evaluation is not stored: a restarted daemon waits
-//! its first delay again.
+//! Besides `heat.evaluate`, a timer per identity ([`Heat::spawn`]) evaluates its repositories
+//! through the same handle and mutex. What is due is decided from what is stored, per
+//! repository ([`due`] over its [`HeatEvaluationRow`] and its newest finished session of the
+//! loop, [`bosun_heat::newest_session`]), so a restart of the daemon neither delays nor repeats
+//! an evaluation: a repository is evaluated [`SETTLE_MS`] after a session of it finished (at
+//! the next [`TICK`]), and at least every [`DAY_MS`] for the follow-ups and the expiries; a
+//! failed evaluation is stored with its error and retried [`RETRY_MS`] later. Whether an
+//! evaluation counts what it finds again is the fresh rule of [`bosun_heat::reconcile_fresh`],
+//! so `heat.evaluate` always evaluates and asking twice changes nothing.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
@@ -34,7 +38,7 @@ use bosun_api::{
 };
 use bosun_config::Repo;
 use bosun_core::proposal::{LandedHow, ProposalState, is_active};
-use bosun_store::{ProposalRow, ProposalStep, Reader, Write, Writer};
+use bosun_store::{HeatEvaluationRow, ProposalRow, ProposalStep, Reader, Write, Writer};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
@@ -42,23 +46,72 @@ use crate::api::{call, failed};
 use crate::overview::now_ms;
 use crate::state::{Served, State};
 
-/// The wait after the daemon's start before the timer's first evaluation.
-pub(crate) const FIRST_DELAY_MS: i64 = 60 * 60 * 1000;
-/// The time between two evaluations of the timer.
+/// The longest time between two evaluations of a repository: the follow-ups and the expiries
+/// need the clock even in a quiet repository.
 pub(crate) const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The wait after a failed evaluation before the next try: a deterministic failure is not
+/// retried and logged at every tick.
+pub(crate) const RETRY_MS: i64 = 60 * 60 * 1000;
+/// The wait after a session of the loop finished before its repository's evaluation, so that
+/// the ingest of its transcript has had time: the ingest runs on its own schedule (its watcher
+/// and its periodic scan), not with the end of the session.
+pub(crate) const SETTLE_MS: i64 = 2 * 60 * 1000;
 /// How often the timer asks [`due`].
-const TICK: Duration = Duration::from_secs(600);
+const TICK: Duration = Duration::from_secs(60);
 
-/// Whether the timer evaluates at `now_ms`, for a daemon started at `started_ms` whose timer
-/// last evaluated at `last_ms` (`None` before its first evaluation in this process). Never when
-/// the clock went back behind the last evaluation or the start.
-pub(crate) fn due(started_ms: i64, last_ms: Option<i64>, now_ms: i64) -> bool {
-    match last_ms {
-        Some(last) => now_ms >= last && now_ms - last >= DAY_MS,
-        // Mutant (`mutant_heat_timer_at_start`): the first evaluation runs at the start.
-        None if cfg!(mutant_heat_timer_at_start) => now_ms >= started_ms,
-        None => now_ms >= started_ms && now_ms - started_ms >= FIRST_DELAY_MS,
+/// Whether the timer evaluates a repository at `now_ms`, from its stored last evaluation `last`
+/// and `newest_run_ms`, the end of its newest finished session of the loop. Never when the clock
+/// went back behind the last try; after a failure not before [`RETRY_MS`]; otherwise due with no
+/// evaluation yet, [`SETTLE_MS`] after a session newer than the watermark finished, or
+/// [`DAY_MS`] after the last evaluation.
+pub(crate) fn due(
+    last: Option<&HeatEvaluationRow>,
+    newest_run_ms: Option<i64>,
+    now_ms: i64,
+) -> bool {
+    // Mutant (`mutant_heat_timer_at_start`): the stored row is ignored, so every start (and
+    // every tick) evaluates.
+    let last = if cfg!(mutant_heat_timer_at_start) {
+        None
+    } else {
+        last
+    };
+    let Some(last) = last else {
+        return true;
+    };
+    if now_ms < last.tried_ms {
+        return false;
     }
+    // Mutant (`mutant_heat_failed_evaluation_retries_every_tick`): the error is ignored.
+    if last.error.is_some()
+        && !cfg!(mutant_heat_failed_evaluation_retries_every_tick)
+        && now_ms - last.tried_ms < RETRY_MS
+    {
+        return false;
+    }
+    let Some(at_ms) = last.at_ms else {
+        return true;
+    };
+    // Mutant (`mutant_heat_finished_session_not_due`): a newer finished session does not make
+    // an evaluation due.
+    let session = !cfg!(mutant_heat_finished_session_not_due)
+        && newest_run_ms
+            .is_some_and(|ended| Some(ended) > last.run_ms && now_ms - ended >= SETTLE_MS);
+    session || now_ms - at_ms >= DAY_MS
+}
+
+/// The write that stores the outcome of a repository's evaluation at `now_ms` when it failed
+/// (its evaluation or the write of its batch): its error, with the last evaluation and the
+/// watermark kept. A success is stored by the batch's own [`Write::HeatEvaluated`].
+pub(crate) fn failure<T>(key: &str, now_ms: i64, outcome: &Result<T, String>) -> Option<Write> {
+    outcome
+        .as_ref()
+        .err()
+        .map(|error| Write::HeatEvaluationFailed {
+            repo: key.to_owned(),
+            at_ms: now_ms,
+            error: error.clone(),
+        })
 }
 
 /// The evaluations of one identity: its reader, its writer (the daemon is the store's single
@@ -96,31 +149,60 @@ impl Heat {
         self.running.try_lock().ok()
     }
 
-    /// The daily timer of the identity `identity`, for a daemon started at `started_ms`: every
-    /// [`TICK`] it asks [`due`] and, when due, evaluates every repository through
-    /// [`Heat::evaluate`] (which logs a repository that fails and goes on with the others),
-    /// until the task is aborted.
-    pub(crate) fn spawn(&self, identity: String, started_ms: i64) -> JoinHandle<()> {
+    /// The timer of the identity `identity`: every [`TICK`] one [`Heat::tick`] with the real
+    /// clock, until the task is aborted.
+    pub(crate) fn spawn(&self, identity: String) -> JoinHandle<()> {
         let heat = self.clone();
         tokio::spawn(async move {
-            let mut last_ms = None;
             loop {
                 tokio::time::sleep(TICK).await;
-                let now = now_ms();
-                if !due(started_ms, last_ms, now) {
-                    continue;
-                }
-                if let Err(e) = heat.evaluate(&identity, None, now).await {
-                    crate::log::log!("bosund: identity {identity}: heat: {e}");
-                }
-                last_ms = Some(now);
+                heat.tick(&identity, now_ms()).await;
             }
         })
     }
 
+    /// One tick of the timer at `now_ms`: for each repository, its stored last evaluation and
+    /// its newest finished session; each one [`due`] is evaluated through [`Heat::evaluate`]
+    /// (which stores and logs a failure). A repository whose state cannot be read is logged and
+    /// skipped. The evaluations, by repository path key.
+    pub(crate) async fn tick(
+        &self,
+        identity: &str,
+        now_ms: i64,
+    ) -> Vec<(String, HeatRepoEvaluation)> {
+        let mut out = Vec::new();
+        for (name, config) in self.repos.iter() {
+            let key = config.key.as_str();
+            let state = async {
+                let last = self.reader.heat_evaluation(key).await?;
+                let newest = bosun_heat::newest_session(&self.reader, key, now_ms).await?;
+                Ok::<_, bosun_store::Error>((last, newest))
+            };
+            let (last, newest) = match state.await {
+                Ok(state) => state,
+                Err(e) => {
+                    crate::log::log!(
+                        "bosund: identity {identity}: heat of {name}: the last evaluation is \
+                         not read: {e}"
+                    );
+                    continue;
+                }
+            };
+            if !due(last.as_ref(), newest, now_ms) {
+                continue;
+            }
+            match self.evaluate(identity, Some(name), now_ms).await {
+                Ok(evaluated) => out.extend(evaluated),
+                Err(e) => crate::log::log!("bosund: identity {identity}: heat: {e}"),
+            }
+        }
+        out
+    }
+
     /// Evaluates the repository named `repo`, or each one, at `now_ms`, and writes each
-    /// repository's batch in one transaction. A repository whose evaluation fails is logged and
-    /// reported with its error; the others go on.
+    /// repository's batch in one transaction, with the time its read and detection took. A
+    /// repository whose evaluation or write fails is logged, stored with its error
+    /// ([`failure`]) and reported with it; the others go on.
     ///
     /// # Errors
     ///
@@ -161,20 +243,15 @@ impl Heat {
             };
             let outcome = match documents {
                 Err(e) => Err(e),
-                Ok(documents) => {
-                    match bosun_heat::evaluate(&self.reader, key, documents, now_ms).await {
-                        Ok(evaluation) => {
-                            let wrote = if evaluation.writes.is_empty() {
-                                Ok(())
-                            } else {
-                                self.writer.write(evaluation.writes.clone()).await
-                            };
-                            wrote.map(|()| evaluation).map_err(|e| e.to_string())
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
+                Ok(documents) => self.evaluate_one(key, documents, now_ms).await,
             };
+            if let Some(write) = failure(key, now_ms, &outcome)
+                && let Err(e) = self.writer.write(vec![write]).await
+            {
+                crate::log::log!(
+                    "bosund: identity {identity}: heat of {name}: the failure is not stored: {e}"
+                );
+            }
             let summary = match outcome {
                 Ok(evaluation) => summary(key, &evaluation),
                 Err(e) => {
@@ -188,6 +265,31 @@ impl Heat {
             out.push((key.to_owned(), summary));
         }
         Ok(out)
+    }
+
+    /// Evaluates the repository at path key `key` and writes its batch, its
+    /// [`Write::HeatEvaluated`] with the time the read and detection took.
+    async fn evaluate_one(
+        &self,
+        key: &str,
+        documents: Option<Vec<String>>,
+        now_ms: i64,
+    ) -> Result<bosun_heat::Evaluation, String> {
+        let started = Instant::now();
+        let mut evaluation = bosun_heat::evaluate(&self.reader, key, documents, now_ms)
+            .await
+            .map_err(|e| e.to_string())?;
+        let took = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        for write in &mut evaluation.writes {
+            if let Write::HeatEvaluated { took_ms, .. } = write {
+                *took_ms = Some(took);
+            }
+        }
+        self.writer
+            .write(evaluation.writes.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(evaluation)
     }
 }
 
@@ -220,6 +322,8 @@ fn summary(key: &str, evaluation: &bosun_heat::Evaluation) -> HeatRepoEvaluation
         sightings: s.sightings,
         promoted: s.promoted,
         held_back: s.held_back,
+        waiting: s.waiting,
+        fresh: evaluation.fresh,
         seen: s.seen,
         forgotten: s.forgotten,
         expired: s.expired,
@@ -546,25 +650,117 @@ fn view(served: &Served, row: ProposalRow) -> ProposalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, due};
+    use bosun_store::{HeatEvaluationRow, Write};
+
+    use super::{DAY_MS, RETRY_MS, SETTLE_MS, due, failure};
 
     const MINUTE: i64 = 60 * 1000;
+    /// 2000-03-01T00:00:00Z.
+    const T: i64 = 951_868_800_000;
 
-    /// The timer's first evaluation waits an hour after the start; after it, one a day; never
-    /// when the clock went back (`mutant_heat_timer_at_start` evaluates at the start).
-    #[test]
-    fn the_first_evaluation_waits_an_hour_and_then_runs_daily() {
-        assert!(!due(0, None, 0));
-        assert!(!due(0, None, 59 * MINUTE));
-        assert!(due(0, None, 60 * MINUTE));
-        assert!(!due(10 * DAY_MS, None, 10 * DAY_MS - 1), "clock back");
-
-        let t = 5 * DAY_MS + 17;
-        for started in [0, t - MINUTE, t + 3 * DAY_MS] {
-            assert!(!due(started, Some(t), t + DAY_MS - 1), "{started}");
-            assert!(due(started, Some(t), t + DAY_MS), "{started}");
-            assert!(!due(started, Some(t), t - 1), "{started}: clock back");
-            assert!(!due(started, Some(t), t), "{started}");
+    /// A stored successful evaluation at `at_ms` that saw the sessions up to `run_ms`.
+    fn evaluated(at_ms: i64, run_ms: Option<i64>) -> HeatEvaluationRow {
+        HeatEvaluationRow {
+            repo: "/fixture/demo".to_owned(),
+            at_ms: Some(at_ms),
+            run_ms,
+            tried_ms: at_ms,
+            took_ms: Some(5),
+            error: None,
         }
+    }
+
+    /// #248: a session newer than the watermark makes the evaluation due once it ended
+    /// `SETTLE_MS` ago, not before; one the watermark covers does not; never when the clock went
+    /// back behind the last try (`mutant_heat_finished_session_not_due` ignores the session).
+    #[test]
+    fn a_finished_session_makes_an_evaluation_due_once_it_settled() {
+        let last = evaluated(T, Some(T - DAY_MS));
+        let ended = T + 10 * MINUTE;
+        assert!(!due(Some(&last), Some(ended), ended), "just ended");
+        assert!(
+            !due(Some(&last), Some(ended), ended + SETTLE_MS - 1),
+            "settling"
+        );
+        assert!(due(Some(&last), Some(ended), ended + SETTLE_MS));
+        assert!(due(Some(&last), Some(ended), ended + 3 * SETTLE_MS));
+        // Without a watermark, any finished session is newer.
+        let none = evaluated(T, None);
+        assert!(due(Some(&none), Some(ended), ended + SETTLE_MS));
+        // A session the last evaluation saw is not new.
+        assert!(!due(Some(&last), Some(T - DAY_MS), T + 5 * MINUTE));
+        assert!(!due(Some(&none), None, T + 5 * MINUTE));
+        // The clock went back behind the last try.
+        assert!(
+            !due(Some(&last), Some(T - 10 * MINUTE), T - 1),
+            "clock back"
+        );
+    }
+
+    /// #248: what is due is decided from the stored row, not from the daemon's start: a row
+    /// written a minute ago with no newer session is not due, whenever the daemon started; it
+    /// is due a day after it, and a repository without a row is due at once
+    /// (`mutant_heat_timer_at_start` ignores the row, so every start evaluates).
+    #[test]
+    fn a_restart_does_not_evaluate_again() {
+        let now = T + 5 * DAY_MS;
+        let last = evaluated(now - MINUTE, Some(now - DAY_MS));
+        assert!(!due(Some(&last), Some(now - DAY_MS), now));
+        assert!(!due(Some(&last), Some(now - DAY_MS), now + 10 * MINUTE));
+        assert!(!due(
+            Some(&last),
+            Some(now - DAY_MS),
+            now - MINUTE + DAY_MS - 1
+        ));
+        assert!(due(Some(&last), Some(now - DAY_MS), now - MINUTE + DAY_MS));
+        assert!(due(None, None, now), "no row: never evaluated");
+        assert!(due(None, Some(now - MINUTE), now));
+    }
+
+    /// #248: a failed try is not retried before `RETRY_MS`, even with a new session, and is
+    /// retried then; its write keeps the last evaluation and the watermark (only the try and the
+    /// error change), and a success writes none (`mutant_heat_failed_evaluation_retries_every_tick`
+    /// ignores the error).
+    #[test]
+    fn a_failed_evaluation_is_retried_after_an_hour() {
+        let ok = evaluated(T, Some(T - MINUTE));
+        let failed_at = T + 30 * MINUTE;
+        let ended = T + 20 * MINUTE;
+        assert!(due(Some(&ok), Some(ended), failed_at), "the try that fails");
+
+        let outcome: Result<(), String> = Err("the store is busy".to_owned());
+        let write = failure("/fixture/demo", failed_at, &outcome);
+        assert_eq!(
+            write,
+            Some(Write::HeatEvaluationFailed {
+                repo: "/fixture/demo".to_owned(),
+                at_ms: failed_at,
+                error: "the store is busy".to_owned(),
+            })
+        );
+        assert_eq!(
+            failure("/fixture/demo", failed_at, &Ok::<(), String>(())),
+            None
+        );
+
+        // The row as `Write::HeatEvaluationFailed` leaves it.
+        let failed = HeatEvaluationRow {
+            tried_ms: failed_at,
+            error: Some("the store is busy".to_owned()),
+            ..ok.clone()
+        };
+        assert_eq!((failed.at_ms, failed.run_ms), (ok.at_ms, ok.run_ms));
+        for now in [failed_at, failed_at + MINUTE, failed_at + RETRY_MS - 1] {
+            assert!(!due(Some(&failed), Some(ended), now), "{now}");
+        }
+        assert!(due(Some(&failed), Some(ended), failed_at + RETRY_MS));
+        // A failure before the first evaluation is retried after the hour too.
+        let never = HeatEvaluationRow {
+            at_ms: None,
+            run_ms: None,
+            ..failed.clone()
+        };
+        assert!(!due(Some(&never), None, failed_at + RETRY_MS - 1));
+        assert!(due(Some(&never), None, failed_at + RETRY_MS));
     }
 }

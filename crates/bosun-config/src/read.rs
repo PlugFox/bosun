@@ -1030,20 +1030,8 @@ impl Reader<'_> {
                 }
                 "quarantine_grace" => {
                     quarantine_grace_at = Some(key_at);
-                    if let Some(grace) = self.duration_or_zero(item, &what) {
-                        if grace > QUARANTINE_GRACE_MAX {
-                            self.problem(
-                                key_at,
-                                format!(
-                                    "`{what}` is {}s; at most {}s",
-                                    grace.as_secs(),
-                                    QUARANTINE_GRACE_MAX.as_secs()
-                                ),
-                            );
-                        } else {
-                            resource.quarantine_grace = grace;
-                        }
-                    }
+                    let grace = self.quarantine_grace(item, &what, key_at);
+                    set(&mut resource.quarantine_grace, grace);
                 }
                 "artifact" => {
                     for (name, item, at) in self.named_tables(item, &what, key_at) {
@@ -1441,6 +1429,29 @@ impl Reader<'_> {
             return Some(Duration::ZERO);
         }
         self.duration(item, what)
+    }
+
+    /// `[resource.<name>] quarantine_grace` (#206): a duration or zero, at most
+    /// [`QUARANTINE_GRACE_MAX`].
+    fn quarantine_grace(
+        &mut self,
+        item: &Item,
+        what: &str,
+        at: Option<Location>,
+    ) -> Option<Duration> {
+        let grace = self.duration_or_zero(item, what)?;
+        if grace > QUARANTINE_GRACE_MAX {
+            self.problem(
+                at,
+                format!(
+                    "`{what}` is {}s; at most {}s",
+                    grace.as_secs(),
+                    QUARANTINE_GRACE_MAX.as_secs()
+                ),
+            );
+            return None;
+        }
+        Some(grace)
     }
 
     /// An array of strings, each with its position.

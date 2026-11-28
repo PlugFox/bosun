@@ -36,7 +36,8 @@ pub struct NewNotice {
     /// user in an external message.
     pub repo: String,
     pub item: Option<String>,
-    /// The numbers and words its text needs, built by the daemon, never agent text.
+    /// The numbers and words its text needs, built by the daemon, never agent text (nor a
+    /// probe's output: a quarantine's `failure` is its word class, #206).
     pub facts: BTreeMap<String, String>,
     pub at_ms: i64,
 }

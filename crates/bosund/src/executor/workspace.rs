@@ -1629,6 +1629,7 @@ mod tests {
                 endpoint: bosun_client::Endpoint::new("bosun-test-workspace-unused"),
                 handshake: Duration::from_secs(1),
                 boot: None,
+                watch_every: Duration::from_millis(50),
                 failpoint: None,
             };
             let deps = Deps {

@@ -9,3 +9,45 @@ name = "mutant_lease_blocked_still_grants"
 breaks = "the model grants a blocked resource"
 package = "bosun-core"
 test = "lease::tests::a_blocked_resource_grants_no_one_and_keeps_its_queue"
+
+[[mutant]]
+name = "mutant_leases_watch_inline"
+breaks = "the loop awaits the watch of a released instance, so the next card waits for it"
+package = "bosund"
+test = "executor::tests::quarantine::a_device_gone_after_a_run_is_quarantined_and_stays_so_when_it_answers_again"
+
+[[mutant]]
+name = "mutant_leases_quarantine_without_grace"
+breaks = "the first failing watch probe quarantines the instance"
+package = "bosund"
+test = "executor::tests::quarantine::a_device_back_within_its_grace_is_not_quarantined"
+
+[[mutant]]
+name = "mutant_leases_quarantine_not_blocked"
+breaks = "a quarantined instance is not blocked in the lease model, so a waiting request is granted it"
+package = "bosund"
+test = "leases::tests::a_quarantine_outlives_a_restart_and_blocks_its_instance"
+
+[[mutant]]
+name = "mutant_leases_corrupt_quarantine_dropped"
+breaks = "a quarantine file that does not parse means no quarantine"
+package = "bosund"
+test = "leases::tests::a_quarantine_file_that_does_not_parse_quarantines_every_probed_instance"
+
+[[mutant]]
+name = "mutant_leases_quarantine_in_lease_journal"
+breaks = "the quarantines are kept in the lease journal, which an older daemon rewrites without them"
+package = "bosund"
+test = "leases::tests::an_older_daemons_lease_journal_keeps_the_quarantines"
+
+[[mutant]]
+name = "mutant_leases_quarantine_cleared_on_reconnect"
+breaks = "the claim probes a quarantined instance and a pass clears it, so the retry runs on the quarantined device"
+package = "bosund"
+test = "executor::tests::quarantine::a_device_gone_after_a_run_is_quarantined_and_stays_so_when_it_answers_again"
+
+[[mutant]]
+name = "mutant_leases_quarantine_detail_across_identities"
+breaks = "every identity is shown a quarantine's probe detail"
+package = "bosund"
+test = "leases::tests::another_identity_sees_a_quarantine_as_its_word_class_only"

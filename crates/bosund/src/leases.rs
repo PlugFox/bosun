@@ -40,6 +40,18 @@
 //!   manager keeps the health of each instance as each identity probed it
 //!   ([`crate::health`]), in memory, under its lock. It is not journalled: a restarted daemon
 //!   probes again before its first claim.
+//! - After an item's lease on a probed instance ends, the instance is watched until its probe
+//!   passes again, and quarantined when it does not within the resource's `quarantine_grace`
+//!   (#206, [`crate::quarantine`]): a watched or quarantined instance is blocked in the model,
+//!   so no waiting item or command is granted it, and only an operator clears a quarantine
+//!   ([`Leases::clear_quarantine`]). The quarantines are journalled, with the same atomic
+//!   replace, to a file of their own beside the journal ([`crate::quarantine::quarantine_path`]),
+//!   never into the journal: an older daemon reads only the journal's leases and rewrites it
+//!   without the keys it does not know, so a quarantine kept there would be dropped silently by
+//!   a downgrade and an upgrade. The file is loaded after the journal's leases are held again
+//!   (blocking first would drop a live shim's lease); one that does not parse is moved to
+//!   `<file>.corrupt` and fails closed: every probed instance is quarantined. Watches are not
+//!   journalled.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -60,6 +72,7 @@ use tokio::sync::oneshot;
 use crate::api::{call, failed};
 use crate::executor::now_ms;
 use crate::health::{Check, Health, Key, Recorded, Streak};
+use crate::quarantine::{self, Gate, Loaded, Quarantines, Record};
 use crate::state::{Served, State};
 
 /// The lease journal of the daemon whose operator token is `operator_file` (E25): the token's
@@ -158,6 +171,8 @@ struct Inner {
     waiting: Vec<Waiter>,
     /// The probed instances' health, by instance and identity (#2: each identity its own).
     health: Health,
+    /// The watched and quarantined instances (#206), each blocked in `model`.
+    quarantines: Quarantines,
 }
 
 /// The lease manager of one daemon.
@@ -170,6 +185,8 @@ pub(crate) struct Leases {
     instances: Vec<Instance>,
     /// The journal file.
     journal: PathBuf,
+    /// The quarantine file beside it ([`quarantine::quarantine_path`]).
+    quarantine_file: PathBuf,
     /// This daemon's process.
     daemon: ProcessKey,
 }
@@ -187,6 +204,8 @@ struct Instance {
     of: Option<String>,
     /// `[resource.<name>] probe` and `probe_timeout`.
     probe: Option<(String, Duration)>,
+    /// `[resource.<name>] quarantine_grace` (#206); zero: no watch.
+    quarantine_grace: Duration,
 }
 
 /// A probed resource instance a card would lease ([`Leases::probed`]).
@@ -308,6 +327,7 @@ impl Leases {
                         .probe
                         .clone()
                         .map(|command| (command, resource.probe_timeout)),
+                    quarantine_grace: resource.quarantine_grace,
                 });
                 instances.push(bosun_core::Resource::new(
                     instance,
@@ -324,13 +344,17 @@ impl Leases {
                 granted: Vec::new(),
                 waiting: Vec::new(),
                 health: Health::default(),
+                quarantines: Quarantines::default(),
             }),
             scopes,
             instances: table,
             journal: journal.to_owned(),
+            quarantine_file: quarantine::quarantine_path(journal),
             daemon: own_key(),
         };
         this.load();
+        // After the leases are held again: a blocked instance could not be held again.
+        this.load_quarantines();
         Ok(this)
     }
 
@@ -343,10 +367,12 @@ impl Leases {
                 granted: Vec::new(),
                 waiting: Vec::new(),
                 health: Health::default(),
+                quarantines: Quarantines::default(),
             }),
             scopes: std::collections::BTreeMap::new(),
             instances: Vec::new(),
             journal: PathBuf::new(),
+            quarantine_file: PathBuf::new(),
             daemon: own_key(),
         }
     }
@@ -379,9 +405,7 @@ impl Leases {
                 let moved = if cfg!(mutant = "mutant_leases_overwrite_corrupt_journal") {
                     Ok(())
                 } else {
-                    // A rename refused (the file open elsewhere) falls back to a copy.
-                    std::fs::rename(&self.journal, &aside)
-                        .or_else(|_| std::fs::write(&aside, &bytes))
+                    move_aside(&self.journal, &aside, &bytes)
                 };
                 match moved {
                     Ok(()) => crate::log::log!(
@@ -444,6 +468,76 @@ impl Leases {
             }
         }
         self.save(&inner);
+    }
+
+    /// Loads the quarantine file (#206): each quarantine of an instance the configuration has
+    /// is set and blocked again; one of an instance it no longer has is logged and kept in the
+    /// file. A file that cannot be read fails closed: every probed instance is quarantined, and
+    /// the file is written anew.
+    fn load_quarantines(&self) {
+        let loaded = if cfg!(mutant = "mutant_leases_quarantine_in_lease_journal") {
+            // Mutant (`mutant_leases_quarantine_in_lease_journal`): the quarantines are read
+            // from the lease journal.
+            std::fs::read(&self.journal)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| v.get("quarantines").cloned())
+                .and_then(|q| serde_json::from_value(q).ok())
+                .map_or(Loaded::Absent, Loaded::Read)
+        } else {
+            quarantine::read(&self.quarantine_file)
+        };
+        let mut inner = self.lock();
+        match loaded {
+            Loaded::Absent => {}
+            Loaded::Read(stored) => {
+                for stored in stored {
+                    if self.instances.iter().any(|i| i.name == stored.instance) {
+                        crate::log::log!(
+                            "bosund: resource {} stays quarantined ({}) until an operator \
+                             clears it",
+                            stored.instance,
+                            stored.failure
+                        );
+                        inner.quarantines.insert(&stored.instance, stored.record());
+                        set_blocked(&mut inner, &stored.instance, true);
+                    } else {
+                        crate::log::log!(
+                            "bosund: the quarantine of resource {} is kept in {}: the \
+                             configuration no longer has it",
+                            stored.instance,
+                            self.quarantine_file.display()
+                        );
+                        inner.quarantines.keep_orphan(stored);
+                    }
+                }
+            }
+            // Mutant (`mutant_leases_corrupt_quarantine_dropped`): no quarantine.
+            Loaded::Unreadable if cfg!(mutant = "mutant_leases_corrupt_quarantine_dropped") => {}
+            Loaded::Unreadable => {
+                let now = now_ms();
+                for instance in self.instances.iter().filter(|i| i.probe.is_some()) {
+                    crate::log::log!(
+                        "bosund: resource {} is quarantined: the quarantine file {} could not \
+                         be read",
+                        instance.name,
+                        self.quarantine_file.display()
+                    );
+                    let record = Record {
+                        since_ms: now,
+                        at_ms: now,
+                        item: None,
+                        identity: None,
+                        detail: quarantine::UNREADABLE_DETAIL.to_owned(),
+                        failure: quarantine::UNREADABLE.to_owned(),
+                        told: BTreeSet::new(),
+                    };
+                    inner.quarantines.insert(&instance.name, record);
+                    set_blocked(&mut inner, &instance.name, true);
+                }
+                self.save_quarantines(&inner);
+            }
+        }
     }
 
     /// Whether `entry`'s holder still lives (E16, E25). A command lives while its process runs.
@@ -543,6 +637,71 @@ impl Leases {
     /// Whether `identity`'s failing streak of `instance` is to be told now: once per streak.
     pub(crate) fn probe_tell(&self, instance: &str, identity: &str) -> bool {
         self.lock().health.tell(&Key::new(instance, identity))
+    }
+
+    /// What keeps `identity`'s cards off `instance` without a probe (#206): its watch or its
+    /// quarantine, as `identity` may see it ([`Quarantines::gate`]).
+    pub(crate) fn gate(&self, instance: &str, identity: &str) -> Option<Gate> {
+        self.lock().quarantines.gate(instance, identity)
+    }
+
+    /// Whether `identity` is to be told of `instance`'s quarantine now: once per quarantine and
+    /// identity, never the identity that set it.
+    pub(crate) fn quarantine_tell(&self, instance: &str, identity: &str) -> bool {
+        self.lock().quarantines.tell(instance, identity)
+    }
+
+    /// Ends `instance`'s watch (its probe passed, or the watch gave up): it is unblocked and
+    /// the waiters it can serve are granted.
+    pub(crate) fn unwatch(&self, instance: &str) {
+        let mut inner = self.lock();
+        if inner.quarantines.unwatch(instance) {
+            set_blocked(&mut inner, instance, false);
+            self.serve(&mut inner);
+        }
+    }
+
+    /// Quarantines the watched `instance` (#206): its probe did not pass within the grace after
+    /// the lease of `watch`'s item ended. It stays blocked and is journalled; the watch's
+    /// identity counts as told. `failure` is `detail`'s word class. False (nothing changes) when
+    /// it is no longer watched.
+    pub(crate) fn quarantine(
+        &self,
+        instance: &str,
+        watch: &Watch,
+        at_ms: i64,
+        detail: &str,
+        failure: &str,
+    ) -> bool {
+        let mut inner = self.lock();
+        let record = Record {
+            since_ms: watch.since_ms,
+            at_ms,
+            item: Some(watch.item.clone()),
+            identity: Some(watch.identity.clone()),
+            detail: detail.to_owned(),
+            failure: failure.to_owned(),
+            told: BTreeSet::from([watch.identity.clone()]),
+        };
+        if !inner.quarantines.quarantine(instance, record) {
+            return false;
+        }
+        self.save_quarantines(&inner);
+        true
+    }
+
+    /// Clears `instance`'s quarantine or watch (#206, the operator's command): it is unblocked,
+    /// the file is written and the waiters it can serve are granted. Whether there was one.
+    pub(crate) fn clear_quarantine(&self, instance: &str) -> bool {
+        let mut inner = self.lock();
+        if !inner.quarantines.clear(instance) {
+            return false;
+        }
+        crate::log::log!("bosund: the quarantine of resource {instance} is cleared");
+        set_blocked(&mut inner, instance, false);
+        self.save_quarantines(&inner);
+        self.serve(&mut inner);
+        true
     }
 
     /// The failing streaks of `identity`'s probes, by instance; never another identity's.
@@ -720,8 +879,21 @@ impl Leases {
     /// Releases what `holder` holds and withdraws its request, under the lock; returns the
     /// released entry.
     fn release_locked(&self, inner: &mut Inner, holder: &Holder) -> Option<Entry> {
+        self.release_marking(inner, holder, None).0
+    }
+
+    /// [`Self::release_locked`], and with `watch` (`identity`, `now_ms`) for an item: before
+    /// the waiters are served, each probed instance it held whose grace is above zero and that
+    /// is not watched or quarantined already is marked watched and blocked (#206). Returns the
+    /// released entry and those instances with their graces.
+    fn release_marking(
+        &self,
+        inner: &mut Inner,
+        holder: &Holder,
+        watch: Option<(&str, i64)>,
+    ) -> (Option<Entry>, Vec<(Probed, Duration)>) {
         if !inner.model.release(holder) {
-            return None;
+            return (None, Vec::new());
         }
         inner.waiting.retain(|w| &w.holder != holder);
         let entry = inner
@@ -729,19 +901,66 @@ impl Leases {
             .iter()
             .position(|e| &e.holder == holder)
             .map(|at| inner.granted.remove(at));
+        let mut watched = Vec::new();
+        if let (Some((identity, now)), Holder::Item(item), Some(entry)) = (watch, holder, &entry) {
+            for name in &entry.resources {
+                let Some(instance) = self.instances.iter().find(|i| &i.name == name) else {
+                    continue;
+                };
+                let Some((command, timeout)) = instance.probe.clone() else {
+                    continue;
+                };
+                if instance.quarantine_grace.is_zero() || inner.quarantines.get(name).is_some() {
+                    continue;
+                }
+                inner.quarantines.watch(name, item, identity, now);
+                set_blocked(inner, name, true);
+                watched.push((
+                    Probed {
+                        instance: name.clone(),
+                        command,
+                        timeout,
+                    },
+                    instance.quarantine_grace,
+                ));
+            }
+        }
         self.save(inner);
         self.serve(inner);
-        entry
+        (entry, watched)
     }
 
     /// Releases what `holder` holds, withdraws its request, and records the release; whether
     /// it held or waited for anything.
     pub(crate) async fn release(&self, holder: &Holder) -> bool {
-        let (known, entry) = {
+        self.release_with(holder, None).await.0
+    }
+
+    /// Releases what the item `holder` of `identity` holds as [`Self::release`] does, and,
+    /// under the same lock and before any waiter is served, marks watched from `now_ms` each
+    /// probed instance it held whose `quarantine_grace` is above zero and that is not watched
+    /// or quarantined already (#206). Returns those instances with their graces: the caller
+    /// watches each.
+    pub(crate) async fn release_watched(
+        &self,
+        holder: &Holder,
+        identity: &str,
+        now_ms: i64,
+    ) -> Vec<(Probed, Duration)> {
+        self.release_with(holder, Some((identity, now_ms))).await.1
+    }
+
+    async fn release_with(
+        &self,
+        holder: &Holder,
+        watch: Option<(&str, i64)>,
+    ) -> (bool, Vec<(Probed, Duration)>) {
+        let (known, entry, watched) = {
             let mut inner = self.lock();
             let known = inner.granted.iter().any(|e| &e.holder == holder)
                 || inner.waiting.iter().any(|w| &w.holder == holder);
-            (known, self.release_locked(&mut inner, holder))
+            let (entry, watched) = self.release_marking(&mut inner, holder, watch);
+            (known, entry, watched)
         };
         if let Some(Entry {
             writer: Some(writer),
@@ -756,7 +975,7 @@ impl Leases {
                 crate::log::log!("bosund: the release of {holder}'s lease cannot be stored: {e}");
             }
         }
-        known
+        (known, watched)
     }
 
     /// Records `shim` as the session shim of `holder`'s lease (E16: the lease lives while the
@@ -921,16 +1140,72 @@ impl Leases {
                 })
                 .collect(),
         };
-        if let Err(e) = write_journal(&self.journal, &journal) {
+        let written = if cfg!(mutant = "mutant_leases_quarantine_in_lease_journal") {
+            // Mutant (`mutant_leases_quarantine_in_lease_journal`): the quarantines go into the
+            // lease journal.
+            let mut value = serde_json::to_value(&journal).unwrap_or_default();
+            value["quarantines"] =
+                serde_json::to_value(inner.quarantines.stored()).unwrap_or_default();
+            write_journal(&self.journal, &value)
+        } else {
+            write_journal(&self.journal, &journal)
+        };
+        if let Err(e) = written {
             crate::log::log!(
                 "bosund: the lease journal {} cannot be written: {e}",
                 self.journal.display()
             );
         }
     }
+
+    /// Writes the quarantines to their file (#206), as the journal is written.
+    fn save_quarantines(&self, inner: &Inner) {
+        if cfg!(mutant = "mutant_leases_quarantine_in_lease_journal") {
+            self.save(inner);
+            return;
+        }
+        if let Err(e) = write_journal(&self.quarantine_file, &inner.quarantines.file()) {
+            crate::log::log!(
+                "bosund: the quarantine file {} cannot be written: {e}",
+                self.quarantine_file.display()
+            );
+        }
+    }
+
+    /// The quarantine file.
+    #[cfg(test)]
+    pub(crate) fn quarantine_file(&self) -> &Path {
+        &self.quarantine_file
+    }
 }
 
-fn write_journal(path: &Path, journal: &Journal) -> std::io::Result<()> {
+/// The watch of an instance after an item's lease on it ended (#206).
+#[derive(Debug, Clone)]
+pub(crate) struct Watch {
+    /// The item whose lease ended.
+    pub(crate) item: ItemId,
+    /// Its identity.
+    pub(crate) identity: String,
+    /// When the lease ended.
+    pub(crate) since_ms: i64,
+}
+
+/// Blocks `instance` in `inner`'s model (#206: watched or quarantined) or unblocks it.
+fn set_blocked(inner: &mut Inner, instance: &str, blocked: bool) {
+    // Mutant (`mutant_leases_quarantine_not_blocked`): the instance is never blocked.
+    let blocked = blocked && !cfg!(mutant = "mutant_leases_quarantine_not_blocked");
+    inner.model.block(instance, blocked);
+}
+
+/// Moves a file that does not parse, `path` with `bytes`, to `aside`: a rename, or a copy when
+/// the rename is refused (the file open elsewhere).
+pub(crate) fn move_aside(path: &Path, aside: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::rename(path, aside).or_else(|_| std::fs::write(aside, bytes))
+}
+
+/// Writes `journal` to `path` (the lease journal, the quarantine file): a temporary file,
+/// synced, renamed over it.
+fn write_journal(path: &Path, journal: &impl Serialize) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -1008,7 +1283,7 @@ pub(crate) fn waiting_of(state: &State, served: &Served, item: &ItemId) -> Vec<W
 }
 
 /// Where a journal that does not parse is moved: `<journal>.corrupt`.
-fn corrupt_path(journal: &Path) -> PathBuf {
+pub(crate) fn corrupt_path(journal: &Path) -> PathBuf {
     let mut name = journal.as_os_str().to_owned();
     name.push(".corrupt");
     PathBuf::from(name)
@@ -1499,6 +1774,190 @@ mod tests {
 
         leases.release(&third).await;
         assert_eq!(journalled(&journal), []);
+    }
+
+    /// `[resource.rig]`, probed, machine-wide, with the default grace.
+    const RIG: &str = "[resource.rig]\nkind = 'device'\nprobe = 'true'\n";
+
+    /// Quarantines `rig` as a watch does: item `demo#1` of identity `test` holds it, its lease
+    /// ends (the instance is watched), and its probe failed past the grace with `exit 1: no
+    /// device`.
+    async fn quarantine_rig(leases: &Leases) {
+        let item = Holder::Item(ItemId::new("demo#1"));
+        granted_at_once(leases, &item, &["rig"]).await;
+        let watched = leases.release_watched(&item, "test", 1_000).await;
+        assert_eq!(watched.len(), 1, "{watched:?}");
+        assert_eq!(watched[0].0.instance, "rig");
+        assert_eq!(watched[0].1, bosun_config::QUARANTINE_GRACE);
+        let watch = Watch {
+            item: ItemId::new("demo#1"),
+            identity: "test".to_owned(),
+            since_ms: 1_000,
+        };
+        assert!(leases.quarantine("rig", &watch, 70_000, "exit 1: no device", "exit 1"));
+    }
+
+    /// A quarantined instance (#206) stays so across a restart: the next manager's gate says so,
+    /// and an item's request for it waits until `clear_quarantine`, which grants it. Cleared, it
+    /// is free after a third start. `mutant_leases_quarantine_not_blocked` grants the request
+    /// at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quarantine_outlives_a_restart_and_blocks_its_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path(), RIG);
+        let path = journal_at(&dir.path().join("state"));
+        {
+            let first = Leases::new(&config, &path).unwrap();
+            quarantine_rig(&first).await;
+        }
+        let file = quarantine::quarantine_path(&path);
+        assert_eq!(
+            file.file_name().unwrap(),
+            std::ffi::OsStr::new("bosun.leases.quarantine.json")
+        );
+
+        let second = Arc::new(Leases::new(&config, &path).unwrap());
+        assert_eq!(second.quarantine_file(), file);
+        let gate = second.gate("rig", "test").expect("rig is quarantined");
+        assert_eq!(
+            gate.kind,
+            quarantine::GateKind::Quarantined {
+                failure: "exit 1".to_owned()
+            }
+        );
+        assert_eq!(gate.since_ms, 1_000);
+        let item = Holder::Item(ItemId::new("demo#2"));
+        let wait = tokio::spawn({
+            let (leases, item) = (second.clone(), item.clone());
+            async move { leases.acquire(request(&item, &["rig"])).await }
+        });
+        settle().await;
+        assert!(second.is_waiting(&item), "a quarantined rig was granted");
+        assert_eq!(second.holds(&item), NONE);
+
+        assert!(second.clear_quarantine("rig"));
+        assert!(!second.clear_quarantine("rig"));
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("the request is granted once the quarantine is cleared")
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.holds(&item), ["rig"]);
+        second.release(&item).await;
+        drop(second);
+
+        let third = Leases::new(&config, &path).unwrap();
+        assert_eq!(third.gate("rig", "test"), None);
+    }
+
+    /// A quarantine file that does not parse (#206) is moved to `<file>.corrupt` and fails
+    /// closed: every probed instance (the machine's `rig`, the identity's `dev/test`) is
+    /// quarantined as `unreadable`; an unprobed one is not. The file is written anew.
+    /// `mutant_leases_corrupt_quarantine_dropped` quarantines nothing.
+    #[tokio::test]
+    async fn a_quarantine_file_that_does_not_parse_quarantines_every_probed_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(
+            dir.path(),
+            &format!(
+                "{RIG}\n[resource.dev]\nkind = 'device'\nscope = 'identity'\nprobe = 'true'\n\n\
+                 [resource.plain]\nkind = 'device'\n"
+            ),
+        );
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let path = journal_at(&state);
+        let file = quarantine::quarantine_path(&path);
+        let bad = br#"{"version": 1, "quarantines": [ {"inst"#;
+        std::fs::write(&file, bad).unwrap();
+
+        let leases = Leases::new(&config, &path).unwrap();
+        for instance in ["rig", "dev/test"] {
+            let gate = leases
+                .gate(instance, "test")
+                .unwrap_or_else(|| panic!("{instance} is not quarantined"));
+            assert_eq!(gate.detail, "quarantined: unreadable", "{instance}");
+        }
+        assert_eq!(leases.gate("plain", "test"), None);
+        assert_eq!(std::fs::read(corrupt_path(&file)).unwrap(), bad);
+        let written: quarantine::File =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(written.version, 1);
+        let listed: Vec<(&str, &str)> = written
+            .quarantines
+            .iter()
+            .map(|q| (q.instance.as_str(), q.failure.as_str()))
+            .collect();
+        assert_eq!(listed, [("dev/test", "unreadable"), ("rig", "unreadable")]);
+        assert_eq!(
+            written.quarantines[0].detail,
+            "the quarantine file could not be read"
+        );
+        // Another version is as unreadable.
+        drop(leases);
+        std::fs::write(&file, br#"{"version": 2, "quarantines": []}"#).unwrap();
+        let leases = Leases::new(&config, &path).unwrap();
+        assert!(leases.gate("rig", "test").is_some());
+    }
+
+    /// An older daemon reads only the journal's leases and rewrites it without the keys it does
+    /// not know: the quarantine (#206), kept in a file of its own, survives that rewrite.
+    /// `mutant_leases_quarantine_in_lease_journal` keeps it in the journal, where it is lost.
+    #[tokio::test]
+    async fn an_older_daemons_lease_journal_keeps_the_quarantines() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path(), RIG);
+        let path = journal_at(&dir.path().join("state"));
+        {
+            let first = Leases::new(&config, &path).unwrap();
+            quarantine_rig(&first).await;
+        }
+        std::fs::write(&path, br#"{"leases": []}"#).unwrap();
+
+        let leases = Leases::new(&config, &path).unwrap();
+        let gate = leases
+            .gate("rig", "test")
+            .expect("rig is still quarantined");
+        assert_eq!(gate.detail, "quarantined: exit 1: no device");
+    }
+
+    /// A quarantine (#206) binds every identity of the daemon, but only the identity that set
+    /// it is shown its probe's detail; another sees the word class, and is told once, while the
+    /// owner, told by the watch, is never told here. A watched instance reads the same to all.
+    /// `mutant_leases_quarantine_detail_across_identities` shows everyone the detail.
+    #[tokio::test]
+    async fn another_identity_sees_a_quarantine_as_its_word_class_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path(), RIG);
+        let leases = Leases::new(&config, &journal_at(&dir.path().join("state"))).unwrap();
+
+        let item = Holder::Item(ItemId::new("demo#1"));
+        granted_at_once(&leases, &item, &["rig"]).await;
+        assert_eq!(leases.release_watched(&item, "test", 1_000).await.len(), 1);
+        for identity in ["test", "other"] {
+            let gate = leases.gate("rig", identity).unwrap();
+            assert_eq!(gate.kind, quarantine::GateKind::Watched);
+            assert_eq!(gate.detail, quarantine::WATCHED_DETAIL);
+            assert!(!leases.quarantine_tell("rig", identity));
+        }
+        let watch = Watch {
+            item: ItemId::new("demo#1"),
+            identity: "test".to_owned(),
+            since_ms: 1_000,
+        };
+        assert!(leases.quarantine("rig", &watch, 70_000, "exit 1: no device", "exit 1"));
+
+        assert_eq!(
+            leases.gate("rig", "other").unwrap().detail,
+            "quarantined: exit 1"
+        );
+        assert_eq!(
+            leases.gate("rig", "test").unwrap().detail,
+            "quarantined: exit 1: no device"
+        );
+        assert!(leases.quarantine_tell("rig", "other"));
+        assert!(!leases.quarantine_tell("rig", "other"));
+        assert!(!leases.quarantine_tell("rig", "test"));
     }
 
     #[tokio::test]

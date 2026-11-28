@@ -16,7 +16,7 @@ use crate::events::{Batch, Subscriber};
 const LIMIT: Duration = Duration::from_secs(180);
 
 /// Writes the channel `ops` for `resource_unhealthy` to the scene's store.
-async fn channel(scene: &Scene) {
+pub(super) async fn channel(scene: &Scene) {
     scene
         .store
         .writer()
@@ -33,7 +33,7 @@ async fn channel(scene: &Scene) {
         .unwrap();
 }
 
-async fn unhealthy(scene: &Scene) -> Vec<NoticeRow> {
+pub(super) async fn unhealthy(scene: &Scene) -> Vec<NoticeRow> {
     let rows = scene.store.reader().pending_notices("ops").await.unwrap();
     rows.into_iter()
         .filter(|r| r.event == "resource_unhealthy")
@@ -63,7 +63,7 @@ fn probe_events(sub: &mut Subscriber) -> Vec<serde_json::Value> {
 }
 
 /// How many times the probe ran: the lines of `<scene>/probes`.
-fn probes(scene: &Scene) -> usize {
+pub(super) fn probes(scene: &Scene) -> usize {
     std::fs::read_to_string(scene.path("probes")).map_or(0, |t| t.lines().count())
 }
 

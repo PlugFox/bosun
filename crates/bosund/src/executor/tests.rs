@@ -50,6 +50,7 @@ mod moved;
 mod notify;
 mod probes;
 mod profile;
+mod quarantine;
 mod recovery;
 mod refusals;
 mod removal;
@@ -840,6 +841,7 @@ impl Scene {
             endpoint: self.endpoint.clone(),
             handshake: self.handshake,
             boot: None,
+            watch_every: Duration::from_millis(50),
             failpoint,
         };
         let deps = Deps {

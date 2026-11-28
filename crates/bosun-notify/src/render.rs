@@ -22,7 +22,9 @@ pub struct Notice {
     /// The event's numbers and words, as the daemon wrote them: `reason` and `attempt` of
     /// `needs_you`; `sessions`, `within_s` and `item` of `repo_paused`; `resource` (the
     /// instance) and `failure` (`exit <code>`, `timeout` or `cannot start`, never the probe's
-    /// output) of `resource_unhealthy`.
+    /// output) of `resource_unhealthy`, and for a quarantine (#206) `quarantine` (`set` by the
+    /// watch that quarantined the resource, with `grace_s`; `holds` when another identity's card
+    /// waits on it), whose `failure` is a word class too.
     pub facts: BTreeMap<String, String>,
 }
 
@@ -52,11 +54,25 @@ impl Notice {
                 self.facts.get("item").map_or(item, String::as_str),
             ),
             "ready_drained" => format!("repository {}: Ready drained after {item}", self.repo),
-            "resource_unhealthy" => format!(
-                "resource {} fails its probe ({}); {item} waits",
-                self.fact("resource"),
-                self.fact("failure"),
-            ),
+            "resource_unhealthy" => match self.facts.get("quarantine").map(String::as_str) {
+                Some("set") => format!(
+                    "resource {} is quarantined: its probe did not pass within {} s after \
+                     {item}'s lease ended ({}); an operator clears it",
+                    self.fact("resource"),
+                    self.fact("grace_s"),
+                    self.fact("failure"),
+                ),
+                Some("holds") => format!(
+                    "resource {} is quarantined ({}); {item} waits until an operator clears it",
+                    self.fact("resource"),
+                    self.fact("failure"),
+                ),
+                _ => format!(
+                    "resource {} fails its probe ({}); {item} waits",
+                    self.fact("resource"),
+                    self.fact("failure"),
+                ),
+            },
             other => match &self.item {
                 Some(item) => format!("repository {}: {other} ({item})", self.repo),
                 None => format!("repository {}: {other}", self.repo),
@@ -194,5 +210,42 @@ mod tests {
         let text = render("a", &[leaky], 3_500);
         assert_eq!(text, "bosun a: demo#5 needs you ([redacted]), attempt 1");
         assert!(!text.contains("ghp_"), "{text}");
+    }
+
+    /// A quarantine's notices (#206) name the resource, the item, the grace and the failure's
+    /// word class; no other fact (a probe's detail among them) reaches the line.
+    #[test]
+    fn a_quarantine_notice_names_the_word_class_only() {
+        let notice = |quarantine: &str, item: &str| Notice {
+            event: "resource_unhealthy".to_owned(),
+            repo: "demo".to_owned(),
+            item: Some(item.to_owned()),
+            facts: BTreeMap::from([
+                ("resource".to_owned(), "rig".to_owned()),
+                ("failure".to_owned(), "exit 1".to_owned()),
+                ("quarantine".to_owned(), quarantine.to_owned()),
+                ("grace_s".to_owned(), "60".to_owned()),
+                (
+                    "detail".to_owned(),
+                    "exit 1: no device at /dev/secret".to_owned(),
+                ),
+            ]),
+        };
+        let set = render("a", &[notice("set", "demo#1")], 3_500);
+        assert_eq!(
+            set,
+            "bosun a: resource rig is quarantined: its probe did not pass within 60 s after \
+             demo#1's lease ended (exit 1); an operator clears it"
+        );
+        let holds = render("b", &[notice("holds", "other#3")], 3_500);
+        assert_eq!(
+            holds,
+            "bosun b: resource rig is quarantined (exit 1); other#3 waits until an operator \
+             clears it"
+        );
+        for text in [&set, &holds] {
+            assert!(!text.contains("no device"), "{text}");
+            assert!(!text.contains("/dev/secret"), "{text}");
+        }
     }
 }

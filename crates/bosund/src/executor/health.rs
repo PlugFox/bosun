@@ -6,6 +6,11 @@
 //!   check stops at the first failing one. A failing instance keeps the card in Ready: nothing is
 //!   written to it or to the board, and no session, attempt or lease request is spent on it. The
 //!   loop plans again without it, so a dead device never holds up a card that does not need it.
+//!   A watched or quarantined instance (#206, [`crate::quarantine`]) is gated: it counts as
+//!   failing without its probe running, with the gate's detail (`watched: ...`, or
+//!   `quarantined: ...` as the identity may see it). A quarantine is told once to each identity
+//!   but the one that set it (a `resource_unhealthy` notice with its word class only and
+//!   `quarantine = "holds"`); a watch is never told.
 //! - The probe runs through the verdict's shell (D4), in the identity's agent environment and in
 //!   the identity's work directory, never the checkout, bounded by the resource's
 //!   `probe_timeout`. Exit 0 is healthy; any other exit, a timeout or a failure to start is
@@ -30,6 +35,7 @@ use bosun_store::Write;
 use super::{Shared, identity, now_ms};
 use crate::health::{Check, Recorded, Streak};
 use crate::leases::Probed;
+use crate::quarantine::GateKind;
 
 /// The longest detail of a failing probe, in characters.
 const DETAIL_CAP: usize = 200;
@@ -39,8 +45,10 @@ const DETAIL_CAP: usize = 200;
 pub(super) struct Failing {
     /// The instance.
     pub(super) resource: String,
-    /// Its failing streak, as this identity probed it.
+    /// Its failing streak, as this identity probed it; built from the gate for a gated one.
     pub(super) streak: Streak,
+    /// What gates it without a probe (#206): watched or quarantined; `None`: its probe failed.
+    pub(super) gate: Option<GateKind>,
 }
 
 /// Runs `probed`'s probe for `repo`'s identity: `Err` with what it said when it is unhealthy
@@ -127,11 +135,33 @@ pub(super) async fn check(
     let leases = &shared.deps.leases;
     let me = &repo.identity;
     for probed in leases.probed(names, &shared.options.repo, me) {
+        if let Some(gate) = leases.gate(&probed.instance, me) {
+            // Mutant (`mutant_leases_quarantine_cleared_on_reconnect`): a quarantined instance
+            // is probed, and a pass clears it.
+            let cleared = cfg!(mutant = "mutant_leases_quarantine_cleared_on_reconnect")
+                && matches!(gate.kind, GateKind::Quarantined { .. })
+                && probe(shared, repo, identity, &probed).await.is_ok()
+                && leases.clear_quarantine(&probed.instance);
+            if !cleared {
+                return Some(Failing {
+                    resource: probed.instance,
+                    streak: Streak {
+                        since_ms: gate.since_ms,
+                        failures: 0,
+                        next_ms: i64::MAX,
+                        detail: gate.detail,
+                        told: true,
+                    },
+                    gate: Some(gate.kind),
+                });
+            }
+        }
         let now = shared.deps.clock.wall_ms();
         if let Check::Failing(streak) = leases.probe_begin(&probed.instance, me, now) {
             return Some(Failing {
                 resource: probed.instance,
                 streak,
+                gate: None,
             });
         }
         let result = probe(shared, repo, identity, &probed).await;
@@ -141,6 +171,7 @@ pub(super) async fn check(
                 return Some(Failing {
                     resource: probed.instance,
                     streak,
+                    gate: None,
                 });
             }
             Recorded::Healthy { ended: true } => {
@@ -167,6 +198,14 @@ pub(super) async fn check(
 /// publishes `resource_probe` with `healthy: false` and queues the `resource_unhealthy`
 /// notice.
 pub(super) async fn tell(shared: &Arc<Shared>, repo: &Repo, item: &ItemId, failing: &Failing) {
+    match &failing.gate {
+        None => {}
+        Some(GateKind::Watched) => return,
+        Some(GateKind::Quarantined { failure }) => {
+            tell_quarantine(shared, repo, item, failing, failure).await;
+            return;
+        }
+    }
     let told = shared
         .deps
         .leases
@@ -210,6 +249,57 @@ pub(super) async fn tell(shared: &Arc<Shared>, repo: &Repo, item: &ItemId, faili
     {
         shared.trouble(format!(
             "the notice of the failing probe of {} cannot be queued: {e}",
+            failing.resource
+        ));
+    }
+}
+
+/// Tells that `item` waits on the quarantined `failing` (#206), once per quarantine to each
+/// identity but the one that set it: the `resource_unhealthy` notice with the word class
+/// `failure` only and `quarantine = "holds"`. No `resource_probe` event: no probe ran.
+async fn tell_quarantine(
+    shared: &Arc<Shared>,
+    repo: &Repo,
+    item: &ItemId,
+    failing: &Failing,
+    failure: &str,
+) {
+    if !shared
+        .deps
+        .leases
+        .quarantine_tell(&failing.resource, &repo.identity)
+    {
+        return;
+    }
+    let name = shared.options.repo.clone();
+    crate::log::log!(
+        "bosund: repository {name}: resource {} is quarantined ({failure}); {item} waits in \
+         Ready until an operator clears it",
+        failing.resource
+    );
+    let notice = bosun_store::NewNotice {
+        key: format!(
+            "resource_quarantined:{}/{}",
+            failing.resource, failing.streak.since_ms
+        ),
+        event: "resource_unhealthy".to_owned(),
+        repo: name,
+        item: Some(item.to_string()),
+        facts: std::collections::BTreeMap::from([
+            ("resource".to_owned(), failing.resource.clone()),
+            ("failure".to_owned(), failure.to_owned()),
+            ("quarantine".to_owned(), "holds".to_owned()),
+        ]),
+        at_ms: now_ms(),
+    };
+    if let Err(e) = shared
+        .deps
+        .writer
+        .write(vec![Write::NoticeQueued(notice)])
+        .await
+    {
+        shared.trouble(format!(
+            "the notice of the quarantine of {} cannot be queued: {e}",
             failing.resource
         ));
     }

@@ -147,6 +147,7 @@ mod landing;
 mod outbox;
 mod park;
 mod pulls;
+mod quarantine;
 mod recover;
 mod said;
 mod session;
@@ -190,6 +191,9 @@ pub(crate) const QUESTION_GRACE: Duration = Duration::from_secs(10);
 
 /// How often the daemon asks the forge about the open pull requests of Done items (#8).
 pub(crate) const PR_POLL: Duration = Duration::from_mins(5);
+
+/// How often a watch probes a resource instance after an item's lease on it ended (#206).
+pub(crate) const WATCH_EVERY: Duration = Duration::from_secs(5);
 
 /// How long after spawn a session's `bosun-mcp` has to call `agent.hello` (#64). The agent
 /// CLI starts its MCP servers before its first turn; this leaves room for a slow start of the
@@ -301,6 +305,9 @@ pub(crate) struct Options {
     /// This start's boot number ([`recover::next_boot`], one per store); `None`: the loop
     /// records one itself before it recovers.
     pub(crate) boot: Option<u32>,
+    /// How often a watch probes a resource instance after an item's lease on it ended
+    /// ([`quarantine::watch`], #206): 5 s in the daemon.
+    pub(crate) watch_every: Duration,
     /// Test only: a transition this returns an error for fails to be written, refused with it.
     #[cfg(test)]
     pub(crate) failpoint: Option<Failpoint>,
@@ -797,7 +804,8 @@ impl Loop {
             && let Some(cur) = &self.current
             && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
         {
-            self.release_leases(&cur.item.id).await;
+            // No watch: the store is gone, so its notice could not be queued.
+            self.release_leases(&cur.item.id, false).await;
         }
     }
 
@@ -1037,7 +1045,7 @@ impl Loop {
                 && let Some(cur) = &self.current
                 && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
             {
-                self.release_leases(&cur.item.id).await;
+                self.release_leases(&cur.item.id, true).await;
             }
             if !state.is_active() {
                 self.finish().await;
@@ -1804,7 +1812,7 @@ impl Loop {
         if cfg!(mutant = "mutant_loop_release_before_teardown")
             && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
         {
-            self.release_leases(&cur.item.id).await;
+            self.release_leases(&cur.item.id, true).await;
         }
         if let Some(claimed) = &cur.claimed
             && let Some(wt) = &claimed.worktree
@@ -1831,7 +1839,7 @@ impl Loop {
             // Its leases are held through its verdicts, its landing and its teardown (#8, E1):
             // until now.
             if !cfg!(mutant = "mutant_loop_release_before_teardown") {
-                self.release_leases(&cur.item.id).await;
+                self.release_leases(&cur.item.id, true).await;
             }
         } else if !done && let Some(claimed) = &cur.claimed {
             let config = self.config();
@@ -1866,13 +1874,46 @@ impl Loop {
     }
 
     /// Releases what `item` holds of the lease manager (#8); nothing happens when it holds
-    /// nothing.
-    async fn release_leases(&self, item: &ItemId) {
-        self.shared
-            .deps
-            .leases
-            .release(&crate::leases::Holder::Item(item.clone()))
+    /// nothing. With `watch`, each probed instance it held is watched by a spawned task until
+    /// its probe passes again, and quarantined when it does not within its grace (#206); the
+    /// task is never awaited here.
+    async fn release_leases(&self, item: &ItemId, watch: bool) {
+        let holder = crate::leases::Holder::Item(item.clone());
+        let leases = &self.shared.deps.leases;
+        let config = self.config();
+        let found = lookup(&config, &self.shared.options.repo);
+        let Some((repo, identity)) = found.filter(|_| watch) else {
+            leases.release(&holder).await;
+            return;
+        };
+        let since_ms = self.shared.deps.clock.wall_ms();
+        let watched = leases
+            .release_watched(&holder, &repo.identity, since_ms)
             .await;
+        for (probed, grace) in watched {
+            crate::log::log!(
+                "bosund: repository {}: resource {} is watched after {item}'s lease ended: its \
+                 probe has {}s to pass again",
+                self.shared.options.repo,
+                probed.instance,
+                grace.as_secs()
+            );
+            let task = quarantine::watch(
+                self.shared.clone(),
+                repo.clone(),
+                identity.clone(),
+                item.clone(),
+                probed,
+                grace,
+                since_ms,
+            );
+            // Mutant (`mutant_leases_watch_inline`): the loop awaits the watch.
+            if cfg!(mutant = "mutant_leases_watch_inline") {
+                task.await;
+            } else {
+                tokio::spawn(task);
+            }
+        }
     }
 
     /// Closes the worktree of the item in flight (#8); `aside`: its work is kept first. What
@@ -1909,7 +1950,7 @@ impl Loop {
             {
                 self.close_worktree(wt, Some(&item)).await;
                 // The claim's leases, kept for a first session that never comes.
-                self.release_leases(&item).await;
+                self.release_leases(&item, true).await;
             }
             return;
         }

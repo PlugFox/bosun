@@ -679,6 +679,7 @@ fn start_loops(
             endpoint: endpoint.clone(),
             handshake: executor::HANDSHAKE,
             boot: Some(served.boot),
+            watch_every: executor::WATCH_EVERY,
             #[cfg(test)]
             failpoint: None,
         };

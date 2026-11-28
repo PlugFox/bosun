@@ -75,6 +75,7 @@ mod notify_outbox_tests;
 mod notify_tests;
 mod overview;
 mod pace;
+mod quarantine;
 mod state;
 #[cfg(test)]
 mod stream_tests;

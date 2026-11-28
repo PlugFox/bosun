@@ -21,7 +21,10 @@
 //! across providers or not; the detectors test them.
 //!
 //! [`detect`] runs the detectors of heat (#11 D) over the same rows: deterministic rules, each
-//! with a threshold and a named remedy class, silent below a minimum sample.
+//! with a threshold and a named remedy class, silent below a minimum sample: D1-D3 over the
+//! files read, F1, F2, R1, V1, B1 and A1 over the items' histories (flaky tests, refused calls,
+//! slow verdicts, budget stops, items that needed another attempt), C1, N1 and U1 over the
+//! context, X1, T1 and M1 over the tool calls.
 //!
 //! [`reconcile`] turns one evaluation's findings into the writes of heat's proposals: a
 //! finding is a proposal at the second evaluation that saw a newly finished session of its
@@ -47,14 +50,15 @@ mod metrics;
 mod reconcile;
 
 pub use detect::{
-    ANY_PROVIDER, BUDGET_STOPS, BudgetEvidence, CommandEvidence, DENIED_TARGET_ACROSS_ITEMS,
-    DenialEvidence, Detection, Detector, DirectoryEvidence, DocumentEvidence, Evidence,
-    FILE_READ_ACROSS_RUNS, FILE_REREAD_IN_SESSION, FINDING_BY_DIRECTORY,
-    FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE, FileEvidence, Finding,
-    INSTRUCTION_FILES, Insufficient, MEDIA_SHARE, MIN_PARSER_VERSION, MediaEvidence,
-    NO_TOOL_FIGURES, REINGEST_NEEDED, REPEATED_COMMAND, SLOW_VERDICT, START_CONTEXT, SlowRun,
-    StartEvidence, TOOL_PROVIDER, TOOL_WALL_TIME, TestAttempt, TestEvidence, Thresholds,
-    UNCHANGED_FILE_READ_BYTES, UNOPENED_DOCUMENTS, VerdictEvidence, WallEvidence, detect,
+    ANY_PROVIDER, AttemptsEvidence, BUDGET_STOPS, BudgetEvidence, CommandEvidence,
+    DENIED_TARGET_ACROSS_ITEMS, DenialEvidence, Detection, Detector, DirectoryEvidence,
+    DocumentEvidence, Evidence, FILE_READ_ACROSS_RUNS, FILE_REREAD_IN_SESSION,
+    FINDING_BY_DIRECTORY, FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE, FailedItem,
+    FileEvidence, Finding, INSTRUCTION_FILES, ITEMS_WITH_FAILED_ATTEMPTS, Insufficient,
+    MEDIA_SHARE, MIN_PARSER_VERSION, MediaEvidence, NO_TOOL_FIGURES, REINGEST_NEEDED,
+    REPEATED_COMMAND, SLOW_VERDICT, START_CONTEXT, SlowRun, StartEvidence, TOOL_PROVIDER,
+    TOOL_WALL_TIME, TestAttempt, TestEvidence, Thresholds, UNCHANGED_FILE_READ_BYTES,
+    UNOPENED_DOCUMENTS, VerdictEvidence, WallEvidence, detect,
 };
 pub use estimate::{BYTES_PER_TOKEN, estimates};
 pub use evaluate::{Evaluation, WINDOW_MS, evaluate, newest_session};

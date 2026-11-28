@@ -1,6 +1,7 @@
 //! The loop detectors, over the items' histories rather than the transcripts: F1 and F2 (#44 D,
 //! flaky tests that share state), R1 (#210, a target the permission lists refuse across items),
-//! V1 (#210, slow or timed-out verdict runs) and B1 (#210, items stopped by their budget).
+//! V1 (#210, slow or timed-out verdict runs), B1 (#210, items stopped by their budget) and A1
+//! (#11 D, items that needed another attempt).
 //!
 //! - An item belongs to the provider of its last session, as [`closed_items`] decides; an item
 //!   without a session is skipped. An item counts when it has an arrow in the window; of it, a
@@ -8,26 +9,29 @@
 //!   start, or else its first session's; an attempt of neither does not count), so the attempts
 //!   of an item resumed after a fix landed do not count again in the follow-up's window; a
 //!   verdict run when it started in the window; a budget stop when its arrow to `needs_you` is
-//!   in the window.
+//!   in the window; a failed attempt (stored state `fail` or `timeout`) when it started in the
+//!   window. `pass` and `flaky` passed, `killed` and `limited` were parks that resume the same
+//!   attempt, the other states are in flight: none of them is a failed attempt.
 //! - Every value is an exact count, over the group's closed items: a loop finding has no bytes
 //!   (`impact_bytes` 0, no estimate), so it ranks after every byte detector.
 //! - What a subject names is scrubbed here ([`bosun_core::publish::scrub`]: invisible
 //!   characters out, then redacted, #138; then cut to [`SUBJECT_CAP`] bytes): no raw refused
-//!   target or verdict command reaches a finding, not even a token split by a zero-width
+//!   target, refusal or verdict command reaches a finding, not even a token split by a zero-width
 //!   character.
 //!
 //! [`closed_items`]: crate::metrics::closed_items
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bosun_core::RunResult;
 use bosun_core::publish::{redact, scrub};
+use bosun_core::{AttemptState, RunResult};
 use bosun_store::{DenialSource, ItemHistory};
 
 use super::{
-    BUDGET_STOPS, BudgetEvidence, Context, DENIED_TARGET_ACROSS_ITEMS, DenialEvidence, Detector,
-    Evidence, FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE, Finding, MAX_SESSIONS,
-    SLOW_VERDICT, SlowRun, TestAttempt, TestEvidence, VerdictEvidence,
+    AttemptsEvidence, BUDGET_STOPS, BudgetEvidence, Context, DENIED_TARGET_ACROSS_ITEMS,
+    DenialEvidence, Detector, Evidence, FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE,
+    FailedItem, Finding, ITEMS_WITH_FAILED_ATTEMPTS, MAX_SESSIONS, SLOW_VERDICT, SlowRun,
+    TestAttempt, TestEvidence, VerdictEvidence,
 };
 use crate::exact::Scope;
 
@@ -60,6 +64,24 @@ pub(crate) struct LoopRows<'a> {
     verdicts: BTreeMap<String, Vec<Verdict<'a>>>,
     /// The items with an arrow to `needs_you` for their budget in the window.
     budget: BTreeSet<&'a str>,
+    /// Per item, its failed attempts of the window.
+    failed: BTreeMap<&'a str, Failed>,
+}
+
+/// The failed attempts of one item.
+#[derive(Debug, Default)]
+struct Failed {
+    /// The number and the state name of each, by number.
+    attempts: BTreeSet<(u32, &'static str)>,
+    /// The first line of the first refusal of the first of them that has one, scrubbed.
+    refusal: Option<String>,
+}
+
+/// Whether an attempt in `state` failed: its verdict failed or timed out.
+fn failed(state: AttemptState) -> bool {
+    // Mutant (`mutant_heat_a1_counts_every_attempt`): every attempt is a failed one.
+    cfg!(mutant_heat_a1_counts_every_attempt)
+        || matches!(state, AttemptState::Fail | AttemptState::Timeout)
 }
 
 /// `text` scrubbed (cleaned of invisible characters, then redacted, #138), then cut to
@@ -198,6 +220,27 @@ impl<'a> LoopRows<'a> {
         if budget {
             self.budget.insert(item);
         }
+        let mut attempts: Vec<_> = history
+            .attempts
+            .iter()
+            .filter(|a| failed(a.attempt.state) && counted(a.attempt.number))
+            .collect();
+        attempts.sort_by_key(|a| a.attempt.number);
+        if !attempts.is_empty() {
+            let refusal = attempts
+                .iter()
+                .find_map(|a| a.refusal.first())
+                .map(|r| redacted(r.lines().next().unwrap_or_default()));
+            let entry = self.failed.entry(item).or_default();
+            entry.attempts.extend(
+                attempts
+                    .iter()
+                    .map(|a| (a.attempt.number, a.attempt.state.as_str())),
+            );
+            if entry.refusal.is_none() {
+                entry.refusal = refusal;
+            }
+        }
         Some((repo, provider))
     }
 
@@ -207,6 +250,7 @@ impl<'a> LoopRows<'a> {
             && self.denials.is_empty()
             && self.verdicts.is_empty()
             && self.budget.is_empty()
+            && self.failed.is_empty()
     }
 
     /// `other`'s rows added to these.
@@ -227,6 +271,13 @@ impl<'a> LoopRows<'a> {
             self.verdicts.entry(command).or_default().extend(runs);
         }
         self.budget.extend(other.budget);
+        for (item, failed) in other.failed {
+            let mine = self.failed.entry(item).or_default();
+            mine.attempts.extend(failed.attempts);
+            if mine.refusal.is_none() {
+                mine.refusal = failed.refusal;
+            }
+        }
     }
 
     /// The flaky tests of the attempt `pair` under `prefix`.
@@ -249,6 +300,7 @@ pub(crate) fn is_loop(detector: Detector) -> bool {
         DENIED_TARGET_ACROSS_ITEMS,
         SLOW_VERDICT,
         BUDGET_STOPS,
+        ITEMS_WITH_FAILED_ATTEMPTS,
     ]
     .contains(&detector)
 }
@@ -269,7 +321,7 @@ fn slow(run: &Verdict<'_>, context: &Context<'_, '_>) -> bool {
 /// The value of `detector` for `subject` in `context`'s group (0 for a subject it never saw):
 /// F1 the attempts the test was flaky in, F2 the most flaky tests under the prefix in one
 /// attempt, R1 the permission denials of the subject, V1 the slow runs of the command, B1 the
-/// items stopped by their budget.
+/// items stopped by their budget, A1 the items with a failed attempt.
 pub(crate) fn value(detector: Detector, context: &Context<'_, '_>, subject: &str) -> u64 {
     let rows = context.loops;
     match detector.id {
@@ -289,6 +341,7 @@ pub(crate) fn value(detector: Detector, context: &Context<'_, '_>, subject: &str
             runs.iter().filter(|r| slow(r, context)).count() as u64
         }),
         id if id == BUDGET_STOPS.id => rows.budget.len() as u64,
+        id if id == ITEMS_WITH_FAILED_ATTEMPTS.id => rows.failed.len() as u64,
         _ => 0,
     }
 }
@@ -301,6 +354,7 @@ pub(crate) fn run(detector: Detector, context: &Context<'_, '_>) -> Vec<Finding>
         id if id == DENIED_TARGET_ACROSS_ITEMS.id => r1(context),
         id if id == SLOW_VERDICT.id => v1(context),
         id if id == BUDGET_STOPS.id => b1(context),
+        id if id == ITEMS_WITH_FAILED_ATTEMPTS.id => a1(context),
         _ => Vec::new(),
     }
 }
@@ -529,6 +583,40 @@ fn b1(context: &Context<'_, '_>) -> Vec<Finding> {
         ("repo", ".".to_owned()),
         (value, threshold, 0),
         Evidence::Budget(evidence),
+    )]
+}
+
+/// A1: the items of the group that needed another attempt (one failed in the window).
+fn a1(context: &Context<'_, '_>) -> Vec<Finding> {
+    // Mutant (`mutant_heat_a1_threshold_inf`): A1 never fires.
+    let threshold = if cfg!(mutant_heat_a1_threshold_inf) {
+        u64::MAX
+    } else {
+        context.thresholds.a1_items
+    };
+    let value = value(ITEMS_WITH_FAILED_ATTEMPTS, context, ".");
+    if value < threshold {
+        return Vec::new();
+    }
+    let failed = &context.loops.failed;
+    let evidence = AttemptsEvidence {
+        items: failed
+            .iter()
+            .take(MAX_SESSIONS)
+            .map(|(item, failed)| FailedItem {
+                item: (*item).to_owned(),
+                attempts: failed.attempts.iter().copied().collect(),
+                refusal: failed.refusal.clone(),
+            })
+            .collect(),
+        items_total: failed.len() as u64,
+    };
+    vec![finding(
+        context,
+        ITEMS_WITH_FAILED_ATTEMPTS,
+        ("repo", ".".to_owned()),
+        (value, threshold, 0),
+        Evidence::Attempts(evidence),
     )]
 }
 

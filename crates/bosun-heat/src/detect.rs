@@ -10,8 +10,9 @@
 //! - The trigger, the target and the evidence are exact (counts and bytes);
 //!   [`Finding::impact_eqv_estimate`] is an estimate, for ranking and display only.
 //!
-//! The file detectors (D1, D2, D3) are in [`files`]; the loop detectors (F1, F2, R1, V1, B1:
-//! flaky tests, refused calls, slow verdicts, budget stops) in [`loops`]; the context detectors
+//! The file detectors (D1, D2, D3) are in [`files`]; the loop detectors (F1, F2, R1, V1, B1,
+//! A1: flaky tests, refused calls, slow verdicts, budget stops, items that needed another
+//! attempt) in [`loops`]; the context detectors
 //! (C1 the start context, N1 the cost of finding by directory, U1 the documents nobody opened)
 //! in [`context`]; the tool detectors (X1 a command run verbatim again and again, T1 the wall
 //! time per tool, M1 the media share), over the columns of parser version 4, in [`tools`].
@@ -126,6 +127,16 @@ pub const BUDGET_STOPS: Detector = Detector {
     unit: "items",
 };
 
+/// A1 (#11 D): items that needed another attempt: the card's scope or its verdict was wrong, not
+/// the agent.
+pub const ITEMS_WITH_FAILED_ATTEMPTS: Detector = Detector {
+    id: "items_with_failed_attempts",
+    version: 1,
+    remedy: "split_or_fix_verdict",
+    metric: "items_with_failed_attempts",
+    unit: "items",
+};
+
 /// C1 (#11 D): the median start context of run sessions above a band: the standing
 /// instructions are too heavy.
 pub const START_CONTEXT: Detector = Detector {
@@ -184,7 +195,7 @@ pub const MEDIA_SHARE: Detector = Detector {
 };
 
 /// Every detector, in the order of their findings: the byte detectors first.
-const DETECTORS: [Detector; 14] = [
+const DETECTORS: [Detector; 15] = [
     FILE_READ_ACROSS_RUNS,
     FILE_REREAD_IN_SESSION,
     UNCHANGED_FILE_READ_BYTES,
@@ -193,6 +204,7 @@ const DETECTORS: [Detector; 14] = [
     DENIED_TARGET_ACROSS_ITEMS,
     SLOW_VERDICT,
     BUDGET_STOPS,
+    ITEMS_WITH_FAILED_ATTEMPTS,
     FINDING_BY_DIRECTORY,
     START_CONTEXT,
     UNOPENED_DOCUMENTS,
@@ -225,6 +237,8 @@ pub struct Thresholds {
     pub v1_runs: u64,
     /// B1: the items stopped by their budget cap.
     pub b1_items: u64,
+    /// A1: the items with a failed attempt.
+    pub a1_items: u64,
     /// C1: the band of the median start context, in tokens (it fires above it), ...
     pub c1_tokens: u64,
     /// ... and its target.
@@ -276,6 +290,7 @@ impl Default for Thresholds {
             v1_slow_ms: 600_000,
             v1_runs: 2,
             b1_items: 2,
+            a1_items: 2,
             c1_tokens: 30_000,
             c1_target: 20_000,
             n1_share_ppm: 400_000,
@@ -331,6 +346,8 @@ pub enum Evidence {
     Verdicts(VerdictEvidence),
     /// B1: the items stopped by their budget.
     Budget(BudgetEvidence),
+    /// A1: the items with a failed attempt, and those attempts.
+    Attempts(AttemptsEvidence),
     /// C1: the start contexts of the run sessions.
     Start(StartEvidence),
     /// N1: the finding bytes of the directory and of the largest ones.
@@ -439,6 +456,26 @@ pub struct BudgetEvidence {
     pub items: Vec<String>,
     /// Every item, listed or not.
     pub items_total: u64,
+}
+
+/// The items with a failed attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptsEvidence {
+    /// Sorted, at most [`MAX_SESSIONS`].
+    pub items: Vec<FailedItem>,
+    /// Every item, listed or not.
+    pub items_total: u64,
+}
+
+/// One item with a failed attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedItem {
+    pub item: String,
+    /// Its failed attempts of the window, by number: the number and the state (`fail` or
+    /// `timeout`).
+    pub attempts: Vec<(u32, &'static str)>,
+    /// The first line of the first refusal of its first failed attempt that has one, scrubbed.
+    pub refusal: Option<String>,
 }
 
 /// Adds `and N more <what>` to `lines` when `listed` is short of `total`.
@@ -550,6 +587,30 @@ impl Evidence {
                 )];
                 lines.extend(budget.items.iter().map(|i| format!("item {i}")));
                 more(&mut lines, budget.items_total, budget.items.len(), "items");
+                lines
+            }
+            Self::Attempts(attempts) => {
+                let mut lines = vec![format!(
+                    "{} items needed another attempt",
+                    attempts.items_total
+                )];
+                for item in &attempts.items {
+                    let list: Vec<String> = item
+                        .attempts
+                        .iter()
+                        .map(|(n, state)| format!("attempt {n} {state}"))
+                        .collect();
+                    lines.push(format!("{}: {}", item.item, list.join(", ")));
+                    if let Some(refusal) = &item.refusal {
+                        lines.push(format!("refused: {refusal}"));
+                    }
+                }
+                more(
+                    &mut lines,
+                    attempts.items_total,
+                    attempts.items.len(),
+                    "items",
+                );
                 lines
             }
             Self::Start(start) => vec![format!(

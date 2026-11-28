@@ -4670,6 +4670,26 @@ const MUTANTS: &[Mutant] = &[
         ),
         platform: None,
     },
+    Mutant {
+        name: "mutant_heat_a1_threshold_inf",
+        issue: 250,
+        breaks: "A1 never fires: items that needed another attempt are not found",
+        package: "bosun-heat",
+        check: Check::Test(
+            "detect::loops::tests::items_with_a_failed_attempt_fire_once_for_the_repository",
+        ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_a1_counts_every_attempt",
+        issue: 250,
+        breaks: "A1 takes every attempt of the window for a failed one, whatever its state",
+        package: "bosun-heat",
+        check: Check::Test(
+            "detect::loops::tests::a_passing_killed_or_limited_attempt_is_not_a_failed_one",
+        ),
+        platform: None,
+    },
 ];
 
 /// The card of #11 (part D) that adds the tool detectors X1, T1 and M1 of #210 over the columns

@@ -323,7 +323,7 @@ fn a_window_below_the_minimum_sample_fires_nothing() {
     };
     // The file detectors first; the loop detectors (`detect::loops`), the context ones
     // (`detect::context`) and the tool ones (`detect::tools`) are silent too.
-    assert_eq!(detection.insufficient.len(), 14, "{detection:#?}");
+    assert_eq!(detection.insufficient.len(), 15, "{detection:#?}");
     assert_eq!(
         detection.insufficient[..3],
         [
@@ -345,7 +345,7 @@ fn a_window_below_the_minimum_sample_fires_nothing() {
             .iter()
             .all(|i| i.detector != FILE_REREAD_IN_SESSION.id)
     );
-    assert_eq!(detection.insufficient.len(), 13);
+    assert_eq!(detection.insufficient.len(), 14);
 
     // One more run session reaches the minimum.
     rows.run("s10");

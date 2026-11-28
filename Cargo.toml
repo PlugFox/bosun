@@ -703,6 +703,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mutant_verdict_kill_in_device_check_records_at_call_site)",
   "cfg(mutant_heat_land_without_lock)",
   "cfg(mutant_heat_t1_subject_unscrubbed)",
+  # #250: A1, the items that needed another attempt.
+  "cfg(mutant_heat_a1_threshold_inf)",
+  "cfg(mutant_heat_a1_counts_every_attempt)",
 ] }
 
 [workspace.lints.clippy]

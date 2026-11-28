@@ -2,13 +2,13 @@
 //! `metrics::tests`), in `/fixture/demo` over a 14-day window, without a store and without a
 //! message: the run sessions are 0, so the minimum sample is the closed items alone.
 
-use bosun_core::{Outcome, RunResult};
-use bosun_store::{DenialRow, DenialSource, ItemHistory, VerdictRow};
+use bosun_core::{Attempt, AttemptState, Outcome, RunResult};
+use bosun_store::{AttemptRow, DenialRow, DenialSource, ItemHistory, VerdictRow};
 
 use crate::detect::{
     BUDGET_STOPS, DENIED_TARGET_ACROSS_ITEMS, Detection, Detector, Evidence,
-    FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE, Finding, SLOW_VERDICT, Thresholds,
-    detect,
+    FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE, Finding, ITEMS_WITH_FAILED_ATTEMPTS,
+    SLOW_VERDICT, Thresholds, detect, value_of,
 };
 use crate::exact::Scope;
 use crate::metrics::tests::{T, closed, inputs, transition};
@@ -114,6 +114,30 @@ fn budget_stop(items: &mut [ItemHistory], n: u32) {
         Some("budget"),
         T + 2 * DAY,
     ));
+}
+
+/// The attempt `attempt` of `local:demo#n` ended in `state` (refused with `refusal`, if any),
+/// an attempt of the window with a session of it.
+fn attempt_ended(
+    items: &mut [ItemHistory],
+    n: u32,
+    attempt: u32,
+    state: AttemptState,
+    refusal: Option<&str>,
+) {
+    attempt_at(items, n, attempt, T + DAY);
+    let history = item(items, n);
+    let mut row = Attempt::new(attempt, attempt);
+    row.state = state;
+    history.attempts.push(AttemptRow {
+        attempt: row,
+        snapshot_hash: None,
+        head_sha: None,
+        started_ms: T + DAY,
+        ended_ms: Some(T + DAY + 1),
+        refusal: refusal.into_iter().map(str::to_owned).collect(),
+        effort: None,
+    });
 }
 
 fn run(histories: &[ItemHistory]) -> Detection {
@@ -379,5 +403,104 @@ fn a_flaky_test_of_an_attempt_before_the_window_is_not_counted() {
     assert_eq!(found.len(), 1, "{detection:#?}");
     assert_eq!(found[0].value, 2, "{found:#?}");
     let lines = found[0].evidence.lines().join("\n");
+    assert!(!lines.contains("attempt 1"), "{lines}");
+}
+
+#[test]
+fn items_with_a_failed_attempt_fire_once_for_the_repository() {
+    let token = format!("ghp_{}", "a".repeat(36));
+    let refusal = format!(
+        "the push carried {token}
+second line"
+    );
+    let mut scene = items(5);
+    attempt_ended(&mut scene, 1, 1, AttemptState::Fail, None);
+    attempt_ended(&mut scene, 1, 2, AttemptState::Pass, None);
+    attempt_ended(&mut scene, 3, 1, AttemptState::Fail, Some(&refusal));
+    attempt_ended(&mut scene, 3, 2, AttemptState::Pass, None);
+    let detection = run(&scene);
+    let found = of(&detection, ITEMS_WITH_FAILED_ATTEMPTS);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let finding = found[0];
+    assert_eq!(
+        (finding.subject_kind, finding.subject.as_str()),
+        ("repo", ".")
+    );
+    assert_eq!(finding.value, 2);
+    assert_eq!((finding.threshold, finding.target), (2, 0));
+    assert_eq!(finding.detector.remedy, "split_or_fix_verdict");
+    assert_eq!(finding.detector.metric, "items_with_failed_attempts");
+    let lines = finding.evidence.lines().join(
+        "
+",
+    );
+    assert!(lines.contains("2 items needed another attempt"), "{lines}");
+    assert!(lines.contains("local:demo#1: attempt 1 fail"), "{lines}");
+    assert!(lines.contains("local:demo#3: attempt 1 fail"), "{lines}");
+    assert!(lines.contains("refused: the push carried"), "{lines}");
+    assert!(!lines.contains("second line"), "{lines}");
+    assert!(!lines.contains("attempt 2"), "{lines}");
+    assert!(!lines.contains(&token), "{lines}");
+    assert!(
+        !format!("{:?}", detection.findings).contains(&token),
+        "no raw refusal reaches a finding"
+    );
+
+    // The follow-up measures the same value.
+    let table = bosun_core::default_table();
+    let inputs = inputs(&table, &[], &[], &scene, &[]);
+    let measure = value_of(
+        ITEMS_WITH_FAILED_ATTEMPTS.id,
+        &inputs,
+        scope(),
+        "claude",
+        ".",
+    )
+    .expect("A1 is known to the follow-up");
+    assert_eq!((measure.value, measure.sample), (2, 5));
+
+    // Only item 1 failed: nothing.
+    let mut scene = items(5);
+    attempt_ended(&mut scene, 1, 1, AttemptState::Fail, None);
+    attempt_ended(&mut scene, 1, 2, AttemptState::Pass, None);
+    let detection = run(&scene);
+    assert_eq!(
+        of(&detection, ITEMS_WITH_FAILED_ATTEMPTS),
+        Vec::<&Finding>::new(),
+        "{detection:#?}"
+    );
+}
+
+#[test]
+fn a_passing_killed_or_limited_attempt_is_not_a_failed_one() {
+    let mut scene = items(5);
+    attempt_ended(&mut scene, 1, 1, AttemptState::Pass, None);
+    attempt_ended(&mut scene, 2, 1, AttemptState::Killed, None);
+    attempt_ended(&mut scene, 3, 1, AttemptState::Limited, None);
+    attempt_ended(&mut scene, 4, 1, AttemptState::Flaky, None);
+    attempt_ended(&mut scene, 5, 1, AttemptState::Pass, None);
+    let detection = run(&scene);
+    assert_eq!(
+        of(&detection, ITEMS_WITH_FAILED_ATTEMPTS),
+        Vec::<&Finding>::new(),
+        "{detection:#?}"
+    );
+
+    // Item 5 timed out in the window; item 1 failed before the window and once in it.
+    attempt_ended(&mut scene, 5, 2, AttemptState::Timeout, None);
+    let history = item(&mut scene, 1);
+    history.attempts[0].attempt.state = AttemptState::Fail;
+    history.attempts[0].started_ms = T - 3 * DAY;
+    attempt_ended(&mut scene, 1, 2, AttemptState::Fail, None);
+    let detection = run(&scene);
+    let found = of(&detection, ITEMS_WITH_FAILED_ATTEMPTS);
+    assert_eq!(found.len(), 1, "{detection:#?}");
+    assert_eq!(found[0].value, 2, "{found:#?}");
+    let lines = found[0].evidence.lines().join(
+        "
+",
+    );
+    assert!(lines.contains("local:demo#1: attempt 2 fail"), "{lines}");
+    assert!(lines.contains("local:demo#5: attempt 2 timeout"), "{lines}");
     assert!(!lines.contains("attempt 1"), "{lines}");
 }

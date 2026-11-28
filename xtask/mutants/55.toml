@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_config_reload_adopts_invalid"
+breaks = "a refused configuration edit replaces the configuration in force"
+package = "bosun-config"
+test = "tests::a_broken_edit_keeps_the_previous_configuration"
+
+[[mutant]]
+name = "mutant_config_hash_ignores_policy"
+breaks = "the policy and configuration hashes leave the protected paths out"
+package = "bosun-config"
+test = "tests::the_policy_hash_follows_protected_paths_only"
+
+[[mutant]]
+name = "mutant_config_gitignore_unprotected"
+breaks = "`.gitignore` is protected only when the policy lists it"
+package = "bosun-config"
+test = "tests::a_policy_that_omits_gitignore_still_protects_it"

@@ -1,0 +1,13 @@
+# #241: the second of two adjacent Telegram tokens is redacted; heat's loop subjects are
+# scrubbed, not only redacted.
+[[mutant]]
+name = "mutant_redact_telegram_single_pass"
+breaks = "the Telegram pattern runs once: of two tokens one character apart, the second stays in clear"
+package = "bosun-core"
+test = "publish::redact::tests::two_telegram_tokens_one_character_apart_are_both_redacted"
+
+[[mutant]]
+name = "mutant_heat_loop_subject_redact_only"
+breaks = "R1 and V1 subjects are only redacted: a token split by a zero-width character reaches a finding"
+package = "bosun-heat"
+test = "detect::loops::tests::a_refused_target_with_a_zero_width_character_is_scrubbed"

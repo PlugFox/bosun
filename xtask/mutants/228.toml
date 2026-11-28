@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_heat_land_without_item_done"
+breaks = "a proposal lands by an item that is not done with a pass"
+package = "bosun-heat"
+test = "landing::tests::a_proposal_lands_only_when_its_item_is_done_with_a_pass"
+
+[[mutant]]
+name = "mutant_heat_land_no_annotation"
+breaks = "a proposal's landing writes no annotation"
+package = "bosund"
+test = "heat_tests::a_manual_landing_is_recorded_with_an_annotation"
+
+[[mutant]]
+name = "mutant_heat_seen_after_landing"
+breaks = "a proposal that lands in an evaluation is also seen again in it"
+package = "bosun-heat"
+test = "landing::tests::a_proposal_seen_again_in_the_evaluation_that_lands_it_is_only_landed"

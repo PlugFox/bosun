@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_report_main_only"
+breaks = "the cost-state agreement sums the main transcript only, not its sub-agents"
+package = "bosun-heat"
+test = "exact::tests::the_agreement_counts_subagents"

@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_runner_auto_memory_on"
+breaks = "the Claude command leaves auto memory on"
+package = "bosun-runner"
+test = "claude::tests::the_command_turns_auto_memory_off"

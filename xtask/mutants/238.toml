@@ -1,0 +1,13 @@
+# #238: a session whose agent cannot be spawned is a fast death; a directory allowance
+# lifts the bare-name protections under it.
+[[mutant]]
+name = "mutant_breaker_blind_to_spawn_failure"
+breaks = "an agent CLI that cannot be spawned crashes every attempt and never trips the breaker"
+package = "bosund"
+test = "executor::tests::fast_death::a_session_whose_agent_cannot_be_spawned_trips_the_fast_death_breaker"
+
+[[mutant]]
+name = "mutant_loop_bare_name_ignores_directory_allowance"
+breaks = "a directory allowance keeps the bare-name deny rules that refuse the paths under it"
+package = "bosund"
+test = "executor::session::tests::a_directory_allowance_lifts_a_bare_name_under_it"

@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_git_ignored_is_warning"
+breaks = "a new ignored file outside the build directories is a warning, not Needs you"
+package = "bosun-git"
+test = "tests::a_hidden_file_behind_a_new_gitignore_line_is_refused_but_not_in_a_build_dir"
+
+[[mutant]]
+name = "mutant_git_skip_protected_paths"
+breaks = "commits touching protected paths reach the verdict"
+package = "bosun-git"
+test = "tests::a_commit_touching_the_verdicts_test_is_refused_with_the_diff_stat"
+
+[[mutant]]
+name = "mutant_git_skip_config_snapshot"
+breaks = "a planted hook or an edit of git's configuration reaches the verdict"
+package = "bosun-git"
+test = "tests::a_planted_hook_an_include_edit_and_an_exclude_edit_are_each_refused"
+
+[[mutant]]
+name = "mutant_git_trailer_all_commits"
+breaks = "the injected hook adds the trailers without the injection marker"
+package = "bosun-git"
+test = "tests::a_commit_without_the_injection_carries_none_and_its_hooks_run_as_before"

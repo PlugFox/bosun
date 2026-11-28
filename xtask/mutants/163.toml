@@ -1,0 +1,55 @@
+# #163, the card of #8 that lands an item as a pull request (`landing.mode = "pr"`), and the
+# mutants of its review.
+[[mutant]]
+name = "mutant_loop_pr_create_without_lookup"
+breaks = "a pull request landing opens a pull request without looking one up by its head"
+package = "bosund"
+test = "executor::tests::landing::a_landing_redone_after_the_pull_request_opened_opens_no_second_one"
+
+[[mutant]]
+name = "mutant_forge_adopts_fork_pull_request"
+breaks = "a fork's pull request of the item's branch name is taken for the item's"
+package = "bosund"
+test = "executor::forge::tests::a_pull_request_from_a_fork_is_never_adopted"
+
+[[mutant]]
+name = "mutant_loop_pr_push_without_lease"
+breaks = "a head rebased since its branch was pushed cannot be pushed: Needs you"
+package = "bosund"
+test = "executor::tests::landing::a_rebased_head_is_pushed_over_the_branch_pushed_before"
+
+[[mutant]]
+name = "mutant_forge_tool_without_timeout"
+breaks = "a `gh` call or forge git that hangs stalls the repository's loop"
+package = "bosund"
+test = "executor::forge::tests::a_tool_that_hangs_is_killed_and_unreachable"
+
+[[mutant]]
+name = "mutant_loop_pr_based_on_local_target"
+breaks = "a pull request branch is based on the user's local target, unpushed commits and all"
+package = "bosund"
+test = "executor::tests::landing::a_pull_request_branch_never_holds_the_users_unpushed_commits"
+
+[[mutant]]
+name = "mutant_loop_pr_message_range_local_target"
+breaks = "in `pr` mode the commits the forge's target has over the user's local one are judged as the item's"
+package = "bosund"
+test = "executor::tests::landing::a_forge_target_ahead_of_the_users_is_not_the_items_own_work"
+
+[[mutant]]
+name = "mutant_loop_pr_forge_target_unfollowed"
+breaks = "the forge's target fetched at landing is taken for a moved ref by the next preconditions"
+package = "bosund"
+test = "executor::tests::landing::a_conflict_with_the_forge_target_lands_in_one_attempt"
+
+[[mutant]]
+name = "mutant_loop_pr_refusal_is_retried"
+breaks = "a refused push or pull request is retried as if the forge had not answered"
+package = "bosund"
+test = "executor::tests::landing::a_refused_pull_request_needs_the_user_and_an_unreachable_forge_keeps_landing"
+
+[[mutant]]
+name = "mutant_loop_pr_body_overwritten"
+breaks = "a redone pull request landing replaces the body people edited"
+package = "bosund"
+test = "executor::tests::landing::a_landing_redone_after_the_pull_request_opened_opens_no_second_one"

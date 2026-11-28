@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_loop_skip_probe"
+breaks = "the loop claims a card without probing what it needs"
+package = "bosund"
+test = "executor::tests::probes::a_failing_probe_keeps_its_card_ready_and_lets_the_next_card_run"
+
+[[mutant]]
+name = "mutant_loop_probe_holds_the_repository"
+breaks = "a failing probe ends the poll, so no other card is claimed"
+package = "bosund"
+test = "executor::tests::probes::a_failing_probe_keeps_its_card_ready_and_lets_the_next_card_run"
+
+[[mutant]]
+name = "mutant_leases_probe_no_backoff"
+breaks = "a failing resource is probed again at every poll"
+package = "bosund"
+test = "executor::tests::probes::a_failing_probe_keeps_its_card_ready_and_lets_the_next_card_run"
+
+[[mutant]]
+name = "mutant_loop_probe_told_every_time"
+breaks = "a failing probe is told at every check, not once per streak"
+package = "bosund"
+test = "executor::tests::probes::a_failing_probe_keeps_its_card_ready_and_lets_the_next_card_run"

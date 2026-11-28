@@ -1,0 +1,25 @@
+# The card of #11 (part D) that adds the tool detectors X1, T1 and M1 of #210 over the columns
+# of parser version 4.
+[[mutant]]
+name = "mutant_heat_x1_threshold_inf"
+breaks = "X1 never fires: a command run verbatim again and again is not found"
+package = "bosun-heat"
+test = "detect::tools::tests::a_command_run_three_times_verbatim_fires"
+
+[[mutant]]
+name = "mutant_heat_t1_threshold_inf"
+breaks = "T1 never fires: no tool is slow"
+package = "bosun-heat"
+test = "detect::tools::tests::wall_time_is_ranked_per_tool"
+
+[[mutant]]
+name = "mutant_heat_m1_threshold_inf"
+breaks = "M1 never fires: no media share is too high"
+package = "bosun-heat"
+test = "detect::tools::tests::a_session_heavy_with_images_fires_the_media_share"
+
+[[mutant]]
+name = "mutant_heat_ignore_parser_version"
+breaks = "the tool detectors fire over rows of a parser that stores none of their columns"
+package = "bosun-heat"
+test = "detect::tools::tests::a_window_with_rows_of_an_older_parser_fires_nothing"

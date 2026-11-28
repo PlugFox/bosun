@@ -1,0 +1,25 @@
+# #161, the card of #8 that shows the leases (`lease.list`, the TUI's Resources tab, what a
+# waiting item waits for) and puts lease waits and worktree disk use in the report.
+[[mutant]]
+name = "mutant_api_lease_holder_across_identities"
+breaks = "lease.list names another identity's holder instead of saying busy"
+package = "bosund"
+test = "view_tests::the_resource_list_shows_another_identitys_holder_only_as_busy"
+
+[[mutant]]
+name = "mutant_api_wait_unnamed"
+breaks = "status.overview and item.get do not say what a waiting item waits for"
+package = "bosund"
+test = "view_tests::a_waiting_item_names_the_resource_and_its_holder"
+
+[[mutant]]
+name = "mutant_tui_resources_tab_blank"
+breaks = "the TUI's Resources tab draws no row"
+package = "bosun-tui"
+test = "view::tests::the_resources_tab_lists_holders_waits_and_worktrees"
+
+[[mutant]]
+name = "mutant_report_drop_lease_waits"
+breaks = "the report omits its lease waits section"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "markdown::tests::the_report_has_lease_waits_and_worktree_disk_use", "--exact"]

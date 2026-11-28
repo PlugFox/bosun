@@ -1,0 +1,24 @@
+# #162: the process sweep of named strays after an attempt (E12).
+[[mutant]]
+name = "mutant_loop_sweep_ignores_start_time"
+breaks = "the process sweep kills a listed process that started before the attempt"
+package = "bosund"
+test = "executor::tests::sweep::a_named_stray_started_during_the_attempt_is_killed_and_an_older_one_is_not"
+
+[[mutant]]
+name = "mutant_loop_sweep_unlogged"
+breaks = "the process sweep's kills are neither reported nor noted on the item"
+package = "bosund"
+test = "executor::tests::sweep::a_named_stray_started_during_the_attempt_is_killed_and_an_older_one_is_not"
+
+[[mutant]]
+name = "mutant_proc_named_matches_every_process"
+breaks = "processes_named lists every process of the user, whatever its name"
+package = "bosun-proc"
+test = "processes_named_finds_a_copy_of_the_helper_by_its_name_only"
+
+[[mutant]]
+name = "mutant_loop_sweep_kills_other_sessions"
+breaks = "the process sweep kills a listed process of another live session (#2)"
+package = "bosund"
+test = "executor::tests::sweep::a_stray_of_another_live_session_is_spared_by_the_sweep"

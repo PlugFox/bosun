@@ -1,0 +1,14 @@
+# #128: escape attempts and the members of a container.
+# Job Objects exist on Windows only.
+[[mutant]]
+name = "mutant_proc_allow_breakaway"
+breaks = "the Job Object allows breakaway; a grandchild leaves it and outlives the tree"
+package = "bosun-proc"
+test = "spawn::tests::a_grandchild_that_tries_to_escape_dies_with_the_tree"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_proc_members_child_only"
+breaks = "members lists the direct child only, not the descendants left in the container"
+package = "bosun-proc"
+test = "spawn::tests::members_lists_the_processes_left_in_the_container"

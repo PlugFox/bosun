@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_cli_heat_evaluate_error_exits_zero"
+breaks = "`bosun heat evaluate` exits 0 when a repository's evaluation failed"
+package = "bosun-cli"
+test = "heat::tests::an_evaluation_with_a_failed_repository_exits_nonzero"
+
+[[mutant]]
+name = "mutant_heat_list_sightings_unasked"
+breaks = "`heat.list` lists the sightings without `sightings`, as if they were proposals"
+package = "bosund"
+test = "heat_tests::a_sighting_is_listed_only_when_asked_for_and_is_counted_either_way"
+
+[[mutant]]
+name = "mutant_cli_heat_hides_the_failed_evaluation"
+breaks = "`bosun heat` does not say that a repository's last evaluation failed"
+package = "bosun-cli"
+test = "markdown::tests::waiting_sightings_and_a_failed_evaluation_are_said_under_an_empty_list"
+
+[[mutant]]
+name = "mutant_heat_subject_path_is_the_key"
+breaks = "a file subject is named by its canonical key, not as the repository tracks it"
+package = "bosun-heat"
+test = "reconcile::tests::a_file_subject_takes_the_case_and_separators_of_the_tracked_file"

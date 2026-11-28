@@ -1,0 +1,25 @@
+# #246: the refusals' and the device-check kill's writes checked where they are made, the
+# user's writes waiting for the lock deterministically, T1's subject scrubbed.
+[[mutant]]
+name = "mutant_breaker_counts_a_refused_lease"
+breaks = "a session whose lease is refused returns as an agent that could not be started, and the fast-death breaker counts it"
+package = "bosund"
+test = "executor::tests::leases::a_refused_lease_is_no_session_end_for_the_breaker"
+
+[[mutant]]
+name = "mutant_verdict_kill_in_device_check_records_at_call_site"
+breaks = "the call site records a run killed during its device check as not ready, whatever the helper decided"
+package = "bosund"
+test = "executor::tests::artifacts::a_kill_during_the_device_check_records_no_result"
+
+[[mutant]]
+name = "mutant_heat_land_without_lock"
+breaks = "heat.land writes while an evaluation holds the identity's lock"
+package = "bosund"
+test = "heat_tests::a_land_waits_for_a_running_evaluation"
+
+[[mutant]]
+name = "mutant_heat_t1_subject_unscrubbed"
+breaks = "T1's subject keeps a shell call's command head raw: a token typed as its first word reaches a proposal"
+package = "bosun-heat"
+test = "detect::tools::tests::t1_scrubs_the_command_head"

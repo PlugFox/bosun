@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_ingest_exec_is_read"
+breaks = "a script run by an interpreter is recorded as a read of it"
+package = "bosun-ingest"
+test = "tests::twelve_runs_of_a_script_are_execs_not_reads"
+
+[[mutant]]
+name = "mutant_ingest_unknown_is_read"
+breaks = "a file named by an unknown command is recorded as a read of it"
+package = "bosun-ingest"
+test = "shell::tests::an_unknown_verb_names_an_unknown_touch"

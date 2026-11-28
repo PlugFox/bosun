@@ -1,0 +1,19 @@
+# #147: the branch guard of worktree removal; the fast-forward's descendant check and
+# in-checkout move.
+[[mutant]]
+name = "mutant_git_worktree_remove_any_branch"
+breaks = "removing a worktree deletes a branch outside bosun/"
+package = "bosun-git"
+test = "worktree::tests::a_branch_outside_the_prefix_is_never_deleted"
+
+[[mutant]]
+name = "mutant_git_ff_skip_descendant_check"
+breaks = "a fast-forward moves a branch to a commit that does not descend from it"
+package = "bosun-git"
+test = "land::tests::a_commit_that_does_not_descend_from_the_branch_is_refused"
+
+[[mutant]]
+name = "mutant_git_ff_checked_out_by_ref"
+breaks = "a fast-forward moves a checked-out branch's ref and leaves its files behind"
+package = "bosun-git"
+test = "land::tests::a_clean_checkout_of_the_target_moves_with_its_files"

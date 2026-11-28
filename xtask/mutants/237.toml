@@ -1,0 +1,19 @@
+# #237, the card of #9 and #2 that redacts the Telegram token inside a bot URL, caps a secret
+# at what Windows' credential store takes and gives each channel row its own entry.
+[[mutant]]
+name = "mutant_redact_telegram_word_boundary"
+breaks = "the Telegram token is matched between `\\b`s, so a bot URL's token and one ending in `-` are left in"
+package = "bosun-core"
+test = "publish::redact::tests::a_telegram_token_inside_a_bot_url_is_redacted"
+
+[[mutant]]
+name = "mutant_notify_secret_cap_chars"
+breaks = "the secret cap counts 2,048 characters, more than Windows' credential blob takes"
+package = "bosun-notify"
+test = "tests::the_secret_cap_counts_utf16_units"
+
+[[mutant]]
+name = "mutant_notify_entry_without_id"
+breaks = "a channel's credential-store entry has no id, so `Ops` and `ops` share one on Windows"
+package = "bosun-notify"
+test = "tests::channels_differing_in_case_get_different_entries"

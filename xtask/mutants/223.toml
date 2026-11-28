@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_heat_metrics_md_estimate_unlabelled"
+breaks = "`bosun heat metrics` prints an estimated metric as exact"
+package = "bosun-cli"
+test = "markdown::tests::the_golden_heat_metrics_render_as_the_snapshot"

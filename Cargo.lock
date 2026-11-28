@@ -3480,6 +3480,8 @@ dependencies = [
  "cargo_metadata",
  "regex",
  "serde_json",
+ "tempfile",
+ "toml_edit",
 ]
 
 [[package]]

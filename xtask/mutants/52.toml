@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_runner_inline_daemon_comments"
+breaks = "the prompt builder inlines the daemon's own comments"
+package = "bosun-runner"
+test = "prompt::tests::daemon_comments_are_excluded_by_node_id_and_by_hidden_key"
+
+[[mutant]]
+name = "mutant_runner_limit_is_crash"
+breaks = "a usage-limit exit classifies as a crash"
+package = "bosun-runner"
+test = "claude::tests::a_limit_yields_its_reset_or_none"
+
+[[mutant]]
+name = "mutant_runner_loose_mcp"
+breaks = "the Claude command drops --strict-mcp-config"
+package = "bosun-runner"
+test = "claude::tests::the_command_loads_only_the_session_mcp_servers"
+
+[[mutant]]
+name = "mutant_runner_question_from_text"
+breaks = "a question in the agent's final text classifies the exit as a question"
+package = "bosun-runner"
+test = "claude::tests::a_question_in_the_text_is_not_a_question"

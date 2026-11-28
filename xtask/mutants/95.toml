@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_ingest_no_session_span"
+breaks = "the store's writer never sets a window's span from its messages"
+package = "bosun-ingest"
+test = "tests::an_ingested_session_links_a_commit_inside_its_span"

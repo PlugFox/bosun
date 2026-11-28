@@ -1,0 +1,38 @@
+[[mutant]]
+name = "mutant_core_tie_by_file"
+breaks = "a timestamp tie goes to the smaller file key, not the smaller session id"
+package = "bosun-core"
+test = "merge::tests::a_timestamp_tie_goes_to_the_smaller_session_not_the_smaller_file"
+
+[[mutant]]
+name = "mutant_recount_tie_by_path"
+breaks = "recount breaks a timestamp tie by path instead of by session id"
+package = "recount"
+test = "tests::a_timestamp_tie_goes_to_the_smaller_session"
+
+[[mutant]]
+name = "mutant_ingest_pass_files_summed"
+breaks = "a pass joined by a rescan counts each file once per walk"
+package = "bosun-ingest"
+test = "tests::backfill::a_pass_joined_by_a_rescan_counts_each_file_once"
+
+# The card of #6 that counts, per transcript, the lines of unknown record types and the
+# usage-bearing lines that billed nothing, and shows them in `bosun ingest status` and
+# `bosun doctor` (its own number was not known when it was written; its parent's stands in).
+[[mutant]]
+name = "mutant_ingest_drift_uncounted"
+breaks = "a batch counts no drift, so a renamed usage field reports clean"
+package = "bosun-ingest"
+test = "tests::unknown_records_and_unbilled_usage_records_are_counted_per_file"
+
+[[mutant]]
+name = "mutant_api_ingest_drift_unsummed"
+breaks = "`ingest.status` answers no drift counts"
+package = "bosund"
+test = "view_tests::ingest_status_sums_the_drift_counts_and_names_the_drifted_files"
+
+[[mutant]]
+name = "mutant_doctor_ingest_format_ignored"
+breaks = "`bosun doctor` never warns of a transcript format that moved under the parser"
+package = "bosun-cli"
+test = "doctor::tests::the_ingest_format_check_warns_above_the_share"

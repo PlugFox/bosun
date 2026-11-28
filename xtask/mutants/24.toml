@@ -1,0 +1,25 @@
+[[mutant]]
+name = "mutant_api_skip_instance_check"
+breaks = "the daemon does not look for a running instance and removes a live socket"
+package = "bosund"
+test = "a_second_instance_exits"
+
+[[mutant]]
+name = "mutant_api_first_identity"
+breaks = "methods ignore the identity argument and serve the first identity"
+package = "bosund"
+test = "tokens_never_cross_identities"
+
+[[mutant]]
+name = "mutant_api_extra_field"
+breaks = "a protocol type gains a field without the schema being regenerated"
+package = "bosun-api"
+cargo = ["xtask", "gen-api", "--check"]
+
+# The mode bits exist on Unix only; Windows has no such test.
+[[mutant]]
+name = "mutant_api_default_socket_mode"
+breaks = "the socket keeps the mode the umask gives it instead of 0600"
+package = "bosund"
+test = "the_socket_is_private"
+platform = "linux"

@@ -1,0 +1,6 @@
+# #137: the reasons of a refusal before the verdict are stored with the attempt.
+[[mutant]]
+name = "mutant_executor_drop_precondition_reasons"
+breaks = "a failed precondition's reasons are not stored: the report and prompt lack them"
+package = "bosund"
+test = "executor::tests::a_precondition_refusal_reaches_the_report_and_the_next_prompt"

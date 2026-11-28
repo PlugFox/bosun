@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_loop_unready_counts"
+breaks = "the loop maps the not-ready exit code to a failed run: the attempt counter moves"
+package = "bosund"
+test = "executor::tests::unready::a_not_ready_verdict_waits_and_runs_again_without_a_session_or_a_counted_attempt"

@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_queue_lint_references_unwarned"
+breaks = "a card that leans on an issue the session cannot read passes lint silently"
+package = "bosun-queue"
+test = "lint::tests::a_bare_issue_reference_in_the_acceptance_or_the_verdict_warns"
+
+[[mutant]]
+name = "mutant_queue_lint_provenance_warns"
+breaks = "a provenance line (`Parent:`, `Part of`) warns like a reference the card leans on"
+package = "bosun-queue"
+test = "lint::tests::provenance_lines_and_references_outside_the_acceptance_do_not_warn"
+
+[[mutant]]
+name = "mutant_queue_lint_parent_scanned"
+breaks = "a `Parent:` line in the acceptance section warns like a reference the card leans on"
+package = "bosun-queue"
+test = "lint::tests::provenance_lines_and_references_outside_the_acceptance_do_not_warn"
+
+[[mutant]]
+name = "mutant_runner_prompt_without_provenance_rule"
+breaks = "the session is not told that it cannot read GitHub and that a `#N` is provenance only"
+package = "bosun-runner"
+test = "prompt::tests::the_system_prompt_says_issue_references_are_provenance_only"

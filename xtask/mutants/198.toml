@@ -1,0 +1,19 @@
+# #198, the card of #7 that denies a session edits of its protected paths with `Edit(...)`
+# rules and names the item, its verdict and those paths in the system prompt.
+[[mutant]]
+name = "mutant_runner_no_protected_rules"
+breaks = "a session's `--disallowedTools` carries no `Edit(...)` rules for its protected paths, so the CLI lets it edit them"
+package = "bosun-runner"
+test = "claude::tests::protected_entries_become_edit_deny_rules"
+
+[[mutant]]
+name = "mutant_loop_protected_ignores_allowance"
+breaks = "a session is denied edits of the protected paths its card allows"
+package = "bosund"
+test = "executor::tests::denials::a_session_is_denied_edits_of_its_protected_paths_less_the_cards_allowance"
+
+[[mutant]]
+name = "mutant_runner_prompt_without_item_section"
+breaks = "the appended system prompt does not name the item, its verdict or its protected paths, so a compacted session loses them"
+package = "bosun-runner"
+test = "prompt::tests::the_system_prompt_names_the_item_its_verdict_and_its_protected_paths"

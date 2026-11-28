@@ -1,0 +1,14 @@
+# #130: the shim spawner and re-attach.
+[[mutant]]
+name = "mutant_shim_attach_by_pid"
+breaks = "attach takes a live pid for the shim whatever its start time"
+package = "bosun-proc"
+test = "attach_refuses_a_record_whose_pid_changed_hands"
+
+# Process groups are Unix; the test reads the groups from `/proc`.
+[[mutant]]
+name = "mutant_shim_child_shares_the_group"
+breaks = "the shim's child stays in the shim's process group; a kill misses its descendants"
+package = "bosun-proc"
+test = "a_session_lists_its_container_and_kill_tree_ends_it"
+platform = "linux"

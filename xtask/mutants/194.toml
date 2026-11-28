@@ -1,0 +1,12 @@
+# #194, the second card of #132: a stale transition costs its card, not the repository.
+[[mutant]]
+name = "mutant_loop_halt_on_stale"
+breaks = "a stale transition halts the repository's loop: one card stops every other"
+package = "bosund"
+test = "executor::tests::stale::a_stale_transition_of_the_item_in_flight_sends_it_to_needs_you_and_the_next_card_runs"
+
+[[mutant]]
+name = "mutant_loop_stale_on_any_refusal"
+breaks = "every refused transition costs its item only: the loop never halts"
+package = "bosund"
+test = "executor::tests::a_refused_transition_leaves_no_effect_without_its_row"

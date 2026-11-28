@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_heat_a1_threshold_inf"
+breaks = "A1 never fires: items that needed another attempt are not found"
+package = "bosun-heat"
+test = "detect::loops::tests::items_with_a_failed_attempt_fire_once_for_the_repository"
+
+[[mutant]]
+name = "mutant_heat_a1_counts_every_attempt"
+breaks = "A1 takes every attempt of the window for a failed one, whatever its state"
+package = "bosun-heat"
+test = "detect::loops::tests::a_passing_killed_or_limited_attempt_is_not_a_failed_one"

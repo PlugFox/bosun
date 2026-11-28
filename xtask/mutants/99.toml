@@ -1,0 +1,30 @@
+# #99: the guards of #59 in the loop; the "reaches Done" forms of #59's mutants.
+[[mutant]]
+name = "mutant_loop_skip_guards"
+breaks = "the loop skips the guards of #59: the protected-path item reaches Done"
+package = "bosund"
+test = "executor::tests::the_git_guards_refuse_before_the_verdict_and_the_trailers_reach_the_report"
+
+[[mutant]]
+name = "mutant_git_ignored_is_warning"
+breaks = "an item that leaves a new ignored file its verdict needs reaches Done"
+package = "bosund"
+test = "executor::tests::the_git_guards_refuse_before_the_verdict_and_the_trailers_reach_the_report"
+
+[[mutant]]
+name = "mutant_git_skip_protected_paths"
+breaks = "an item whose commits touch a protected path reaches Done"
+package = "bosund"
+test = "executor::tests::the_git_guards_refuse_before_the_verdict_and_the_trailers_reach_the_report"
+
+[[mutant]]
+name = "mutant_git_skip_config_snapshot"
+breaks = "an item that plants a hook reaches Done"
+package = "bosund"
+test = "executor::tests::the_git_guards_refuse_before_the_verdict_and_the_trailers_reach_the_report"
+
+[[mutant]]
+name = "mutant_git_trailer_all_commits"
+breaks = "a run's commit made with the trailer marker off gets the trailers and leaves the report"
+package = "bosund"
+test = "executor::tests::the_git_guards_refuse_before_the_verdict_and_the_trailers_reach_the_report"

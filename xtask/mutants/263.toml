@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_heat_fresh_unsettled"
+breaks = "an evaluation counts a session that ended inside the settle margin as new, before its transcript is ingested"
+package = "bosun-heat"
+test = "evaluate::tests::a_session_inside_the_settle_margin_is_not_fresh_yet"

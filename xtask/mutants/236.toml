@@ -1,0 +1,31 @@
+# #236, the card of #9 that fixes the outbox drainer's duplicates and losses (a refused mark,
+# a service's wait, a stop mid-send, a second drain of one item) and the path in a notice.
+[[mutant]]
+name = "mutant_outbox_send_before_mark_lands"
+breaks = "a delivered notice whose mark the store refused is sent again at the next pass"
+package = "bosund"
+test = "notify_outbox_tests::a_failed_mark_is_retried_and_never_resent"
+
+[[mutant]]
+name = "mutant_outbox_hold_only_failed_rows"
+breaks = "a service's `retry_after` holds only the refused rows, not the channel"
+package = "bosund"
+test = "notify_outbox_tests::a_retry_after_holds_every_row_of_the_channel"
+
+[[mutant]]
+name = "mutant_outbox_stop_aborts"
+breaks = "the drainer's stop aborts a send in flight before its mark"
+package = "bosund"
+test = "notify_outbox_tests::stop_lets_the_send_in_flight_land_its_mark"
+
+[[mutant]]
+name = "mutant_loop_drained_key_per_item"
+breaks = "the `ready_drained` key names the item, not its claim"
+package = "bosund"
+test = "executor::tests::notify::a_second_drain_after_a_reclaim_queues_a_second_notice"
+
+[[mutant]]
+name = "mutant_store_notice_repo_path"
+breaks = "a notice names a repository without a name by its path"
+package = "bosun-store"
+test = "notify::tests::a_notice_never_names_a_repository_by_its_path"

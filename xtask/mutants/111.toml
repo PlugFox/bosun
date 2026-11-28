@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_report_tails_on_public"
+breaks = "the visibility is not asked: a public repository's sticky report carries verdict output"
+package = "bosund"
+test = "executor::tests::board_scenes::the_verdict_tail_is_published_on_a_private_repository_only"
+
+[[mutant]]
+name = "mutant_queue_closed_not_cancel"
+breaks = "a closed issue is not a cancel: the item in flight runs on"
+package = "bosund"
+test = "executor::tests::board_scenes::an_issue_closed_mid_session_cancels_the_item_and_kills_the_session"

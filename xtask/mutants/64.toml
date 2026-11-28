@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_mcp_skip_handshake"
+breaks = "a session whose bosun-mcp never says hello runs on without its tools"
+package = "bosund"
+test = "executor::tests::a_session_whose_mcp_server_cannot_start_is_retried_once_then_needs_you"
+
+[[mutant]]
+name = "mutant_mcp_extra_tool"
+breaks = "bosun-mcp lists a `done` tool"
+package = "bosun-mcp"
+test = "server::tests::tools_list_is_exactly_the_three_tools"
+
+[[mutant]]
+name = "mutant_mcp_config_in_tree"
+breaks = "the per-session MCP configuration is written into the working tree"
+package = "bosund"
+test = "executor::tests::a_tool_call_reaches_the_store_through_bosun_mcp_and_the_configuration_stays_private"

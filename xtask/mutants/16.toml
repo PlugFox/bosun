@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_recount_last_block"
+breaks = "recount takes the last usage block per session instead of the sum"
+package = "recount"
+test = "tests::every_fixture_equals_its_expected"
+
+[[mutant]]
+name = "mutant_recount_no_dedup"
+breaks = "recount sums every record instead of every message"
+package = "recount"
+test = "tests::a_split_message_counts_once"
+
+[[mutant]]
+name = "mutant_fixture_lint_off"
+breaks = "lint-fixtures accepts everything"
+package = "xtask"
+test = "fixtures::tests::a_bad_fixture_is_rejected"

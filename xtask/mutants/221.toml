@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_api_probe_wait_unnamed"
+breaks = "status.overview and item.get do not show a card waiting on a failing probe"
+package = "bosund"
+test = "view_tests::a_card_waiting_on_a_failing_probe_is_shown_to_its_own_identity"
+
+[[mutant]]
+name = "mutant_cli_probe_wait_unprinted"
+breaks = "bosun status and bosun item print nothing of a card's failing probe"
+package = "bosun-cli"
+test = "work::tests::a_card_waiting_on_a_failing_probe_names_the_resource"

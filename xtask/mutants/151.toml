@@ -1,0 +1,18 @@
+# #151: landing by rebase-then-reverify in the item machine.
+[[mutant]]
+name = "mutant_core_rebased_lands_unverified"
+breaks = "a rebased commit lands on the verdict that passed before the rebase"
+package = "bosun-core"
+test = "item::tests::a_rebased_commit_is_verified_again_before_it_lands"
+
+[[mutant]]
+name = "mutant_core_landing_failure_uncounted"
+breaks = "a rebased commit failing its verdict starts a new attempt uncounted"
+package = "bosun-core"
+test = "item::tests::a_rebased_commit_that_fails_its_verdict_is_a_failed_attempt"
+
+[[mutant]]
+name = "mutant_core_conflict_sessions_unbounded"
+breaks = "every landing conflict starts another session"
+package = "bosun-core"
+test = "item::tests::a_second_conflict_needs_the_user"

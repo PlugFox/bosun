@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_loop_accept_pre_rebase_verdict"
+breaks = "a rebased head lands on the strength of the verdict before the rebase"
+package = "bosund"
+test = "executor::tests::landing::a_rebase_that_breaks_the_verdict_does_not_land"
+
+[[mutant]]
+name = "mutant_loop_land_while_deferred"
+breaks = "a deferred fast-forward of the target is reported as landed"
+package = "bosund"
+test = "executor::tests::landing::a_dirty_checkout_of_the_target_defers_the_landing_and_holds_the_queue"
+
+[[mutant]]
+name = "mutant_loop_land_ref_only"
+breaks = "landing moves the user's branch by its ref alone, not its checkout"
+package = "bosund"
+test = "executor::tests::landing::a_target_that_moved_is_rebased_onto_and_verified_again"

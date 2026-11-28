@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_heat_dismiss_without_token"
+breaks = "heat.dismiss dismisses a proposal without the operator token"
+package = "bosund"
+test = "heat_tests::a_dismissed_proposal_leaves_the_list_and_needs_the_operator_token"
+
+[[mutant]]
+name = "mutant_heat_list_drops_target"
+breaks = "`bosun heat` prints a proposal without its target"
+package = "bosun-cli"
+test = "markdown::tests::bosun_heat_lists_metric_value_target_and_window"
+
+[[mutant]]
+name = "mutant_heat_timer_at_start"
+breaks = "the daemon's heat timer ignores the stored last evaluation: every start evaluates again"
+package = "bosund"
+test = "heat::tests::a_restart_does_not_evaluate_again"

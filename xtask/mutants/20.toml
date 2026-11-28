@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_ingest_last_block"
+breaks = "the parser keeps the last usage block per file instead of every message"
+package = "bosun-ingest"
+test = "claude::tests::every_fixture_equals_its_expected"
+
+[[mutant]]
+name = "mutant_ingest_gap_keeps_line"
+breaks = "a gap's reason carries the line"
+package = "bosun-ingest"
+test = "claude::tests::a_gap_holds_none_of_its_line"
+
+[[mutant]]
+name = "mutant_ingest_abort_on_gap"
+breaks = "a gap aborts the rest of the file"
+package = "bosun-ingest"
+test = "claude::tests::the_rest_of_a_file_parses_after_a_gap"

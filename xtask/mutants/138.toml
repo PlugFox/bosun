@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_publish_redact_before_clean"
+breaks = "the report redacts text before cleaning it, so a secret split by an invisible character is published"
+package = "bosun-core"
+test = "publish::report::tests::a_secret_split_by_an_invisible_character_is_redacted"

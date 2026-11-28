@@ -1,0 +1,6 @@
+[[mutant]]
+name = "mutant_config_hash_always_extended"
+breaks = "the keys added by #149 are hashed at their defaults, so a stage-1 repository's hash changes"
+package = "bosun-config"
+test = "tests::a_stage_1_repository_keeps_its_hash"
+platform = "windows"

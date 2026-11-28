@@ -1,0 +1,7 @@
+# The cfg is in bosun-store's link query; the check reads real repositories through
+# bosun-ingest's commit reader into the store, so it is bosun-ingest's test.
+[[mutant]]
+name = "mutant_commit_time_only"
+breaks = "a commit is linked to sessions by time alone, whatever their repository"
+package = "bosun-ingest"
+test = "git::tests::each_commit_links_only_within_its_repository"

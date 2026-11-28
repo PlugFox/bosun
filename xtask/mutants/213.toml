@@ -1,0 +1,13 @@
+# #213, the card of #8 that pushes the Git LFS objects of a `pr` landing's commits to the
+# forge before the branch, and refuses such a landing on a machine without git-lfs.
+[[mutant]]
+name = "mutant_loop_lfs_not_pushed"
+breaks = "a pull request's branch reaches the forge without its Git LFS objects (on a machine without git-lfs the scene is skipped and the mutant survives)"
+package = "bosund"
+test = "executor::tests::lfs::a_pull_request_push_carries_the_lfs_objects"
+
+[[mutant]]
+name = "mutant_loop_lfs_pushed_without_git_lfs"
+breaks = "on a machine without git-lfs a pull request's branch is pushed with bare Git LFS pointers whose objects the forge never gets"
+package = "bosund"
+test = "executor::landing::tests::lfs_pointers_without_git_lfs_refuse_the_push"

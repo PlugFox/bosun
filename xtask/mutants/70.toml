@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_cli_action_without_command"
+breaks = "an operator action of the shared table (restart-item) has no CLI command"
+package = "bosun-cli"
+test = "tests::every_action_has_a_command"
+
+[[mutant]]
+name = "mutant_api_queue_other_identity"
+breaks = "queue.get and queue.lint read the repositories of every identity, not only the one asked for"
+package = "bosund"
+test = "view_tests::a_queue_holds_only_the_identitys_repositories"

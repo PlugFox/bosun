@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_publish_pr_body_overwrite"
+breaks = "updating a pull request body replaces all of it, not only the daemon's region"
+package = "bosun-core"
+test = "publish::pr::tests::an_update_rewrites_only_the_daemon_region"
+
+[[mutant]]
+name = "mutant_publish_pr_raw_summary"
+breaks = "the agent's summary goes into the pull request body unsanitised"
+package = "bosun-core"
+test = "publish::pr::tests::the_hostile_corpus_stays_inert_in_a_pull_request_body"

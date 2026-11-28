@@ -1,0 +1,12 @@
+# #149: landing modes and shared build directories in the configuration.
+[[mutant]]
+name = "mutant_config_landing_without_worktree"
+breaks = "`landing.mode = \"merge\"` is accepted without a worktree"
+package = "bosun-config"
+test = "tests::merge_and_pr_need_a_worktree"
+
+[[mutant]]
+name = "mutant_config_shared_build_any_resource"
+breaks = "a shared build directory names a missing or non-exclusive resource"
+package = "bosun-config"
+test = "tests::a_shared_build_names_an_exclusive_resource_and_a_directory_outside_the_repository"

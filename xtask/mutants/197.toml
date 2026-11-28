@@ -1,0 +1,26 @@
+# #197, the card of #7 that counts a repository's tests, assertions and switched-off tests at
+# an item's base and at the commit its verdict judged (`repo.<name>.policy.census`) and sends a
+# wrong-way move to Needs you.
+[[mutant]]
+name = "mutant_loop_skip_census"
+breaks = "the census never runs: an item that deletes an assertion reaches Done"
+package = "bosund"
+test = "executor::tests::census::an_item_that_deletes_an_assertion_goes_to_needs_you_with_the_counts"
+
+[[mutant]]
+name = "mutant_loop_census_ignores_allowance"
+breaks = "the card's `allow-census` is not passed: an allowed drop goes to Needs you"
+package = "bosund"
+test = "executor::tests::census::a_card_that_allows_the_drop_lands"
+
+[[mutant]]
+name = "mutant_git_census_reads_working_tree"
+breaks = "the census greps the working tree instead of the commit's tree"
+package = "bosun-git"
+test = "census::tests::counts_lines_of_the_glob_at_a_commit_not_in_the_working_tree"
+
+[[mutant]]
+name = "mutant_git_census_cap_unchecked"
+breaks = "a capped census counter (switched-off tests) may rise"
+package = "bosun-git"
+test = "census::tests::a_drop_of_a_kept_counter_or_a_rise_of_a_capped_one_is_a_finding_unless_allowed"

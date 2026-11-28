@@ -7,7 +7,7 @@ carried these lines itself; one file means a change of a rule (the registration 
 example) is one commit, not an edit of every queued card.
 
 - You cannot read GitHub from the session (`gh` answers 401 there by design, #139): everything the card depends on is quoted in it or in this file. Read the card in full first. Follow the style of the crate you touch (module docs, test names as sentences, `// Mutant (`name`): ...` comments at the mutated line).
-- Register each mutant in the root `Cargo.toml` (`check-cfg` list) and in `xtask/src/mutants.rs` (`issue`: the card's number; `check`: the test that goes red; `platform` only when it is truly platform-only), then watch it go red: `cargo xtask mutants <name>`. Afterwards delete `target/mutants/<name>` (each is 0.1-4 GB).
+- Register each mutant by creating `xtask/mutants/<the card's number>.toml` (one `[[mutant]]` per mutant; see `xtask/src/mutants.rs`'s module doc for the keys; `test`: the test that goes red; `platform` only when it is truly platform-only) and in the root `Cargo.toml` (`check-cfg` list), then watch it go red: `cargo xtask mutants <name>`. Afterwards delete `target/mutants/<name>` (each is 0.1-4 GB).
 - Before you finish: `cargo fmt --all`, `cargo clippy -p <each crate you touched> --all-targets -- -D warnings`, `cargo xtask check-deps`, `cargo test -p xtask`, and the tests of the crates you touched.
 - Tests: follow the `## Tests` section of `CLAUDE.md` (cargo-nextest, #234).
 - For `bosun-cli` run only its unit tests: `cargo test -p bosun-cli --bin bosun`. Never run its `tests/install.rs` (it registers a real scheduled task, #117), and never run the whole workspace's tests without nextest's default filter.

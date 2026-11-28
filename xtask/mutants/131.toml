@@ -1,0 +1,14 @@
+# Only a Windows console can be gone from under its process.
+[[mutant]]
+name = "mutant_proc_children_inherit_console"
+breaks = "the daemon's console children share its console: once its host is gone, they fail at load"
+package = "bosund"
+test = "console_tests::children_start_after_the_hosting_console_has_ended"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_log_panics_without_stderr"
+breaks = "a log line panics when standard error is a console that is gone"
+package = "bosund"
+test = "console_tests::children_start_after_the_hosting_console_has_ended"
+platform = "windows"

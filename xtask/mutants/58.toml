@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_runner_merge_streams"
+breaks = "the verdict line is the interleaved tail's last line, not stdout's"
+package = "bosun-runner"
+test = "verdict::tests::a_stderr_line_after_stdouts_match_reports_the_stdout_line"
+
+[[mutant]]
+name = "mutant_runner_no_flaky_names"
+breaks = "the libtest failure parser returns no names"
+package = "bosun-runner"
+test = "verdict::tests::libtest_output_with_three_failures_yields_the_three_names"
+
+[[mutant]]
+name = "mutant_runner_no_verdict_timeout"
+breaks = "the verdict timeout never fires, so a hanging verdict holds the attempt"
+package = "bosun-runner"
+test = "verdict::tests::a_verdict_past_its_timeout_is_timeout_and_no_descendant_survives"

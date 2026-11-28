@@ -1,0 +1,19 @@
+[[mutant]]
+name = "mutant_proc_kill_parent_only"
+breaks = "kill_tree kills the direct child only, not its container"
+package = "bosun-proc"
+test = "spawn::tests::kill_tree_kills_a_child_and_its_grandchild"
+
+[[mutant]]
+name = "mutant_proc_skip_start_time"
+breaks = "reap kills a process by pid alone, whatever its start time"
+package = "bosun-proc"
+test = "key::tests::reap_spares_a_process_whose_start_time_differs"
+
+# Job Objects exist on Windows only.
+[[mutant]]
+name = "mutant_proc_no_kill_on_close"
+breaks = "the Job Object lacks kill-on-close; a dead holder's descendants live on"
+package = "bosun-proc"
+test = "spawn::tests::a_dead_holder_leaves_no_descendant"
+platform = "windows"

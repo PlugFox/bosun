@@ -1,0 +1,18 @@
+# #125: landing.
+[[mutant]]
+name = "mutant_git_rebase_keep_conflict"
+breaks = "a conflicting rebase is left in the worktree"
+package = "bosun-git"
+test = "land::tests::a_conflicting_rebase_is_aborted_and_reported"
+
+[[mutant]]
+name = "mutant_git_ff_dirty_checkout"
+breaks = "a fast-forward moves a checkout with local changes"
+package = "bosun-git"
+test = "land::tests::a_dirty_checkout_of_the_target_defers_the_fast_forward"
+
+[[mutant]]
+name = "mutant_git_ff_ignores_eol"
+breaks = "a fast-forward writes the user's checkout without its line-ending policy"
+package = "bosund"
+test = "executor::tests::landing::a_checkout_with_autocrlf_lands_clean_with_its_line_endings"

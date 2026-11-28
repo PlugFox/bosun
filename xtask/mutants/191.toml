@@ -1,0 +1,31 @@
+# #191, the card of #186 (its finding 4) that lets `bosun with` survive a daemon restart.
+# `bosun with` across a daemon restart (finding 4 of #186).
+[[mutant]]
+name = "mutant_cli_with_release_not_reconnected"
+breaks = "the release after the command never reaches a restarted daemon"
+package = "bosun-cli"
+test = "with::tests::the_release_after_a_daemon_restart_reaches_the_new_daemon_with_its_token"
+
+[[mutant]]
+name = "mutant_cli_with_wait_not_reconnected"
+breaks = "a daemon restart while bosun with waits ends it with an error, the command unrun"
+package = "bosun-cli"
+test = "with::tests::a_wait_that_loses_the_daemon_asks_the_restarted_one_and_runs_the_command"
+
+[[mutant]]
+name = "mutant_cli_with_runs_after_daemon_lost"
+breaks = "bosun with runs its command although the daemon never came back to grant the lease"
+package = "bosun-cli"
+test = "with::tests::a_daemon_that_does_not_come_back_ends_the_wait_without_running_the_command"
+
+[[mutant]]
+name = "mutant_cli_with_retry_unbounded"
+breaks = "a daemon that answers hello but drops the lease call keeps bosun with retrying for ever"
+package = "bosun-cli"
+test = "with::tests::a_daemon_that_keeps_dropping_the_call_ends_the_wait_within_the_patience"
+
+[[mutant]]
+name = "mutant_cli_with_withdraw_reconnects"
+breaks = "Ctrl-C while bosun with waits withdraws over a cut-short connection, or waits a minute"
+package = "bosun-cli"
+test = "with::tests::ctrl_c_mid_call_withdraws_on_a_connection_of_its_own"

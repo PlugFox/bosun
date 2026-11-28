@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_core_async_runtime"
+breaks = "bosun-core depends on the async runtime"
+package = "bosun-core"
+cargo = ["xtask", "check-deps"]

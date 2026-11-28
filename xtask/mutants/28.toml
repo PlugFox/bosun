@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_install_boot_trigger"
+breaks = "the Windows task starts at boot instead of at the user's logon"
+package = "bosun-cli"
+test = "artefact::tests::each_artefact_names_a_logon_trigger"
+
+[[mutant]]
+name = "mutant_doctor_skip_retention"
+breaks = "doctor skips the cleanupPeriodDays check against the reingest window"
+package = "bosun-cli"
+test = "doctor_warns_when_cleanup_period_is_below_the_reingest_window"

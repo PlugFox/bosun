@@ -1,0 +1,12 @@
+# #148: the prompt through a stdin file of the shim.
+[[mutant]]
+name = "mutant_shim_stdin_closed"
+breaks = "the shim ignores the spec's stdin file and gives the child a closed stdin"
+package = "bosun-proc"
+test = "a_child_reads_its_prompt_from_the_stdin_file"
+
+[[mutant]]
+name = "mutant_shim_accept_old_spec"
+breaks = "the version of a spec is not compared; an older spec is run"
+package = "bosun-proc"
+test = "a_version_1_spec_is_refused_by_name"

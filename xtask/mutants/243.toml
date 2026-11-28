@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_verdict_kill_in_device_check_recorded"
+breaks = "a run killed during its device check is recorded as not ready while the machine counts a failed run"
+package = "bosund"
+test = "executor::verdict::tests::a_kill_during_the_device_check_records_no_verdict_run"
+
+[[mutant]]
+name = "mutant_artifact_digest_keeps_escape"
+breaks = "a sha256sum line for a Windows path keeps its leading backslash and does not parse"
+package = "bosund"
+test = "executor::artifact::tests::a_sha256sum_line_for_a_windows_path_is_parsed"
+
+[[mutant]]
+name = "mutant_outbox_device_note_by_attempt_only"
+breaks = "the attempts-exhausted comment quotes an earlier run's device note of the attempt"
+package = "bosund"
+test = "executor::outbox::tests::the_exhausted_comment_quotes_only_the_failing_runs_device_note"
+
+[[mutant]]
+name = "mutant_loop_probing_kept_on_early_return"
+breaks = "a poll that returns before its probes keeps the cards shown waiting on a probe"
+package = "bosund"
+test = "executor::tests::probes::a_failed_claim_check_clears_the_probe_wait"

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_tui_no_confirm"
+breaks = "an action key of the TUI sends its action at once, without its confirmation"
+package = "bosun-tui"
+test = "feed::tests::a_key_without_its_confirmation_sends_nothing"
+
+[[mutant]]
+name = "mutant_tui_no_reconnect"
+breaks = "the TUI never opens its request connection again once it broke"
+package = "bosun-tui"
+test = "feed::tests::the_view_survives_a_daemon_restart"

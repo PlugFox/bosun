@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_queue_draft_lookup_skipped"
+breaks = "create_draft does not look for the draft of its key, so a replay makes another"
+package = "bosun-queue"
+test = "local::tests::a_draft_is_appended_to_backlog_once_per_key"
+
+[[mutant]]
+name = "mutant_queue_draft_on_public_project"
+breaks = "create_draft ignores that the project is public and publishes the draft on it"
+package = "bosun-queue"
+test = "projects_v2::tests::a_public_project_gets_no_draft"
+
+[[mutant]]
+name = "mutant_loop_lazy_draft_unsupported"
+breaks = "the daemon's lazy board keeps the trait's default and creates no draft"
+package = "bosund"
+test = "executor::tests::board_scenes::a_lazy_board_creates_drafts_through_its_backend"

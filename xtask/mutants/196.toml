@@ -1,0 +1,36 @@
+# #196, the card of #7 that pauses a repository whose sessions keep dying at once (the
+# fast-death breaker).
+# The fast-death breaker: sessions that keep dying at once pause the repository (#7).
+[[mutant]]
+name = "mutant_loop_no_fast_death_breaker"
+breaks = "the loop observes no session end: instant deaths drain the queue to Needs you"
+package = "bosund"
+test = "executor::tests::fast_death::three_sessions_dying_at_once_pause_the_repository_until_resume"
+
+[[mutant]]
+name = "mutant_loop_fast_death_streak_never_resets"
+breaks = "an end that should reset the fast-death streak leaves it"
+package = "bosund"
+test = "executor::tests::fast_death::a_quick_passing_session_between_crashes_resets_the_streak"
+
+[[mutant]]
+name = "mutant_loop_fast_death_counts_kills"
+breaks = "a session the daemon killed counts toward the fast-death streak"
+package = "bosund"
+test = "executor::breaker::tests::only_a_crash_that_ended_by_itself_within_the_window_counts"
+
+[[mutant]]
+name = "mutant_core_fast_death_charges_a_crash"
+breaks = "the session that trips the fast-death breaker is charged as a crash"
+package = "bosun-core"
+test = "item::tests::a_fast_death_parks_the_item_paused_and_charges_it_nothing"
+
+# Red on every platform: the check compares the hash at the defaults with the same
+# configuration's hash under the encoding without the `fast_death/2` part, computed in the
+# test; the mutant adds that part to the one and not the other. (The pinned value it once
+# depended on is `cfg(windows)` only, so on Linux it stayed green.)
+[[mutant]]
+name = "mutant_config_fast_death_always_hashed"
+breaks = "the fast-death keys enter the configuration hash at their defaults too"
+package = "bosun-config"
+test = "tests::the_fast_death_keys_change_the_hash_only_when_not_default"

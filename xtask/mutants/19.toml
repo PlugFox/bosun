@@ -1,0 +1,19 @@
+[[mutant]]
+name = "mutant_store_commit_per_row"
+breaks = "the writer commits each row of a batch on its own"
+package = "bosun-store"
+test = "writer::tests::an_abort_mid_batch_leaves_the_whole_batch_or_none"
+
+[[mutant]]
+name = "mutant_store_accept_newer"
+breaks = "a database newer than the binary is not refused"
+package = "bosun-store"
+test = "open::tests::a_newer_database_is_refused_untouched"
+
+# The mode bits exist on Unix only; Windows has no such test.
+[[mutant]]
+name = "mutant_store_default_perms"
+breaks = "database files get the default mode instead of 0600"
+package = "bosun-store"
+test = "open::tests::database_files_are_private"
+platform = "linux"

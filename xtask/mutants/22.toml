@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_ingest_backfill_first"
+breaks = "backfill work is taken before live tails"
+package = "bosun-ingest"
+test = "tests::backfill::a_live_file_is_tailed_during_the_backfill"
+
+[[mutant]]
+name = "mutant_ingest_backfill_from_zero"
+breaks = "a restarted ingest ignores the stored offsets and backfills from zero"
+package = "bosun-ingest"
+test = "tests::backfill::a_killed_backfill_resumes_without_parsing_a_byte_twice"
+
+[[mutant]]
+name = "mutant_ingest_unbounded"
+breaks = "the cap on open files is removed"
+package = "bosun-ingest"
+test = "tests::backfill::the_backfill_holds_its_bounds"

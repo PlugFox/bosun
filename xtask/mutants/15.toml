@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_xtask_no_build_step"
+breaks = "the mutant runner accepts a mutant that does not build"
+package = "xtask"
+test = "mutants::tests::a_build_failure_is_not_red"

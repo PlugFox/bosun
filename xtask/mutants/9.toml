@@ -1,0 +1,111 @@
+# The card of #9 that builds what every notification channel stands on: `bosun-notify` with
+# the credential store, the channel rows of each identity, `notify.channel.*`, `bosun notify`
+# and doctor's `notify` check (its own number was not known when it was written; its parent's
+# stands in).
+[[mutant]]
+name = "mutant_notify_secret_in_row"
+breaks = "`notify.channel.add` stores the channel's secret in its row's parameters too"
+package = "bosund"
+test = "notify_tests::a_channel_secret_goes_to_the_credential_store_not_the_database"
+
+[[mutant]]
+name = "mutant_notify_list_every_identity"
+breaks = "`notify.channel.list` lists the channels of every served identity"
+package = "bosund"
+test = "notify_tests::another_identitys_channels_are_never_listed_or_removed"
+
+[[mutant]]
+name = "mutant_notify_no_operator_token"
+breaks = "the `notify.channel.*` writes skip the operator token"
+package = "bosund"
+test = "notify_tests::the_channel_writes_take_the_operator_token"
+
+[[mutant]]
+name = "mutant_doctor_notify_secret_unchecked"
+breaks = "`bosun doctor`'s `notify` check reports every channel ok, its secret missing or not"
+package = "bosun-cli"
+test = "doctor::tests::the_notify_check_names_each_channel_and_whether_its_secret_is_present"
+
+[[mutant]]
+name = "mutant_cli_notify_secret_argument"
+breaks = "`bosun notify add` takes the secret as a `--secret` option"
+package = "bosun-cli"
+test = "notify::tests::the_secret_is_read_from_stdin_never_from_the_arguments"
+
+# The card of #9 that delivers notices through each identity's notification outbox: the
+# delivery policy, the rendering, the outbox rows queued with their events, and the drainer
+# (its own number was not known when it was written; its parent's stands in).
+[[mutant]]
+name = "mutant_notify_no_gap"
+breaks = "the delivery policy ignores a channel's minimum gap between messages"
+package = "bosun-notify"
+test = "policy::tests::a_burst_within_the_gap_is_one_message"
+
+[[mutant]]
+name = "mutant_notify_keep_stale"
+breaks = "the delivery policy never drops a notice for its age"
+package = "bosun-notify"
+test = "policy::tests::a_notification_older_than_the_maximum_age_is_dropped_not_sent"
+
+[[mutant]]
+name = "mutant_store_notify_every_channel"
+breaks = "a queued notice fans out to every channel, its events and removal ignored"
+package = "bosun-store"
+test = "notify::tests::a_needs_you_transition_queues_one_row_per_subscribed_channel"
+
+# The cfg changes bosun-store; its check is the daemon's restart test.
+[[mutant]]
+name = "mutant_notify_no_dedup_key"
+breaks = "every queued notice gets a fresh key, so a replay is queued and delivered again"
+package = "bosund"
+test = "notify_outbox_tests::a_needs_you_notification_is_delivered_once_across_a_daemon_restart"
+
+[[mutant]]
+name = "mutant_notify_shared_channel"
+breaks = "each identity's drainer sends through the channels of every served identity"
+package = "bosund"
+test = "notify_outbox_tests::a_needs_you_item_of_one_identity_never_reaches_another_identitys_channel"
+
+[[mutant]]
+name = "mutant_loop_no_drained_notice"
+breaks = "the loop never queues the `ready_drained` notice"
+package = "bosund"
+test = "executor::tests::notify::a_needs_you_card_and_a_drained_ready_column_queue_one_notification_each"
+
+[[mutant]]
+name = "mutant_loop_no_breaker_notice"
+breaks = "the fast-death breaker's pause queues no `repo_paused` notice"
+package = "bosund"
+test = "executor::tests::notify::a_breaker_pause_queues_one_repo_paused_notification"
+
+# The card of #9 that adds the `telegram` channel kind (its own number was not known when it
+# was written; its parent's stands in).
+[[mutant]]
+name = "mutant_telegram_parse_mode"
+breaks = "the Telegram request asks for a markup mode (`parse_mode`)"
+package = "bosun-notify"
+test = "telegram::tests::a_message_is_posted_as_plain_text_to_the_chat"
+
+[[mutant]]
+name = "mutant_telegram_no_cap"
+breaks = "a Telegram message is posted uncut and unscrubbed"
+package = "bosun-notify"
+test = "telegram::tests::a_long_message_is_cut_to_the_cap_and_its_secrets_redacted"
+
+[[mutant]]
+name = "mutant_telegram_token_in_error"
+breaks = "a Telegram error names the request URL with the bot token"
+package = "bosun-notify"
+test = "telegram::tests::a_rate_limit_waits_as_told_and_no_error_names_the_token"
+
+[[mutant]]
+name = "mutant_telegram_ignore_retry_after"
+breaks = "a Telegram 429 drops the service's `retry_after`"
+package = "bosun-notify"
+test = "telegram::tests::a_rate_limit_waits_as_told_and_no_error_names_the_token"
+
+[[mutant]]
+name = "mutant_redact_skip_telegram_token"
+breaks = "the redactor does not know the Telegram bot-token shape"
+package = "bosun-core"
+test = "publish::redact::tests::a_telegram_bot_token_is_redacted"

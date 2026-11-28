@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_report_no_window"
+breaks = "the cost-state agreement compares every message of a session, not its window"
+package = "bosun-heat"
+test = "exact::tests::the_agreement_counts_the_provider_window_only"
+
+[[mutant]]
+name = "mutant_ingest_subagent_cost_state"
+breaks = "a cost-state line in a sub-agent file replaces the root session's check"
+package = "bosun-ingest"
+test = "tests::a_subagent_cost_state_is_not_the_session_check"

@@ -1,0 +1,31 @@
+# #242: proposal keys per repository, the user's writes under the evaluation's lock, F1 and
+# R1 within their window, T1 without subagents, the tool gate per provider.
+[[mutant]]
+name = "mutant_heat_proposal_key_without_repo"
+breaks = "a proposal's key hashes the dedup key alone: a second repository with the same finding in one evaluation breaks the key's unique constraint and loses its batch"
+package = "bosund"
+test = "heat_tests::two_repositories_with_one_subject_get_two_proposals"
+
+[[mutant]]
+name = "mutant_heat_user_write_without_lock"
+breaks = "heat.dismiss writes while an evaluation holds the identity's lock"
+package = "bosund"
+test = "heat_tests::a_dismiss_waits_for_a_running_evaluation"
+
+[[mutant]]
+name = "mutant_heat_loop_attempts_unwindowed"
+breaks = "F1 and R1 count the flaky tests and denials of attempts that started before the window"
+package = "bosun-heat"
+test = "detect::loops::tests::a_flaky_test_of_an_attempt_before_the_window_is_not_counted"
+
+[[mutant]]
+name = "mutant_heat_t1_times_subagents"
+breaks = "T1 times Task and Agent, whose wall time is a whole subagent run"
+package = "bosun-heat"
+test = "detect::tools::tests::t1_leaves_out_the_subagent_tools"
+
+[[mutant]]
+name = "mutant_heat_tool_gate_any_provider"
+breaks = "the tool gate compares any provider's parser version with Claude's: a provider that stores no tool figures passes it or is told to reingest"
+package = "bosun-heat"
+test = "detect::tools::tests::a_provider_without_tool_figures_is_insufficient_with_its_own_reason"

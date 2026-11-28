@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_tui_ignore_resync"
+breaks = "the Session tab ignores a resync of its tail and keeps the lines it has, with a gap"
+package = "bosun-tui"
+test = "feed::tests::after_a_resync_the_tail_is_refetched_with_no_gap"
+
+[[mutant]]
+name = "mutant_tui_pace_unlabelled"
+breaks = "the Tokens tab shows the reference pace without saying it is configured"
+package = "bosun-tui"
+test = "view::tests::the_speedometer_labels_its_reference_configured"

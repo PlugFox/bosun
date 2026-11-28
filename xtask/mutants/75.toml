@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_doctor_skip_stop_hook"
+breaks = "doctor does not look for a Stop hook left in a configured repository's agent settings"
+package = "bosun-cli"
+test = "doctor_reports_a_leftover_stop_hook_by_path"

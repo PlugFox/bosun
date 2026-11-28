@@ -1,0 +1,8 @@
+# #239, the card of #12 found in the review of run 6: mutant children without the developer's
+# git configuration, a platform-independent fast-death hash check, a census that greps without
+# colour.
+[[mutant]]
+name = "mutant_git_census_colour"
+breaks = "the census greps with the repository's colour: escape codes break the counts"
+package = "bosun-git"
+test = "census::tests::counts_with_colour_forced_in_the_repository_config"

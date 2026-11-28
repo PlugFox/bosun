@@ -1,0 +1,29 @@
+[[mutant]]
+name = "mutant_git_skip_clean_tree"
+breaks = "the clean-tree precondition passes every working tree"
+package = "bosun-git"
+test = "tests::an_untracked_file_fails_clean_tree"
+
+[[mutant]]
+name = "mutant_git_skip_ancestry"
+breaks = "the ancestry precondition passes a rewritten base and zero commits"
+package = "bosun-git"
+test = "tests::a_reset_below_base_and_a_recommit_fails_ancestry"
+
+[[mutant]]
+name = "mutant_git_skip_ref_check"
+breaks = "the refs precondition passes new, moved and deleted refs and a changed stash"
+package = "bosun-git"
+test = "tests::a_new_tag_a_moved_branch_and_a_stash_entry_each_fail_refs"
+
+[[mutant]]
+name = "mutant_git_skip_message_check"
+breaks = "the commit-message precondition passes closing keywords, skip-ci and forged trailers"
+package = "bosun-git"
+test = "tests::closing_keywords_skip_ci_and_forged_trailers_each_fail_messages"
+
+[[mutant]]
+name = "mutant_git_repo_hooks"
+breaks = "the invoker leaves the repository's hooks and fsmonitor live"
+package = "bosun-git"
+test = "tests::planted_hooks_never_run_under_the_invoker"

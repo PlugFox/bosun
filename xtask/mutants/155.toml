@@ -1,0 +1,26 @@
+# #155: the lease manager in the loop; the shared build directory and the mtime rule.
+# In worktree mode the claim takes the item's leases and keeps them for its first
+# session, so only a session after a park has to wait for them itself.
+[[mutant]]
+name = "mutant_loop_skip_leases"
+breaks = "a session starts without waiting for its lease"
+package = "bosund"
+test = "executor::tests::leases::a_parked_item_holds_no_lease_and_takes_it_again_to_resume"
+
+[[mutant]]
+name = "mutant_loop_keep_stale_leases"
+breaks = "a journalled lease whose daemon and shim are gone is kept at start"
+package = "bosund"
+test = "leases::tests::a_lease_whose_owners_are_gone_is_released_at_start"
+
+[[mutant]]
+name = "mutant_loop_skip_mtime_touch"
+breaks = "a worktree's tracked files are not made newer than the shared build"
+package = "bosund"
+test = "executor::workspace::tests::a_worktree_entered_after_another_build_has_its_tracked_files_touched"
+
+[[mutant]]
+name = "mutant_loop_no_build_env"
+breaks = "the shared build directory is not injected into verdict runs"
+package = "bosund"
+test = "executor::tests::leases::a_verdict_under_the_shared_build_gets_its_directory_and_fresh_file_times"

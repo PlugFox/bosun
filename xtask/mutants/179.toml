@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_leases_one_journal_per_directory"
+breaks = "every daemon of a user reads and overwrites one lease journal"
+package = "bosund"
+test = "leases::tests::two_daemons_on_two_endpoints_keep_two_journals"
+
+[[mutant]]
+name = "mutant_leases_adopt_running_daemon"
+breaks = "a new daemon adopts the journalled leases of another daemon that still runs"
+package = "bosund"
+test = "leases::tests::an_entry_of_another_running_daemon_is_not_adopted"
+
+[[mutant]]
+name = "mutant_leases_reask_keeps_old_daemon"
+breaks = "a re-attached item's lease is released when its session's shim ends"
+package = "bosund"
+test = "leases::tests::a_holder_that_asks_again_after_a_restart_keeps_its_lease_when_its_shim_ends"
+
+[[mutant]]
+name = "mutant_leases_overwrite_corrupt_journal"
+breaks = "a lease journal that does not parse is overwritten instead of moved aside"
+package = "bosund"
+test = "leases::tests::a_journal_that_does_not_parse_is_moved_aside"

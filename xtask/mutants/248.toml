@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_heat_stale_evaluation_promotes"
+breaks = "an evaluation without a newly finished session promotes, forgets and sees again as a fresh one does"
+package = "bosun-heat"
+test = "reconcile::tests::an_evaluation_without_a_new_session_promotes_and_forgets_nothing"
+
+[[mutant]]
+name = "mutant_heat_finished_session_not_due"
+breaks = "a newly finished session of a repository does not make its evaluation due"
+package = "bosund"
+test = "heat::tests::a_finished_session_makes_an_evaluation_due_once_it_settled"
+
+[[mutant]]
+name = "mutant_heat_failed_evaluation_retries_every_tick"
+breaks = "a failed heat evaluation is retried at every tick, not an hour later"
+package = "bosund"
+test = "heat::tests::a_failed_evaluation_is_retried_after_an_hour"

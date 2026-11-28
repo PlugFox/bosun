@@ -1,0 +1,36 @@
+# A device's state is not the item's until the item put it there (#220).
+[[mutant]]
+name = "mutant_loop_skip_artifact_check"
+breaks = "the daemon never checks the device's copy: a pass against another build is Done"
+package = "bosund"
+test = "executor::tests::artifacts::a_pass_against_another_build_on_the_device_is_needs_you_and_counts_nothing"
+
+[[mutant]]
+name = "mutant_loop_artifact_local_in_item_worktree"
+breaks = "a relative artifact is looked for in the item's worktree, not the run's checkout where the verdict built it"
+package = "bosund"
+test = "executor::tests::artifacts::a_verdict_that_puts_its_own_build_on_the_device_stands"
+
+[[mutant]]
+name = "mutant_loop_pass_without_artifact_stands"
+breaks = "a passing run that built no artifact stands against whatever the device holds"
+package = "bosund"
+test = "executor::artifact::tests::a_run_stands_only_against_the_runs_own_device_copy"
+
+[[mutant]]
+name = "mutant_loop_failed_run_against_stale_copy_uncounted"
+breaks = "a failed run against another device copy goes to Needs you uncounted, not a counted failure"
+package = "bosund"
+test = "executor::artifact::tests::a_run_stands_only_against_the_runs_own_device_copy"
+
+[[mutant]]
+name = "mutant_core_stale_artifact_counts"
+breaks = "a pass against a stale device copy fails the attempt instead of Needs you"
+package = "bosun-core"
+test = "item::tests::a_pass_against_a_stale_device_copy_is_needs_you_at_once"
+
+[[mutant]]
+name = "mutant_config_artifact_digest_optional"
+breaks = "an artifact without a `digest` command is accepted"
+package = "bosun-config"
+test = "tests::a_resource_artifact_needs_a_local_path_a_device_path_and_a_digest_command"

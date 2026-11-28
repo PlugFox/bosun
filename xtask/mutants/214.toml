@@ -1,0 +1,19 @@
+# #214, the card of #7 that sets the automatic pause per repository
+# (`repo.<name>.auto_pause`), off by default in worktree mode.
+[[mutant]]
+name = "mutant_config_auto_pause_worktree_default_on"
+breaks = "a repository with `worktree` is paused automatically by default, as one without"
+package = "bosun-config"
+test = "tests::a_repository_auto_pause_defaults_to_the_global_value_without_a_worktree_and_off_with_one"
+
+[[mutant]]
+name = "mutant_config_auto_pause_hashed"
+breaks = "`repo.<name>.auto_pause` is part of the repository's configuration hash"
+package = "bosun-config"
+test = "tests::a_repository_auto_pause_defaults_to_the_global_value_without_a_worktree_and_off_with_one"
+
+[[mutant]]
+name = "mutant_control_auto_pause_global_only"
+breaks = "the loop pauses every repository by `daemon.auto_pause`, worktree mode included"
+package = "bosund"
+test = "executor::tests::auto_pause::a_worktree_repository_is_not_paused_by_interactive_work_unless_it_opts_in"

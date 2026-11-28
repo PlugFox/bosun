@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_xtask_mcp_not_client"
+breaks = "bosun-mcp is dropped from the client list of the dependency rules"
+package = "xtask"
+test = "deps::tests::mcp_is_a_client"

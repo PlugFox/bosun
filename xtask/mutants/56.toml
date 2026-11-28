@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_publish_passthrough"
+breaks = "the sanitiser passes agent-influenced Markdown through unchanged (#8)"
+package = "bosun-core"
+test = "publish::sanitise::tests::the_hostile_corpus_comes_out_inert"
+
+[[mutant]]
+name = "mutant_publish_no_redact"
+breaks = "the secret redactor returns its input unchanged"
+package = "bosun-core"
+test = "publish::report::tests::a_token_in_a_verdict_tail_is_redacted"
+
+[[mutant]]
+name = "mutant_publish_truncate_back"
+breaks = "an over-long verdict tail keeps its first lines instead of its last"
+package = "bosun-core"
+test = "publish::report::tests::a_200_kb_tail_renders_under_the_cap_and_keeps_its_last_lines"
+
+[[mutant]]
+name = "mutant_publish_short_fence"
+breaks = "code fences have a fixed length instead of outrunning the content's backticks"
+package = "bosun-core"
+test = "publish::report::tests::ten_backticks_cannot_close_the_fence"

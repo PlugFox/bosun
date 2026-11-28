@@ -1,0 +1,19 @@
+[[mutant]]
+name = "mutant_cli_with_runs_on_refusal"
+breaks = "bosun with runs its command although the daemon refused the lease"
+package = "bosun-cli"
+test = "with_runs_no_command_when_the_daemon_refuses"
+
+[[mutant]]
+name = "mutant_cli_with_no_pathext"
+breaks = "bosun with spawns a bare name as given: a .cmd or .bat is not found on Windows"
+package = "bosun-cli"
+test = "with::tests::a_cmd_file_runs_and_its_exit_code_is_the_clis"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_cli_with_no_signal_forward"
+breaks = "bosun with dies of SIGTERM and its command runs on without the lease"
+package = "bosun-cli"
+test = "with_passes_a_termination_on_to_its_command"
+platform = "linux"

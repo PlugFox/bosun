@@ -1,0 +1,65 @@
+[[mutant]]
+name = "mutant_store_publish_sighting"
+breaks = "the store publishes a sighting seen by one evaluation only"
+package = "bosun-store"
+test = "proposal::tests::a_sighting_cannot_be_published"
+
+[[mutant]]
+name = "mutant_config_publish_proposals_default_on"
+breaks = "an absent repo.<name>.publish_proposals reads as on"
+package = "bosun-config"
+test = "tests::publish_proposals_is_off_by_default_and_needs_a_queue"
+
+[[mutant]]
+name = "mutant_heat_card_without_proposal_line"
+breaks = "a heat draft's body has no `Proposal: <key>` line, so its landing is not linked"
+package = "bosund"
+test = "heat_card::tests::a_draft_body_names_its_proposal_and_carries_no_contract"
+
+[[mutant]]
+name = "mutant_heat_card_multiline"
+breaks = "a heat draft keeps the line breaks of its subject and evidence: a transcript's text can open a `bosun` block or add a `Proposal:` line"
+package = "bosund"
+test = "heat_card::tests::a_multiline_subject_or_evidence_stays_on_its_line"
+
+[[mutant]]
+name = "mutant_heat_publish_sighting"
+breaks = "the publish pass takes a sighting too"
+package = "bosund"
+test = "heat_tests::a_promoted_proposal_becomes_one_draft_in_backlog_and_a_sighting_none"
+
+[[mutant]]
+name = "mutant_heat_publish_published_again"
+breaks = "the publish pass takes a published proposal again"
+package = "bosund"
+test = "heat_tests::a_promoted_proposal_becomes_one_draft_in_backlog_and_a_sighting_none"
+
+[[mutant]]
+name = "mutant_heat_publish_no_rate_limit"
+breaks = "the publish pass ignores the three drafts a day per repository"
+package = "bosund"
+test = "heat_tests::publishing_stops_at_three_a_day_per_repository"
+
+[[mutant]]
+name = "mutant_heat_publish_ignores_opt_in"
+breaks = "the publish pass ignores repo.<name>.publish_proposals"
+package = "bosund"
+test = "heat_tests::a_repository_without_the_opt_in_gets_no_draft"
+
+[[mutant]]
+name = "mutant_heat_publish_any_repo"
+breaks = "the publish pass reads the proposals of every repository of the identity"
+package = "bosund"
+test = "heat_tests::a_proposal_is_published_only_to_the_board_of_its_own_repository_and_identity"
+
+[[mutant]]
+name = "mutant_heat_publish_during_kill_switch"
+breaks = "the publish pass writes to the board while the kill switch is thrown"
+package = "bosund"
+test = "heat_tests::the_kill_switch_holds_publishing"
+
+[[mutant]]
+name = "mutant_heat_tick_never_publishes"
+breaks = "heat's timer evaluates but never publishes"
+package = "bosund"
+test = "heat_tests::a_tick_publishes_what_its_evaluation_promoted"

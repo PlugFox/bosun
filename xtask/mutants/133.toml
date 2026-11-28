@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_runner_no_default_model"
+breaks = "a card without `model` spawns its session with no `--model`: the repository's default is not passed"
+package = "bosund"
+test = "executor::tests::a_session_asks_for_the_card_model_else_the_repository_default"
+
+[[mutant]]
+name = "mutant_config_queue_without_model"
+breaks = "a repository with a queue and no `model` is accepted at load"
+package = "bosun-config"
+test = "tests::a_repository_with_a_queue_and_no_model_is_refused"

@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_cli_sum_identities"
+breaks = "the CLI sums every identity into one section"
+package = "bosun-cli"
+test = "identities_are_separate_sections"

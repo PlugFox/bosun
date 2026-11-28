@@ -17,7 +17,8 @@ changes, the issue changes with it.
   reads the committed query cache `.sqlx/` (`SQLX_OFFLINE=true` in `.cargo/config.toml`) and
   needs no database.
 - A check is not trusted until it has been seen failing: every acceptance item names a mutant
-  (`--cfg mutant_<name>`), registered in `xtask/src/mutants.rs`.
+  (`--cfg mutant_<name>`), registered in `xtask/mutants/<issue>.toml` (the keys are in
+  `xtask/src/mutants.rs`'s module doc; `cargo xtask mutants --list` prints them all).
 - The repository is public. Fixtures are synthetic or scrubbed: no real transcripts, paths,
   tokens, issue text from other repositories or personal data.
 

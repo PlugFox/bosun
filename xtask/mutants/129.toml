@@ -1,0 +1,6 @@
+# #129: the session shim.
+[[mutant]]
+name = "mutant_shim_no_exit_record"
+breaks = "the shim never writes the child's exit into its record"
+package = "bosun-proc"
+test = "the_exit_of_a_child_nobody_waited_for_is_in_the_record"

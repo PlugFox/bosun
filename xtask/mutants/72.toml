@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_report_item_last_attempt"
+breaks = "an item's runs bill only its last attempt"
+package = "bosun-heat"
+test = "items::tests::an_items_sums_are_its_run_sessions_messages"
+
+[[mutant]]
+name = "mutant_report_merge_inferred"
+breaks = "the inferred sessions of an item are added to its exact runs"
+package = "bosun-heat"
+test = "items::tests::an_inferred_session_is_an_estimate_only"
+
+[[mutant]]
+name = "mutant_report_commit_by_time"
+breaks = "a commit is linked to the run whose time span contains it, not by its range"
+package = "bosun-heat"
+test = "items::tests::every_commit_of_the_runs_maps_to_one_session_and_item"

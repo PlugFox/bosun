@@ -1,0 +1,35 @@
+[[mutant]]
+name = "mutant_identity_inherit_env"
+breaks = "the constructed environment is the daemon's inherited one"
+package = "bosun-identity"
+test = "tests::a_sentinel_credential_in_the_daemon_environment_is_absent_in_the_child"
+
+[[mutant]]
+name = "mutant_identity_skip_login"
+breaks = "the token's login is not compared with the expected login"
+package = "bosun-identity"
+test = "tests::wrong_login_is_refused"
+
+[[mutant]]
+name = "mutant_identity_agent_gets_bundle"
+breaks = "the agent environment is the daemon's tool environment, the full bundle"
+package = "bosun-identity"
+test = "tests::the_agent_environment_has_no_github_credential_of_the_identity"
+
+[[mutant]]
+name = "mutant_identity_skip_allowlist"
+breaks = "the remote's owner is not compared with the identity's allowlist"
+package = "bosun-identity"
+test = "tests::remote_owner_off_the_allowlist_is_refused"
+
+[[mutant]]
+name = "mutant_identity_skip_author"
+breaks = "the resolved git author is not compared with the configured one"
+package = "bosun-identity"
+test = "tests::wrong_author_is_refused"
+
+[[mutant]]
+name = "mutant_identity_declared_credentials"
+breaks = "a repository may declare a credential variable"
+package = "bosun-identity"
+test = "tests::a_repository_asking_for_gh_token_does_not_get_it"

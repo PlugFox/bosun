@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_queue_no_author_filter"
+breaks = "comments and bodies from logins off the author allowlist reach the card"
+package = "bosun-queue"
+test = "projects_v2::tests::a_comment_from_a_login_off_the_allowlist_is_absent_and_counted"
+
+[[mutant]]
+name = "mutant_queue_ambiguous_ok"
+breaks = "a Status option matched by two columns' names is accepted at start"
+package = "bosun-queue"
+test = "projects_v2::tests::a_duplicated_status_option_refuses_at_start"
+
+[[mutant]]
+name = "mutant_queue_no_cursor"
+breaks = "every poll fetches every issue again instead of those whose updatedAt moved"
+package = "bosun-queue"
+test = "projects_v2::tests::an_unchanged_board_costs_one_request_per_poll"

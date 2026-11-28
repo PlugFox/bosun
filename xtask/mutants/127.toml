@@ -1,0 +1,6 @@
+# #127: free disk space.
+[[mutant]]
+name = "mutant_proc_free_space_missing_is_unlimited"
+breaks = "a missing path reports unlimited free space"
+package = "bosun-proc"
+test = "disk::tests::free_space_is_reported_for_a_directory_and_refused_for_a_missing_one"

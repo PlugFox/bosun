@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_lease_one_by_one"
+breaks = "leases are taken one by one in the order a request lists them, not by name"
+package = "bosun-core"
+test = "lease::tests::two_items_wanting_the_same_pair_never_deadlock"
+
+[[mutant]]
+name = "mutant_lease_keep_dead_holder"
+breaks = "release_stale keeps the leases of a holder that is gone"
+package = "bosun-core"
+test = "lease::tests::a_lease_whose_holder_is_gone_is_released"
+
+[[mutant]]
+name = "mutant_lease_hold_and_wait"
+breaks = "an attempt that finds a resource held keeps what it took while it waits"
+package = "bosun-core"
+test = "lease::tests::an_attempt_that_finds_one_resource_held_takes_none_of_the_set"

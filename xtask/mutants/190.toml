@@ -1,0 +1,29 @@
+[[mutant]]
+name = "mutant_reload_misses_queue_change"
+breaks = "a reload does not name a changed queue as waiting for the next start"
+package = "bosund"
+test = "config_watch::tests::a_reload_names_each_change_that_waits_for_the_next_daemon_start"
+
+[[mutant]]
+name = "mutant_reload_relogs_pending"
+breaks = "a change waiting for the next start is logged again at every reload"
+package = "bosund"
+test = "config_watch::tests::a_change_that_waits_for_the_next_start_is_logged_once"
+
+[[mutant]]
+name = "mutant_loop_removed_repo_keeps_item"
+breaks = "the item in flight of a removed repository runs on"
+package = "bosund"
+test = "executor::tests::removal::a_removed_repository_claims_nothing_new_and_its_item_in_flight_needs_you"
+
+[[mutant]]
+name = "mutant_doctor_ignores_served_config"
+breaks = "bosun doctor does not compare the configuration with what the daemon serves"
+package = "bosun-cli"
+test = "doctor::tests::the_doctor_names_what_waits_for_the_next_daemon_start"
+
+[[mutant]]
+name = "mutant_doctor_misses_identity_move"
+breaks = "bosun doctor --identity says ok for a served repository the file gives to another identity"
+package = "bosun-cli"
+test = "doctor::tests::the_doctor_names_what_waits_for_the_next_daemon_start"

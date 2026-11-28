@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_store_transition_no_key"
+breaks = "a replayed transition is not recognised by its idempotence key"
+package = "bosun-store"
+test = "work::tests::a_transition_written_twice_is_one_row"
+
+[[mutant]]
+name = "mutant_store_outbox_no_coalesce"
+breaks = "pending upsert_comment rows of one key do not coalesce"
+package = "bosun-store"
+test = "work::tests::report_writes_of_one_key_coalesce_into_one_pending_row"
+
+[[mutant]]
+name = "mutant_store_run_kind_order"
+breaks = "a session is marked run only when its run row is written first"
+package = "bosun-store"
+test = "work::tests::a_transcript_is_a_run_session_in_either_order"

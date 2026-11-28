@@ -24,8 +24,13 @@ tasks:
                       is current (#12, #24)
   lint-fixtures [DIR] check that every id and path in fixtures/ (or DIR) is synthetic (#16)
   mutants [--shard K/N] [--platform-only] [NAME...]
-                      run the registered mutants (or the named ones): each one's tests must
-                      build, and its check must be green without it and red with it
+                      run the mutants registered in xtask/mutants/<issue>.toml (or the named
+                      ones): each one's tests must build, and its check must be green without
+                      it and red with it
+  mutants --list [NAME...]
+                      print the registry (or the named entries), one line an entry: name,
+                      issue, package, platform or -, the check (tab-separated); builds and
+                      runs nothing
   sqlx-prepare [--check]
                       regenerate the sqlx offline cache `.sqlx/` against a database built by
                       the store's migrations, or check that it is current (#19)

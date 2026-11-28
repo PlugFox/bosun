@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_api_lease_acquire_always_grants"
+breaks = "lease.acquire answers granted without asking the lease manager"
+package = "bosund"
+test = "executor::tests::leases::a_command_holding_a_resource_blocks_an_item_until_it_exits"
+
+[[mutant]]
+name = "mutant_api_lease_without_operator"
+breaks = "the lease methods skip the operator token: an agent's own connection takes leases"
+package = "bosund"
+test = "executor::tests::leases::a_lease_call_without_the_operator_token_is_refused"
+
+[[mutant]]
+name = "mutant_cli_with_exit_zero"
+breaks = "bosun with exits 0 whatever its command's exit code"
+package = "bosun-cli"
+test = "with::tests::the_commands_exit_code_is_the_clis"

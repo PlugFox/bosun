@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_config_resource_any_capacity"
+breaks = "a resource with a capacity of 0, which no one can ever hold, is accepted"
+package = "bosun-config"
+test = "tests::a_resource_needs_a_positive_capacity_and_a_known_scope"
+
+[[mutant]]
+name = "mutant_config_worktree_root_inside_repo"
+breaks = "a worktree root inside the repository's own checkout is accepted"
+package = "bosun-config"
+test = "tests::a_worktree_root_inside_the_repository_is_refused"

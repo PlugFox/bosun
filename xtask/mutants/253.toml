@@ -1,0 +1,12 @@
+[[mutant]]
+name = "mutant_xtask_registry_duplicate_allowed"
+breaks = "the registry's loader accepts the same entry twice"
+package = "xtask"
+test = "mutants::tests::the_same_entry_twice_is_refused_and_the_same_name_in_another_package_is_not"
+
+# A misspelt `platform` would then run everywhere.
+[[mutant]]
+name = "mutant_xtask_registry_unknown_key_allowed"
+breaks = "the registry's loader ignores a key it does not know"
+package = "xtask"
+test = "mutants::tests::an_unknown_key_or_a_check_of_two_kinds_is_refused"

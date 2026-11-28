@@ -1,0 +1,19 @@
+[[mutant]]
+name = "mutant_loop_guard_compares_remotes"
+breaks = "a pruned or force-fetched remote-tracking ref sends the item to Needs you"
+package = "bosund"
+test = "executor::checkout::tests::only_heads_and_tags_are_compared"
+
+# The setting is Windows-only, and so is its test.
+[[mutant]]
+name = "mutant_loop_clone_without_longpaths"
+breaks = "the daemon's clone lacks core.longpaths on Windows"
+package = "bosund"
+test = "executor::workspace::tests::the_clone_has_long_paths_on_windows"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_loop_mode_from_config"
+breaks = "recovery takes an item's mode from today's configuration and writes to the user's checkout"
+package = "bosund"
+test = "executor::tests::recovery::a_worktree_item_recovered_without_the_worktree_key_leaves_the_users_checkout_alone"

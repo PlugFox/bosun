@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_control_keep_operator_token"
+breaks = "a daemon stopped cleanly leaves its operator token file behind"
+package = "bosund"
+test = "control::tests::a_clean_stop_removes_only_its_own_token"

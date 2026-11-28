@@ -1,0 +1,18 @@
+# #189: a claim refusal and a visibility failure are logged once per text (#186).
+[[mutant]]
+name = "mutant_loop_claim_refusal_every_poll"
+breaks = "a claim refusal is logged at every poll while it lasts"
+package = "bosund"
+test = "executor::tests::refusals::a_repeated_claim_refusal_is_logged_once_until_its_text_changes"
+
+[[mutant]]
+name = "mutant_loop_refusal_kept_after_a_pass"
+breaks = "a claim refusal that returns after a claim passed is not logged"
+package = "bosund"
+test = "executor::tests::refusals::a_repeated_claim_refusal_is_logged_once_until_its_text_changes"
+
+[[mutant]]
+name = "mutant_board_visibility_every_failure"
+breaks = "a failing visibility question is logged at every call"
+package = "bosund"
+test = "executor::board::tests::a_failing_visibility_is_logged_once_until_its_text_changes"

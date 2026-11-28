@@ -1,0 +1,13 @@
+# #244: a shim the daemon cannot install is not a fast death; a stop writes the refused
+# marks once more.
+[[mutant]]
+name = "mutant_breaker_counts_shim_install"
+breaks = "a session shim the daemon cannot install counts as the agent's fast death and pauses the repository"
+package = "bosund"
+test = "executor::session::tests::a_shim_the_daemon_cannot_install_is_not_a_fast_death"
+
+[[mutant]]
+name = "mutant_outbox_stop_drops_pending_marks"
+breaks = "a stop drops the marks the store refused, and their notices are sent again at the next start"
+package = "bosund"
+test = "notify_outbox_tests::stop_tries_the_pending_marks_once_more"

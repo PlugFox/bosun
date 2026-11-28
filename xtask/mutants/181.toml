@@ -1,0 +1,19 @@
+# #181: a shared build directory that holds the checkout or the worktrees; `landing.target`
+# without a worktree; git's branch name rules for the target.
+[[mutant]]
+name = "mutant_config_shared_build_holder_allowed"
+breaks = "a shared build directory that holds the repository or the worktree root passes"
+package = "bosun-config"
+test = "tests::a_shared_build_holding_the_repository_or_the_worktree_root_is_refused"
+
+[[mutant]]
+name = "mutant_config_target_kept_without_worktree"
+breaks = "landing.target is kept without a worktree, which nothing reads, and no notice says so"
+package = "bosun-config"
+test = "tests::a_target_without_a_worktree_is_ignored_with_a_notice"
+
+[[mutant]]
+name = "mutant_config_target_loose_branch_rules"
+breaks = "a landing.target git refuses as a branch name is accepted until landing"
+package = "bosun-config"
+test = "tests::a_landing_target_follows_gits_branch_name_rules"

@@ -1,0 +1,18 @@
+# #63: the agent.* methods, the per-session credential, rate caps.
+[[mutant]]
+name = "mutant_agent_any_item"
+breaks = "an agent credential admits a call naming another item"
+package = "bosund"
+test = "executor::tests::agent_calls_are_bound_capped_recorded_and_a_blocking_question_ends_the_session"
+
+[[mutant]]
+name = "mutant_agent_no_rate_cap"
+breaks = "an agent tool has no per-attempt cap"
+package = "bosund"
+test = "executor::tests::agent_calls_are_bound_capped_recorded_and_a_blocking_question_ends_the_session"
+
+[[mutant]]
+name = "mutant_agent_first_summary_wins"
+breaks = "the first summary of an attempt wins, not the last"
+package = "bosun-store"
+test = "work::tests::the_last_accepted_summary_of_an_attempt_wins"

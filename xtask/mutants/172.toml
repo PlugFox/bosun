@@ -1,0 +1,31 @@
+# #172: the landing arrows of the item machine after review (restart, kill switch, flaky
+# re-run rule, conflict keys).
+[[mutant]]
+name = "mutant_core_restart_lands_unverified"
+breaks = "a restart during the re-verdict of a rebased commit emits `Land` and strands the item"
+package = "bosun-core"
+test = "item::tests::a_daemon_restarted_during_a_re_verdict_runs_it_again"
+
+[[mutant]]
+name = "mutant_core_kill_switch_skips_landing"
+breaks = "the kill switch neither kills nor parks the re-verdict of a rebased commit"
+package = "bosun-core"
+test = "item::tests::the_kill_switch_reaches_a_re_verdict_in_landing"
+
+[[mutant]]
+name = "mutant_core_rebased_ignores_kill_hold"
+breaks = "a rebase under the kill switch starts the re-verdict"
+package = "bosun-core"
+test = "item::tests::a_rebase_under_the_kill_switch_waits_to_verify"
+
+[[mutant]]
+name = "mutant_core_reverify_keeps_first_run"
+breaks = "a flaky attempt's rebased commit fails on one failing run, with no re-run"
+package = "bosun-core"
+test = "item::tests::a_flaky_attempt_gets_the_re_run_rule_on_its_rebased_commit"
+
+[[mutant]]
+name = "mutant_core_conflict_unkeyed"
+breaks = "a late conflict of an earlier landing pass counts as the second conflict"
+package = "bosun-core"
+test = "item::tests::a_conflict_from_an_earlier_landing_pass_is_ignored"

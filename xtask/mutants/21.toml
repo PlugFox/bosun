@@ -1,0 +1,35 @@
+[[mutant]]
+name = "mutant_ingest_no_offset"
+breaks = "the tailer ignores the stored offset and re-reads every file"
+package = "bosun-ingest"
+test = "tests::a_second_pass_parses_nothing"
+
+[[mutant]]
+name = "mutant_ingest_no_dedup"
+breaks = "the message key includes the file id"
+package = "bosun-ingest"
+test = "tests::the_fork_counts_once_in_either_scan_order"
+
+[[mutant]]
+name = "mutant_ingest_parse_partial"
+breaks = "the tailer parses a last line that has no newline yet"
+package = "bosun-ingest"
+test = "tests::a_partial_last_line_waits_for_its_newline"
+
+[[mutant]]
+name = "mutant_ingest_reingest_truncates"
+breaks = "reingest deletes every row before it re-reads"
+package = "bosun-ingest"
+test = "tests::reingest_updates_existing_files_and_keeps_deleted_ones"
+
+[[mutant]]
+name = "mutant_ingest_cross_identity"
+breaks = "every identity discovers the first identity's directory"
+package = "bosun-ingest"
+test = "tests::each_identity_holds_only_its_own_sessions"
+
+[[mutant]]
+name = "mutant_ingest_skip_subagents"
+breaks = "discovery skips sub-agent transcripts"
+package = "bosun-ingest"
+test = "tests::subagents_are_ingested_and_agree_with_cost_state"

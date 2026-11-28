@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_outbox_no_key"
+breaks = "board comments are sent without their idempotence key: a replay duplicates them"
+package = "bosund"
+test = "executor::tests::sticky::a_ten_minute_outage_mid_item_ends_the_item_and_the_board_converges_once"
+
+[[mutant]]
+name = "mutant_outbox_stored_body"
+breaks = "the report body first rendered for an outbox row is replayed as stored"
+package = "bosund"
+test = "executor::tests::sticky::an_out_of_order_replay_leaves_the_newest_report"
+
+[[mutant]]
+name = "mutant_outbox_stop_on_outage"
+breaks = "landing waits for the board: an outage stops the item"
+package = "bosund"
+test = "executor::tests::sticky::a_ten_minute_outage_mid_item_ends_the_item_and_the_board_converges_once"

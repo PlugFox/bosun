@@ -1,0 +1,12 @@
+[[mutant]]
+name = "mutant_api_default_pipe_acl"
+breaks = "the named pipe keeps the default DACL, which admits more than its owner"
+package = "bosund"
+test = "listen::windows::tests::every_instance_admits_only_the_owner"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_doctor_skip_tool_paths"
+breaks = "doctor does not look for sh, the agent CLI and gh on the daemon's PATH"
+package = "bosun-cli"
+test = "doctor_fails_naming_a_missing_tool"

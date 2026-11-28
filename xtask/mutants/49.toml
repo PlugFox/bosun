@@ -1,0 +1,29 @@
+[[mutant]]
+name = "mutant_core_trust_done"
+breaks = "an exit text saying \"done\" skips the verdict"
+package = "bosun-core"
+test = "item::tests::no_sequence_without_a_passing_verdict_reaches_done"
+
+[[mutant]]
+name = "mutant_core_limit_is_failure"
+breaks = "a limit exit counts as a failed attempt"
+package = "bosun-core"
+test = "item::tests::a_limit_exit_parks_and_resumes_uncounted"
+
+[[mutant]]
+name = "mutant_core_no_park_cap"
+breaks = "uncounted parks and resumes have no per-item cap"
+package = "bosun-core"
+test = "item::tests::fake_limits_in_a_row_end_in_needs_you"
+
+[[mutant]]
+name = "mutant_core_flaky_is_fail"
+breaks = "a verdict that fails then passes is a failed attempt"
+package = "bosun-core"
+test = "item::tests::fail_then_pass_is_flaky_and_done"
+
+[[mutant]]
+name = "mutant_core_ignore_blockers"
+breaks = "the scheduler claims cards with an open blocked-by"
+package = "bosun-core"
+test = "schedule::tests::order_is_board_order_skipping_open_blockers"

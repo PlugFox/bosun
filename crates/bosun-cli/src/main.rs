@@ -8,7 +8,8 @@
 //! bosun uninstall [--name <name>]
 //! bosun doctor [--identity <name>] [--name <name>]
 //! bosun report [--since <t>] [--until <t>] [--repo <name>] [--identity <name>]
-//! bosun heat [--repo <name>] [--all] [--identity <name>]
+//! bosun heat [--repo <name>] [--all] [--sightings] [--identity <name>]
+//! bosun heat evaluate [--repo <name>] [--identity <name>]
 //! bosun heat dismiss <key> --identity <name> [--reason <text>]
 //! bosun heat land <key> --identity <name> [--sha <sha>]
 //! bosun heat metrics [--since <t>] [--until <t>] [--repo <name>] [--identity <name>]
@@ -69,6 +70,15 @@
 //!   proposal's key, repository, provider, detector, subject, metric and unit, current value,
 //!   threshold, target, window and sample, state, and its impact in a column labelled an
 //!   estimate; below it the first three evidence lines of each. `--repo` as for `report`.
+//!   `--sightings` lists the sightings too (findings one evaluation saw, state `sighting`).
+//!   Under the table, each repository's last evaluation (or `never evaluated`) and the error
+//!   of its last try when it failed, and how many sightings wait for a second evaluation.
+//!   `heat evaluate`: evaluates now (`heat.evaluate`) and prints, per repository, its
+//!   findings, new sightings, promoted, waiting, held back, seen, forgotten, expired, landed
+//!   and measured, whether it was fresh and its error, then the detectors silent below their
+//!   minimum sample; it exits 1 when a repository's evaluation failed. No operator token: it
+//!   writes only heat's rows, and an evaluation without a newly finished session changes
+//!   nothing. `--repo` as for `report`.
 //!   `heat dismiss <key>`: dismisses an open or published proposal of `--identity` (required)
 //!   by its key (`heat.dismiss`), with the operator token; its subject is not proposed again
 //!   for 90 days. `heat land <key>`: records that the remedy of an open or published proposal
@@ -156,6 +166,7 @@
 //! | `tokens --by model` | the result of `tokens.by_model` |
 //! | `report` | `{"exact": <the result of report.exact>, "estimates": <the result of report.estimates>}` |
 //! | `heat` | the result of `heat.list` |
+//! | `heat evaluate` | the result of `heat.evaluate` |
 //! | `heat metrics` | the result of `heat.metrics` |
 //! | `status` | the result of `status.overview` |
 //! | `queue` | the result of `queue.get` |
@@ -185,7 +196,7 @@
 //! | Code | Meaning |
 //! | --- | --- |
 //! | 0 | success |
-//! | 1 | failed: the daemon refused the request, or the connection failed |
+//! | 1 | failed: the daemon refused the request, or the connection failed; `heat evaluate`: a repository's evaluation failed |
 //! | 2 | bad arguments |
 //! | 3 | the configuration could not be read or is invalid |
 //! | 4 | the daemon is not running |
@@ -255,7 +266,8 @@ mod exit {
 const EXIT_CODES: &str = "\
 Exit codes:
   0  success
-  1  failed: the daemon refused the request, or the connection failed
+  1  failed: the daemon refused the request, or the connection failed;
+     heat evaluate: a repository's evaluation failed
   2  bad arguments
   3  the configuration could not be read or is invalid
   4  the daemon is not running
@@ -852,9 +864,11 @@ async fn run(cli: Cli, now_ms: i64) -> Result<String, Failure> {
             }
         }
         Command::Heat(command) => {
-            for name in &names {
-                sections.push(heat::section(&mut client, name, command, now_ms).await?);
+            let (heat, failure) = heat::sections(&mut client, &names, command, now_ms).await?;
+            if let Some(failure) = failure {
+                return Err(failure.with_stdout(output(global, heat)));
             }
+            sections = heat;
         }
         Command::Tokens(args) => {
             let mut all = Vec::new();

@@ -76,7 +76,8 @@
 //!
 //! # Tracked files (#11 D)
 //!
-//! [`tracked::files`] lists the files of a revision's tree with given suffixes, read-only.
+//! [`tracked::all`] lists every file of a revision's tree, read-only, and [`tracked::files`] those
+//! with given suffixes.
 //!
 //! It never reaches `bosun-store` or the other side-effect crates (#12).
 #![cfg_attr(

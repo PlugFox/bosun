@@ -1080,9 +1080,11 @@ mod tests {
             identity: "work".to_owned(),
             proposals: vec![d1, d3],
             detectors: Vec::new(),
+            waiting: 0,
+            evaluations: Vec::new(),
         };
         let mut text = String::new();
-        heat::heat_proposals(&list, &mut text);
+        heat::heat_proposals(&list, false, &mut text);
         assert!(text.starts_with("# bosun heat: work\n"), "{text}");
         let (header, rows) = table_of(&text);
         assert_eq!(rows.len(), 2, "{text}");
@@ -1126,9 +1128,11 @@ mod tests {
             identity: "work".to_owned(),
             proposals: Vec::new(),
             detectors: Vec::new(),
+            waiting: 0,
+            evaluations: Vec::new(),
         };
         let mut text = String::new();
-        heat::heat_proposals(&empty, &mut text);
+        heat::heat_proposals(&empty, false, &mut text);
         assert!(text.contains("No proposal.\n"), "{text}");
         assert!(
             !text.lines().any(|l| l.starts_with('|')),
@@ -1184,9 +1188,11 @@ mod tests {
                 standing("file_read_across_runs", Some("rarely_moves")),
                 standing("file_reread_in_session", None),
             ],
+            waiting: 0,
+            evaluations: Vec::new(),
         };
         let mut text = String::new();
-        heat::heat_proposals(&list, &mut text);
+        heat::heat_proposals(&list, false, &mut text);
         let (header, rows) = table_of(&text);
         assert_eq!(rows.len(), 3, "{text}");
         let column = |name: &str| {
@@ -1229,8 +1235,137 @@ mod tests {
 
         list.detectors = vec![standing("file_read_across_runs", None)];
         let mut text = String::new();
-        heat::heat_proposals(&list, &mut text);
+        heat::heat_proposals(&list, false, &mut text);
         assert!(!text.contains("candidate for removal:"), "{text}");
+    }
+
+    /// A repository's stored last evaluation, at `at_ms` and failed with `error`.
+    fn last(name: &str, at_ms: Option<i64>, error: Option<&str>) -> bosun_api::HeatLastEvaluation {
+        bosun_api::HeatLastEvaluation {
+            repo: RepoRef {
+                name: Some(name.to_owned()),
+                path: format!("/fixture/{name}"),
+            },
+            at_ms,
+            tried_ms: at_ms.or(Some(0)),
+            took_ms: None,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    /// #249: under "No proposal." each repository says when it was last evaluated, or that it
+    /// never was, and that its last try failed with its error; the sightings that wait are
+    /// counted, and not once `--sightings` lists them (`mutant_cli_heat_hides_the_failed_evaluation`
+    /// leaves the error out).
+    #[test]
+    fn waiting_sightings_and_a_failed_evaluation_are_said_under_an_empty_list() {
+        // 2026-11-28T10:00:00Z.
+        let at = 1_793_491_200_000 + 27 * 86_400_000 + 10 * 3_600_000;
+        let list = bosun_api::HeatProposals {
+            identity: "work".to_owned(),
+            proposals: Vec::new(),
+            detectors: Vec::new(),
+            waiting: 6,
+            evaluations: vec![
+                last("alpha", Some(at), None),
+                last("beta", Some(at), Some("the store is busy")),
+                last("gamma", None, None),
+            ],
+        };
+        let mut text = String::new();
+        heat::heat_proposals(&list, false, &mut text);
+        assert!(text.contains("No proposal.\n"), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        let line = |prefix: &str| {
+            lines
+                .iter()
+                .find(|l| l.starts_with(prefix))
+                .copied()
+                .unwrap_or_else(|| panic!("no line {prefix:?}:\n{text}"))
+        };
+        let alpha = line("- alpha: ");
+        assert!(alpha.contains("last evaluated 2026-11-28T10:00"), "{text}");
+        assert!(!alpha.contains("failed"), "{text}");
+        let beta = line("- beta: ");
+        assert!(beta.contains("last evaluated 2026-11-28T10:00"), "{text}");
+        assert!(
+            beta.contains("the last try failed: the store is busy"),
+            "{text}"
+        );
+        assert_eq!(line("- gamma: "), "- gamma: never evaluated", "{text}");
+        assert!(
+            text.contains(
+                "6 sightings wait for a second evaluation after a finished session \
+                 (--sightings lists them).\n"
+            ),
+            "{text}"
+        );
+
+        let mut asked = String::new();
+        heat::heat_proposals(&list, true, &mut asked);
+        assert!(!asked.contains("sightings wait"), "{asked}");
+        assert!(asked.contains("the last try failed"), "{asked}");
+    }
+
+    /// #249: `heat evaluate` prints one row per repository with each count, whether it was
+    /// fresh and its error, then one line per silent detector.
+    #[test]
+    fn an_evaluation_is_rendered_with_its_counts_and_its_error() {
+        let mut beta = crate::heat::tests::repo_evaluation("beta", Some("the store is busy"));
+        beta.fresh = false;
+        let mut alpha = crate::heat::tests::repo_evaluation("alpha", None);
+        alpha.insufficient = vec![bosun_api::HeatInsufficient {
+            detector: "slow_verdict".to_owned(),
+            provider: "claude".to_owned(),
+            closed_items: 1,
+            run_sessions: 2,
+            reason: None,
+        }];
+        let evaluation = bosun_api::HeatEvaluation {
+            identity: "work".to_owned(),
+            at_ms: 1_793_491_200_000,
+            repos: vec![alpha, beta],
+        };
+        let mut text = String::new();
+        heat::heat_evaluation(&evaluation, &mut text);
+        assert!(text.starts_with("# bosun heat evaluate: work\n"), "{text}");
+        let (header, rows) = table_of(&text);
+        assert_eq!(rows.len(), 2, "{text}");
+        let column = |name: &str| {
+            header
+                .iter()
+                .position(|h| h == name)
+                .unwrap_or_else(|| panic!("no column {name:?}:\n{text}"))
+        };
+        let alpha = &rows[0];
+        for (name, value) in [
+            ("repository", "alpha"),
+            ("findings", "4"),
+            ("new sightings", "2"),
+            ("promoted", "1"),
+            ("held back", "3"),
+            ("waiting", "5"),
+            ("seen", "6"),
+            ("forgotten", "7"),
+            ("expired", "8"),
+            ("landed", "9"),
+            ("measured", "10"),
+            ("fresh", "yes"),
+            ("error", ""),
+        ] {
+            assert_eq!(alpha[column(name)], value, "{name}:\n{text}");
+        }
+        assert_eq!(rows[1][column("fresh")], "no", "{text}");
+        assert_eq!(rows[1][column("error")], "the store is busy", "{text}");
+        let silent: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("- insufficient:"))
+            .collect();
+        assert_eq!(
+            silent,
+            ["- insufficient: slow_verdict (claude) in alpha: 1 closed items, 2 run sessions"],
+            "{text}"
+        );
     }
 
     #[test]

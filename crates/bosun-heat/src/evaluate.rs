@@ -63,6 +63,8 @@ pub async fn newest_session(
 /// now_ms)`, with the default thresholds. `documents` are the repository's tracked documents
 /// (repository-relative, `/`-separated), as the daemon listed them now; `None` when they could
 /// not be listed, which leaves U1 `insufficient`. A follow-up's windows see the same listing.
+/// `tracked` is every tracked file of the same listing, which names the file and directory
+/// subjects of the new sightings ([`crate::name_subjects`]); `None` names them by their keys.
 /// The batch ends with [`Write::HeatEvaluated`] (its `took_ms` is `None`: the daemon measures
 /// it), also when it is otherwise empty.
 ///
@@ -73,6 +75,7 @@ pub async fn evaluate(
     reader: &Reader,
     repo: &str,
     documents: Option<Vec<String>>,
+    tracked: Option<&[String]>,
     now_ms: i64,
 ) -> Result<Evaluation, bosun_store::Error> {
     let documents = documents.as_deref();
@@ -138,6 +141,7 @@ pub async fn evaluate(
         })
         .collect();
     let mut reconciled = plan(&detection.findings, &existing, &items, now_ms, fresh);
+    crate::reconcile::name_subjects(&mut reconciled.writes, tracked);
     // The follow-ups. A row landed by this batch is not due yet (one window after its landing),
     // and `plan` gives a landed row no other write.
     for row in existing.iter().filter(|row| due(row, now_ms)) {

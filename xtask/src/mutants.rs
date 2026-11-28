@@ -4632,6 +4632,44 @@ const MUTANTS: &[Mutant] = &[
         check: Check::Test("heat::tests::a_failed_evaluation_is_retried_after_an_hour"),
         platform: None,
     },
+    Mutant {
+        name: "mutant_cli_heat_evaluate_error_exits_zero",
+        issue: 249,
+        breaks: "`bosun heat evaluate` exits 0 when a repository's evaluation failed",
+        package: "bosun-cli",
+        check: Check::Test("heat::tests::an_evaluation_with_a_failed_repository_exits_nonzero"),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_list_sightings_unasked",
+        issue: 249,
+        breaks: "`heat.list` lists the sightings without `sightings`, as if they were proposals",
+        package: "bosund",
+        check: Check::Test(
+            "heat_tests::a_sighting_is_listed_only_when_asked_for_and_is_counted_either_way",
+        ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_cli_heat_hides_the_failed_evaluation",
+        issue: 249,
+        breaks: "`bosun heat` does not say that a repository's last evaluation failed",
+        package: "bosun-cli",
+        check: Check::Test(
+            "markdown::tests::waiting_sightings_and_a_failed_evaluation_are_said_under_an_empty_list",
+        ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_subject_path_is_the_key",
+        issue: 249,
+        breaks: "a file subject is named by its canonical key, not as the repository tracks it",
+        package: "bosun-heat",
+        check: Check::Test(
+            "reconcile::tests::a_file_subject_takes_the_case_and_separators_of_the_tracked_file",
+        ),
+        platform: None,
+    },
 ];
 
 /// The card of #11 (part D) that adds the tool detectors X1, T1 and M1 of #210 over the columns

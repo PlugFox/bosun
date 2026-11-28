@@ -108,8 +108,8 @@ pub use event::{
 };
 pub use heat::{
     DetectorStanding, HeatDismissParams, HeatEvaluateParams, HeatEvaluation, HeatInsufficient,
-    HeatLandParams, HeatListParams, HeatMetric, HeatMetrics, HeatProposals, HeatRepoEvaluation,
-    ProposalView,
+    HeatLandParams, HeatLastEvaluation, HeatListParams, HeatMetric, HeatMetrics, HeatProposals,
+    HeatRepoEvaluation, ProposalView,
 };
 pub use item::{
     AgentCallView, AttemptView, ContextSize, ItemDetail, ItemParams, RestartParams, RestartResult,

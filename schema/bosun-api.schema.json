@@ -2403,6 +2403,49 @@
       ],
       "type": "object"
     },
+    "HeatLastEvaluation": {
+      "description": "A repository's last evaluation, as stored: a repository never evaluated has every time\nabsent, and one whose every try failed has `tried_ms` and `error` without `at_ms`.",
+      "properties": {
+        "at_ms": {
+          "description": "The last evaluation that was written; absent before the first.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the last try failed; absent after a success.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoRef"
+        },
+        "took_ms": {
+          "description": "How long the last successful evaluation took to read and detect.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tried_ms": {
+          "description": "The last try, successful or not.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "type": "object"
+    },
     "HeatListParams": {
       "description": "Params of `heat.list`.",
       "properties": {
@@ -2420,6 +2463,11 @@
             "string",
             "null"
           ]
+        },
+        "sightings": {
+          "default": false,
+          "description": "The open sightings too (seen by one evaluation, not proposals yet), listed with state\n`sighting`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -2552,13 +2600,21 @@
       "type": "object"
     },
     "HeatProposals": {
-      "description": "Result of `heat.list`: the identity's proposals (findings seen in two evaluations in a row).",
+      "description": "Result of `heat.list`: the identity's proposals (findings seen in two evaluations in a row),\nand with `sightings` its open sightings.",
       "properties": {
         "detectors": {
           "default": [],
           "description": "How each detector's proposals of the identity fared, by detector, computed at query time\nover every repository of the identity (sightings left out).",
           "items": {
             "$ref": "#/$defs/DetectorStanding"
+          },
+          "type": "array"
+        },
+        "evaluations": {
+          "default": [],
+          "description": "The last evaluation of each repository asked, in configuration order.",
+          "items": {
+            "$ref": "#/$defs/HeatLastEvaluation"
           },
           "type": "array"
         },
@@ -2571,6 +2627,13 @@
             "$ref": "#/$defs/ProposalView"
           },
           "type": "array"
+        },
+        "waiting": {
+          "default": 0,
+          "description": "The open sightings of the repositories asked, whether they are listed or not: they wait\nfor an evaluation that saw a newly finished session.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -4146,11 +4209,11 @@
           "type": "integer"
         },
         "state": {
-          "description": "`open`, `published`, `landed`, `measured`, `dismissed` or `expired`.",
+          "description": "`open`, `published`, `landed`, `measured`, `dismissed` or `expired`; `sighting` for an\nopen row seen by one evaluation only (listed with `sightings`), which is no proposal.",
           "type": "string"
         },
         "subject": {
-          "description": "A repository-relative path for a file or a directory.",
+          "description": "A repository-relative path for a file or a directory, `/`-separated, in the case of the\ntracked file it names when one was tracked at its first sighting.",
           "type": "string"
         },
         "subject_kind": {

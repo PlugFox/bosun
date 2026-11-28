@@ -167,9 +167,14 @@ pub struct HeatListParams {
     /// Every state, not only the active ones (`open`, `published`, `landed`).
     #[serde(default)]
     pub all: bool,
+    /// The open sightings too (seen by one evaluation, not proposals yet), listed with state
+    /// `sighting`.
+    #[serde(default)]
+    pub sightings: bool,
 }
 
-/// Result of `heat.list`: the identity's proposals (findings seen in two evaluations in a row).
+/// Result of `heat.list`: the identity's proposals (findings seen in two evaluations in a row),
+/// and with `sightings` its open sightings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HeatProposals {
     pub identity: String,
@@ -179,6 +184,32 @@ pub struct HeatProposals {
     /// over every repository of the identity (sightings left out).
     #[serde(default)]
     pub detectors: Vec<DetectorStanding>,
+    /// The open sightings of the repositories asked, whether they are listed or not: they wait
+    /// for an evaluation that saw a newly finished session.
+    #[serde(default)]
+    pub waiting: u64,
+    /// The last evaluation of each repository asked, in configuration order.
+    #[serde(default)]
+    pub evaluations: Vec<HeatLastEvaluation>,
+}
+
+/// A repository's last evaluation, as stored: a repository never evaluated has every time
+/// absent, and one whose every try failed has `tried_ms` and `error` without `at_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeatLastEvaluation {
+    pub repo: RepoRef,
+    /// The last evaluation that was written; absent before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
+    /// The last try, successful or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried_ms: Option<i64>,
+    /// How long the last successful evaluation took to read and detect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub took_ms: Option<i64>,
+    /// Why the last try failed; absent after a success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// How one detector's proposals fared at their follow-ups. A flagged detector is a candidate for
@@ -212,7 +243,8 @@ pub struct ProposalView {
     pub remedy: String,
     /// `file`, `dir`, `test`, `tool_target`, `command` or `repo`.
     pub subject_kind: String,
-    /// A repository-relative path for a file or a directory.
+    /// A repository-relative path for a file or a directory, `/`-separated, in the case of the
+    /// tracked file it names when one was tracked at its first sighting.
     pub subject: String,
     pub metric: String,
     pub unit: String,
@@ -231,7 +263,8 @@ pub struct ProposalView {
     /// An ESTIMATE of the tokens at stake, for ranking and display only: never added to an
     /// exact figure.
     pub impact_eqv_estimate: Option<u64>,
-    /// `open`, `published`, `landed`, `measured`, `dismissed` or `expired`.
+    /// `open`, `published`, `landed`, `measured`, `dismissed` or `expired`; `sighting` for an
+    /// open row seen by one evaluation only (listed with `sightings`), which is no proposal.
     pub state: String,
     pub created_ms: i64,
     pub last_seen_ms: i64,

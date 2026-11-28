@@ -6,10 +6,16 @@
 //! ([`bosun_heat::measure`]); `heat.list` shows the before, the after and the outcome, and the
 //! standing of each detector ([`bosun_heat::standings`]).
 //!
-//! Before each repository's evaluation, its tracked documents (U1) are listed read-only at
-//! `HEAD` of its configured root ([`bosun_git::tracked::files`]); a listing that fails (no git
-//! repository, no `HEAD`, no git) is logged and leaves U1 `insufficient`, and the evaluation goes
-//! on.
+//! Before each repository's evaluation, its tracked files are listed once, read-only, at `HEAD`
+//! of its configured root ([`bosun_git::tracked::all`]): its documents (U1) are derived from that
+//! listing, and the new sightings of a file or a directory are named by it (#249,
+//! [`bosun_heat::name_subjects`]). A listing that fails (no git repository, no `HEAD`, no git)
+//! is logged and leaves U1 `insufficient`, and the evaluation goes on.
+//!
+//! `heat.list` lists the proposals (rows seen by two evaluations), and with `sightings` the open
+//! sightings too, as state `sighting`; it counts the open sightings either way (`waiting`) and
+//! gives each repository's stored last evaluation. A file or directory subject is shown by the
+//! `subject_path` its sighting stored, else by its key with `/`.
 //!
 //! Each identity has its own [`Heat`] handle over its own store and repositories, so an
 //! evaluation asked for one identity reads and writes that identity's rows only. One evaluation
@@ -33,11 +39,11 @@ use std::time::{Duration, Instant};
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     DetectorStanding, HeatDismissParams, HeatEvaluateParams, HeatEvaluation, HeatInsufficient,
-    HeatLandParams, HeatListParams, HeatProposals, HeatRepoEvaluation, Method, ProposalView,
-    method,
+    HeatLandParams, HeatLastEvaluation, HeatListParams, HeatProposals, HeatRepoEvaluation, Method,
+    ProposalView, method,
 };
 use bosun_config::Repo;
-use bosun_core::proposal::{LandedHow, ProposalState, is_active};
+use bosun_core::proposal::{LandedHow, ProposalState, SubjectKind, is_active};
 use bosun_store::{HeatEvaluationRow, ProposalRow, ProposalStep, Reader, Write, Writer};
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -225,8 +231,8 @@ impl Heat {
         let mut out = Vec::new();
         for (name, config) in repos {
             let key = config.key.as_str();
-            let documents = match documents(config).await {
-                Ok(documents) => Ok(Some(documents)),
+            let listing = match listing(config).await {
+                Ok(listing) => Ok(Some(listing)),
                 Err(e) => {
                     crate::log::log!(
                         "bosund: identity {identity}: heat of {name}: the documents are not \
@@ -241,9 +247,9 @@ impl Heat {
                     }
                 }
             };
-            let outcome = match documents {
+            let outcome = match listing {
                 Err(e) => Err(e),
-                Ok(documents) => self.evaluate_one(key, documents, now_ms).await,
+                Ok(listing) => self.evaluate_one(key, listing, now_ms).await,
             };
             if let Some(write) = failure(key, now_ms, &outcome)
                 && let Err(e) = self.writer.write(vec![write]).await
@@ -268,17 +274,23 @@ impl Heat {
     }
 
     /// Evaluates the repository at path key `key` and writes its batch, its
-    /// [`Write::HeatEvaluated`] with the time the read and detection took.
+    /// [`Write::HeatEvaluated`] with the time the read and detection took. `listing` is its
+    /// [`Listing`], `None` when it failed.
     async fn evaluate_one(
         &self,
         key: &str,
-        documents: Option<Vec<String>>,
+        listing: Option<Listing>,
         now_ms: i64,
     ) -> Result<bosun_heat::Evaluation, String> {
         let started = Instant::now();
-        let mut evaluation = bosun_heat::evaluate(&self.reader, key, documents, now_ms)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (documents, tracked) = match listing {
+            Some(Listing { all, documents }) => (Some(documents), Some(all)),
+            None => (None, None),
+        };
+        let mut evaluation =
+            bosun_heat::evaluate(&self.reader, key, documents, tracked.as_deref(), now_ms)
+                .await
+                .map_err(|e| e.to_string())?;
         let took = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
         for write in &mut evaluation.writes {
             if let Write::HeatEvaluated { took_ms, .. } = write {
@@ -293,19 +305,29 @@ impl Heat {
     }
 }
 
-/// The tracked documents of `repo` at `HEAD` of its configured root, by the globs of the
-/// default thresholds, listed read-only on a blocking thread.
+/// A repository's tracked files at `HEAD`, listed once.
+struct Listing {
+    /// Every tracked file, repository-relative, `/`, git's case.
+    all: Vec<String>,
+    /// Those that are documents by the globs of the default thresholds.
+    documents: Vec<String>,
+}
+
+/// The tracked files of `repo` at `HEAD` of its configured root and its documents among them,
+/// listed read-only on a blocking thread.
 ///
 /// # Errors
 ///
 /// The root is no git repository, has no `HEAD`, or git does not run.
-async fn documents(repo: &Repo) -> Result<Vec<String>, String> {
+async fn listing(repo: &Repo) -> Result<Listing, String> {
     let path = repo.path.clone();
     tokio::task::spawn_blocking(move || {
         let thresholds = bosun_heat::Thresholds::default();
         let suffixes = thresholds.document_suffixes()?;
-        bosun_git::tracked::files(&bosun_git::Git::new(path), "HEAD", &suffixes)
-            .map_err(|e| e.to_string())
+        let all = bosun_git::tracked::all(&bosun_git::Git::new(path), "HEAD")
+            .map_err(|e| e.to_string())?;
+        let documents = bosun_git::tracked::with_suffix(&all, &suffixes);
+        Ok(Listing { all, documents })
     })
     .await
     .map_err(|e| format!("the listing of the documents stopped: {e}"))?
@@ -415,25 +437,31 @@ async fn evaluate(state: &State, p: &HeatEvaluateParams) -> Result<HeatEvaluatio
     })
 }
 
-/// The identity's proposals: rows seen in two evaluations at least, active unless `p.all`.
-/// Reads only.
+/// Whether `row` is a sighting: open and seen by one evaluation only, no proposal yet.
+fn is_sighting(row: &ProposalRow) -> bool {
+    row.state == ProposalState::Open && row.seen_count < 2
+}
+
+/// The identity's proposals: rows seen in two evaluations at least, active unless `p.all`, and
+/// the open sightings with `p.sightings`; the count of the open sightings either way, and the
+/// last evaluation of each repository asked. Reads only.
 async fn list(served: &Served, p: &HeatListParams) -> Result<HeatProposals, ErrorObject> {
-    let repo = match &p.repo {
-        None => None,
-        Some(name) => Some(
+    let asked: Vec<&(String, Repo)> = match &p.repo {
+        None => served.repos.iter().collect(),
+        Some(name) => vec![
             served
                 .repos
                 .iter()
                 .find(|(n, _)| n == name)
-                .map(|(_, repo)| repo.key.as_str())
                 .ok_or_else(|| {
                     ErrorObject::new(
                         code::INVALID_PARAMS,
                         format!("identity {} has no repository named {name:?}", served.name),
                     )
                 })?,
-        ),
+        ],
     };
+    let repo = p.repo.as_ref().map(|_| asked[0].1.key.as_str());
     let reader = served.store.reader();
     let every = reader.proposals(None).await.map_err(failed)?;
     let detectors = bosun_heat::standings(&every)
@@ -450,15 +478,37 @@ async fn list(served: &Served, p: &HeatListParams) -> Result<HeatProposals, Erro
         None => every,
         Some(_) => reader.proposals(repo).await.map_err(failed)?,
     };
+    let waiting = rows.iter().filter(|row| is_sighting(row)).count() as u64;
+    // Mutant (`mutant_heat_list_sightings_unasked`): the sightings are listed unasked.
+    let sightings = p.sightings || cfg!(mutant_heat_list_sightings_unasked);
     let proposals = rows
         .into_iter()
-        .filter(|row| row.seen_count >= 2 && (p.all || is_active(row.state)))
+        .filter(|row| {
+            if is_sighting(row) {
+                sightings
+            } else {
+                row.seen_count >= 2 && (p.all || is_active(row.state))
+            }
+        })
         .map(|row| view(served, row))
         .collect();
+    let mut evaluations = Vec::new();
+    for (_, config) in asked {
+        let last = reader.heat_evaluation(&config.key).await.map_err(failed)?;
+        evaluations.push(HeatLastEvaluation {
+            repo: served.repo(&config.key),
+            at_ms: last.as_ref().and_then(|l| l.at_ms),
+            tried_ms: last.as_ref().map(|l| l.tried_ms),
+            took_ms: last.as_ref().and_then(|l| l.took_ms),
+            error: last.and_then(|l| l.error),
+        });
+    }
     Ok(HeatProposals {
         identity: served.name.clone(),
         proposals,
         detectors,
+        waiting,
+        evaluations,
     })
 }
 
@@ -602,9 +652,28 @@ fn confounder(params: &Value) -> Option<String> {
     ))
 }
 
+/// The subject as shown: for a file or a directory the `subject_path` its sighting stored
+/// (#249), else (a row older than it) its key with `/`; any other subject as stored. The key
+/// itself stays the stored subject: the dedup and the follow-up read it.
+fn shown_subject(row: &ProposalRow, params: &Value) -> String {
+    if !matches!(row.subject_kind, SubjectKind::File | SubjectKind::Dir) {
+        return row.subject.clone();
+    }
+    params
+        .get("subject_path")
+        .and_then(Value::as_str)
+        .map_or_else(|| row.subject.replace('\\', "/"), str::to_owned)
+}
+
 fn view(served: &Served, row: ProposalRow) -> ProposalView {
     let evidence = serde_json::from_str(&row.evidence_json).unwrap_or_default();
     let params: Value = serde_json::from_str(&row.params_json).unwrap_or(Value::Null);
+    let subject = shown_subject(&row, &params);
+    let state = if is_sighting(&row) {
+        "sighting"
+    } else {
+        row.state.as_str()
+    };
     ProposalView {
         repo: served.repo(&row.repo),
         key: row.key,
@@ -613,7 +682,7 @@ fn view(served: &Served, row: ProposalRow) -> ProposalView {
         detector_version: row.detector_version,
         remedy: row.remedy,
         subject_kind: row.subject_kind.as_str().to_owned(),
-        subject: row.subject,
+        subject,
         metric: row.metric,
         unit: row.unit,
         estimate: row.estimate,
@@ -624,7 +693,7 @@ fn view(served: &Served, row: ProposalRow) -> ProposalView {
         window_to_ms: row.window_to_ms,
         sample: row.sample,
         impact_eqv_estimate: row.impact_eqv_estimate,
-        state: row.state.as_str().to_owned(),
+        state: state.to_owned(),
         created_ms: row.created_ms,
         last_seen_ms: row.last_seen_ms,
         seen_count: row.seen_count,

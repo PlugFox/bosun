@@ -645,6 +645,11 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mutant_heat_stale_evaluation_promotes)",
   "cfg(mutant_heat_finished_session_not_due)",
   "cfg(mutant_heat_failed_evaluation_retries_every_tick)",
+  # #249: `bosun heat evaluate`, the sightings and the last evaluation, the tracked names.
+  "cfg(mutant_cli_heat_evaluate_error_exits_zero)",
+  "cfg(mutant_heat_list_sightings_unasked)",
+  "cfg(mutant_cli_heat_hides_the_failed_evaluation)",
+  "cfg(mutant_heat_subject_path_is_the_key)",
   # #11 D (+ #44 D, #210): heat's loop detectors.
   "cfg(mutant_heat_f1_threshold_inf)",
   "cfg(mutant_heat_f2_threshold_inf)",

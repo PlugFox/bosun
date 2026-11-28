@@ -539,7 +539,7 @@ async fn a_due_followup_is_measured_by_an_evaluation_and_listed() {
     let served = &world.state.identities["b"];
     let repo = served.repos[0].1.key.clone();
     let reader = served.store.reader();
-    let waiting = bosun_heat::evaluate(reader, &repo, None, due)
+    let waiting = bosun_heat::evaluate(reader, &repo, None, None, due)
         .await
         .unwrap();
     assert_eq!(waiting.summary.measured, 0, "{waiting:?}");
@@ -549,7 +549,7 @@ async fn a_due_followup_is_measured_by_an_evaluation_and_listed() {
     );
 
     let final_ms = landed_ms + 2 * 14 * DAY;
-    let evaluation = bosun_heat::evaluate(reader, &repo, None, final_ms)
+    let evaluation = bosun_heat::evaluate(reader, &repo, None, None, final_ms)
         .await
         .unwrap();
     assert_eq!(evaluation.summary.measured, 1, "{evaluation:?}");
@@ -786,5 +786,165 @@ async fn a_finished_session_is_evaluated_at_the_next_tick() {
 
     let fourth = served.heat.tick("b", ended + SETTLE_MS + 60_000).await;
     assert!(fourth.is_empty(), "{fourth:?}");
+    world.close().await;
+}
+
+/// #249: a sighting is left out of `heat.list` unless `sightings` is asked, and is then listed
+/// as `sighting` (never `open`); `waiting` counts it either way; `heat.dismiss` and `heat.land`
+/// still refuse it. Each repository asked has its last evaluation: `beta` evaluated, `alpha`
+/// never, then with the error of a failed try (`mutant_heat_list_sightings_unasked` lists it
+/// unasked).
+#[tokio::test]
+async fn a_sighting_is_listed_only_when_asked_for_and_is_counted_either_way() {
+    use bosun_api::rpc::code;
+
+    let world = World::new().await;
+    seed_b(&world).await;
+    let before = crate::overview::now_ms();
+    let first = evaluate(&world, "b").await;
+    assert_eq!(first["sightings"], 1, "{first}");
+
+    let unasked = world.ok("heat.list", json!({"identity": "b"})).await;
+    assert_eq!(unasked["proposals"], json!([]), "{unasked}");
+    assert_eq!(unasked["waiting"], 1, "{unasked}");
+    let all = world
+        .ok("heat.list", json!({"identity": "b", "all": true}))
+        .await;
+    assert_eq!(all["proposals"], json!([]), "{all}");
+    assert_eq!(all["waiting"], 1, "{all}");
+    let evaluations = unasked["evaluations"].as_array().unwrap();
+    assert_eq!(evaluations.len(), 1, "{unasked}");
+    assert_eq!(evaluations[0]["repo"]["name"], "beta", "{unasked}");
+    assert!(
+        evaluations[0]["at_ms"].as_i64().unwrap() >= before,
+        "{unasked}"
+    );
+    assert_eq!(evaluations[0]["error"], Value::Null, "{unasked}");
+    assert!(evaluations[0]["took_ms"].is_i64(), "{unasked}");
+
+    let asked = world
+        .ok("heat.list", json!({"identity": "b", "sightings": true}))
+        .await;
+    assert_eq!(asked["waiting"], 1, "{asked}");
+    let listed = asked["proposals"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "{asked}");
+    assert_eq!(listed[0]["state"], "sighting", "{asked}");
+    assert_eq!(listed[0]["seen_count"], 1, "{asked}");
+    let key = listed[0]["key"].as_str().unwrap().to_owned();
+    for (method, extra) in [
+        ("heat.dismiss", json!({"reason": "synthetic"})),
+        ("heat.land", json!({"sha": "abcdef1"})),
+    ] {
+        let mut params = json!({"operator": crate::notify_tests::TOKEN, "identity": "b",
+                                "key": key});
+        for (k, v) in extra.as_object().unwrap() {
+            params[k] = v.clone();
+        }
+        assert_eq!(
+            world.refused(method, params).await,
+            i64::from(code::INVALID_PARAMS),
+            "{method}"
+        );
+    }
+
+    // `alpha` was never evaluated, then its try failed.
+    let a = world.ok("heat.list", json!({"identity": "a"})).await;
+    assert_eq!(a["waiting"], 0, "{a}");
+    assert_eq!(a["evaluations"][0]["repo"]["name"], "alpha", "{a}");
+    assert_eq!(a["evaluations"][0].get("at_ms"), None, "{a}");
+    let alpha = world.state.identities["a"].repos[0].1.key.clone();
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(vec![Write::HeatEvaluationFailed {
+            repo: alpha,
+            at_ms: before,
+            error: "synthetic failure".to_owned(),
+        }])
+        .await
+        .unwrap();
+    let a = world
+        .ok("heat.list", json!({"identity": "a", "repo": "alpha"}))
+        .await;
+    assert_eq!(a["evaluations"][0]["error"], "synthetic failure", "{a}");
+    assert_eq!(a["evaluations"][0]["tried_ms"], before, "{a}");
+    assert_eq!(a["evaluations"][0].get("at_ms"), None, "{a}");
+
+    end_session(&world, 0).await;
+    let second = evaluate(&world, "b").await;
+    assert_eq!(second["promoted"], 1, "{second}");
+    let after = world
+        .ok("heat.list", json!({"identity": "b", "sightings": true}))
+        .await;
+    assert_eq!(after["waiting"], 0, "{after}");
+    assert_eq!(after["proposals"][0]["state"], "open", "{after}");
+    world.close().await;
+}
+
+/// Runs git in `dir` with a synthetic identity of its own.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Synthetic",
+            "-c",
+            "user.email=synthetic@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// #249: `beta` is a git repository that tracks `src/Big.rs`: the sighting of `src/big.rs`
+/// is listed by the tracked name (under the Windows style, whose key is lower case, with its
+/// case; under the Unix style the file read is another one, so the key with `/`), while the
+/// stored subject stays the canonical key.
+#[tokio::test]
+async fn a_file_subject_is_listed_with_its_tracked_name() {
+    let world = World::new().await;
+    let root = world.state.identities["b"].repos[0].1.path.clone();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src").join("Big.rs"), "fn synthetic_big() {}\n").unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["add", "--all"]);
+    git(&root, &["commit", "-q", "-m", "Start"]);
+    seed_b(&world).await;
+    let first = evaluate(&world, "b").await;
+    assert_eq!(first["sightings"], 1, "{first}");
+
+    let key = world.state.identities["b"].repos[0].1.key.clone();
+    let style = style_of(&key);
+    let expected = match style {
+        bosun_core::PathStyle::Windows => "src/Big.rs",
+        bosun_core::PathStyle::Unix => "src/big.rs",
+    };
+    let asked = world
+        .ok("heat.list", json!({"identity": "b", "sightings": true}))
+        .await;
+    let listed = &asked["proposals"][0];
+    assert_eq!(listed["subject_kind"], "file", "{asked}");
+    assert_eq!(listed["subject"], expected, "{asked}");
+
+    let rows = world.state.identities["b"]
+        .store
+        .reader()
+        .proposals(Some(&key))
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        rows[0].subject,
+        canonical_path("src/big.rs", style),
+        "{rows:?}"
+    );
+
+    end_session(&world, 0).await;
+    let second = evaluate(&world, "b").await;
+    assert_eq!(second["promoted"], 1, "{second}");
+    assert_eq!(only(&world).await["subject"], expected);
     world.close().await;
 }

@@ -433,3 +433,59 @@ fn evidence_is_redacted_and_capped_before_it_is_written() {
     assert_eq!(lines.last().unwrap(), "... 33 more");
     assert!(lines[1].starts_with("session [redacted]-"), "{}", lines[1]);
 }
+
+/// #249: a new sighting of a file in a Windows-style repository keeps the canonical key as its
+/// subject (and in its dedup key) and names it in `params_json` by the tracked file's case and
+/// `/`; a directory takes the prefix of a tracked file under it; without a listing or a match
+/// the key with `/`; a Unix-style key keeps its case (`mutant_heat_subject_path_is_the_key`
+/// names it by the key).
+#[test]
+fn a_file_subject_takes_the_case_and_separators_of_the_tracked_file() {
+    let repo = r"c:\fixture\demo";
+    let mut f = finding(r"docs\guide.md", Some(100));
+    f.repo = repo.to_owned();
+    let mut r = reconcile(&[f.clone()], &[], NOW);
+    let tracked = ["README.md".to_owned(), "docs/Guide.MD".to_owned()];
+    super::name_subjects(&mut r.writes, Some(&tracked));
+    let new = opened(&r);
+    assert_eq!(new.len(), 1, "{r:?}");
+    assert_eq!(new[0].subject, r"docs\guide.md");
+    let params: serde_json::Value = serde_json::from_str(&new[0].params_json).unwrap();
+    assert_eq!(params["subject_path"], "docs/Guide.MD", "{params}");
+    // The rest of the snapshot is kept.
+    assert_eq!(params["impact_bytes"], 400, "{params}");
+    let dedup = dedup_key(
+        f.detector.id,
+        &f.provider,
+        SubjectKind::File,
+        r"docs\guide.md",
+        style_of(repo),
+    );
+    let plain = reconcile(&[f], &[], NOW);
+    assert_eq!(opened(&plain)[0].key, new[0].key, "the key is unchanged");
+    assert!(new[0].key.len() == 16 && !dedup.is_empty());
+
+    let deep = ["Docs/Guides/Intro.md".to_owned()];
+    assert_eq!(super::subject_path(repo, "docs", Some(&deep)), "Docs");
+    assert_eq!(
+        super::subject_path(repo, r"docs\guides", Some(&deep)),
+        "Docs/Guides"
+    );
+    assert_eq!(
+        super::subject_path(repo, r"docs\gone.md", Some(&deep)),
+        "docs/gone.md"
+    );
+    assert_eq!(
+        super::subject_path(repo, r"docs\guide.md", None),
+        "docs/guide.md"
+    );
+    let unix = ["Docs/Guide.MD".to_owned()];
+    assert_eq!(
+        super::subject_path("/fixture/demo", "Docs/Guide.MD", Some(&unix)),
+        "Docs/Guide.MD"
+    );
+    assert_eq!(
+        super::subject_path("/fixture/demo", "docs/guide.md", Some(&unix)),
+        "docs/guide.md"
+    );
+}

@@ -14,11 +14,18 @@
 //! sample when the metric was scaled, marked so; the value column is the before), the outcome,
 //! the guard's before and after, the definition drift and a confounder when there is one. Below
 //! the table, one line per detector flagged as a candidate for removal, then the first
-//! [`EVIDENCE_LINES`] evidence lines of each proposal, as stored (redacted).
+//! [`EVIDENCE_LINES`] evidence lines of each proposal, as stored (redacted). A sighting (listed
+//! with `--sightings`) is a row of state `sighting`. Under the table, or under "No proposal.",
+//! one line per repository asked: when it was last evaluated (or that it never was) and, when
+//! its last try failed, the error; then, without `--sightings`, how many sightings wait.
+//!
+//! `heat evaluate`: one document per identity, one row per repository with the counts of
+//! `heat.evaluate`, whether it was fresh and its error, then one line per detector silent below
+//! its minimum sample.
 
 use std::fmt::Write as _;
 
-use bosun_api::{HeatMetric, HeatMetrics, HeatProposals, ProposalView};
+use bosun_api::{HeatEvaluation, HeatMetric, HeatMetrics, HeatProposals, ProposalView};
 
 use super::{Table, repo};
 use crate::time;
@@ -143,12 +150,50 @@ fn flags(list: &HeatProposals, out: &mut String) {
     }
 }
 
-/// One identity's heat proposals.
-pub(crate) fn heat_proposals(list: &HeatProposals, out: &mut String) {
+/// One line per repository asked, its last evaluation and the error of its last try; then,
+/// unless the sightings were listed (`sightings`), how many wait. Nothing when there is neither.
+fn evaluations(list: &HeatProposals, sightings: bool, out: &mut String) {
+    for e in &list.evaluations {
+        let mut line = match e.at_ms {
+            Some(at) => format!(
+                "- {}: last evaluated {}",
+                repo(Some(&e.repo)),
+                time::format(at)
+            ),
+            None => format!("- {}: never evaluated", repo(Some(&e.repo))),
+        };
+        // Mutant (`mutant_cli_heat_hides_the_failed_evaluation`): the error is left out.
+        if let Some(error) = e
+            .error
+            .as_deref()
+            .filter(|_| !cfg!(mutant_cli_heat_hides_the_failed_evaluation))
+        {
+            let _ = write!(line, "; the last try failed: {}", super::escape(error));
+        }
+        let _ = writeln!(out, "{line}");
+    }
+    if !list.evaluations.is_empty() {
+        out.push('\n');
+    }
+    if list.waiting > 0 && !sightings {
+        let _ = writeln!(
+            out,
+            "{} sighting{} wait{} for a second evaluation after a finished session (--sightings \
+             lists them).\n",
+            list.waiting,
+            if list.waiting == 1 { "" } else { "s" },
+            if list.waiting == 1 { "s" } else { "" },
+        );
+    }
+}
+
+/// One identity's heat proposals; `sightings` says the sightings were asked for.
+pub(crate) fn heat_proposals(list: &HeatProposals, sightings: bool, out: &mut String) {
     let _ = writeln!(out, "# bosun heat: {}\n", list.identity);
     if list.proposals.is_empty() {
         out.push_str("No proposal.\n\n");
         flags(list, out);
+        evaluations(list, sightings, out);
         return;
     }
     // Mutant (`mutant_heat_list_drops_target`): the target column is left out.
@@ -232,6 +277,7 @@ pub(crate) fn heat_proposals(list: &HeatProposals, out: &mut String) {
     }
     table.render(out);
     flags(list, out);
+    evaluations(list, sightings, out);
     for p in &list.proposals {
         if p.evidence.is_empty() {
             continue;
@@ -243,6 +289,70 @@ pub(crate) fn heat_proposals(list: &HeatProposals, out: &mut String) {
         if p.evidence.len() > EVIDENCE_LINES {
             let _ = writeln!(out, "- ({} more)", p.evidence.len() - EVIDENCE_LINES);
         }
+        out.push('\n');
+    }
+}
+
+/// One identity's `heat evaluate`: a row per repository, then the silent detectors.
+pub(crate) fn heat_evaluation(evaluation: &HeatEvaluation, out: &mut String) {
+    let _ = writeln!(out, "# bosun heat evaluate: {}\n", evaluation.identity);
+    let _ = writeln!(out, "Evaluated at {}.\n", time::format(evaluation.at_ms));
+    if evaluation.repos.is_empty() {
+        out.push_str("No repository.\n");
+        return;
+    }
+    let mut table = Table::new(&[
+        ("repository", false),
+        ("findings", true),
+        ("new sightings", true),
+        ("promoted", true),
+        ("waiting", true),
+        ("held back", true),
+        ("seen", true),
+        ("forgotten", true),
+        ("expired", true),
+        ("landed", true),
+        ("measured", true),
+        ("fresh", false),
+        ("error", false),
+    ]);
+    for r in &evaluation.repos {
+        table.row(vec![
+            repo(Some(&r.repo)),
+            r.findings.to_string(),
+            r.sightings.to_string(),
+            r.promoted.to_string(),
+            r.waiting.to_string(),
+            r.held_back.to_string(),
+            r.seen.to_string(),
+            r.forgotten.to_string(),
+            r.expired.to_string(),
+            r.landed.to_string(),
+            r.measured.to_string(),
+            if r.fresh { "yes" } else { "no" }.to_owned(),
+            r.error.clone().unwrap_or_default(),
+        ]);
+    }
+    table.render(out);
+    let mut silent = false;
+    for r in &evaluation.repos {
+        for i in &r.insufficient {
+            silent = true;
+            let mut line = format!(
+                "- insufficient: {} ({}) in {}: {} closed items, {} run sessions",
+                i.detector,
+                i.provider,
+                repo(Some(&r.repo)),
+                i.closed_items,
+                i.run_sessions
+            );
+            if let Some(reason) = &i.reason {
+                let _ = write!(line, "; {}", super::escape(reason));
+            }
+            let _ = writeln!(out, "{line}");
+        }
+    }
+    if silent {
         out.push('\n');
     }
 }

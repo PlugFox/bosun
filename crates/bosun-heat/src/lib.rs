@@ -64,5 +64,6 @@ pub use items::item_row;
 pub use landing::{LinkItem, landed, link, plan};
 pub use metrics::{Exactness, Inputs, Metric, heat_metrics, metrics};
 pub use reconcile::{
-    EVIDENCE_CAP, MAX_ACTIVE, MAX_NEW, Reconciled, Summary, reconcile, reconcile_fresh,
+    EVIDENCE_CAP, MAX_ACTIVE, MAX_NEW, Reconciled, Summary, name_subjects, reconcile,
+    reconcile_fresh, subject_path,
 };

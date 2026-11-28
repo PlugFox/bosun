@@ -25,6 +25,9 @@
 //! - An `open` proposal not seen for two window lengths expires; `published` and `landed` ones
 //!   never do.
 //! - Evidence is stored as redacted lines, a JSON array of at most [`EVIDENCE_CAP`] bytes.
+//! - A new sighting of a file or a directory keeps, in its `params_json`, the `subject_path`
+//!   the repository names its subject by ([`name_subjects`], #249): the subject itself is the
+//!   canonical key the ingest made of the path (under the Windows style lower case and `\`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +35,7 @@ use bosun_core::proposal::{
     COOLDOWN_MS, ProposalState, SubjectKind, dedup_key, proposal_key, starts_cooldown,
 };
 use bosun_core::publish::redact;
-use bosun_core::style_of;
+use bosun_core::{canonical_path, style_of};
 use bosun_store::{NewProposal, ProposalRow, ProposalStep, Write};
 
 use crate::detect::{Finding, MIN_PARSER_VERSION, is_tool};
@@ -310,6 +313,65 @@ fn opened(finding: &Finding, kind: SubjectKind, dedup: &str, now_ms: i64) -> New
         params_json,
         evidence_json: evidence_json(&finding.evidence.lines()),
         at_ms: now_ms,
+    }
+}
+
+/// The name the repository at path key `repo` gives the file or directory subject `subject`
+/// (a canonical, repository-relative key): the tracked file of `tracked` whose canonical key
+/// under [`style_of`]`(repo)` is `subject`, or for a directory the prefix of a tracked file under
+/// it that is `subject`'s key. Without a listing or without a match (a file deleted, or never
+/// tracked), `subject` with `\` replaced by `/`.
+#[must_use]
+pub fn subject_path(repo: &str, subject: &str, tracked: Option<&[String]>) -> String {
+    let style = style_of(repo);
+    let separator = match style {
+        bosun_core::PathStyle::Windows => '\\',
+        bosun_core::PathStyle::Unix => '/',
+    };
+    let named = tracked.into_iter().flatten().find_map(|path| {
+        let key = canonical_path(path, style);
+        if key == subject {
+            return Some(path.clone());
+        }
+        let under = key
+            .strip_prefix(subject)
+            .is_some_and(|rest| rest.starts_with(separator));
+        if !under {
+            return None;
+        }
+        // The same-length prefix, checked: a case mapping may change a length.
+        let prefix: String = path.chars().take(subject.chars().count()).collect();
+        (canonical_path(&prefix, style) == subject).then_some(prefix)
+    });
+    // Mutant (`mutant_heat_subject_path_is_the_key`): the stored key is the name.
+    if cfg!(mutant_heat_subject_path_is_the_key) {
+        return subject.to_owned();
+    }
+    named.unwrap_or_else(|| subject.replace('\\', "/"))
+}
+
+/// Adds to each new sighting of a file or a directory among `writes` its `subject_path`
+/// ([`subject_path`] over `tracked`, the repository's tracked files at `HEAD`) in its
+/// `params_json`. The subject and the dedup key stay the canonical key: the dedup key is made
+/// of it again at every evaluation and the follow-up finds the subject's reads by that exact
+/// string, so only the name shown changes.
+pub fn name_subjects(writes: &mut [Write], tracked: Option<&[String]>) {
+    for write in writes {
+        let Write::ProposalOpened(new) = write else {
+            continue;
+        };
+        if !matches!(new.subject_kind, SubjectKind::File | SubjectKind::Dir) {
+            continue;
+        }
+        let mut params: serde_json::Value =
+            serde_json::from_str(&new.params_json).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "subject_path".to_owned(),
+                subject_path(&new.repo, &new.subject, tracked).into(),
+            );
+            new.params_json = params.to_string();
+        }
     }
 }
 

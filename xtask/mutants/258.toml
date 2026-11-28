@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_config_quarantine_grace_without_probe"
+breaks = "`quarantine_grace` is accepted without `probe`"
+package = "bosun-config"
+test = "tests::a_quarantine_grace_needs_a_probe_and_at_most_ten_minutes"
+
+[[mutant]]
+name = "mutant_lease_blocked_still_grants"
+breaks = "the model grants a blocked resource"
+package = "bosun-core"
+test = "lease::tests::a_blocked_resource_grants_no_one_and_keeps_its_queue"

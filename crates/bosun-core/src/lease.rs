@@ -21,6 +21,10 @@
 //!   [`Leases::serve`] runs one attempt for every request in arrival order.
 //! - Each grant records the request's wait, from its filing to its grant, for every resource it
 //!   needed ([`Leases::waits`]).
+//! - A resource can be blocked ([`Leases::block`]: a device watched or quarantined after a run,
+//!   #206): it has no free slot for anyone, so a request that needs it backs off and keeps its
+//!   place in every queue, while the holders that hold it already keep it. Unblocking changes
+//!   nothing by itself: the caller's next [`Leases::serve`] grants in filing order.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -122,6 +126,8 @@ struct Slot<H> {
     /// Holders waiting for this resource, with their requests' filing numbers, in filing
     /// order: first come first served.
     queue: VecDeque<(u64, H)>,
+    /// No one is granted it while it is blocked ([`Leases::block`]).
+    blocked: bool,
 }
 
 impl<H: Clone + Eq> Slot<H> {
@@ -178,6 +184,7 @@ impl<H: Clone + Eq> Leases<H> {
                     resource,
                     holders: Vec::new(),
                     queue: VecDeque::new(),
+                    blocked: false,
                 },
             );
         }
@@ -193,6 +200,23 @@ impl<H: Clone + Eq> Leases<H> {
     #[must_use]
     pub fn resource(&self, name: &str) -> Option<&Resource> {
         self.slots.get(name).map(|s| &s.resource)
+    }
+
+    /// Blocks the resource named `name` (`blocked`) or unblocks it: while it is blocked no
+    /// request is granted it, and the requests that need it keep their places in its queue.
+    /// Its holders keep it. Returns false for an unknown name.
+    pub fn block(&mut self, name: &str, blocked: bool) -> bool {
+        let Some(slot) = self.slots.get_mut(name) else {
+            return false;
+        };
+        slot.blocked = blocked;
+        true
+    }
+
+    /// Whether the resource named `name` is blocked ([`Leases::block`]).
+    #[must_use]
+    pub fn is_blocked(&self, name: &str) -> bool {
+        self.slots.get(name).is_some_and(|s| s.blocked)
     }
 
     /// Files `holder`'s request for every resource in `needs` (duplicates count once) at `now`.
@@ -264,8 +288,14 @@ impl<H: Clone + Eq> Leases<H> {
             .get_mut(&name)
             .expect("acquire checked every resource exists");
         slot.enqueue(seq, holder);
-        // The first `free` holders in the queue may take a slot; the rest wait their turn.
-        let free = slot.resource.capacity.saturating_sub(slot.holders.len());
+        // The first `free` holders in the queue may take a slot; the rest wait their turn. A
+        // blocked resource has no free slot.
+        // Mutant (`mutant_lease_blocked_still_grants`): `blocked` is ignored.
+        let free = if slot.blocked && !cfg!(mutant = "mutant_lease_blocked_still_grants") {
+            0
+        } else {
+            slot.resource.capacity.saturating_sub(slot.holders.len())
+        };
         let turn = slot.queue.iter().position(|(_, h)| h == holder);
         if turn.is_none_or(|t| t >= free) {
             self.back_off(index);
@@ -524,6 +554,33 @@ mod tests {
         assert_eq!(leases.serve(5), ["waiting"]);
         assert_eq!(leases.holders("a"), ["waiting"]);
         assert!(leases.is_granted(&"live"));
+    }
+
+    /// A blocked resource is granted to no one; its queue keeps its filing order, and once it is
+    /// unblocked the next `serve` grants the first filed. `mutant_lease_blocked_still_grants`
+    /// grants B while `r` is blocked.
+    #[test]
+    fn a_blocked_resource_grants_no_one_and_keeps_its_queue() {
+        let mut leases = table(&[("r", 1)]);
+        leases.acquire("A", &["r"], 0).unwrap();
+        assert_eq!(leases.serve(0), ["A"]);
+        leases.acquire("B", &["r"], 1).unwrap();
+        leases.acquire("C", &["r"], 2).unwrap();
+        assert_eq!(leases.serve(2), NONE);
+        assert!(leases.block("r", true));
+        assert!(!leases.block("none", true));
+        assert!(leases.is_blocked("r"));
+        // Its holder keeps it while it is blocked.
+        assert_eq!(leases.holders("r"), ["A"]);
+        leases.release(&"A");
+        assert_eq!(leases.serve(3), NONE);
+        assert_eq!(leases.holders("r"), NONE);
+        assert_eq!(leases.queue("r").copied().collect::<Vec<_>>(), ["B", "C"]);
+        assert!(leases.is_pending(&"B") && leases.is_pending(&"C"));
+        assert!(leases.block("r", false));
+        assert_eq!(leases.serve(4), ["B"]);
+        assert_eq!(leases.holders("r"), ["B"]);
+        assert_eq!(leases.queue("r").copied().collect::<Vec<_>>(), ["C"]);
     }
 
     #[test]

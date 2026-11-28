@@ -112,7 +112,7 @@ pub fn landed(
         at_ms: landed_ms,
     }];
     // Mutant (`mutant_heat_land_no_annotation`): a landing writes no annotation.
-    if !cfg!(mutant_heat_land_no_annotation) {
+    if !cfg!(mutant = "mutant_heat_land_no_annotation") {
         writes.push(Write::Annotation {
             ts_ms: landed_ms,
             repo: row.repo.clone(),
@@ -154,7 +154,7 @@ pub fn link(proposals: &[ProposalRow], items: &[LinkItem<'_>]) -> Vec<Write> {
             let stored = candidate.item;
             // Mutant (`mutant_heat_land_without_item_done`): an item lands its proposal
             // whatever its state and outcome.
-            if !cfg!(mutant_heat_land_without_item_done)
+            if !cfg!(mutant = "mutant_heat_land_without_item_done")
                 && stored.item.state != State::Done(Outcome::Pass)
             {
                 continue;
@@ -232,7 +232,7 @@ pub fn plan(
         .collect();
     // Mutant (`mutant_heat_seen_after_landing`): the findings are reconciled with the rows as
     // stored, before the landings.
-    let rows = if cfg!(mutant_heat_seen_after_landing) {
+    let rows = if cfg!(mutant = "mutant_heat_seen_after_landing") {
         existing
     } else {
         &landed_rows

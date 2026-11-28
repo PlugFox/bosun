@@ -163,12 +163,12 @@ fn longest_backtick_run(s: &str) -> usize {
 /// The length of a backtick fence around `content`: longer than any backtick run in it, and at
 /// least `min`.
 pub(super) fn fence_len(content: &str, min: usize) -> usize {
-    #[cfg(mutant_publish_short_fence)]
+    #[cfg(mutant = "mutant_publish_short_fence")]
     {
         let _ = content;
         min
     }
-    #[cfg(not(mutant_publish_short_fence))]
+    #[cfg(not(mutant = "mutant_publish_short_fence"))]
     {
         min.max(longest_backtick_run(content) + 1)
     }

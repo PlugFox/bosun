@@ -449,7 +449,7 @@ pub(super) async fn daily_cap_scene(start_minutes: i64) {
     // which would also pause the repository automatically for `auto_pause_idle` (30 minutes):
     // longer than the jump past midnight when the scene starts after 23:30.
     // Mutant (`mutant_test_daily_cap_auto_pause`): the automatic pause stays at its default.
-    let daemon = if cfg!(mutant_test_daily_cap_auto_pause) {
+    let daemon = if cfg!(mutant = "mutant_test_daily_cap_auto_pause") {
         ""
     } else {
         "[daemon]\nauto_pause = false\n"

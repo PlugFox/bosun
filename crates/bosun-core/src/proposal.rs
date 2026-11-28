@@ -211,7 +211,9 @@ pub fn step(state: ProposalState, event: ProposalEvent) -> Option<ProposalState>
         (S::Open | S::Published, E::Dismissed) => Some(S::Dismissed),
         (S::Open, E::Expired) => Some(S::Expired),
         // Mutant (`mutant_proposal_measured_reopens`): a measured proposal seen again opens.
-        (S::Measured, E::Seen) if cfg!(mutant_proposal_measured_reopens) => Some(S::Open),
+        (S::Measured, E::Seen) if cfg!(mutant = "mutant_proposal_measured_reopens") => {
+            Some(S::Open)
+        }
         _ => None,
     }
 }

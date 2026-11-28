@@ -957,7 +957,7 @@ fn scaled(limit: Duration) -> Duration {
 /// `limit` stretched by `factor`: every scene deadline ([`scaled`], [`wait_until`]) is one.
 fn scaled_by(limit: Duration, factor: u32) -> Duration {
     // Mutant (`mutant_test_slowdown_ignored`): the factor is ignored.
-    if cfg!(mutant_test_slowdown_ignored) {
+    if cfg!(mutant = "mutant_test_slowdown_ignored") {
         return limit;
     }
     limit * factor

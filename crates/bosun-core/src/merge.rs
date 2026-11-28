@@ -59,13 +59,13 @@ pub fn merge(existing: Message, incoming: Message) -> Result<Message, KeyMismatc
 
     let origin = existing.origin.clone().min(incoming.origin.clone());
 
-    let tool_calls = if cfg!(mutant_core_final_blocks_only) {
+    let tool_calls = if cfg!(mutant = "mutant_core_final_blocks_only") {
         incoming.tool_calls.clone()
     } else {
         union(&existing.tool_calls, &incoming.tool_calls)
     };
 
-    let usage_from_incoming = if cfg!(mutant_core_first_record_wins) {
+    let usage_from_incoming = if cfg!(mutant = "mutant_core_first_record_wins") {
         false
     } else {
         usage_order(&incoming, &existing) == Ordering::Greater

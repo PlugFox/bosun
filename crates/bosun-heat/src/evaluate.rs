@@ -110,7 +110,7 @@ pub async fn evaluate(
     let existing = reader.proposals(Some(repo)).await?;
     // Only a settled session counts (#263). Mutant (`mutant_heat_fresh_unsettled`): no margin,
     // so a session that ended a moment ago is fresh before its transcript is ingested.
-    let settled_ms = if cfg!(mutant_heat_fresh_unsettled) {
+    let settled_ms = if cfg!(mutant = "mutant_heat_fresh_unsettled") {
         now_ms
     } else {
         now_ms - SETTLE_MS

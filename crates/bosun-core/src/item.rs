@@ -999,7 +999,7 @@ impl Draft {
                     return Some(());
                 }
                 let failed = self.item.attempt.as_ref().is_some_and(|a| a.state.failed());
-                if landing && failed && cfg!(mutant_core_landing_failure_uncounted) {
+                if landing && failed && cfg!(mutant = "mutant_core_landing_failure_uncounted") {
                     // Mutant (`mutant_core_landing_failure_uncounted`): the failed re-verdict
                     // starts the next attempt without counting the failed one.
                     self.start(Next::NewAttempt);
@@ -1025,7 +1025,7 @@ impl Draft {
                 if self.item.attempt.as_ref()?.run != *run {
                     return None;
                 }
-                if cfg!(mutant_core_stale_artifact_counts) {
+                if cfg!(mutant = "mutant_core_stale_artifact_counts") {
                     // Mutant (`mutant_core_stale_artifact_counts`): the pass against a stale
                     // device copy fails the attempt.
                     self.attempt_mut().state = AttemptState::Fail;
@@ -1060,7 +1060,7 @@ impl Draft {
             Event::Rebased { attempt } => {
                 self.expect(&[State::Landing])?;
                 self.current(*attempt)?;
-                if cfg!(mutant_core_rebased_lands_unverified) {
+                if cfg!(mutant = "mutant_core_rebased_lands_unverified") {
                     // Mutant (`mutant_core_rebased_lands_unverified`): the rebased commit lands
                     // on the verdict that passed before the rebase.
                     if !self.item.attempt.as_ref()?.state.passed() {
@@ -1071,7 +1071,7 @@ impl Draft {
                 }
                 // A verdict that passed before the rebase is never a verdict on the target.
                 self.attempt_step(AttemptEvent::Reverify)?;
-                if cfg!(mutant_core_rebased_ignores_kill_hold) {
+                if cfg!(mutant = "mutant_core_rebased_ignores_kill_hold") {
                     // Mutant (`mutant_core_rebased_ignores_kill_hold`): the re-verdict starts
                     // after the kill switch was thrown.
                     self.run_verdict();
@@ -1087,12 +1087,16 @@ impl Draft {
                 let a = self.item.attempt.as_ref()?;
                 // Mutant (`mutant_core_conflict_unkeyed`): the run is not compared, so a late
                 // conflict of an earlier pass counts as the second one.
-                if !a.state.passed() || (a.run != *run && !cfg!(mutant_core_conflict_unkeyed)) {
+                if !a.state.passed()
+                    || (a.run != *run && !cfg!(mutant = "mutant_core_conflict_unkeyed"))
+                {
                     return None;
                 }
                 // Mutant (`mutant_core_conflict_sessions_unbounded`): every conflict starts
                 // another session.
-                if self.item.conflicts == 0 || cfg!(mutant_core_conflict_sessions_unbounded) {
+                if self.item.conflicts == 0
+                    || cfg!(mutant = "mutant_core_conflict_sessions_unbounded")
+                {
                     self.item.conflicts = 1;
                     // The session's commits get a verdict of their own, re-run rule included.
                     self.attempt_mut().first_run = None;
@@ -1109,7 +1113,7 @@ impl Draft {
     /// After Done in the `pr` landing mode (#8): the item's pull request was closed unmerged.
     fn pr_closed(&mut self) -> Option<()> {
         // Mutant (`mutant_core_pr_closed_from_anywhere`): any state takes the arrow.
-        if !cfg!(mutant_core_pr_closed_from_anywhere) {
+        if !cfg!(mutant = "mutant_core_pr_closed_from_anywhere") {
             // Not a card the user closed by hand: its pull request is not the daemon's.
             self.expect(&[State::Done(Outcome::Pass), State::Done(Outcome::Flaky)])?;
         }
@@ -1152,7 +1156,8 @@ impl Draft {
 
     fn exited(&mut self, exit: Exit, text: &str) {
         // Invariant 2 of #1: the text of an exit is the agent's and never leads toward Done.
-        let trusted_done = cfg!(mutant_core_trust_done) && text.to_lowercase().contains("done");
+        let trusted_done =
+            cfg!(mutant = "mutant_core_trust_done") && text.to_lowercase().contains("done");
         match exit {
             Exit::Ok if trusted_done => {
                 self.attempt_mut().state = AttemptState::Pass;
@@ -1165,7 +1170,7 @@ impl Draft {
                 self.start(Next::Verify);
             }
             Exit::Limit { reset_ms } => {
-                if cfg!(mutant_core_limit_is_failure) {
+                if cfg!(mutant = "mutant_core_limit_is_failure") {
                     self.attempt_mut().state = AttemptState::Fail;
                     self.attempt_failed();
                     return;
@@ -1210,7 +1215,7 @@ impl Draft {
     fn fast_death(&mut self, attempt: u32, spawn: u32) -> Option<()> {
         self.expect(&[State::Running])?;
         self.session(attempt, spawn)?;
-        if cfg!(mutant_core_fast_death_charges_a_crash) {
+        if cfg!(mutant = "mutant_core_fast_death_charges_a_crash") {
             // Mutant (`mutant_core_fast_death_charges_a_crash`): the tripping session is charged
             // as any crash.
             self.exited(Exit::Crash, "");
@@ -1247,7 +1252,7 @@ impl Draft {
     fn uncounted(&mut self) -> bool {
         self.item.uncounted += 1;
         let over = self.item.uncounted > self.ctx.rules.park_cap;
-        if over && !cfg!(mutant_core_no_park_cap) {
+        if over && !cfg!(mutant = "mutant_core_no_park_cap") {
             self.needs_you(Reason::ParkCap);
             return true;
         }
@@ -1259,12 +1264,14 @@ impl Draft {
     fn not_ready(&mut self) {
         self.item.unready += 1;
         // Mutant (`mutant_core_unready_uncapped`): the cap is not applied.
-        if self.item.unready > self.ctx.rules.unready_cap && !cfg!(mutant_core_unready_uncapped) {
+        if self.item.unready > self.ctx.rules.unready_cap
+            && !cfg!(mutant = "mutant_core_unready_uncapped")
+        {
             self.needs_you(Reason::ResourceUnready);
             return;
         }
         // Mutant (`mutant_core_unready_respawns`): the park wakes into a fresh session.
-        let next = if cfg!(mutant_core_unready_respawns) {
+        let next = if cfg!(mutant = "mutant_core_unready_respawns") {
             Next::Reset
         } else {
             Next::Verify
@@ -1413,7 +1420,9 @@ impl Draft {
             State::Verifying => Next::Verify,
             // The verdict of the rebased commit (#8); a landing task in flight is not stopped.
             // Mutant (`mutant_core_kill_switch_skips_landing`): the re-verdict runs on.
-            State::Landing if self.has_child() && !cfg!(mutant_core_kill_switch_skips_landing) => {
+            State::Landing
+                if self.has_child() && !cfg!(mutant = "mutant_core_kill_switch_skips_landing") =>
+            {
                 Next::Verify
             }
             _ => return None,
@@ -1449,7 +1458,9 @@ impl Draft {
             // reports `Rebased` for a head no passing run recorded, which a re-verdict in
             // flight does not take.
             // Mutant (`mutant_core_restart_lands_unverified`): `Land` whatever the attempt.
-            State::Landing if self.has_child() && !cfg!(mutant_core_restart_lands_unverified) => {
+            State::Landing
+                if self.has_child() && !cfg!(mutant = "mutant_core_restart_lands_unverified") =>
+            {
                 self.reverify();
             }
             State::Landing => {
@@ -1469,7 +1480,7 @@ impl Draft {
         if boot <= self.item.boot {
             return None;
         }
-        if cfg!(mutant_core_reattach_counts) {
+        if cfg!(mutant = "mutant_core_reattach_counts") {
             // Mutant (`mutant_core_reattach_counts`): the re-attach costs an uncounted resume.
             self.item.uncounted += 1;
         }

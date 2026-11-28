@@ -331,7 +331,7 @@ pub enum Write {
     },
     /// Mutant `mutant_ingest_reingest_truncates` (#21): deletes every ingested row, as a
     /// reingest that truncates before it rebuilds would.
-    #[cfg(mutant_ingest_reingest_truncates)]
+    #[cfg(mutant = "mutant_ingest_reingest_truncates")]
     Truncate,
 }
 
@@ -475,7 +475,7 @@ async fn close(mut conn: SqliteConnection) -> Result<(), Error> {
 }
 
 async fn apply_batch(conn: &mut SqliteConnection, batch: Vec<Write>) -> Result<(), Error> {
-    if cfg!(mutant_store_commit_per_row) {
+    if cfg!(mutant = "mutant_store_commit_per_row") {
         for (row, write) in batch.into_iter().enumerate() {
             let mut tx = conn.begin().await?;
             apply(&mut tx, write).await?;
@@ -679,7 +679,7 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::HeatEvaluationFailed { repo, at_ms, error } => {
             heat::failed(conn, &repo, at_ms, &error).await
         }
-        #[cfg(mutant_ingest_reingest_truncates)]
+        #[cfg(mutant = "mutant_ingest_reingest_truncates")]
         Write::Truncate => {
             conn.execute(
                 "DELETE FROM file_touch; DELETE FROM tool_call; DELETE FROM message;
@@ -792,7 +792,7 @@ async fn register_configured(
     // up: the configured name then takes it over (or merges it) as an unnamed row.
     // Mutant (`mutant_store_repo_rename_refused`): a renamed repository's row keeps its old
     // name, so registering the new name at its path is refused and the store does not open.
-    if !cfg!(mutant_store_repo_rename_refused) {
+    if !cfg!(mutant = "mutant_store_repo_rename_refused") {
         for (_, key) in &repos {
             let at_path = sqlx::query!(
                 r#"SELECT id AS "id!: i64", name FROM repo WHERE path = ?"#,
@@ -817,7 +817,7 @@ async fn register_configured(
     // finds the other repository still at the path it takes, and is refused.
     for (name, key) in repos
         .iter()
-        .filter(|_| !cfg!(mutant_store_repo_moves_unordered))
+        .filter(|_| !cfg!(mutant = "mutant_store_repo_moves_unordered"))
     {
         let of_name = sqlx::query!(
             r#"SELECT id AS "id!: i64", path FROM repo WHERE name = ?"#,
@@ -855,7 +855,7 @@ async fn merge_unnamed_items(
 ) -> Result<bool, Error> {
     // Mutant (`mutant_store_repo_unnamed_items_kept`): an unnamed row keeps the name's older
     // items, which the loop never sees.
-    if cfg!(mutant_store_repo_unnamed_items_kept) {
+    if cfg!(mutant = "mutant_store_repo_unnamed_items_kept") {
         return Ok(false);
     }
     let prefix = format!("{name}#");
@@ -945,7 +945,7 @@ async fn named_repo(
     }
     // Mutant (`mutant_store_repo_new_row_on_move`): the name is ignored when the path differs,
     // so the new path keeps or gets its own row and the old row keeps the name.
-    if cfg!(mutant_store_repo_new_row_on_move) {
+    if cfg!(mutant = "mutant_store_repo_new_row_on_move") {
         return unnamed_repo(conn, key).await;
     }
     let id = of_name.id;
@@ -1148,7 +1148,7 @@ async fn apply_tool_result(conn: &mut SqliteConnection, result: &ToolResult) -> 
         let bytes = to_db(bytes, "tool result bytes")?;
         let is_error = call.is_error != 0 || result.is_error;
         // The earliest known time of the result, and the larger media part (#210).
-        let result_ts_ms = if cfg!(mutant_ingest_result_time_from_call) {
+        let result_ts_ms = if cfg!(mutant = "mutant_ingest_result_time_from_call") {
             // Mutant `mutant_ingest_result_time_from_call`: a result's time is its call's.
             call.call_ts_ms
         } else {
@@ -1487,7 +1487,7 @@ async fn upsert_tool_calls(
     // Every repository row comes from the configuration, so an attributed message is one of a
     // configured repository.
     // Mutant `mutant_ingest_command_text_outside_repo`: the text is kept whatever the attribution.
-    let keep_command = attributed || cfg!(mutant_ingest_command_text_outside_repo);
+    let keep_command = attributed || cfg!(mutant = "mutant_ingest_command_text_outside_repo");
     for (key, call) in &m.tool_calls {
         let input_bytes = to_db(call.input_bytes, "tool input bytes")?;
         let result_bytes = to_db(call.result_bytes, "tool result bytes")?;
@@ -1539,7 +1539,7 @@ async fn upsert_tool_calls(
 /// span is the same whatever order the records were merged in (#17), and a rescan or a
 /// reingest of the same records leaves it as it was.
 async fn update_span(conn: &mut SqliteConnection, session: i64) -> Result<(), Error> {
-    if cfg!(mutant_ingest_no_session_span) {
+    if cfg!(mutant = "mutant_ingest_no_session_span") {
         return Ok(());
     }
     sqlx::query!(

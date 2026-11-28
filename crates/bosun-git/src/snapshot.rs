@@ -74,7 +74,7 @@ pub fn ignored(
         .cloned()
         .collect();
     // Mutant: a new ignored file is a warning nobody reads, not a refusal.
-    if paths.is_empty() || cfg!(mutant_git_ignored_is_warning) {
+    if paths.is_empty() || cfg!(mutant = "mutant_git_ignored_is_warning") {
         return Ok(Vec::new());
     }
     Ok(vec![Refusal::NewIgnored {
@@ -187,7 +187,7 @@ impl GitConfig {
 ///
 /// A git command fails or prints something unexpected, or a file cannot be read.
 pub fn config(git: &Git, before: &GitConfig) -> Result<Vec<Refusal>, Error> {
-    if cfg!(mutant_git_skip_config_snapshot) {
+    if cfg!(mutant = "mutant_git_skip_config_snapshot") {
         return Ok(Vec::new());
     }
     let mut now = GitConfig::capture(git)?;

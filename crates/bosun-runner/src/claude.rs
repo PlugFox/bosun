@@ -181,11 +181,11 @@ impl ClaudeRunner {
         args.extend(session.map(OsString::from));
         args.push("--mcp-config".into());
         args.push(ctx.mcp_config_file.clone().into());
-        #[cfg(not(mutant_runner_loose_mcp))]
+        #[cfg(not(mutant = "mutant_runner_loose_mcp"))]
         args.push("--strict-mcp-config".into());
         args.extend(["--setting-sources", SETTING_SOURCES].map(OsString::from));
         // Mutant (`mutant_runner_settings_not_passed`): the session's settings are left out.
-        if !cfg!(mutant_runner_settings_not_passed) {
+        if !cfg!(mutant = "mutant_runner_settings_not_passed") {
             args.push("--settings".into());
             args.push(ctx.settings_file.clone().into());
         }
@@ -211,7 +211,7 @@ impl ClaudeRunner {
             args.push(effort.into());
         }
         // Mutant `mutant_runner_auto_memory_on` (#135): the switch is not passed.
-        let env: Vec<(OsString, OsString)> = if cfg!(mutant_runner_auto_memory_on) {
+        let env: Vec<(OsString, OsString)> = if cfg!(mutant = "mutant_runner_auto_memory_on") {
             Vec::new()
         } else {
             vec![(AUTO_MEMORY_OFF.0.into(), AUTO_MEMORY_OFF.1.into())]
@@ -252,7 +252,7 @@ pub fn disallowed_tools(ctx: &SessionContext) -> Vec<String> {
         out.extend(PUSH_RULES.iter().map(|rule| (*rule).to_owned()));
     }
     // Mutant (`mutant_runner_no_protected_rules`): the protected paths get no rules.
-    if !cfg!(mutant_runner_no_protected_rules) {
+    if !cfg!(mutant = "mutant_runner_no_protected_rules") {
         out.extend(
             ctx.policy
                 .protected
@@ -396,7 +396,7 @@ pub fn session_settings(instructions_file: &Path) -> Result<String, SettingsErro
         return Err(SettingsError::Quote);
     }
     // Mutant (`mutant_runner_compaction_hook_dropped`): the settings hold no hook.
-    if cfg!(mutant_runner_compaction_hook_dropped) {
+    if cfg!(mutant = "mutant_runner_compaction_hook_dropped") {
         return Ok("{}".to_owned());
     }
     let settings = serde_json::json!({
@@ -466,7 +466,7 @@ impl Runner for ClaudeRunner {
 
     fn denials(&self, tail: &Tail) -> Vec<Denial> {
         // Mutant `mutant_runner_drop_denials`: the runner reads no denials.
-        if cfg!(mutant_runner_drop_denials) {
+        if cfg!(mutant = "mutant_runner_drop_denials") {
             return Vec::new();
         }
         read_denials(tail)
@@ -615,7 +615,7 @@ struct Seen {
     /// The `resetsAt` of the last rejected `rate_limit_event`, if it had one.
     rejected_reset: Option<u64>,
     /// The agent's last text. Read only by a mutant.
-    #[cfg_attr(not(mutant_runner_question_from_text), allow(dead_code))]
+    #[cfg_attr(not(mutant = "mutant_runner_question_from_text"), allow(dead_code))]
     last_text: Option<String>,
 }
 
@@ -679,7 +679,7 @@ impl Seen {
 }
 
 fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
-    #[cfg(mutant_runner_question_from_text)]
+    #[cfg(mutant = "mutant_runner_question_from_text")]
     if seen.last_text.as_deref().is_some_and(|t| t.contains('?')) {
         // Mutant: a question in the agent's text is taken for a question.
         return Exit::Question;
@@ -690,7 +690,7 @@ fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
     }
 
     let limited = seen.rejected || seen.kind_is("rate_limit") || seen.status_is(429);
-    if limited && !cfg!(mutant_runner_limit_is_crash) {
+    if limited && !cfg!(mutant = "mutant_runner_limit_is_crash") {
         let reset = seen
             .rejected_reset
             .or_else(|| seen.api_error.as_ref().and_then(|e| legacy_reset(&e.text)))

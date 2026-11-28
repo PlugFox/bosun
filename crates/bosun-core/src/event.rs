@@ -87,7 +87,7 @@ pub struct Origin {
 impl Ord for Origin {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         let by_time = self.ts_ms.cmp(&other.ts_ms);
-        if cfg!(mutant_core_tie_by_file) {
+        if cfg!(mutant = "mutant_core_tie_by_file") {
             // Mutant: the file key breaks ties before the window.
             return by_time
                 .then_with(|| self.file.cmp(&other.file))

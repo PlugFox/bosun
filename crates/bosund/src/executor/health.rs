@@ -172,7 +172,7 @@ pub(super) async fn tell(shared: &Arc<Shared>, repo: &Repo, item: &ItemId, faili
         .leases
         .probe_tell(&failing.resource, &repo.identity);
     // Mutant (`mutant_loop_probe_told_every_time`): every failing check is told.
-    if !told && !cfg!(mutant_loop_probe_told_every_time) {
+    if !told && !cfg!(mutant = "mutant_loop_probe_told_every_time") {
         return;
     }
     let name = shared.options.repo.clone();

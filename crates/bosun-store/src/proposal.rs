@@ -218,7 +218,7 @@ fn incomplete(new: &NewProposal) -> Option<String> {
 pub(crate) async fn open(conn: &mut SqliteConnection, new: &NewProposal) -> Result<(), Error> {
     // Mutant (`mutant_proposal_allow_incomplete`): the completeness check is skipped, so an
     // incomplete finding reaches the INSERT and the schema's refusal names nothing.
-    if !cfg!(mutant_proposal_allow_incomplete)
+    if !cfg!(mutant = "mutant_proposal_allow_incomplete")
         && let Some(why) = incomplete(new)
     {
         return Err(Error::Refused(format!(
@@ -236,7 +236,7 @@ pub(crate) async fn open(conn: &mut SqliteConnection, new: &NewProposal) -> Resu
     };
     // Mutant (`mutant_proposal_no_dedup`): the proposal's own key stands for its dedup key, so
     // neither the check below nor the partial index sees a repeat.
-    let dedup = if cfg!(mutant_proposal_no_dedup) {
+    let dedup = if cfg!(mutant = "mutant_proposal_no_dedup") {
         new.key.clone()
     } else {
         proposal::dedup_key(
@@ -262,7 +262,7 @@ pub(crate) async fn open(conn: &mut SqliteConnection, new: &NewProposal) -> Resu
         )));
     }
     // Mutant (`mutant_proposal_no_cooldown`): a repeat right after a dismissal is stored.
-    if !cfg!(mutant_proposal_no_cooldown)
+    if !cfg!(mutant = "mutant_proposal_no_cooldown")
         && let Some(ended) = cooldown_start(conn, repo_id, &dedup).await?
         && new.at_ms - ended < COOLDOWN_MS
     {
@@ -422,7 +422,7 @@ pub(crate) async fn step(
             issue_number,
         } => {
             // Mutant (`mutant_store_publish_sighting`): a sighting is published like a proposal.
-            if !cfg!(mutant_store_publish_sighting) {
+            if !cfg!(mutant = "mutant_store_publish_sighting") {
                 let seen = sqlx::query_scalar!(
                     "SELECT seen_count FROM proposal WHERE proposal_key = ?",
                     key

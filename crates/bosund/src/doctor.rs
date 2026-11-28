@@ -72,7 +72,7 @@ fn probe(identity: String, gh: &PathBuf) -> ProbeResult {
         }
     };
     // Mutant (`mutant_api_probe_always_ok`): the probe is ok whatever happened.
-    let ok = ok || cfg!(mutant_api_probe_always_ok);
+    let ok = ok || cfg!(mutant = "mutant_api_probe_always_ok");
     ProbeResult {
         identity,
         program,

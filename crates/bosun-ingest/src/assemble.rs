@@ -72,7 +72,8 @@ impl Assembly {
                     {
                         call.result_bytes = call.result_bytes.max(result.result_bytes);
                         call.is_error |= result.is_error;
-                        call.result_ts_ms = if cfg!(mutant_ingest_result_time_from_call) {
+                        call.result_ts_ms = if cfg!(mutant = "mutant_ingest_result_time_from_call")
+                        {
                             // Mutant `mutant_ingest_result_time_from_call`: a result's time is
                             // its call's.
                             call.call_ts_ms

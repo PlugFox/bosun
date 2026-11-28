@@ -71,7 +71,7 @@ pub fn claim(queue: &dyn Queue, card: &Card, daemon: &str) -> Result<Claim, Queu
     let item: ItemId = card.id;
     queue.project(item, Owned::InProgress, None)?;
     queue.comment(item, &marker_body(daemon), &key)?;
-    if cfg!(mutant_queue_skip_claim_reread) {
+    if cfg!(mutant = "mutant_queue_skip_claim_reread") {
         // Mutant: the claim is taken for granted, whatever happened after the write.
         let mut claimed = card.clone();
         claimed.column = Column::InProgress;

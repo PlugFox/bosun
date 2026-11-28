@@ -68,7 +68,7 @@ use crate::state::{Served, State};
 /// never share a journal: `bosun.token` -> `bosun.leases.json`, `bosun.sock.operator` ->
 /// `bosun.sock.leases.json`.
 pub(crate) fn journal_path(operator_file: &Path) -> PathBuf {
-    if cfg!(mutant_leases_one_journal_per_directory) {
+    if cfg!(mutant = "mutant_leases_one_journal_per_directory") {
         // Mutant (`mutant_leases_one_journal_per_directory`): one journal per directory.
         return operator_file.with_file_name("leases.json");
     }
@@ -376,7 +376,7 @@ impl Leases {
                 // E25: a journal that does not parse is moved aside, never overwritten.
                 let aside = corrupt_path(&self.journal);
                 // Mutant (`mutant_leases_overwrite_corrupt_journal`): it is not moved aside.
-                let moved = if cfg!(mutant_leases_overwrite_corrupt_journal) {
+                let moved = if cfg!(mutant = "mutant_leases_overwrite_corrupt_journal") {
                     Ok(())
                 } else {
                     // A rename refused (the file open elsewhere) falls back to a copy.
@@ -417,7 +417,7 @@ impl Leases {
                 identity: stored.identity.clone(),
             };
             // Mutant (`mutant_loop_keep_stale_leases`): every entry loaded is kept.
-            if !cfg!(mutant_loop_keep_stale_leases) && !self.lives(&entry, true) {
+            if !cfg!(mutant = "mutant_loop_keep_stale_leases") && !self.lives(&entry, true) {
                 crate::log::log!(
                     "bosund: the lease of {holder} on {} is released: its holder is gone",
                     stored.resources.join(", ")
@@ -456,7 +456,7 @@ impl Leases {
             Holder::Command(key) => bosun_proc::is_running(*key),
             Holder::Item(_) => {
                 // Mutant (`mutant_leases_adopt_running_daemon`): a running recorder keeps it.
-                let recorder = if cfg!(mutant_leases_adopt_running_daemon) {
+                let recorder = if cfg!(mutant = "mutant_leases_adopt_running_daemon") {
                     entry.daemon == self.daemon || bosun_proc::is_running(entry.daemon)
                 } else {
                     !loading && entry.daemon == self.daemon
@@ -584,7 +584,7 @@ impl Leases {
                 // daemon's: its lease outlives its session's shim, and its release is written
                 // to its store.
                 // Mutant (`mutant_leases_reask_keeps_old_daemon`): it is not re-stamped.
-                if !cfg!(mutant_leases_reask_keeps_old_daemon) {
+                if !cfg!(mutant = "mutant_leases_reask_keeps_old_daemon") {
                     let changed = entry.daemon != self.daemon;
                     entry.daemon = self.daemon;
                     if let Some(writer) = &request.writer {
@@ -963,7 +963,7 @@ fn write_journal(path: &Path, journal: &Journal) -> std::io::Result<()> {
 /// identity asked for the lease, else `busy`.
 fn shown(entry: &Entry, identity: &str) -> String {
     // Mutant (`mutant_api_lease_holder_across_identities`): every holder is named.
-    let own = cfg!(mutant_api_lease_holder_across_identities)
+    let own = cfg!(mutant = "mutant_api_lease_holder_across_identities")
         || entry.identity.as_deref() == Some(identity);
     if !own {
         return bosun_api::BUSY.to_owned();
@@ -986,7 +986,7 @@ fn scope_name(scope: Scope) -> &'static str {
 /// item whose request is not granted, the full instances it waits for, with their holders as
 /// the identity may see them. One read of the lease manager, under its lock.
 pub(crate) fn waits_of(state: &State, served: &Served) -> Vec<(ItemId, Vec<WaitingFor>)> {
-    if cfg!(mutant_api_wait_unnamed) {
+    if cfg!(mutant = "mutant_api_wait_unnamed") {
         // Mutant (`mutant_api_wait_unnamed`): what an item waits for is left out.
         return Vec::new();
     }
@@ -1033,7 +1033,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
     match name {
         method::LeaseAcquire::NAME => {
             call::<method::LeaseAcquire, _, _>(p, |p| async move {
-                if !cfg!(mutant_api_lease_without_operator) {
+                if !cfg!(mutant = "mutant_api_lease_without_operator") {
                     // Mutant (`mutant_api_lease_without_operator`): the token is not checked.
                     state.control.authorize(&p.operator)?;
                 }
@@ -1061,7 +1061,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                     ));
                 }
                 let holder = command(p.pid)?;
-                if cfg!(mutant_api_lease_acquire_always_grants) {
+                if cfg!(mutant = "mutant_api_lease_acquire_always_grants") {
                     // Mutant (`mutant_api_lease_acquire_always_grants`): the manager is not asked.
                     return Ok(AcquireResult { granted: true });
                 }
@@ -1079,7 +1079,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         }
         method::LeaseRelease::NAME => {
             call::<method::LeaseRelease, _, _>(p, |p| async move {
-                if !cfg!(mutant_api_lease_without_operator) {
+                if !cfg!(mutant = "mutant_api_lease_without_operator") {
                     state.control.authorize(&p.operator)?;
                 }
                 leases.release_stale();

@@ -182,7 +182,7 @@ pub(crate) async fn run(inputs: &Inputs) -> Vec<Check> {
     if let Some(config) = &config {
         identities(inputs, config, &mut checks);
         // Mutant `mutant_doctor_skip_stop_hook` (#75): repositories are not looked at.
-        if !cfg!(mutant_doctor_skip_stop_hook) {
+        if !cfg!(mutant = "mutant_doctor_skip_stop_hook") {
             repositories(inputs, config, &mut checks);
         }
     }
@@ -200,7 +200,7 @@ pub(crate) async fn run(inputs: &Inputs) -> Vec<Check> {
     let path = DaemonPath::new(registered_path);
     checks.push(git(&path));
     // Mutant `mutant_doctor_skip_tool_paths` (#71): only `git` is looked for.
-    if !cfg!(mutant_doctor_skip_tool_paths) {
+    if !cfg!(mutant = "mutant_doctor_skip_tool_paths") {
         let gh = tool_paths(config.as_ref(), &path, &mut checks);
         if let (Some(config), Some(gh)) = (&config, gh) {
             logins(inputs, config, &gh, &path, &mut checks);
@@ -260,7 +260,7 @@ pub(crate) fn notify(identity: &str, answer: Option<Result<Channels, Error>>) ->
             .iter()
             .map(|c| {
                 // Mutant (`mutant_doctor_notify_secret_unchecked`): a missing secret is ok.
-                if c.secret_present || cfg!(mutant_doctor_notify_secret_unchecked) {
+                if c.secret_present || cfg!(mutant = "mutant_doctor_notify_secret_unchecked") {
                     Check::ok(
                         "notify",
                         format!("channel {} ({}): secret present", c.name, c.kind),
@@ -394,7 +394,7 @@ fn identities(inputs: &Inputs, config: &Config, checks: &mut Vec<Check>) {
         if dir.is_dir() {
             checks.push(Check::ok("claude_config_dir", dir.display().to_string()).of(name));
             // Mutant `mutant_doctor_skip_retention` (#28): the retention check is not run.
-            if !cfg!(mutant_doctor_skip_retention) {
+            if !cfg!(mutant = "mutant_doctor_skip_retention") {
                 checks.push(retention(dir, window).of(name));
             }
         } else {
@@ -1097,7 +1097,7 @@ async fn ask<M: Method>(
     params: &M::Params,
 ) -> Option<Result<M::Result, Error>> {
     let answered = tokio::time::timeout(limit, client.as_mut()?.call::<M>(params)).await;
-    if answered.is_err() && !cfg!(mutant_doctor_timeout_keeps_client) {
+    if answered.is_err() && !cfg!(mutant = "mutant_doctor_timeout_keeps_client") {
         // Mutant (`mutant_doctor_timeout_keeps_client`): the connection is kept, so the next
         // call reads the late reply and fails.
         *client = None;
@@ -1131,7 +1131,7 @@ async fn probes(inputs: &Inputs, config: &Config, client: &mut Option<Client>) -
 /// daemon itself could start a child, which a check run in this process cannot tell.
 pub(crate) fn daemon_gh(identity: &str, answer: Result<ProbeResult, Error>) -> Check {
     // Mutant (`mutant_doctor_daemon_gh_ignored`): the check is ok whatever the daemon answered.
-    if cfg!(mutant_doctor_daemon_gh_ignored) {
+    if cfg!(mutant = "mutant_doctor_daemon_gh_ignored") {
         return Check::ok("daemon_gh", "bosund was asked to start gh").of(identity);
     }
     let check = match answer {
@@ -1212,7 +1212,7 @@ pub(crate) fn ingest_format(identity: &str, status: &IngestStatus) -> Check {
         crate::render::share(drift.unknown, drift.lines, " lines"),
     );
     // Mutant (`mutant_doctor_ingest_format_ignored`): the check is ok whatever the counts.
-    let drifted = !cfg!(mutant_doctor_ingest_format_ignored)
+    let drifted = !cfg!(mutant = "mutant_doctor_ingest_format_ignored")
         && (above_share(drift.unbilled, drift.usage) || above_share(drift.unknown, drift.lines));
     let check = if drifted {
         let files = drift.files.len() as u64 + drift.more_files;
@@ -1297,7 +1297,7 @@ pub(crate) fn served_config(
     served: &BTreeMap<String, Result<Vec<RepoOverview>, String>>,
 ) -> Vec<Check> {
     // Mutant (`mutant_doctor_ignores_served_config`): nothing is compared.
-    if cfg!(mutant_doctor_ignores_served_config) {
+    if cfg!(mutant = "mutant_doctor_ignores_served_config") {
         return vec![Check::ok(
             "served_config",
             "the daemon serves the configuration as written",
@@ -1381,7 +1381,7 @@ pub(crate) fn served_config(
                     );
                     // Mutant (`mutant_doctor_misses_identity_move`): a served repository
                     // configured under another identity is not compared.
-                    if !cfg!(mutant_doctor_misses_identity_move)
+                    if !cfg!(mutant = "mutant_doctor_misses_identity_move")
                         && !checks.iter().any(|c| c.detail == detail)
                     {
                         checks.push(warn(identity, detail));

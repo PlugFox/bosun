@@ -379,7 +379,7 @@ pub(crate) fn spawn_gated(
         gate_read.as_raw_fd(),
         gate_write.as_raw_fd(),
     );
-    if cfg!(mutant_shim_child_shares_the_group) {
+    if cfg!(mutant = "mutant_shim_child_shares_the_group") {
         // Mutant (`mutant_shim_child_shares_the_group`): the child stays in the shim's group, so
         // the container's `kill(-pgid)` finds no group and its descendants outlive a kill.
     } else {
@@ -524,7 +524,7 @@ pub(crate) fn parent_of(_pid: u32) -> io::Result<Option<u32>> {
 pub(crate) fn reap(pid: u32, start: u64) -> io::Result<bool> {
     match start_time(pid)? {
         None => Ok(false),
-        Some(found) if found != start && !cfg!(mutant_proc_skip_start_time) => Ok(false),
+        Some(found) if found != start && !cfg!(mutant = "mutant_proc_skip_start_time") => Ok(false),
         Some(_) => kill_group(pid),
     }
 }

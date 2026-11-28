@@ -70,7 +70,9 @@ impl Loop {
     pub(super) async fn unmerged(&self, repo: &Repo) -> Option<BTreeSet<ItemId>> {
         // Mutant (`mutant_loop_pr_open_releases_blockers`): a Done blocker satisfies whatever
         // its pull request's state.
-        if repo.landing.mode != LandingMode::Pr || cfg!(mutant_loop_pr_open_releases_blockers) {
+        if repo.landing.mode != LandingMode::Pr
+            || cfg!(mutant = "mutant_loop_pr_open_releases_blockers")
+        {
             return Some(BTreeSet::new());
         }
         match self.open_rows().await {
@@ -183,7 +185,7 @@ impl Loop {
                 PullRequestState::Open => {}
                 // Mutant (`mutant_loop_pr_closed_ignored`): a pull request closed unmerged is
                 // taken for an open one.
-                PullRequestState::Closed if cfg!(mutant_loop_pr_closed_ignored) => {}
+                PullRequestState::Closed if cfg!(mutant = "mutant_loop_pr_closed_ignored") => {}
                 PullRequestState::Merged => self.store_pr_state(&row, PrState::Merged).await,
                 PullRequestState::Closed => {
                     self.pr_closed(&item, &row, number).await;
@@ -224,11 +226,11 @@ impl Loop {
         );
         // Mutant (`mutant_loop_pr_closed_stored_after_event`): the row is stored after the
         // event, and stays `open` when the event's write fails.
-        if !cfg!(mutant_loop_pr_closed_stored_after_event) {
+        if !cfg!(mutant = "mutant_loop_pr_closed_stored_after_event") {
             self.store_pr_state(row, PrState::Closed).await;
         }
         self.bounce(item, &Event::PullRequestClosed).await;
-        if cfg!(mutant_loop_pr_closed_stored_after_event) && !self.halted {
+        if cfg!(mutant = "mutant_loop_pr_closed_stored_after_event") && !self.halted {
             self.store_pr_state(row, PrState::Closed).await;
         }
     }

@@ -137,7 +137,7 @@ impl Batch {
     /// should bill ([`LineParser::usage_type`]).
     #[must_use]
     pub fn drift(&self, usage_type: Option<&str>) -> Drift {
-        if cfg!(mutant_ingest_drift_uncounted) {
+        if cfg!(mutant = "mutant_ingest_drift_uncounted") {
             // Mutant (`mutant_ingest_drift_uncounted`): nothing is counted, so a renamed usage
             // field reports clean.
             return Drift::default();
@@ -206,12 +206,12 @@ pub fn parse_lines_after(
             ts_ms,
             outcome,
         });
-        if cfg!(mutant_ingest_abort_on_gap) && is_gap {
+        if cfg!(mutant = "mutant_ingest_abort_on_gap") && is_gap {
             // Mutant: a gap aborts the rest of the file.
             break;
         }
     }
-    if cfg!(mutant_ingest_last_block) {
+    if cfg!(mutant = "mutant_ingest_last_block") {
         last_block_only(&mut lines);
     }
     let end = lines.last().map_or(offset, |line| line.end);
@@ -264,7 +264,7 @@ pub(crate) fn gap(
     top_level_keys: Vec<String>,
     reason: &'static str,
 ) -> Gap {
-    let reason = if cfg!(mutant_ingest_gap_keeps_line) {
+    let reason = if cfg!(mutant = "mutant_ingest_gap_keeps_line") {
         // Mutant: the line is written into the reason.
         format!("{reason}: {}", String::from_utf8_lossy(line))
     } else {

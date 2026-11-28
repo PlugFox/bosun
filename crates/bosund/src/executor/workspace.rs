@@ -149,7 +149,7 @@ impl Registry {
 /// Whether the daemon's clone gets `core.longpaths=true`: on Windows only.
 fn long_paths() -> bool {
     // Mutant (`mutant_loop_clone_without_longpaths`): the clone does not get it.
-    cfg!(windows) && !cfg!(mutant_loop_clone_without_longpaths)
+    cfg!(windows) && !cfg!(mutant = "mutant_loop_clone_without_longpaths")
 }
 
 /// The line-ending policy the daemon's clone pins in its own config, and so every item
@@ -161,7 +161,7 @@ const EOL_PIN: [(&str, &str); 2] = [("core.autocrlf", "false"), ("core.eol", "na
 /// already pinned is not written to (its config is part of the guarded git configuration).
 fn pin_eol(git: &Git) -> Result<(), Error> {
     // Mutant (`mutant_loop_clone_without_eol_pin`): the clone keeps the machine's policy.
-    if cfg!(mutant_loop_clone_without_eol_pin) {
+    if cfg!(mutant = "mutant_loop_clone_without_eol_pin") {
         return Ok(());
     }
     pin(git, &EOL_PIN)
@@ -190,7 +190,7 @@ pub(super) fn git_lfs_installed(git: &Git) -> bool {
 /// is installed; without it nothing is pinned.
 fn pin_lfs(git: &Git) -> Result<(), Error> {
     // Mutant (`mutant_loop_clone_without_lfs_filter`): the clone pins no LFS filter.
-    if cfg!(mutant_loop_clone_without_lfs_filter) || !git_lfs_installed(git) {
+    if cfg!(mutant = "mutant_loop_clone_without_lfs_filter") || !git_lfs_installed(git) {
         return Ok(());
     }
     pin(git, &LFS_PIN)
@@ -573,7 +573,7 @@ impl Workspace {
     fn create(&self, name: &str, at: &str, space: &dyn FreeSpace) -> Result<Worktree, Error> {
         // Mutant (`mutant_loop_worktree_in_user_repo`): the worktree hangs off the user's
         // checkout.
-        let source = if cfg!(mutant_loop_worktree_in_user_repo) {
+        let source = if cfg!(mutant = "mutant_loop_worktree_in_user_repo") {
             Git::new(&self.user)
         } else {
             self.carry_lfs_in(at)?;
@@ -706,7 +706,9 @@ impl Workspace {
             .run(shared, identity, &worktree.path, command, Some(kill))
             .await;
         // Mutant (`mutant_loop_setup_failure_ignored`): a failing setup counts as done.
-        if cfg!(mutant_loop_setup_failure_ignored) && matches!(ran, Err(Unopened::Setup(_))) {
+        if cfg!(mutant = "mutant_loop_setup_failure_ignored")
+            && matches!(ran, Err(Unopened::Setup(_)))
+        {
             return Ok(());
         }
         ran
@@ -760,7 +762,7 @@ impl Workspace {
         at: &str,
         kill: &mut watch::Receiver<Signal>,
     ) -> Result<Checkout, Unopened> {
-        let worktree = if cfg!(mutant_loop_verdict_checkout_without_setup) {
+        let worktree = if cfg!(mutant = "mutant_loop_verdict_checkout_without_setup") {
             // Mutant (`mutant_loop_verdict_checkout_without_setup`): the verdict checkout is
             // not set up.
             self.open(shared, item, name, at, WorktreeKind::Verdict, None)
@@ -867,7 +869,7 @@ impl Workspace {
                 ));
                 // Mutant (`mutant_loop_quarantine_unrecorded`): the quarantine is recorded as a
                 // removal.
-                let state = if cfg!(mutant_loop_quarantine_unrecorded) {
+                let state = if cfg!(mutant = "mutant_loop_quarantine_unrecorded") {
                     WorktreeState::Removed
                 } else {
                     WorktreeState::Quarantined
@@ -959,7 +961,7 @@ impl Workspace {
         spare_open: bool,
     ) {
         // Mutant (`mutant_loop_no_worktree_sweep`): the sweep does nothing.
-        if cfg!(mutant_loop_no_worktree_sweep) {
+        if cfg!(mutant = "mutant_loop_no_worktree_sweep") {
             return;
         }
         // Without the clone nothing was ever made here.
@@ -1002,7 +1004,7 @@ impl Workspace {
         }
         // 3. A quarantined worktree is removed once it is free.
         // Mutant (`mutant_loop_quarantine_not_retried`): it is never tried again.
-        if !cfg!(mutant_loop_quarantine_not_retried) {
+        if !cfg!(mutant = "mutant_loop_quarantine_not_retried") {
             for row in &quarantined {
                 self.retry(shared, row).await;
             }
@@ -1290,7 +1292,7 @@ impl Workspace {
             if let Ok(key) = key_rx.await {
                 shared.worktrees.child(key, true);
                 // Mutant (`mutant_loop_setup_child_unrecorded`): the child is not recorded.
-                if !cfg!(mutant_loop_setup_child_unrecorded) {
+                if !cfg!(mutant = "mutant_loop_setup_child_unrecorded") {
                     let child = Some((key.pid, key.start.raw().cast_signed()));
                     self.record_child(shared, &path, child).await;
                 }
@@ -1300,7 +1302,7 @@ impl Workspace {
             async { tokio::join!(bosun_runner::verdict::run(&reporting, &spec), record).0 };
         // Mutant (`mutant_loop_setup_ignores_kill`): the command runs to its end or its
         // timeout whatever the kill says.
-        let kill = kill.filter(|_| !cfg!(mutant_loop_setup_ignores_kill));
+        let kill = kill.filter(|_| !cfg!(mutant = "mutant_loop_setup_ignores_kill"));
         let ran = match kill {
             // The command's tree goes with the dropped future.
             Some(kill) => tokio::select! {
@@ -1476,7 +1478,7 @@ pub(crate) async fn shared_build(
 ///
 /// `git ls-files` fails, or a tracked file's time cannot be set.
 pub(crate) fn enter(dir: &Path) -> Result<(), String> {
-    if cfg!(mutant_loop_skip_mtime_touch) {
+    if cfg!(mutant = "mutant_loop_skip_mtime_touch") {
         // Mutant (`mutant_loop_skip_mtime_touch`): nothing is touched.
         return Ok(());
     }

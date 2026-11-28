@@ -19,7 +19,7 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
     match sys::free_space(path) {
         // Mutant (`mutant_proc_free_space_missing_is_unlimited`): a missing path answers
         // "unlimited", so every floor check passes.
-        Err(_) if cfg!(mutant_proc_free_space_missing_is_unlimited) => Ok(u64::MAX),
+        Err(_) if cfg!(mutant = "mutant_proc_free_space_missing_is_unlimited") => Ok(u64::MAX),
         result => result,
     }
 }

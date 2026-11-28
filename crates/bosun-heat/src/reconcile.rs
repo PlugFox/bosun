@@ -118,7 +118,7 @@ pub fn reconcile_fresh(
     fresh: bool,
 ) -> Reconciled {
     // Mutant (`mutant_heat_stale_evaluation_promotes`): every evaluation is fresh.
-    let fresh = fresh || cfg!(mutant_heat_stale_evaluation_promotes);
+    let fresh = fresh || cfg!(mutant = "mutant_heat_stale_evaluation_promotes");
     let mut summary = Summary::default();
     let mut writes = Vec::new();
 
@@ -169,7 +169,7 @@ pub fn reconcile_fresh(
         }
         // Mutant (`mutant_heat_reconcile_no_dedup`): an active row of the same key is ignored
         // and a new sighting is opened.
-        let row = if cfg!(mutant_heat_reconcile_no_dedup) {
+        let row = if cfg!(mutant = "mutant_heat_reconcile_no_dedup") {
             None
         } else {
             active.get(key.as_str()).copied()
@@ -198,7 +198,7 @@ pub fn reconcile_fresh(
         let new = opened(finding, kind, &key, now_ms);
         // Mutant (`mutant_heat_propose_on_first_sight`): a new finding is opened and promoted
         // at once.
-        let promote = cfg!(mutant_heat_propose_on_first_sight).then(|| new.key.clone());
+        let promote = cfg!(mutant = "mutant_heat_propose_on_first_sight").then(|| new.key.clone());
         writes.push(Write::ProposalOpened(new));
         if let Some(key) = promote {
             writes.push(Write::ProposalSeen { key, at_ms: now_ms });
@@ -215,7 +215,7 @@ pub fn reconcile_fresh(
             && !matched.contains(row.dedup_key.as_str())
             && now_ms - row.last_seen_ms > 2 * window;
         // Mutant (`mutant_heat_expire_never`): no proposal expires.
-        if stale && !cfg!(mutant_heat_expire_never) {
+        if stale && !cfg!(mutant = "mutant_heat_expire_never") {
             summary.expired += 1;
             writes.push(expired(row, now_ms));
         } else {
@@ -235,7 +235,7 @@ pub fn reconcile_fresh(
         impact(a).cmp(&impact(b)).then_with(|| a.key.cmp(b.key))
     });
     // Mutant (`mutant_heat_no_rate_limit`): every candidate is promoted.
-    let slots = if cfg!(mutant_heat_no_rate_limit) {
+    let slots = if cfg!(mutant = "mutant_heat_no_rate_limit") {
         candidates.len()
     } else {
         MAX_NEW.min(MAX_ACTIVE.saturating_sub(active_count))
@@ -285,7 +285,7 @@ fn opened(finding: &Finding, kind: SubjectKind, dedup: &str, now_ms: i64) -> New
     };
     // Mutant (`mutant_heat_proposal_key_without_repo`): the key hashes the dedup key alone, so
     // two repositories that find one subject in one evaluation compute one key.
-    let keyed = if cfg!(mutant_heat_proposal_key_without_repo) {
+    let keyed = if cfg!(mutant = "mutant_heat_proposal_key_without_repo") {
         dedup.to_owned()
     } else {
         format!("{}\n{dedup}", finding.repo)
@@ -344,7 +344,7 @@ pub fn subject_path(repo: &str, subject: &str, tracked: Option<&[String]>) -> St
         (canonical_path(&prefix, style) == subject).then_some(prefix)
     });
     // Mutant (`mutant_heat_subject_path_is_the_key`): the stored key is the name.
-    if cfg!(mutant_heat_subject_path_is_the_key) {
+    if cfg!(mutant = "mutant_heat_subject_path_is_the_key") {
         return subject.to_owned();
     }
     named.unwrap_or_else(|| subject.replace('\\', "/"))
@@ -380,7 +380,7 @@ pub fn name_subjects(writes: &mut [Write], tracked: Option<&[String]>) {
 fn evidence_json(lines: &[String]) -> String {
     // Mutant (`mutant_heat_evidence_unredacted`): the lines are written as the finding holds
     // them.
-    let lines: Vec<String> = if cfg!(mutant_heat_evidence_unredacted) {
+    let lines: Vec<String> = if cfg!(mutant = "mutant_heat_evidence_unredacted") {
         lines.to_vec()
     } else {
         lines.iter().map(|l| redact(l)).collect()

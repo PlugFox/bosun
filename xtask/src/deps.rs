@@ -1,7 +1,7 @@
 //! The workspace dependency rules of #12, enforced on the resolved graph.
 //!
 //! The graph comes from `cargo metadata --filter-platform <host>`, so a target-specific
-//! dependency counts only when it is active, and `RUSTFLAGS=--cfg ...` is honoured: that is how
+//! dependency counts only when it is active, and `RUSTFLAGS=--cfg mutant="..."` is honoured: that is how
 //! the mutant `mutant_core_async_runtime` reaches this check.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,9 +24,9 @@ const IO_CRATES: &[&str] = &[
 
 /// Clients of the local API (#4) and the only workspace crates they may depend on directly:
 /// `bosun-config` so that `bosun doctor` works with the daemon down.
-#[cfg(not(mutant_xtask_mcp_not_client))]
+#[cfg(not(mutant = "mutant_xtask_mcp_not_client"))]
 const CLIENTS: &[&str] = &["bosun-cli", "bosun-tui", "bosun-mcp"];
-#[cfg(mutant_xtask_mcp_not_client)]
+#[cfg(mutant = "mutant_xtask_mcp_not_client")]
 const CLIENTS: &[&str] = &["bosun-cli", "bosun-tui"];
 const CLIENT_ALLOWED: &[&str] = &["bosun-client", "bosun-api", "bosun-config"];
 

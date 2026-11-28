@@ -35,7 +35,7 @@ type NamedRepo = (String, Repo);
 
 /// The repositories a request of `served`'s identity may read: its own.
 fn repos_of<'a>(state: &'a State, served: &'a Served) -> Vec<&'a NamedRepo> {
-    if cfg!(mutant_api_queue_other_identity) {
+    if cfg!(mutant = "mutant_api_queue_other_identity") {
         // Mutant: the repositories of every identity the daemon serves.
         let _ = served;
         return state

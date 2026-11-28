@@ -57,14 +57,16 @@ pub fn decide(
     let mut kept = Vec::new();
     for p in pending {
         // Mutant (`mutant_notify_keep_stale`): no row is too old.
-        if !cfg!(mutant_notify_keep_stale) && now_ms.saturating_sub(p.created_ms) > ms(MAX_AGE) {
+        if !cfg!(mutant = "mutant_notify_keep_stale")
+            && now_ms.saturating_sub(p.created_ms) > ms(MAX_AGE)
+        {
             decision.drop.push(p.id);
         } else {
             kept.push(*p);
         }
     }
     // Mutant (`mutant_notify_no_gap`): the minimum gap is ignored.
-    let gap = if cfg!(mutant_notify_no_gap) {
+    let gap = if cfg!(mutant = "mutant_notify_no_gap") {
         0
     } else {
         min_gap_ms

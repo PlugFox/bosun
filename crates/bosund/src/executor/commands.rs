@@ -77,7 +77,7 @@ pub(crate) fn read(
     // Mutant (`mutant_loop_done_ignored_while_pending`): any pending write hides a Done the
     // user moved the card to.
     let pr_closing = pending == Pending::PrClosed
-        || (pending == Pending::Write && cfg!(mutant_loop_done_ignored_while_pending));
+        || (pending == Pending::Write && cfg!(mutant = "mutant_loop_done_ignored_while_pending"));
     let pending = pending != Pending::No;
     let in_flight = state.is_active();
     let owned = in_flight || matches!(state, State::NeedsYou(_));
@@ -92,7 +92,7 @@ pub(crate) fn read(
         };
     };
     // Mutant (`mutant_queue_closed_not_cancel`): a closed issue is read by its column alone.
-    if card.closed && !cfg!(mutant_queue_closed_not_cancel) {
+    if card.closed && !cfg!(mutant = "mutant_queue_closed_not_cancel") {
         return if owned {
             Read::Command(UserCommand::Cancel)
         } else {

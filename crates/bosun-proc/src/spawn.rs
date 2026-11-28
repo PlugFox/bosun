@@ -205,7 +205,7 @@ impl Tree for NativeTree {
     }
 
     fn kill_tree(&mut self) -> io::Result<()> {
-        if cfg!(mutant_proc_kill_parent_only) {
+        if cfg!(mutant = "mutant_proc_kill_parent_only") {
             // The child alone, by its own handle; its descendants live on.
             self.child.start_kill().ok();
             return Ok(());
@@ -214,7 +214,7 @@ impl Tree for NativeTree {
     }
 
     fn members(&self) -> io::Result<Vec<u32>> {
-        if cfg!(mutant_proc_members_child_only) {
+        if cfg!(mutant = "mutant_proc_members_child_only") {
             // Mutant (`mutant_proc_members_child_only`): the direct child alone, and nothing
             // once it has exited; its descendants go unlisted.
             return Ok(self.child.id().into_iter().collect());

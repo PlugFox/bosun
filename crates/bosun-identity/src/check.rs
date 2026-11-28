@@ -158,7 +158,7 @@ pub fn check_remote(bundle: &Bundle, url: &str) -> Result<(), Refusal> {
     if !host.eq_ignore_ascii_case(&bundle.host) {
         return Err(elsewhere());
     }
-    #[cfg(not(mutant_identity_skip_allowlist))]
+    #[cfg(not(mutant = "mutant_identity_skip_allowlist"))]
     if !bundle.owners.iter().any(|o| o.eq_ignore_ascii_case(owner)) {
         return Err(Refusal::OwnerNotAllowed {
             owner: owner.to_owned(),
@@ -176,7 +176,7 @@ pub fn check_login(bundle: &Bundle, login: &dyn TokenLogin) -> Result<(), Refusa
     let found = login
         .login(&bundle.host)
         .map_err(Refusal::LoginUnreadable)?;
-    #[cfg(mutant_identity_skip_login)]
+    #[cfg(mutant = "mutant_identity_skip_login")]
     let found = {
         let _ = found;
         bundle.login.clone()
@@ -199,7 +199,7 @@ pub fn check_author(
     author: &dyn ResolvedAuthor,
 ) -> Result<(), Refusal> {
     let found = author.author(repo).map_err(Refusal::AuthorUnreadable)?;
-    #[cfg(mutant_identity_skip_author)]
+    #[cfg(mutant = "mutant_identity_skip_author")]
     let found = {
         let _ = found;
         bundle.author.clone()

@@ -328,7 +328,7 @@ impl Keyed {
             None => Some(false),
             Some(false) if upsert => Some(true),
             // Mutant: a sticky comment deleted again is recreated again, without end.
-            Some(true) if upsert && cfg!(mutant_queue_recreate_always) => Some(true),
+            Some(true) if upsert && cfg!(mutant = "mutant_queue_recreate_always") => Some(true),
             Some(_) => None,
         }
     }

@@ -135,7 +135,7 @@ impl State {
     /// The identity a request names. Every method but `hello` goes through here, so no
     /// response holds rows of another identity than the one asked for.
     pub(crate) fn identity(&self, name: &str) -> Result<&Served, ErrorObject> {
-        let found = if cfg!(mutant_api_first_identity) {
+        let found = if cfg!(mutant = "mutant_api_first_identity") {
             // Mutant: the identity argument is ignored.
             self.identities.values().next()
         } else {

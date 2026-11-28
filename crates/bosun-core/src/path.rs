@@ -43,7 +43,7 @@ pub fn canonical_path(path: &str, style: PathStyle) -> String {
 
 fn windows(path: &str) -> String {
     let path = path.replace('/', "\\");
-    let path = if cfg!(mutant_core_case_sensitive) {
+    let path = if cfg!(mutant = "mutant_core_case_sensitive") {
         path
     } else {
         path.to_lowercase()

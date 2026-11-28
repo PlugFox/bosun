@@ -43,7 +43,7 @@ fn value(metric: &HeatMetric) -> String {
 
 /// Whether the figure is exact or an estimate, with the estimate's ratio.
 fn exactness(metric: &HeatMetric) -> String {
-    if cfg!(mutant_heat_metrics_md_estimate_unlabelled) {
+    if cfg!(mutant = "mutant_heat_metrics_md_estimate_unlabelled") {
         // Mutant (`mutant_heat_metrics_md_estimate_unlabelled`): every row says `exact`.
         return "exact".to_owned();
     }
@@ -166,7 +166,7 @@ fn evaluations(list: &HeatProposals, sightings: bool, out: &mut String) {
         if let Some(error) = e
             .error
             .as_deref()
-            .filter(|_| !cfg!(mutant_cli_heat_hides_the_failed_evaluation))
+            .filter(|_| !cfg!(mutant = "mutant_cli_heat_hides_the_failed_evaluation"))
         {
             let _ = write!(line, "; the last try failed: {}", super::escape(error));
         }
@@ -197,7 +197,7 @@ pub(crate) fn heat_proposals(list: &HeatProposals, sightings: bool, out: &mut St
         return;
     }
     // Mutant (`mutant_heat_list_drops_target`): the target column is left out.
-    let target = !cfg!(mutant_heat_list_drops_target);
+    let target = !cfg!(mutant = "mutant_heat_list_drops_target");
     let mut columns = vec![
         ("key", false),
         ("repository", false),
@@ -222,7 +222,7 @@ pub(crate) fn heat_proposals(list: &HeatProposals, sightings: bool, out: &mut St
         ("after", true),
     ]);
     // Mutant (`mutant_heat_list_drops_outcome`): the outcome column is left out.
-    let outcome = !cfg!(mutant_heat_list_drops_outcome);
+    let outcome = !cfg!(mutant = "mutant_heat_list_drops_outcome");
     if outcome {
         columns.push(("outcome", false));
     }

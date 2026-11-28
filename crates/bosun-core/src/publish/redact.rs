@@ -61,13 +61,13 @@ static PATTERNS: LazyLock<Vec<(Regex, String, bool)>> = LazyLock::new(|| {
         )),
     ];
     // Mutant (`mutant_redact_skip_telegram_token`): the Telegram bot-token shape is left out.
-    if !cfg!(mutant_redact_skip_telegram_token) {
+    if !cfg!(mutant = "mutant_redact_skip_telegram_token") {
         // A Telegram bot token: the bot's id, a colon, 35 characters. Its context is explicit,
         // not `\b`: in a Bot API URL it follows `bot` (`t` then a digit is no word boundary),
         // and its last character may be `-` or `_` (then neither `/`, a space nor the end is
         // one). `bot` and what follows survive: `.../bot[redacted]/sendMessage`.
         // Mutant (`mutant_redact_telegram_word_boundary`): the `\b` form is back.
-        patterns.push(if cfg!(mutant_redact_telegram_word_boundary) {
+        patterns.push(if cfg!(mutant = "mutant_redact_telegram_word_boundary") {
             whole(r"\b\d{6,12}:[A-Za-z0-9_-]{35}\b")
         } else {
             repeat(r"(?P<keep>^|[^A-Za-z0-9]|bot)[0-9]{6,12}:[A-Za-z0-9_-]{35}(?P<tail>[^A-Za-z0-9_-]|$)")
@@ -79,17 +79,17 @@ static PATTERNS: LazyLock<Vec<(Regex, String, bool)>> = LazyLock::new(|| {
 /// `text` with every token-shaped string replaced by `[redacted]`.
 #[must_use]
 pub fn redact(text: &str) -> String {
-    #[cfg(mutant_publish_no_redact)]
+    #[cfg(mutant = "mutant_publish_no_redact")]
     {
         text.to_owned()
     }
-    #[cfg(not(mutant_publish_no_redact))]
+    #[cfg(not(mutant = "mutant_publish_no_redact"))]
     {
         let mut out = text.to_owned();
         for (pattern, replacement, repeat) in PATTERNS.iter() {
             // Mutant (`mutant_redact_telegram_single_pass`): every pattern is applied once, so
             // the second of two tokens one character apart stays in clear.
-            let repeat = *repeat && !cfg!(mutant_redact_telegram_single_pass);
+            let repeat = *repeat && !cfg!(mutant = "mutant_redact_telegram_single_pass");
             loop {
                 let next = pattern.replace_all(&out, replacement.as_str());
                 let std::borrow::Cow::Owned(next) = next else {

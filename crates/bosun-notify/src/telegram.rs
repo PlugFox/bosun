@@ -200,7 +200,7 @@ impl Telegram {
     /// The request, as an error names it.
     fn request(&self) -> String {
         // Mutant (`mutant_telegram_token_in_error`): the URL with the token goes into errors.
-        if cfg!(mutant_telegram_token_in_error) {
+        if cfg!(mutant = "mutant_telegram_token_in_error") {
             return format!("POST {}/bot{}/sendMessage", self.base, self.token);
         }
         format!("POST {}/bot{REDACTED}/sendMessage", self.base)
@@ -208,7 +208,7 @@ impl Telegram {
 
     /// `detail` with the token replaced, for an error.
     fn clean(&self, detail: &str) -> String {
-        if cfg!(mutant_telegram_token_in_error) {
+        if cfg!(mutant = "mutant_telegram_token_in_error") {
             return detail.to_owned();
         }
         detail.replace(&self.token, REDACTED)
@@ -238,7 +238,7 @@ impl Telegram {
                     .and_then(Value::as_u64)
                     .map(Duration::from_secs);
                 // Mutant (`mutant_telegram_ignore_retry_after`): Telegram's wait is dropped.
-                let after = if cfg!(mutant_telegram_ignore_retry_after) {
+                let after = if cfg!(mutant = "mutant_telegram_ignore_retry_after") {
                     None
                 } else {
                     after
@@ -257,7 +257,7 @@ impl Telegram {
 /// on a character boundary, ending in `...`.
 fn message(text: &str) -> String {
     // Mutant (`mutant_telegram_no_cap`): the text is posted uncut and unscrubbed.
-    if cfg!(mutant_telegram_no_cap) {
+    if cfg!(mutant = "mutant_telegram_no_cap") {
         return text.to_owned();
     }
     let clean = bosun_core::publish::scrub(text);
@@ -281,7 +281,7 @@ impl Notifier for Telegram {
             "link_preview_options": {"is_disabled": true},
         });
         // Mutant (`mutant_telegram_parse_mode`): the request asks for a markup mode.
-        if cfg!(mutant_telegram_parse_mode) {
+        if cfg!(mutant = "mutant_telegram_parse_mode") {
             body["parse_mode"] = json!("MarkdownV2");
         }
         let url = format!("{}/bot{}/sendMessage", self.base, self.token);

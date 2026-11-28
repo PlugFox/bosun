@@ -364,7 +364,7 @@ fn copy_checked(
         }
     };
     // Mutant (`mutant_git_lfs_carry_unchecked`): an object is copied whatever its content.
-    if !cfg!(mutant_git_lfs_carry_unchecked) && actual != oid {
+    if !cfg!(mutant = "mutant_git_lfs_carry_unchecked") && actual != oid {
         let _ = std::fs::remove_file(&temp);
         return Err(Error::Mismatch {
             oid: oid.to_owned(),

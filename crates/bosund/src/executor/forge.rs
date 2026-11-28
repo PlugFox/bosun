@@ -342,7 +342,7 @@ fn parse_list(out: &str, owner: &str) -> Result<Option<PullRequest>, String> {
     // Mutant (`mutant_forge_adopts_fork_pull_request`): a fork's pull request of the same
     // branch name is taken for the item's.
     let own = |l: &Listed| {
-        cfg!(mutant_forge_adopts_fork_pull_request)
+        cfg!(mutant = "mutant_forge_adopts_fork_pull_request")
             || (l.is_cross_repository == Some(false)
                 && l.head_repository_owner
                     .as_ref()
@@ -416,7 +416,7 @@ pub(crate) fn output_within(
             Err(e) => return Err(ForgeError::Unreachable(format!("{what}: {e}"))),
         }
         // Mutant (`mutant_forge_tool_without_timeout`): a call that hangs is waited for.
-        if Instant::now() >= deadline && !cfg!(mutant_forge_tool_without_timeout) {
+        if Instant::now() >= deadline && !cfg!(mutant = "mutant_forge_tool_without_timeout") {
             child.kill().ok();
             child.wait().ok();
             return Err(ForgeError::Unreachable(format!(

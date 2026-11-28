@@ -152,7 +152,7 @@ impl Config {
 }
 
 fn policy(canon: &mut Canon, policy: &Policy) {
-    if cfg!(mutant_config_hash_ignores_policy) {
+    if cfg!(mutant = "mutant_config_hash_ignores_policy") {
         // Mutant: the protected paths are left out of the encoding.
         canon.strs(std::iter::empty());
     } else {
@@ -213,7 +213,7 @@ fn extensions(canon: &mut Canon, repo: &Repo) {
     let landing = &repo.landing;
     // Mutant (`mutant_config_hash_always_extended`): the new values are encoded even at their
     // defaults, so every stage-1 repository's hash changes.
-    let always = cfg!(mutant_config_hash_always_extended);
+    let always = cfg!(mutant = "mutant_config_hash_always_extended");
     if always
         || landing.target != defaults.target
         || landing.merge != defaults.merge
@@ -261,7 +261,7 @@ fn extensions(canon: &mut Canon, repo: &Repo) {
     // item runs, so changing it while an item is in flight must not send it to Needs you.
     // `publish_proposals` is absent too (#252): it decides what heat writes to the board.
     // Mutant (`mutant_config_auto_pause_hashed`): the key is encoded when set.
-    if cfg!(mutant_config_auto_pause_hashed)
+    if cfg!(mutant = "mutant_config_auto_pause_hashed")
         && let Some(auto_pause) = repo.auto_pause
     {
         canon.str("auto_pause/2").bool(auto_pause);
@@ -350,7 +350,7 @@ fn daemon(canon: &mut Canon, daemon: &Daemon, fast_death: FastDeath) {
     // Mutant (`mutant_config_fast_death_always_hashed`): they are encoded even at their
     // defaults, so every existing hash changes.
     if fast_death == FastDeath::WhenNotDefault
-        && (cfg!(mutant_config_fast_death_always_hashed)
+        && (cfg!(mutant = "mutant_config_fast_death_always_hashed")
             || daemon.fast_death_sessions != defaults.fast_death_sessions
             || daemon.fast_death_within != defaults.fast_death_within)
     {

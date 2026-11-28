@@ -128,7 +128,7 @@ impl Handle {
         };
         // Mutant (`mutant_outbox_stop_aborts`): the stop aborts at once, a send in flight
         // delivered without its mark.
-        if !cfg!(mutant_outbox_stop_aborts) {
+        if !cfg!(mutant = "mutant_outbox_stop_aborts") {
             let _ = stop.send(true);
             if tokio::time::timeout(STOP_DEADLINE, &mut task).await.is_ok() {
                 return;
@@ -190,7 +190,7 @@ fn invalid(message: impl Into<String>) -> ErrorObject {
 
 fn authorize(state: &State, operator: &str) -> Result<(), ErrorObject> {
     // Mutant (`mutant_notify_no_operator_token`): the writes take any caller.
-    if cfg!(mutant_notify_no_operator_token) {
+    if cfg!(mutant = "mutant_notify_no_operator_token") {
         return Ok(());
     }
     state.control.authorize(operator)
@@ -298,7 +298,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 // earlier channel.
                 if let Some(secret) = &p.secret {
                     // Mutant (`mutant_notify_secret_in_row`): the secret goes into the row.
-                    if cfg!(mutant_notify_secret_in_row) {
+                    if cfg!(mutant = "mutant_notify_secret_in_row") {
                         params.insert("secret".to_owned(), secret.clone());
                     }
                     served.notify.put(entry.clone(), secret.clone()).await?;
@@ -351,7 +351,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 let served = state.identity(&p.identity)?;
                 // Mutant (`mutant_notify_list_every_identity`): every served identity's
                 // channels are listed.
-                let channels = if cfg!(mutant_notify_list_every_identity) {
+                let channels = if cfg!(mutant = "mutant_notify_list_every_identity") {
                     let mut all = Vec::new();
                     for other in state.identities.values() {
                         all.extend(list(other).await?);

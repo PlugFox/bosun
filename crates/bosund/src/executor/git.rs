@@ -253,7 +253,7 @@ pub(crate) fn keep_work_at(
     // Mutant (`mutant_loop_aside_commit_fixed_identity`): the set-aside commit is made as
     // `bosun <bosun@localhost>`, as stage 1's.
     let fixed = fixed_ident();
-    let author = if cfg!(mutant_loop_aside_commit_fixed_identity) {
+    let author = if cfg!(mutant = "mutant_loop_aside_commit_fixed_identity") {
         &fixed
     } else {
         author

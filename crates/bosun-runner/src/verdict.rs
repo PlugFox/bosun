@@ -187,7 +187,7 @@ impl VerdictRun {
     /// nothing (#44 B). `None` when neither printed a non-blank line.
     #[must_use]
     pub fn verdict_line(&self) -> Option<VerdictLine> {
-        if cfg!(mutant_runner_merge_streams) {
+        if cfg!(mutant = "mutant_runner_merge_streams") {
             // The merged tail's last line, attributed to stdout.
             return self.interleaved.last_line().map(|text| VerdictLine {
                 stream: Stream::Stdout,
@@ -242,7 +242,7 @@ impl Libtest {
 
 impl FailureParser for Libtest {
     fn failing_tests(&self, output: &str) -> Vec<String> {
-        if cfg!(mutant_runner_no_flaky_names) {
+        if cfg!(mutant = "mutant_runner_no_flaky_names") {
             return Vec::new();
         }
         let mut names: Vec<String> = Vec::new();
@@ -396,7 +396,7 @@ pub async fn run(spawner: &dyn Spawner, spec: &VerdictSpec) -> io::Result<Verdic
         cwd: spec.cwd.clone(),
         stdin: None,
     };
-    let timeout = if cfg!(mutant_runner_no_verdict_timeout) {
+    let timeout = if cfg!(mutant = "mutant_runner_no_verdict_timeout") {
         // Never: a verdict that hangs holds the attempt forever.
         Duration::from_hours(365 * 24)
     } else {

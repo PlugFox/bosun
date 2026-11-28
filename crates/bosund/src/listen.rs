@@ -22,7 +22,7 @@ pub(crate) enum ClaimError {
 
 /// Claims `endpoint` for this process, or says why not.
 pub(crate) async fn claim(endpoint: &Endpoint) -> Result<Listener, ClaimError> {
-    if !cfg!(mutant_api_skip_instance_check) {
+    if !cfg!(mutant = "mutant_api_skip_instance_check") {
         match bosun_client::open(endpoint).await {
             Ok(stream) => return Err(ClaimError::Running(pid_of(stream).await)),
             Err(ClientError::NotRunning { .. }) => {}
@@ -82,7 +82,7 @@ mod unix {
             }
             let inner = UnixListener::bind(&path)?;
             // The directory is private too, which covers the moment between bind and chmod.
-            if !cfg!(mutant_api_default_socket_mode) {
+            if !cfg!(mutant = "mutant_api_default_socket_mode") {
                 std::fs::set_permissions(&path, Permissions::from_mode(0o600))?;
             }
             Ok(Self { inner, path })
@@ -127,7 +127,7 @@ mod windows {
             let owner = OwnerOnly::new()?;
             let mut options = ServerOptions::new();
             options
-                .first_pipe_instance(!cfg!(mutant_api_skip_instance_check))
+                .first_pipe_instance(!cfg!(mutant = "mutant_api_skip_instance_check"))
                 .reject_remote_clients(true);
             let next = create(&owner, &options, &path)?;
             Ok(Self { next, path, owner })
@@ -165,7 +165,7 @@ mod windows {
     ) -> io::Result<NamedPipeServer> {
         // Mutant `mutant_api_default_pipe_acl` (#71): the default descriptor, which admits
         // SYSTEM and the Administrators too.
-        let pipe = if cfg!(mutant_api_default_pipe_acl) {
+        let pipe = if cfg!(mutant = "mutant_api_default_pipe_acl") {
             options.create(path)?
         } else {
             owner.create_pipe(options, path)?

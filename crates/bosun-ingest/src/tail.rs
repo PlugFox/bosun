@@ -80,7 +80,7 @@ pub(crate) fn examine<P: Provider>(
     if located.kind != FileKind::Transcript {
         return Ok(None);
     }
-    if cfg!(mutant_ingest_skip_subagents) && located.window.agent_id.is_some() {
+    if cfg!(mutant = "mutant_ingest_skip_subagents") && located.window.agent_id.is_some() {
         // Mutant: sub-agent transcripts are not discovered.
         return Ok(None);
     }
@@ -225,7 +225,8 @@ pub(crate) fn read_chunk<P: LineParser>(
     file.take(limit).read_to_end(&mut bytes)?;
     let read = bytes.len() as u64;
     let full = read >= limit;
-    if cfg!(mutant_ingest_parse_partial) && !bytes.is_empty() && !bytes.ends_with(b"\n") {
+    if cfg!(mutant = "mutant_ingest_parse_partial") && !bytes.is_empty() && !bytes.ends_with(b"\n")
+    {
         // Mutant: a last line still being written is parsed as if it were complete.
         bytes.push(b'\n');
     }

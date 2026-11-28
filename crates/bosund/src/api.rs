@@ -350,7 +350,7 @@ async fn ingest_status(served: &Served) -> Result<IngestStatus, ErrorObject> {
             Some(Ok(report)) => LastPass::Done(pass_report(&report)),
             Some(Err(error)) => LastPass::Failed { error },
         },
-        drift: if cfg!(mutant_api_ingest_drift_unsummed) {
+        drift: if cfg!(mutant = "mutant_api_ingest_drift_unsummed") {
             // Mutant (`mutant_api_ingest_drift_unsummed`): the drift counts are not summed.
             IngestDrift::default()
         } else {

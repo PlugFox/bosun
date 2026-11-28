@@ -232,7 +232,7 @@ fn observe(files: &[(Window, PathBuf)]) -> Result<(Vec<Observation>, Lines), Str
     };
     // `files` is sorted by path; the rank orders it by window first.
     let mut order: Vec<usize> = (0..files.len()).collect();
-    if !cfg!(mutant_recount_tie_by_path) {
+    if !cfg!(mutant = "mutant_recount_tie_by_path") {
         // The mutant skips this sort: ties then go to the file that sorts first by path.
         order.sort_by(|&a, &b| files[a].0.cmp(&files[b].0).then(a.cmp(&b)));
     }
@@ -286,13 +286,13 @@ struct Message {
 /// The dedup and assembly rule of #3: per message id, the usage of the record with the largest
 /// `output_tokens`; the message belongs to the file where its id appears earliest.
 fn messages(observations: &[Observation]) -> Vec<Message> {
-    if cfg!(mutant_recount_no_dedup) {
+    if cfg!(mutant = "mutant_recount_no_dedup") {
         // Mutant: every record is a message of its own.
         return (0..observations.len())
             .map(|i| Message { usage: i, home: i })
             .collect();
     }
-    if cfg!(mutant_recount_last_block) {
+    if cfg!(mutant = "mutant_recount_last_block") {
         // Mutant: the old bill, the last usage block of each file.
         let mut last: BTreeMap<usize, usize> = BTreeMap::new();
         for (i, o) in observations.iter().enumerate() {

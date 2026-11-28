@@ -466,7 +466,7 @@ impl Reader<'_> {
         // mode reads; without a worktree, commits stay on the current branch, as before.
         // Mutant (`mutant_config_target_kept_without_worktree`): the target is kept, silently.
         if repo.worktree.is_none()
-            && !cfg!(mutant_config_target_kept_without_worktree)
+            && !cfg!(mutant = "mutant_config_target_kept_without_worktree")
             && repo.landing.landing.target.take().is_some()
         {
             self.notice(
@@ -482,7 +482,7 @@ impl Reader<'_> {
         }
         // Fail closed (#133): with no model of its own, a session runs on whatever the agent
         // CLI defaults to that day. An ingest-only repository spawns nothing and needs none.
-        let unchecked = cfg!(mutant_config_queue_without_model);
+        let unchecked = cfg!(mutant = "mutant_config_queue_without_model");
         if !unchecked && table.get("queue").is_some() && table.get("model").is_none() {
             self.problem(
                 at,
@@ -990,7 +990,7 @@ impl Reader<'_> {
             match key {
                 "kind" => kind = self.word(item, &what),
                 "capacity" => {
-                    let capacity = if cfg!(mutant_config_resource_any_capacity) {
+                    let capacity = if cfg!(mutant = "mutant_config_resource_any_capacity") {
                         // Mutant (`mutant_config_resource_any_capacity`): a capacity of 0 is
                         // accepted, a resource no one can ever hold.
                         self.non_negative(item, &what)
@@ -1083,7 +1083,7 @@ impl Reader<'_> {
         }
         // Mutant (`mutant_config_artifact_digest_optional`): an artifact without `digest` is
         // accepted, a device copy nobody can ask about.
-        let required: &[&str] = if cfg!(mutant_config_artifact_digest_optional) {
+        let required: &[&str] = if cfg!(mutant = "mutant_config_artifact_digest_optional") {
             &["local", "device"]
         } else {
             &["local", "device", "digest"]
@@ -1234,7 +1234,7 @@ impl Reader<'_> {
     fn effort(&mut self, item: &Item, what: &str) -> Option<String> {
         let (text, at) = self.string(item, what)?;
         // Mutant (`mutant_config_effort_unchecked`): any word is taken as a level.
-        let known = if cfg!(mutant_config_effort_unchecked) {
+        let known = if cfg!(mutant = "mutant_config_effort_unchecked") {
             !text.is_empty() && text.trim() == text
         } else {
             bosun_core::is_effort_level(text)
@@ -1257,7 +1257,7 @@ impl Reader<'_> {
         let (text, at) = self.string(item, what)?;
         let why = if text.starts_with("refs/") {
             Some("write the bare branch name, without `refs/heads/`")
-        } else if cfg!(mutant_config_target_loose_branch_rules) {
+        } else if cfg!(mutant = "mutant_config_target_loose_branch_rules") {
             // Mutant (`mutant_config_target_loose_branch_rules`): the rules before git's.
             if text.is_empty() || text.chars().any(char::is_whitespace) {
                 Some("it must be non-empty, with no whitespace")
@@ -1366,7 +1366,7 @@ impl Reader<'_> {
     fn unready_exit(&mut self, item: &Item, what: &str) -> Option<u8> {
         let at = self.at(item.span());
         // Mutant (`mutant_config_unready_exit_any_code`): any integer is accepted.
-        let range = if cfg!(mutant_config_unready_exit_any_code) {
+        let range = if cfg!(mutant = "mutant_config_unready_exit_any_code") {
             i64::MIN..=i64::MAX
         } else {
             2..=125

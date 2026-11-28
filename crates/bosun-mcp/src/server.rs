@@ -120,7 +120,7 @@ pub(crate) fn tools() -> Vec<Value> {
             }
         }),
     ];
-    #[cfg(mutant_mcp_extra_tool)]
+    #[cfg(mutant = "mutant_mcp_extra_tool")]
     tools.push(json!({
         "name": "done",
         "description": "Mark the task done.",

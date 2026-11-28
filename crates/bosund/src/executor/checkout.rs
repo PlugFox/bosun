@@ -29,7 +29,7 @@ const STASH: &str = "refs/stash";
 /// Whether the guard compares `reference` (E23): the branches and the tags only. A capture an
 /// earlier daemon stored with every ref is read the same way.
 fn compared(reference: &str) -> bool {
-    if cfg!(mutant_loop_guard_compares_remotes) {
+    if cfg!(mutant = "mutant_loop_guard_compares_remotes") {
         // Mutant (`mutant_loop_guard_compares_remotes`): every ref but `refs/stash` is
         // compared, as in E21 before E23.
         return reference != STASH;
@@ -124,7 +124,7 @@ pub(crate) fn compare_checkout(
 ) -> CheckoutDiff {
     // Mutant (`mutant_loop_strict_checkout_guard`): any difference is a refusal, as in E4
     // before E21.
-    let strict = cfg!(mutant_loop_strict_checkout_guard);
+    let strict = cfg!(mutant = "mutant_loop_strict_checkout_guard");
     let descends = |old: &str, new: &str| !strict && descends(old, new);
     let mut diff = CheckoutDiff::default();
     let name = |branch: &Option<String>| {

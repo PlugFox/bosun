@@ -118,7 +118,8 @@ pub(crate) fn restart_only(start: &Config, now: &Config) -> Vec<String> {
             )),
             (Some(before), Some(after)) => {
                 // Mutant (`mutant_reload_misses_queue_change`): the queue is not compared.
-                let queue = before.queue != after.queue && !cfg!(mutant_reload_misses_queue_change);
+                let queue = before.queue != after.queue
+                    && !cfg!(mutant = "mutant_reload_misses_queue_change");
                 for (field, changed) in [
                     ("identity", before.identity != after.identity),
                     ("queue", queue),
@@ -221,7 +222,7 @@ impl Pending {
         let new = now
             .iter()
             // Mutant (`mutant_reload_relogs_pending`): every line is new at every reload.
-            .filter(|line| cfg!(mutant_reload_relogs_pending) || !self.0.contains(*line))
+            .filter(|line| cfg!(mutant = "mutant_reload_relogs_pending") || !self.0.contains(*line))
             .cloned()
             .collect();
         self.0 = now.iter().cloned().collect();

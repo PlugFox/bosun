@@ -322,7 +322,7 @@ impl Loop {
     async fn reap(&self, item: &ItemId, children: &[RecordedChild]) {
         for child in children {
             let key = key_of(child);
-            if cfg!(mutant_recover_skip_reap) {
+            if cfg!(mutant = "mutant_recover_skip_reap") {
                 // Mutant: the children a previous daemon left running are not killed.
             } else {
                 match blocking(move || bosun_proc::reap(key)).await {
@@ -406,7 +406,7 @@ impl Loop {
             // Its end is recorded: recovered from it, as in stage 1.
             return None;
         }
-        let offsets = if cfg!(mutant_loop_reattach_from_zero) {
+        let offsets = if cfg!(mutant = "mutant_loop_reattach_from_zero") {
             // Mutant (`mutant_loop_reattach_from_zero`): the session's output is read again
             // from its start.
             bosun_proc::shim::Offsets {
@@ -511,7 +511,7 @@ impl Loop {
         let mut attached = None;
         if item.state == State::Running
             && claimed.as_ref().is_some_and(|c| c.worktree.is_some())
-            && !cfg!(mutant_loop_reap_instead_of_attach)
+            && !cfg!(mutant = "mutant_loop_reap_instead_of_attach")
         {
             // Mutant (`mutant_loop_reap_instead_of_attach`): no session is attachable; each is
             // reaped and resumed, as in stage 1.
@@ -538,7 +538,7 @@ impl Loop {
         if item.state == State::Running && attached.is_none() {
             facts.tail = self.lost_exit(&item).await;
         }
-        if cfg!(mutant_recover_resume_before_board) {
+        if cfg!(mutant = "mutant_recover_resume_before_board") {
             // Mutant: the lost work is resumed before the board's command is looked at; the
             // command waits for the next poll.
             facts.command = None;
@@ -570,7 +570,7 @@ impl Loop {
             plan.retain(|a| matches!(a, Action::Reap { .. }));
             plan.push(Action::Apply(Event::ConfigChanged));
         }
-        if cfg!(mutant_recover_counts_crash) {
+        if cfg!(mutant = "mutant_recover_counts_crash") {
             // Mutant: the work lost with the daemon is reported to the machine as a crash of
             // the session or a verdict run that did not pass, which counts.
             for action in &mut plan {
@@ -776,7 +776,7 @@ impl Loop {
             .worktrees(item)
             .await
             .map_err(|e| e.to_string())?;
-        let claimed_in_worktree = if cfg!(mutant_loop_mode_from_config) {
+        let claimed_in_worktree = if cfg!(mutant = "mutant_loop_mode_from_config") {
             // Mutant (`mutant_loop_mode_from_config`): the mode comes from the configuration
             // now.
             repo.worktree.is_some()

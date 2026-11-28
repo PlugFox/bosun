@@ -234,7 +234,7 @@ fn lines<'a>(text: &'a str, header: &str, version: u32) -> io::Result<Vec<(&'a s
         .and_then(|rest| rest.strip_prefix(' '))
         .ok_or_else(|| invalid(format!("not a {header} file")))?;
     // Mutant (`mutant_shim_accept_old_spec`): the version of a spec is not compared.
-    let compared = !(cfg!(mutant_shim_accept_old_spec) && header == SPEC_HEADER);
+    let compared = !(cfg!(mutant = "mutant_shim_accept_old_spec") && header == SPEC_HEADER);
     if compared && found != version.to_string() {
         return Err(invalid(format!(
             "a {header} of version {found}: this build reads version {version}"
@@ -294,7 +294,7 @@ fn create_private(path: &Path) -> io::Result<File> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    if cfg!(mutant_shim_stdin_default_permissions) {
+    if cfg!(mutant = "mutant_shim_stdin_default_permissions") {
         // Mutant (`mutant_shim_stdin_default_permissions`): the file gets the default
         // permissions (the directory's ACL on Windows, the umask's mode on Unix).
         return File::create(path);
@@ -320,7 +320,7 @@ struct RemoveOnDrop(Option<PathBuf>);
 
 impl RemoveOnDrop {
     fn new(path: &Path) -> Self {
-        if cfg!(mutant_shim_prompt_left_on_error) {
+        if cfg!(mutant = "mutant_shim_prompt_left_on_error") {
             // Mutant (`mutant_shim_prompt_left_on_error`): the guard is disarmed from the start;
             // an error leaves the prompt on disk.
             return Self(None);
@@ -577,7 +577,7 @@ pub fn run(spec_path: &Path) -> io::Result<i32> {
         sys::start_time(own_pid)?.ok_or_else(|| io::Error::other("the shim has no start time"))?;
 
     let stdin = match &spec.stdin {
-        Some(_) if cfg!(mutant_shim_stdin_closed) => {
+        Some(_) if cfg!(mutant = "mutant_shim_stdin_closed") => {
             // Mutant (`mutant_shim_stdin_closed`): the stdin file is ignored; the child's
             // stdin is closed.
             Stdio::null()
@@ -661,7 +661,7 @@ pub fn run(spec_path: &Path) -> io::Result<i32> {
         }
     };
     record.exit = Some(exit);
-    if cfg!(mutant_shim_no_exit_record) {
+    if cfg!(mutant = "mutant_shim_no_exit_record") {
         // Mutant (`mutant_shim_no_exit_record`): the exit is never written; the record keeps
         // saying the child runs.
     } else {
@@ -899,7 +899,7 @@ fn changed_hands(shim: ProcessKey) -> io::Result<bool> {
     let Some(start) = crate::key::start_time(shim.pid)? else {
         return Ok(false);
     };
-    if cfg!(mutant_shim_attach_by_pid) {
+    if cfg!(mutant = "mutant_shim_attach_by_pid") {
         // Mutant (`mutant_shim_attach_by_pid`): a live pid is taken for the shim, whatever its
         // start time.
         return Ok(false);

@@ -293,7 +293,7 @@ pub fn render_report(facts: &ReportFacts, options: ReportOptions) -> String {
     let budget = BODY_CAP.saturating_sub(chars(&body) + chars(&summary) + notice);
     // Mutant (`mutant_report_attempts_unbudgeted`): the attempts are rendered without the
     // budget.
-    let budget = if cfg!(mutant_report_attempts_unbudgeted) {
+    let budget = if cfg!(mutant = "mutant_report_attempts_unbudgeted") {
         usize::MAX
     } else {
         budget
@@ -439,7 +439,7 @@ fn attempts<'a>(
     }
     // Mutant (`mutant_report_drops_latest_attempt`): the budget keeps the earliest attempts
     // and drops the latest first.
-    let first = if cfg!(mutant_report_drops_latest_attempt) {
+    let first = if cfg!(mutant = "mutant_report_drops_latest_attempt") {
         0
     } else {
         lines.len() - shown
@@ -645,10 +645,10 @@ fn tails(body: &mut String, shown: &[AttemptFacts], options: ReportOptions) {
         let Some(verdict) = &attempt.verdict else {
             continue;
         };
-        #[cfg(mutant_publish_redact_before_clean)]
+        #[cfg(mutant = "mutant_publish_redact_before_clean")]
         // Mutant (`mutant_publish_redact_before_clean`): redacted, then cleaned.
         let tail = clean(&redact(&verdict.tail));
-        #[cfg(not(mutant_publish_redact_before_clean))]
+        #[cfg(not(mutant = "mutant_publish_redact_before_clean"))]
         let tail = scrub(&verdict.tail);
         let tail = tail.trim_end();
         if tail.is_empty() {
@@ -696,14 +696,14 @@ fn truncate_front(tail: &str, max: usize) -> (&str, usize) {
     if total <= max {
         return (tail, 0);
     }
-    #[cfg(mutant_publish_truncate_back)]
+    #[cfg(mutant = "mutant_publish_truncate_back")]
     {
         let head = first_chars(tail, max);
         let kept = head.rfind('\n').map_or(head, |i| &head[..i]);
         let cut = tail[kept.len()..].matches('\n').count();
         (kept, cut)
     }
-    #[cfg(not(mutant_publish_truncate_back))]
+    #[cfg(not(mutant = "mutant_publish_truncate_back"))]
     {
         let skip = tail.len() - first_chars_from_end(tail, max).len();
         let mut kept = &tail[skip..];
@@ -719,7 +719,7 @@ fn truncate_front(tail: &str, max: usize) -> (&str, usize) {
 }
 
 /// The last `n` characters of `s`.
-#[cfg(not(mutant_publish_truncate_back))]
+#[cfg(not(mutant = "mutant_publish_truncate_back"))]
 fn first_chars_from_end(s: &str, n: usize) -> &str {
     match s.char_indices().rev().nth(n.saturating_sub(1)) {
         Some((i, _)) if n > 0 => &s[i..],
@@ -739,7 +739,7 @@ fn denials(body: &mut String, denials: &[DeniedCall], targets: bool) {
     let calls = if n == 1 { "tool call" } else { "tool calls" };
     // Mutant (`mutant_report_denial_targets_on_public`): the targets are listed on a public
     // repository too.
-    if !targets && !cfg!(mutant_report_denial_targets_on_public) {
+    if !targets && !cfg!(mutant = "mutant_report_denial_targets_on_public") {
         let mut by_tool: Vec<(&str, usize)> = Vec::new();
         for denial in denials {
             match by_tool.iter_mut().find(|(tool, _)| *tool == denial.tool) {
@@ -805,7 +805,7 @@ fn redact_head(text: &str, cap: usize) -> String {
     } else {
         head.rfind(char::is_whitespace).map_or("", |i| &head[..i])
     };
-    if cfg!(mutant_publish_redact_before_clean) {
+    if cfg!(mutant = "mutant_publish_redact_before_clean") {
         // Mutant (`mutant_publish_redact_before_clean`): redacted before it is cleaned; the
         // caller cleans it after.
         return redact(cut);

@@ -137,7 +137,7 @@ pub fn check(git: &Git, base: &Base, expected: &Expected) -> Result<Vec<Reason>,
 ///
 /// A git command fails.
 pub fn clean_tree(git: &Git) -> Result<Vec<Reason>, Error> {
-    if cfg!(mutant_git_skip_clean_tree) {
+    if cfg!(mutant = "mutant_git_skip_clean_tree") {
         return Ok(Vec::new());
     }
     // `--untracked-files=all` overrides a `status.showUntrackedFiles=no` the repository's
@@ -172,7 +172,7 @@ pub fn clean_tree(git: &Git) -> Result<Vec<Reason>, Error> {
 ///
 /// A git command fails, or the base commit no longer exists.
 pub fn ancestry(git: &Git, base: &Base) -> Result<Vec<Reason>, Error> {
-    if cfg!(mutant_git_skip_ancestry) {
+    if cfg!(mutant = "mutant_git_skip_ancestry") {
         return Ok(Vec::new());
     }
     let head = base::head(git)?;
@@ -195,7 +195,7 @@ pub fn ancestry(git: &Git, base: &Base) -> Result<Vec<Reason>, Error> {
 ///
 /// A git command fails or prints something unexpected.
 pub fn refs(git: &Git, base: &Base) -> Result<Vec<Reason>, Error> {
-    if cfg!(mutant_git_skip_ref_check) {
+    if cfg!(mutant = "mutant_git_skip_ref_check") {
         return Ok(Vec::new());
     }
     let mut reasons = Vec::new();
@@ -240,7 +240,7 @@ pub fn refs(git: &Git, base: &Base) -> Result<Vec<Reason>, Error> {
 ///
 /// A git command fails or prints something unexpected.
 pub fn messages(git: &Git, base: &Base, expected: &Expected) -> Result<Vec<Reason>, Error> {
-    if cfg!(mutant_git_skip_message_check) {
+    if cfg!(mutant = "mutant_git_skip_message_check") {
         return Ok(Vec::new());
     }
     let mut reasons = Vec::new();

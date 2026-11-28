@@ -174,7 +174,7 @@ pub(crate) async fn claim(
     // session (whose own request is then granted at once).
     // Mutant (`mutant_loop_lease_after_setup`): the claim takes nothing; the first session
     // takes the leases, after the setup and the base verdict ran.
-    let names = if cfg!(mutant_loop_lease_after_setup) {
+    let names = if cfg!(mutant = "mutant_loop_lease_after_setup") {
         Vec::new()
     } else {
         super::lease_names_of(&snapshot, repo)
@@ -245,7 +245,7 @@ async fn open_worktree(
     // E28: in `pr` mode the item starts from the forge's target, fetched as the identity.
     // Mutant (`mutant_loop_pr_based_on_local_target`): it starts from the user's local target.
     let forge = if repo.landing.mode == bosun_config::LandingMode::Pr
-        && !cfg!(mutant_loop_pr_based_on_local_target)
+        && !cfg!(mutant = "mutant_loop_pr_based_on_local_target")
     {
         let bundle = super::identity::bundle(&repo.identity, identity, &repo.path)
             .map_err(ClaimOutcome::Failed)?;
@@ -320,7 +320,9 @@ async fn open_worktree(
         }),
         // Mutant (`mutant_loop_setup_failure_is_claim_failure`): a failing setup is a failed
         // claim, retried later, instead of Needs you.
-        Err(Unopened::Setup(failed)) if cfg!(mutant_loop_setup_failure_is_claim_failure) => {
+        Err(Unopened::Setup(failed))
+            if cfg!(mutant = "mutant_loop_setup_failure_is_claim_failure") =>
+        {
             Err(ClaimOutcome::Failed(failed.to_string()))
         }
         Err(Unopened::Setup(failed)) => Err(setup_failed(shared, item, &failed).await),
@@ -363,14 +365,14 @@ async fn confirm(
     };
 
     // D7: a verdict that already passes on the base commit is wrongly specified.
-    if !cfg!(mutant_loop_skip_base_verdict) {
+    if !cfg!(mutant = "mutant_loop_skip_base_verdict") {
         // Worktree mode: in a checkout of the base commit of its own; the item's worktree, with
         // what its setup made, is not touched.
         // Mutant (`mutant_loop_base_verdict_in_item_worktree`): it runs in the item's worktree,
         // which is restored after it, what `setup` made with it.
         let own = opened
             .as_ref()
-            .filter(|_| !cfg!(mutant_loop_base_verdict_in_item_worktree));
+            .filter(|_| !cfg!(mutant = "mutant_loop_base_verdict_in_item_worktree"));
         let passes = if let Some(wt) = own {
             let Some((_, identity)) = lookup(config, &shared.options.repo) else {
                 return ClaimOutcome::Failed("the repository is no longer configured".to_owned());

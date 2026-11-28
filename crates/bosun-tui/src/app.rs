@@ -277,7 +277,7 @@ impl App {
                 return None;
             }
         };
-        #[cfg(mutant_tui_no_confirm)]
+        #[cfg(mutant = "mutant_tui_no_confirm")]
         {
             let _ = what;
             return Some(Effect::Perform {
@@ -285,7 +285,7 @@ impl App {
                 target,
             });
         }
-        #[cfg(not(mutant_tui_no_confirm))]
+        #[cfg(not(mutant = "mutant_tui_no_confirm"))]
         {
             self.pending = Some(Pending {
                 spec,

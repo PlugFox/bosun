@@ -152,7 +152,7 @@ impl Control {
 
     /// Refuses a request whose operator token is not this daemon's.
     pub(crate) fn authorize(&self, token: &str) -> Result<(), ErrorObject> {
-        if cfg!(mutant_control_no_operator_token) {
+        if cfg!(mutant = "mutant_control_no_operator_token") {
             // Mutant: any caller may throw the switches.
             return Ok(());
         }
@@ -186,7 +186,7 @@ impl Control {
     /// Every board writer checks this before a write: while the kill switch is thrown nothing
     /// is written to any board. The outbox drainer (#65) must check it before each row.
     pub(crate) fn board_writes_stopped(&self) -> bool {
-        if cfg!(mutant_control_kill_keeps_writing) {
+        if cfg!(mutant = "mutant_control_kill_keeps_writing") {
             // Mutant: the kill switch leaves board writes going.
             return false;
         }
@@ -340,7 +340,7 @@ impl Control {
     /// Removes the operator token's file at a clean stop, when it still holds this daemon's
     /// token: a token another daemon has since written there is left alone. Best effort.
     pub(crate) fn withdraw(&self) {
-        if cfg!(mutant_control_keep_operator_token) {
+        if cfg!(mutant = "mutant_control_keep_operator_token") {
             // Mutant: the token is left behind.
             return;
         }

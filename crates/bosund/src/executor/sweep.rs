@@ -299,7 +299,7 @@ pub(crate) async fn after_session(shared: &Shared, config: &Config, item: &ItemI
     for problem in problems {
         shared.trouble(format!("the process sweep of {item}: {problem}"));
     }
-    if killed.is_empty() || cfg!(mutant_loop_sweep_unlogged) {
+    if killed.is_empty() || cfg!(mutant = "mutant_loop_sweep_unlogged") {
         // Mutant (`mutant_loop_sweep_unlogged`): the kills are neither reported nor noted.
         return;
     }
@@ -332,7 +332,8 @@ fn kill_strays(names: &[String], started_ms: i64, spared: &Spared) -> (Vec<Swept
         let candidates: Vec<_> = found
             .into_iter()
             .filter(|p| {
-                (p.started_unix_ms >= started_ms || cfg!(mutant_loop_sweep_ignores_start_time))
+                (p.started_unix_ms >= started_ms
+                    || cfg!(mutant = "mutant_loop_sweep_ignores_start_time"))
                     && p.key.pid != own
             })
             .collect();
@@ -350,7 +351,7 @@ fn kill_strays(names: &[String], started_ms: i64, spared: &Spared) -> (Vec<Swept
         for process in candidates {
             // Mutant (`mutant_loop_sweep_kills_other_sessions`): a process of another live
             // session, run or `bosun with` command is killed as well.
-            if !cfg!(mutant_loop_sweep_kills_other_sessions) {
+            if !cfg!(mutant = "mutant_loop_sweep_kills_other_sessions") {
                 match spared.spares(process.key, &members) {
                     Ok(false) => {}
                     Ok(true) => {

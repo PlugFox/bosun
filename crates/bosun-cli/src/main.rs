@@ -356,7 +356,7 @@ enum Command {
     #[command(after_help = EXIT_CODES)]
     Kill(control::KillArgs),
     /// Restarts an item in flight: kills its session, takes a new snapshot, starts again.
-    #[cfg(not(mutant_cli_action_without_command))]
+    #[cfg(not(mutant = "mutant_cli_action_without_command"))]
     #[command(after_help = EXIT_CODES)]
     RestartItem(control::RestartArgs),
     /// Per repository: its state, the item in flight, the last verdict and the hold.
@@ -595,7 +595,7 @@ impl Tokens {
 
     /// Mutant `mutant_cli_sum_identities` (#25): the next identity's rows and sums are added
     /// to this section instead of getting one of their own.
-    #[cfg(mutant_cli_sum_identities)]
+    #[cfg(mutant = "mutant_cli_sum_identities")]
     fn absorb(&mut self, next: Self) {
         let (a, b) = (&mut self.summary.total, &next.summary.total);
         a.messages += b.messages;
@@ -755,7 +755,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Pause(args) => control::pause(global, args, true).await,
         Command::Resume(args) => control::pause(global, args, false).await,
         Command::Kill(args) => control::kill(global, args).await,
-        #[cfg(not(mutant_cli_action_without_command))]
+        #[cfg(not(mutant = "mutant_cli_action_without_command"))]
         Command::RestartItem(args) => control::restart_item(global, args).await,
         Command::Status => work::status(global).await,
         Command::Queue(args) => work::queue(global, args).await,
@@ -875,7 +875,7 @@ async fn run(cli: Cli, now_ms: i64) -> Result<String, Failure> {
             for name in &names {
                 all.push(tokens(&mut client, name, args, global.format, now_ms).await?);
             }
-            #[cfg(mutant_cli_sum_identities)]
+            #[cfg(mutant = "mutant_cli_sum_identities")]
             let all: Vec<Tokens> = all
                 .into_iter()
                 .reduce(|mut first, next| {

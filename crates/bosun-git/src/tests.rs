@@ -35,7 +35,7 @@ pub(crate) fn without_session(command: &mut Command) -> &mut Command {
         })
         .collect();
     // Mutant (`mutant_git_test_env_inherited`): the session's variables reach the test's git.
-    if !cfg!(mutant_git_test_env_inherited) {
+    if !cfg!(mutant = "mutant_git_test_env_inherited") {
         for name in names {
             command.env_remove(name);
         }

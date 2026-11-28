@@ -70,7 +70,7 @@ pub(crate) fn validate(draft: &Draft, probe: &dyn DiskProbe, problems: &mut Vec<
         }
     }
 
-    if !cfg!(mutant_config_shared_dir) {
+    if !cfg!(mutant = "mutant_config_shared_dir") {
         for (what, field) in BUNDLE_PATHS {
             distinct(
                 draft
@@ -109,7 +109,7 @@ pub(crate) fn validate(draft: &Draft, probe: &dyn DiskProbe, problems: &mut Vec<
             });
             continue;
         };
-        let disk = if cfg!(mutant_config_skip_disk_probe) {
+        let disk = if cfg!(mutant = "mutant_config_skip_disk_probe") {
             Disk::Local
         } else {
             probe.probe(dir)
@@ -139,7 +139,7 @@ fn worktree_root_outside(
     problems: &mut Vec<Problem>,
 ) {
     // Mutant (`mutant_config_worktree_root_inside_repo`): the inside check is skipped.
-    let inside = !cfg!(mutant_config_worktree_root_inside_repo)
+    let inside = !cfg!(mutant = "mutant_config_worktree_root_inside_repo")
         && strip_root(&root.key, &path.key, PathStyle::host()).is_some();
     if inside {
         problems.push(Problem {
@@ -167,7 +167,8 @@ fn landing(repo: &DraftRepo, problems: &mut Vec<Problem>) {
     };
     // Mutant (`mutant_config_landing_without_worktree`): `merge` is accepted without a
     // worktree, and would land from the main checkout.
-    let unchecked = cfg!(mutant_config_landing_without_worktree) && mode == LandingMode::Merge;
+    let unchecked =
+        cfg!(mutant = "mutant_config_landing_without_worktree") && mode == LandingMode::Merge;
     if !unchecked && mode != LandingMode::Local && repo.worktree.is_none() {
         problems.push(Problem {
             location: draft.mode_at,
@@ -202,7 +203,7 @@ fn shared_build(
     let what = format!("repo.{repo}.worktree.shared_build");
     // Mutant (`mutant_config_shared_build_any_resource`): the resource is not checked.
     if let Some((name, at)) = &shared.resource
-        && !cfg!(mutant_config_shared_build_any_resource)
+        && !cfg!(mutant = "mutant_config_shared_build_any_resource")
     {
         let why = match resources.get(name) {
             None => Some("which is not configured".to_owned()),
@@ -230,7 +231,7 @@ fn shared_build(
         let style = PathStyle::host();
         let relation = if strip_root(&dir.key, &value.key, style).is_some() {
             "is inside"
-        } else if !cfg!(mutant_config_shared_build_holder_allowed)
+        } else if !cfg!(mutant = "mutant_config_shared_build_holder_allowed")
             // Mutant (`mutant_config_shared_build_holder_allowed`): a `dir` that holds it passes.
             && strip_root(&value.key, &dir.key, style).is_some()
         {

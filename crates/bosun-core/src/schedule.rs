@@ -100,7 +100,7 @@ pub fn plan(cards: &[Card], satisfied: &BTreeSet<ItemId>, gates: &Gates, now_ms:
     for card in cards.iter().filter(|c| c.ready) {
         if in_cycle(&card.item, &open) {
             plan.cycles.push(card.item.clone());
-        } else if !cfg!(mutant_core_ignore_blockers) && !open[&card.item].is_empty() {
+        } else if !cfg!(mutant = "mutant_core_ignore_blockers") && !open[&card.item].is_empty() {
             plan.blocked.push(Blocked {
                 item: card.item.clone(),
                 open: open[&card.item].iter().map(|b| (*b).clone()).collect(),

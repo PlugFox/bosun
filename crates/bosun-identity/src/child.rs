@@ -26,7 +26,7 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     command.stdin(Stdio::null());
     // Mutant (`mutant_proc_children_inherit_console`): the child shares this process's console.
     #[cfg(windows)]
-    if !cfg!(mutant_proc_children_inherit_console) {
+    if !cfg!(mutant = "mutant_proc_children_inherit_console") {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(CREATE_NO_WINDOW);
     }

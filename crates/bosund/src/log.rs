@@ -47,7 +47,7 @@ pub(crate) fn init(path: &Path) -> Result<(), String> {
 /// Writes one line to standard error and to the log file.
 pub(crate) fn line(text: &str) {
     // Mutant (`mutant_log_panics_without_stderr`): writing standard error panics when it is gone.
-    if cfg!(mutant_log_panics_without_stderr) {
+    if cfg!(mutant = "mutant_log_panics_without_stderr") {
         eprintln!("{text}");
     } else {
         let _ = writeln!(std::io::stderr().lock(), "{text}");

@@ -315,7 +315,7 @@ fn card_row(card: &CardView, width: u16) -> String {
         marks.push_str(" EDIT");
     }
     // Mutant (`mutant_tui_queue_hides_waits`): a waiting card is not marked.
-    if !card.waiting_on.is_empty() && !cfg!(mutant_tui_queue_hides_waits) {
+    if !card.waiting_on.is_empty() && !cfg!(mutant = "mutant_tui_queue_hides_waits") {
         marks.push_str(" WAITS");
     }
     let errors = card.lint.iter().filter(|f| f.severity == "error").count();
@@ -402,7 +402,7 @@ fn queue(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Some((column, card)) => {
             let mut text = vec![format!("{} in {column}: {}", card.item, card.title)];
             // Its open blockers (#5), while it waits in Ready on them.
-            if !card.waiting_on.is_empty() && !cfg!(mutant_tui_queue_hides_waits) {
+            if !card.waiting_on.is_empty() && !cfg!(mutant = "mutant_tui_queue_hides_waits") {
                 text.push(format!("waits on {}", card.waiting_on.join(", ")));
             }
             if card.edit_pending {
@@ -439,7 +439,7 @@ fn resources(frame: &mut Frame<'_>, app: &App, area: Rect) {
             continue;
         };
         // Mutant (`mutant_tui_resources_tab_blank`): the tab draws no rows.
-        let blank = cfg!(mutant_tui_resources_tab_blank);
+        let blank = cfg!(mutant = "mutant_tui_resources_tab_blank");
         lines.push(Line::styled(
             format!(
                 "  {} {} {:>5} {:>7}  {}",

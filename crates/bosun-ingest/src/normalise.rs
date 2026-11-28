@@ -90,14 +90,14 @@ pub(crate) const COMMAND_TEXT_MAX: usize = 200;
 #[must_use]
 pub(crate) fn command_fingerprint(command: &str, dialect: Dialect) -> (String, String) {
     let normalised = normalise_command(command, dialect);
-    let scrubbed = if cfg!(mutant_ingest_command_text_unredacted) {
+    let scrubbed = if cfg!(mutant = "mutant_ingest_command_text_unredacted") {
         // Mutant `mutant_ingest_command_text_unredacted`: the text is kept as it was written.
         normalised
     } else {
         // Removing an invisible character may join two runs of whitespace: normalise again.
         collapse(&bosun_core::publish::scrub(&normalised))
     };
-    let hashed = if cfg!(mutant_ingest_command_hash_of_head) {
+    let hashed = if cfg!(mutant = "mutant_ingest_command_hash_of_head") {
         // Mutant `mutant_ingest_command_hash_of_head`: the hash is of the first word only.
         command_head(command).unwrap_or_default()
     } else {

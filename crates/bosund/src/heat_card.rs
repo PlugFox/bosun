@@ -27,7 +27,7 @@ fn date(at_ms: i64) -> String {
 /// second `Proposal:` line that links the wrong landing.
 fn one_line(text: &str) -> String {
     // Mutant (`mutant_heat_card_multiline`): the text keeps its line breaks.
-    if cfg!(mutant_heat_card_multiline) {
+    if cfg!(mutant = "mutant_heat_card_multiline") {
         return text.to_owned();
     }
     text.chars()
@@ -49,7 +49,7 @@ pub(crate) fn draft(row: &ProposalRow, subject: &str) -> (String, String, String
     let mut lines = Vec::new();
     // Mutant (`mutant_heat_card_without_proposal_line`): the line that links the landing is
     // left out.
-    if !cfg!(mutant_heat_card_without_proposal_line) {
+    if !cfg!(mutant = "mutant_heat_card_without_proposal_line") {
         lines.push(format!("Proposal: {}", row.key));
         lines.push(String::new());
     }

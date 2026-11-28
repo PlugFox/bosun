@@ -983,7 +983,7 @@ pub fn detect(inputs: &Inputs<'_>, scope: Scope<'_>, thresholds: &Thresholds) ->
             thresholds,
         };
         // Mutant (`mutant_heat_no_minimum_sample`): every group is taken for a sufficient one.
-        let sufficient = cfg!(mutant_heat_no_minimum_sample)
+        let sufficient = cfg!(mutant = "mutant_heat_no_minimum_sample")
             || context.closed_items >= thresholds.min_closed_items
             || context.run_sessions >= thresholds.min_run_sessions;
         for detector in DETECTORS {

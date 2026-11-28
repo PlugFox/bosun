@@ -1,0 +1,13 @@
+# A runner that passes the bare name switches no mutant on: every check would stay green.
+[[mutant]]
+name = "mutant_xtask_runner_bare_cfg"
+breaks = "the runner passes the mutant as a bare cfg, not as a value of the key `mutant`"
+package = "xtask"
+test = "mutants::tests::the_mutated_command_carries_the_mutant_as_a_value_of_one_key"
+
+# A mutant written in the old form would compile and never be switched on.
+[[mutant]]
+name = "mutant_xtask_bare_cfg_allowed"
+breaks = "the scan for bare mutant cfgs finds nothing"
+package = "xtask"
+test = "mutants::tests::a_bare_mutant_cfg_is_refused"

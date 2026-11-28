@@ -1,8 +1,9 @@
 //! The mutant job of #12, with the runner rules of #15.
 //!
-//! A mutant is a check that must go red when a mechanism is disabled. Each one is a cfg
-//! (`--cfg mutant_<name>`, never a cargo feature), the package whose code it changes, and the
-//! check that must go red. For each mutant the runner, both without and with the cfg:
+//! A mutant is a check that must go red when a mechanism is disabled. Each one is a value of
+//! the one cfg key `mutant` (`--cfg mutant="mutant_<name>"`, never a cargo feature; the code
+//! tests it with `cfg!(mutant = "mutant_<name>")` or `#[cfg(mutant = "mutant_<name>")]`), the
+//! package whose code it changes, and the check that must go red. For each mutant the runner, both without and with the cfg:
 //!
 //! 1. builds the package's tests (`cargo test -p <package> --no-run`), which must succeed: a
 //!    mutant that merely breaks the build is not red, it is broken;
@@ -33,8 +34,10 @@
 //! check) twice; the same name with another package or check is allowed.
 //! `cargo xtask mutants --list` prints the registry, one line an entry.
 //!
-//! Every registered name is also declared in the workspace's `unexpected_cfgs` lint and used in
-//! the source; a test asserts the three name the same set.
+//! The workspace's `unexpected_cfgs` lint declares the key once, `cfg(mutant, values(any()))`,
+//! and is never edited for a mutant. A test asserts that the registry and the values used in the
+//! source are the same set, so a misspelt name fails `cargo test -p xtask`; another refuses a
+//! bare `mutant_<name>` cfg, which would compile with its mutant never switched on.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -153,7 +156,7 @@ fn load(dir: &Path) -> Result<Vec<Mutant>, String> {
                 mutant.check.clone(),
             );
             // Mutant (`mutant_xtask_registry_duplicate_allowed`): the same entry twice passes.
-            if !seen.insert(key) && !cfg!(mutant_xtask_registry_duplicate_allowed) {
+            if !seen.insert(key) && !cfg!(mutant = "mutant_xtask_registry_duplicate_allowed") {
                 return Err(format!(
                     "{}: {}: the same entry (name, package and check) is registered twice",
                     path.display(),
@@ -197,7 +200,9 @@ fn read_file(issue: u32, text: &str) -> Result<Vec<Mutant>, String> {
             };
             for (key, _) in table {
                 // Mutant (`mutant_xtask_registry_unknown_key_allowed`): an unknown key is ignored.
-                if !KEYS.contains(&key) && !cfg!(mutant_xtask_registry_unknown_key_allowed) {
+                if !KEYS.contains(&key)
+                    && !cfg!(mutant = "mutant_xtask_registry_unknown_key_allowed")
+                {
                     return Err(format!("{label}: unknown key {key:?}"));
                 }
             }
@@ -317,7 +322,9 @@ fn judge(baseline: Step, mutated: Step) -> Outcome {
         (Step::Unbuilt, _) => Outcome::BaselineBuildFailed,
         (Step::Red, _) => Outcome::BaselineRed,
         (Step::Green, Step::Green) => Outcome::StaysGreen,
-        (Step::Green, Step::Unbuilt) if !cfg!(mutant_xtask_no_build_step) => Outcome::BuildFailed,
+        (Step::Green, Step::Unbuilt) if !cfg!(mutant = "mutant_xtask_no_build_step") => {
+            Outcome::BuildFailed
+        }
         (Step::Green, Step::Unbuilt | Step::Red) => Outcome::RedAsExpected,
     }
 }
@@ -336,8 +343,18 @@ fn cargo(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<bool, String> 
 fn command(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<Command, String> {
     let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
     let label = if mutated {
-        flags.push_str(" --cfg ");
-        flags.push_str(&mutant.name);
+        // `RUSTFLAGS` is split on spaces and never passes through a shell: the quotes are part
+        // of the argument rustc reads.
+        if cfg!(mutant = "mutant_xtask_runner_bare_cfg") {
+            // Mutant (`mutant_xtask_runner_bare_cfg`): the runner passes the bare name, which
+            // no source tests any more.
+            flags.push_str(" --cfg ");
+            flags.push_str(&mutant.name);
+        } else {
+            flags.push_str(" --cfg mutant=\"");
+            flags.push_str(&mutant.name);
+            flags.push('"');
+        }
         mutant.name.as_str()
     } else {
         "baseline"
@@ -616,23 +633,69 @@ mod tests {
         }
     }
 
-    /// Names of the form `mutant_<a-z0-9_>` that appear in `text` right after `cfg(`,
-    /// `cfg(not(`, `cfg!(` or `--cfg `.
+    /// Names of the form `mutant_<a-z0-9_>` that appear in `text` as the value of the key
+    /// `mutant`, `mutant = "<name>"`, right after `cfg(`, `cfg!(` or `not(`.
     fn cfg_names(text: &str) -> BTreeSet<String> {
+        let key = concat!("mutant", " = \"");
         let mut found = BTreeSet::new();
-        for prefix in ["cfg(not(", "cfg(", "cfg!(", "--cfg "] {
-            for (at, _) in text.match_indices(prefix) {
+        for prefix in ["cfg(", "cfg!(", "not("] {
+            let prefix = format!("{prefix}{key}");
+            for (at, _) in text.match_indices(&prefix) {
                 let rest = &text[at + prefix.len()..];
-                let len = rest
-                    .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
-                    .unwrap_or(rest.len());
+                let Some(len) = rest.find('"') else {
+                    continue;
+                };
                 let name = &rest[..len];
-                if name.len() > "mutant_".len() && name.starts_with("mutant_") {
+                if is_name(name) {
                     found.insert(name.to_owned());
                 }
             }
         }
         found
+    }
+
+    /// Whether `name` is `mutant_` and then at least one of a-z, 0-9 and _.
+    fn is_name(name: &str) -> bool {
+        name.strip_prefix("mutant_").is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        })
+    }
+
+    /// Names of the form `mutant_<a-z0-9_>` used as a bare cfg in `text`: right after `cfg(`,
+    /// `cfg!(`, `not(`, `any(`, `all(` or `,` and followed by `)` or `,`, the form that
+    /// compiles but is never switched on.
+    fn bare_cfg_names(text: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        if cfg!(mutant = "mutant_xtask_bare_cfg_allowed") {
+            // Mutant (`mutant_xtask_bare_cfg_allowed`): the scan finds nothing.
+            return found;
+        }
+        for prefix in ["cfg(", "cfg!(", "not(", "any(", "all(", ","] {
+            for (at, _) in text.match_indices(prefix) {
+                let rest = text[at + prefix.len()..].trim_start();
+                let len = rest
+                    .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+                    .unwrap_or(rest.len());
+                let name = &rest[..len];
+                let after = rest[len..].trim_start();
+                if is_name(name) && (after.starts_with(')') || after.starts_with(',')) {
+                    found.insert(name.to_owned());
+                }
+            }
+        }
+        found
+    }
+
+    /// The `.rs` and `.toml` files under `crates/` and `xtask/`.
+    fn workspace_sources() -> Vec<PathBuf> {
+        let root = workspace_root();
+        let mut files = Vec::new();
+        sources(&root.join("crates"), &mut files);
+        sources(&root.join("xtask"), &mut files);
+        files
     }
 
     fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -662,27 +725,49 @@ mod tests {
             .collect();
 
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-        let start = manifest
-            .find("unexpected_cfgs")
-            .expect("the root manifest declares unexpected_cfgs");
-        let end = start
-            + manifest[start..]
-                .find(']')
-                .expect("the check-cfg list closes");
-        let declared = cfg_names(&manifest[start..end]);
+        assert!(
+            manifest.contains("'cfg(mutant, values(any()))'"),
+            "the root manifest declares the key `mutant` with any value"
+        );
+        assert!(
+            !manifest.contains(concat!("cfg(", "mutant_")),
+            "the root manifest declares no mutant by name"
+        );
 
-        let mut files = Vec::new();
-        sources(&root.join("crates"), &mut files);
-        sources(&root.join("xtask"), &mut files);
         let mut used = BTreeSet::new();
-        for file in files {
+        for file in workspace_sources() {
             used.extend(cfg_names(&std::fs::read_to_string(file).unwrap()));
         }
-
-        assert_eq!(registered, declared, "the registry vs the check-cfg list");
         assert_eq!(
             registered, used,
             "the registry vs the cfgs used in the source"
+        );
+    }
+
+    #[test]
+    fn a_bare_mutant_cfg_is_refused() {
+        // The scan itself, on text built at run time (see `cfg_names_ignores_placeholders`).
+        let (c, m) = ("cfg", "mutant");
+        let sample = format!(
+            "#[{c}({m}_a)] {c}!({m}_b) #[{c}(not({m}_c))] #[{c}(any(windows, {m}_d))] \
+             #[{c}_attr(not({m}_e), allow(x))] {c}!({m} = \"{m}_f\") {m}_<name> ({m}_g is)"
+        );
+        let expected: BTreeSet<String> =
+            ["mutant_a", "mutant_b", "mutant_c", "mutant_d", "mutant_e"]
+                .map(str::to_owned)
+                .into();
+        assert_eq!(bare_cfg_names(&sample), expected);
+
+        let mut bare = BTreeMap::new();
+        for file in workspace_sources() {
+            let names = bare_cfg_names(&std::fs::read_to_string(&file).unwrap());
+            if !names.is_empty() {
+                bare.insert(file, names);
+            }
+        }
+        assert!(
+            bare.is_empty(),
+            "a mutant is `mutant = \"<name>\"`, never a bare cfg: {bare:?}"
         );
     }
 
@@ -822,9 +907,32 @@ mod tests {
     fn cfg_names_ignores_placeholders() {
         // Built at run time so this file does not itself contain the names it tests with,
         // which would trip `registry_lint_list_and_source_agree`.
-        let c = "cfg";
-        let text = format!("--{c} mutant_<name> {c}(mutant_a) {c}(not(mutant_b_2)) {c}(windows)");
-        let expected: BTreeSet<String> = ["mutant_a", "mutant_b_2"].map(str::to_owned).into();
+        let (c, m) = ("cfg", "mutant");
+        let text = format!(
+            "--{c} {m}=\"{m}_<name>\" {c}!({m} = \"{m}_a\") #[{c}(not({m} = \"{m}_b_2\"))] \
+             #[{c}_attr(not({m} = \"{m}_c\"), allow(x))] {c}({m} = \"{m}_\") {c}(windows)"
+        );
+        let expected: BTreeSet<String> = ["mutant_a", "mutant_b_2", "mutant_c"]
+            .map(str::to_owned)
+            .into();
         assert_eq!(cfg_names(&text), expected);
+    }
+
+    #[test]
+    fn the_mutated_command_carries_the_mutant_as_a_value_of_one_key() {
+        let m = mutant("mutant_a", None);
+        let rustflags = |mutated| {
+            command(&m, mutated, &["test"])
+                .unwrap()
+                .get_envs()
+                .find(|(k, _)| *k == "RUSTFLAGS")
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+                .expect("RUSTFLAGS is set")
+        };
+        let mutated = rustflags(true);
+        assert!(mutated.ends_with(r#"--cfg mutant="mutant_a""#), "{mutated}");
+        let baseline = rustflags(false);
+        assert!(!baseline.contains("--cfg mutant"), "{baseline}");
     }
 }

@@ -17,8 +17,8 @@ serde_json.workspace = true
 proptest.workspace = true
 
 # Mutant `mutant_core_async_runtime` (#12): bosun-core gains the async runtime, which the
-# dependency rules forbid. Active only under `--cfg mutant_core_async_runtime`.
-[target.'cfg(mutant_core_async_runtime)'.dependencies]
+# dependency rules forbid. Active only under `--cfg mutant="mutant_core_async_runtime"`.
+[target.'cfg(mutant = "mutant_core_async_runtime")'.dependencies]
 tokio = { version = "1", default-features = false }
 
 [package.metadata.cargo-machete]

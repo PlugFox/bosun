@@ -404,7 +404,7 @@ pub(crate) fn lookup<'a>(config: &'a Config, repo: &str) -> Option<(&'a Repo, &'
 pub(crate) fn of_repo(stored: &StoredItem, name: &str, repo: &Repo) -> bool {
     // Mutant (`mutant_store_repo_by_path`): items are matched by path, so a moved repository's
     // items are lost to its loop.
-    if cfg!(mutant_store_repo_by_path) {
+    if cfg!(mutant = "mutant_store_repo_by_path") {
         return stored.repo == repo.key;
     }
     match &stored.repo_name {
@@ -480,7 +480,7 @@ pub(crate) struct ItemWorktree {
 pub(crate) fn base_ref(repo: &Repo, target: &str) -> String {
     // Mutant (`mutant_loop_pr_based_on_local_target`): the user's local target in `pr` mode too.
     if repo.landing.mode == bosun_config::LandingMode::Pr
-        && !cfg!(mutant_loop_pr_based_on_local_target)
+        && !cfg!(mutant = "mutant_loop_pr_based_on_local_target")
     {
         landing::forge_target_ref(target)
     } else {
@@ -681,7 +681,7 @@ impl Loop {
         // Raised before the API serves, so no call meets a credential not re-admitted yet as
         // unknown.
         let recovering = deps.credentials.recovering();
-        let recovering = if cfg!(mutant_agent_recovering_never_ends) {
+        let recovering = if cfg!(mutant = "mutant_agent_recovering_never_ends") {
             // Mutant (`mutant_agent_recovering_never_ends`): the guard is leaked, never dropped.
             std::mem::forget(recovering);
             None
@@ -790,7 +790,7 @@ impl Loop {
         // flight released its own when it was killed.
         // Mutant (`mutant_loop_halt_keeps_leases`): a halted loop keeps them.
         if self.halted
-            && !cfg!(mutant_loop_halt_keeps_leases)
+            && !cfg!(mutant = "mutant_loop_halt_keeps_leases")
             && let Some(cur) = &self.current
             && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
         {
@@ -804,7 +804,7 @@ impl Loop {
 
     fn ctx(&self) -> Ctx {
         let config = self.config();
-        let park_cap = if cfg!(mutant_loop_no_park_cap) {
+        let park_cap = if cfg!(mutant = "mutant_loop_no_park_cap") {
             // Mutant: the configured cap of uncounted parks is not applied.
             u32::MAX
         } else {
@@ -881,12 +881,13 @@ impl Loop {
         id: &ItemId,
         error: bosun_store::Error,
     ) -> Option<(Option<Item>, Option<Stepped>)> {
-        let stale = if cfg!(mutant_loop_stale_on_any_refusal) {
+        let stale = if cfg!(mutant = "mutant_loop_stale_on_any_refusal") {
             // Mutant (`mutant_loop_stale_on_any_refusal`): every refusal costs its item only.
             true
         } else {
             // Mutant (`mutant_loop_halt_on_stale`): a stale transition halts the loop too.
-            matches!(error, bosun_store::Error::Stale(_)) && !cfg!(mutant_loop_halt_on_stale)
+            matches!(error, bosun_store::Error::Stale(_))
+                && !cfg!(mutant = "mutant_loop_halt_on_stale")
         };
         if !stale {
             self.halt("a transition", &error.to_string());
@@ -982,7 +983,7 @@ impl Loop {
             let Some(stepped) = step(&cur.item, &event, &ctx) else {
                 continue;
             };
-            if cfg!(mutant_loop_effect_before_transition) {
+            if cfg!(mutant = "mutant_loop_effect_before_transition") {
                 // Mutant: the effects are performed first and the row written after.
                 let follow = self.perform(&stepped.transition.effects).await;
                 if let Err(e) = self.record(&stepped).await {
@@ -1008,7 +1009,7 @@ impl Loop {
             // its next session asks again, all or nothing ([`hold_leases`]).
             // Mutant (`mutant_loop_hold_leases_while_parked`): it keeps them while parked.
             if matches!(state, State::Parked(_))
-                && !cfg!(mutant_loop_hold_leases_while_parked)
+                && !cfg!(mutant = "mutant_loop_hold_leases_while_parked")
                 && let Some(cur) = &self.current
                 && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
             {
@@ -1087,7 +1088,7 @@ impl Loop {
                     self.start_landing(attempt).await;
                 }
                 EffectKind::Land { .. } => {
-                    if cfg!(mutant_outbox_stop_on_outage) {
+                    if cfg!(mutant = "mutant_outbox_stop_on_outage") {
                         // Mutant: landing waits until the board has every write of the item.
                         self.wait_for_board().await;
                     }
@@ -1163,7 +1164,7 @@ impl Loop {
 
     /// The hashes at claim differ from the configuration's now.
     fn hashes_changed(&self, claimed: &Claimed) -> bool {
-        if cfg!(mutant_loop_ignore_hash_change) {
+        if cfg!(mutant = "mutant_loop_ignore_hash_change") {
             // Mutant: a change of the configuration or the policy goes unnoticed.
             return false;
         }
@@ -1175,7 +1176,7 @@ impl Loop {
             // (`schedule`).
             // Mutant (`mutant_loop_removed_repo_keeps_item`): a removed repository counts as
             // unchanged.
-            None => !cfg!(mutant_loop_removed_repo_keeps_item),
+            None => !cfg!(mutant = "mutant_loop_removed_repo_keeps_item"),
         }
     }
 
@@ -1365,7 +1366,7 @@ impl Loop {
             .flatten()
             .and_then(|(repo, _)| repo.policy.census.clone())
             // Mutant (`mutant_loop_skip_census`): the census never runs.
-            .filter(|_| !cfg!(mutant_loop_skip_census));
+            .filter(|_| !cfg!(mutant = "mutant_loop_skip_census"));
         if let Some(census) = &census
             && let Some(cur) = self.current.as_mut()
             && !std::mem::replace(&mut cur.census_logged, true)
@@ -1566,7 +1567,7 @@ impl Loop {
                 // Mutant (`mutant_loop_pr_message_range_local_target`): the item's own commits
                 // are counted from the user's local target in `pr` mode too.
                 let from = claimed.worktree.as_ref().map(|wt| {
-                    if cfg!(mutant_loop_pr_message_range_local_target) {
+                    if cfg!(mutant = "mutant_loop_pr_message_range_local_target") {
                         format!("refs/heads/{}", wt.target)
                     } else {
                         wt.base_ref.clone()
@@ -1619,7 +1620,7 @@ impl Loop {
         repo: &Repo,
     ) -> Option<Event> {
         let wt = claimed.worktree.as_ref()?;
-        if cfg!(mutant_loop_skip_checkout_guard) {
+        if cfg!(mutant = "mutant_loop_skip_checkout_guard") {
             // Mutant (`mutant_loop_skip_checkout_guard`): the user's checkout is not compared.
             return None;
         }
@@ -1663,7 +1664,7 @@ impl Loop {
     /// the event that fails it: the report, `bosun item` and the next attempt's prompt read
     /// them from the attempt's row.
     async fn refused(&self, item: &ItemId, attempt: u32, reasons: Vec<String>) {
-        if cfg!(mutant_executor_drop_precondition_reasons) {
+        if cfg!(mutant = "mutant_executor_drop_precondition_reasons") {
             // Mutant: the reasons go to the log only.
             return;
         }
@@ -1730,7 +1731,7 @@ impl Loop {
         let done = matches!(cur.item.state, State::Done(_));
         // Mutant (`mutant_loop_release_before_teardown`): the leases go before the worktree's
         // teardown, which then runs under the shared build without them.
-        if cfg!(mutant_loop_release_before_teardown)
+        if cfg!(mutant = "mutant_loop_release_before_teardown")
             && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
         {
             self.release_leases(&cur.item.id).await;
@@ -1743,7 +1744,7 @@ impl Loop {
             let aside = (!done).then_some(&cur.item.id);
             // The clone's offer of a landed commit goes whatever the item's end: a landing
             // killed while deferred, or one a crashed daemon left (#8, E14).
-            if !cfg!(mutant_loop_keep_landing_ref) {
+            if !cfg!(mutant = "mutant_loop_keep_landing_ref") {
                 let (clone, offered) = (wt.workspace.clone_path(), git::landing_ref(&cur.item.id));
                 let dropped = blocking(move || {
                     bosun_git::Git::new(clone).run(&["update-ref", "-d", &offered], None)
@@ -1759,7 +1760,7 @@ impl Loop {
             self.close_worktree(wt, aside).await;
             // Its leases are held through its verdicts, its landing and its teardown (#8, E1):
             // until now.
-            if !cfg!(mutant_loop_release_before_teardown) {
+            if !cfg!(mutant = "mutant_loop_release_before_teardown") {
                 self.release_leases(&cur.item.id).await;
             }
         } else if !done && let Some(claimed) = &cur.claimed {
@@ -1923,7 +1924,7 @@ impl Loop {
         let clock = &self.shared.deps.clock;
         let gap = self.gaps.observe(clock.wall_ms(), clock.mono());
         if let Some(gap) = gap
-            && !cfg!(mutant_loop_skip_wake_check)
+            && !cfg!(mutant = "mutant_loop_skip_wake_check")
         {
             // Mutant (`mutant_loop_skip_wake_check`): the child is not revalidated after a sleep.
             self.revalidate(gap).await;
@@ -1942,7 +1943,7 @@ impl Loop {
             // The user's commands on the item in flight, and a card gone from the board (#106),
             // at the board's active pace.
             let now = self.shared.deps.clock.mono();
-            if self.pace.due(now) && !cfg!(mutant_loop_no_midrun_poll) {
+            if self.pace.due(now) && !cfg!(mutant = "mutant_loop_no_midrun_poll") {
                 // Mutant (`mutant_loop_no_midrun_poll`): the board is not read while an item is
                 // in flight.
                 self.sync_board().await;
@@ -2094,7 +2095,7 @@ impl Loop {
         // one of them already names the cards waiting on it (the bounces change no blocker's
         // `satisfied`).
         // Mutant (`mutant_loop_blockers_unpublished`): the plan's waiting cards are ignored.
-        if !cfg!(mutant_loop_blockers_unpublished) {
+        if !cfg!(mutant = "mutant_loop_blockers_unpublished") {
             self.shared
                 .deps
                 .blockers
@@ -2176,14 +2177,14 @@ impl Loop {
                 // Cleared before the refusal is told: no probe runs while the claim is refused.
                 self.no_probe_this_poll();
                 // Mutant (`mutant_loop_claim_refusal_every_poll`): every refusal is logged.
-                if self.refused.first(&e) || cfg!(mutant_loop_claim_refusal_every_poll) {
+                if self.refused.first(&e) || cfg!(mutant = "mutant_loop_claim_refusal_every_poll") {
                     self.shared.trouble(e);
                 }
                 return;
             }
             // Mutant (`mutant_loop_refusal_kept_after_a_pass`): the last refusal is kept across
             // a claim that passed, so the same refusal later is not said.
-            Ok(()) if cfg!(mutant_loop_refusal_kept_after_a_pass) => {}
+            Ok(()) if cfg!(mutant = "mutant_loop_refusal_kept_after_a_pass") => {}
             Ok(()) => self.refused.clear(),
         }
         // The probes of what the card would lease (#8): a failing one keeps it in Ready, and
@@ -2191,7 +2192,7 @@ impl Loop {
         let (mut next, mut card) = (next.clone(), card);
         let mut probing = Vec::new();
         // Mutant (`mutant_loop_skip_probe`): the loop claims without probing.
-        while !cfg!(mutant_loop_skip_probe) {
+        while !cfg!(mutant = "mutant_loop_skip_probe") {
             let needs = self
                 .lints
                 .get(&card.id.0)
@@ -2212,7 +2213,7 @@ impl Loop {
             }
             // Mutant (`mutant_loop_probe_holds_the_repository`): the poll ends at the first
             // failing probe, so no other card is claimed while it fails.
-            let again = if cfg!(mutant_loop_probe_holds_the_repository) {
+            let again = if cfg!(mutant = "mutant_loop_probe_holds_the_repository") {
                 None
             } else {
                 let plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
@@ -2267,7 +2268,7 @@ impl Loop {
     /// notice. A loop that never claimed, and every idle poll after the first, queues nothing.
     async fn ready_drained(&mut self) {
         // Mutant (`mutant_loop_no_drained_notice`): a drained Ready column queues nothing.
-        if cfg!(mutant_loop_no_drained_notice) {
+        if cfg!(mutant = "mutant_loop_no_drained_notice") {
             return;
         }
         let Some((last, claimed_ms)) = self.claimed_since_drained.take() else {
@@ -2276,7 +2277,7 @@ impl Loop {
         let repo = self.shared.options.repo.clone();
         // Mutant (`mutant_loop_drained_key_per_item`): the key names the item only, so a second
         // drain after the same item's claim is deduplicated away.
-        let key = if cfg!(mutant_loop_drained_key_per_item) {
+        let key = if cfg!(mutant = "mutant_loop_drained_key_per_item") {
             format!("ready_drained:{repo}/{last}")
         } else {
             format!("ready_drained:{repo}/{last}/{claimed_ms}")
@@ -2310,7 +2311,7 @@ impl Loop {
     /// keeps the last list, as it keeps every other fact of the last poll.
     fn no_probe_this_poll(&self) {
         // Mutant (`mutant_loop_probing_kept_on_early_return`): the early returns keep the list.
-        if cfg!(mutant_loop_probing_kept_on_early_return) {
+        if cfg!(mutant = "mutant_loop_probing_kept_on_early_return") {
             return;
         }
         self.shared
@@ -2531,7 +2532,7 @@ fn guards(
     use bosun_core::Guard;
     use bosun_git::Refusal;
 
-    if cfg!(mutant_loop_skip_guards) {
+    if cfg!(mutant = "mutant_loop_skip_guards") {
         // Mutant: the loop skips the guards of #59 and goes on to the preconditions.
         return Ok(Vec::new());
     }

@@ -31,7 +31,7 @@ pub(crate) async fn after_pass(
     attempt: u32,
     run: u32,
 ) -> Option<Event> {
-    let allowed = if cfg!(mutant_loop_census_ignores_allowance) {
+    let allowed = if cfg!(mutant = "mutant_loop_census_ignores_allowance") {
         // Mutant (`mutant_loop_census_ignores_allowance`): the card's `allow-census` is not
         // passed, so an allowed move is a finding all the same.
         Vec::new()

@@ -38,7 +38,7 @@ impl Git {
     pub fn command(&self) -> Command {
         let mut command = crate::child::command("git");
         command.arg("-C").arg(&self.repo);
-        #[cfg(not(mutant_git_repo_hooks))]
+        #[cfg(not(mutant = "mutant_git_repo_hooks"))]
         command
             .args(["-c", &format!("core.hooksPath={NO_HOOKS}")])
             .args(["-c", "core.fsmonitor=false"]);

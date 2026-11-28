@@ -706,7 +706,7 @@ impl<T: GraphQl> ProjectsV2<T> {
                 [(id, _)] => {
                     columns.insert(column, (*id).to_owned());
                 }
-                [(id, _), ..] if cfg!(mutant_queue_ambiguous_ok) => {
+                [(id, _), ..] if cfg!(mutant = "mutant_queue_ambiguous_ok") => {
                     // Mutant: the first of several matching options is taken.
                     columns.insert(column, (*id).to_owned());
                 }
@@ -896,7 +896,7 @@ impl<T: GraphQl> ProjectsV2<T> {
     /// claim check and the sticky lookup) and lose their text.
     fn card(&self, column: Column, issue: &Issue, stats: &mut PollStats) -> Card {
         let id = ItemId(issue.number);
-        let filter = !cfg!(mutant_queue_no_author_filter);
+        let filter = !cfg!(mutant = "mutant_queue_no_author_filter");
         let body = if !filter || self.allowed(issue.author.as_deref(), issue.editor.as_deref()) {
             issue.body.clone()
         } else {
@@ -911,7 +911,7 @@ impl<T: GraphQl> ProjectsV2<T> {
             // The identity's own keyed comments pass the allowlist (#106): the daemon must see
             // its claim markers and stickies, and a second daemon's, even when its login is off
             // its own list. Their text is not reported.
-            let own = !cfg!(mutant_queue_markers_through_allowlist)
+            let own = !cfg!(mutant = "mutant_queue_markers_through_allowlist")
                 && marked.is_some()
                 && own_unedited(comment);
             if !allowed && !own {
@@ -1040,7 +1040,7 @@ impl<T: GraphQl> ProjectsV2<T> {
 
     /// The identity's comment with `key` on the issue, if there is one: (node id, body).
     fn own_by_key<'i>(issue: &'i Issue, key: &str) -> Option<(&'i str, &'i str)> {
-        if cfg!(mutant_queue_no_comment_key) {
+        if cfg!(mutant = "mutant_queue_no_comment_key") {
             // Mutant: no lookup by key, so every replay posts again.
             return None;
         }
@@ -1070,7 +1070,7 @@ impl<T: GraphQl> ProjectsV2<T> {
         body: &str,
         upsert: bool,
     ) -> Result<(), QueueError> {
-        let create = if cfg!(mutant_queue_no_comment_key) {
+        let create = if cfg!(mutant = "mutant_queue_no_comment_key") {
             Some(false)
         } else {
             self.keyed.create_missing(item, key, upsert)
@@ -1103,7 +1103,7 @@ impl<T: GraphQl> ProjectsV2<T> {
             }
             // Mutant (#251): a public project is taken for a private one.
             if node["public"].as_bool() != Some(false)
-                && !cfg!(mutant_queue_draft_on_public_project)
+                && !cfg!(mutant = "mutant_queue_draft_on_public_project")
             {
                 return Err(QueueError::Setup(format!(
                     "project {} is public: no draft is created on it",
@@ -1111,7 +1111,7 @@ impl<T: GraphQl> ProjectsV2<T> {
                 )));
             }
             let items = &node["items"];
-            if found.is_none() && !cfg!(mutant_queue_draft_lookup_skipped) {
+            if found.is_none() && !cfg!(mutant = "mutant_queue_draft_lookup_skipped") {
                 // Mutant (#251): no lookup by key, so every replay adds another draft.
                 found = items["nodes"]
                     .as_array()
@@ -1156,7 +1156,7 @@ impl<T: GraphQl> Queue for ProjectsV2<T> {
             .iter()
             .filter(|e| {
                 // Mutant: every issue is fetched again on every poll.
-                cfg!(mutant_queue_no_cursor)
+                cfg!(mutant = "mutant_queue_no_cursor")
                     || cache
                         .get(&e.node)
                         .is_none_or(|(updated_at, _)| *updated_at != e.updated_at)
@@ -1217,7 +1217,7 @@ impl<T: GraphQl> Queue for ProjectsV2<T> {
         if !valid_key(key) {
             return Err(QueueError::InvalidKey(key.to_owned()));
         }
-        if !cfg!(mutant_queue_no_comment_key)
+        if !cfg!(mutant = "mutant_queue_no_comment_key")
             && self.keyed.create_missing(item, key, false).is_none()
         {
             // Posted or found before: a replay leaves the one comment as it is.

@@ -84,12 +84,12 @@ pub fn body(summary: &str, facts: &[(&str, &str)], issue: u64) -> String {
 
 /// The agent's summary as it appears in the body.
 fn description(summary: &str) -> String {
-    #[cfg(mutant_publish_pr_raw_summary)]
+    #[cfg(mutant = "mutant_publish_pr_raw_summary")]
     {
         // Mutant (`mutant_publish_pr_raw_summary`): the summary is published as written.
         summary.trim().to_owned()
     }
-    #[cfg(not(mutant_publish_pr_raw_summary))]
+    #[cfg(not(mutant = "mutant_publish_pr_raw_summary"))]
     {
         let head = first_chars(summary, SUMMARY_CAP.saturating_mul(4).saturating_add(4096));
         sanitise(&scrub(head), SUMMARY_CAP)
@@ -102,13 +102,13 @@ fn description(summary: &str) -> String {
 #[must_use]
 pub fn update(existing: &str, facts: &[(&str, &str)]) -> String {
     let fresh = region(facts);
-    #[cfg(mutant_publish_pr_body_overwrite)]
+    #[cfg(mutant = "mutant_publish_pr_body_overwrite")]
     {
         // Mutant (`mutant_publish_pr_body_overwrite`): the whole body is replaced.
         let _ = existing;
         fresh
     }
-    #[cfg(not(mutant_publish_pr_body_overwrite))]
+    #[cfg(not(mutant = "mutant_publish_pr_body_overwrite"))]
     {
         match find_region(existing) {
             Some((start, end)) => {

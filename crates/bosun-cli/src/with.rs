@@ -179,7 +179,7 @@ where
     };
     let mut interrupts = interrupts()?;
     let started = Instant::now();
-    let deadline = if cfg!(mutant_cli_with_wait_unbounded) {
+    let deadline = if cfg!(mutant = "mutant_cli_with_wait_unbounded") {
         // Mutant (`mutant_cli_with_wait_unbounded`): `--wait` is ignored and the wait goes on.
         None
     } else {
@@ -190,7 +190,7 @@ where
     let first = match daemon.call::<method::LeaseAcquire>(&ask).await {
         Ok(answer) => answer,
         Err(refused) => {
-            if cfg!(mutant_cli_with_runs_on_refusal) {
+            if cfg!(mutant = "mutant_cli_with_runs_on_refusal") {
                 // Mutant (`mutant_cli_with_runs_on_refusal`): the command runs although the
                 // daemon refused the lease.
                 let _ = run_command(&args.command);
@@ -204,7 +204,7 @@ where
             let polled = tokio::select! {
                 polled = async {
                     tokio::time::sleep(POLL).await;
-                    if cfg!(mutant_cli_with_wait_not_reconnected) {
+                    if cfg!(mutant = "mutant_cli_with_wait_not_reconnected") {
                         // Mutant (`mutant_cli_with_wait_not_reconnected`): a poll is asked on
                         // the connection it has, so a daemon restart ends the wait with an
                         // error.
@@ -233,7 +233,7 @@ where
                 Ok(answer) if answer.granted => break,
                 Ok(_) => {}
                 Err(lost) => {
-                    if cfg!(mutant_cli_with_runs_after_daemon_lost)
+                    if cfg!(mutant = "mutant_cli_with_runs_after_daemon_lost")
                         && lost.code == exit::NOT_RUNNING
                     {
                         // Mutant (`mutant_cli_with_runs_after_daemon_lost`): the command runs
@@ -349,7 +349,7 @@ where
             // Mutant (`mutant_cli_with_retry_unbounded`): a call that fails again after a
             // reconnect that succeeded is sent again at once and for ever.
             if let Some(since) = lost_since
-                && !cfg!(mutant_cli_with_retry_unbounded)
+                && !cfg!(mutant = "mutant_cli_with_retry_unbounded")
             {
                 // A reconnect succeeded and the call failed again: the patience bounds that
                 // too, and the next try waits its turn.
@@ -377,7 +377,7 @@ where
     /// Releases the lease after the command (reconnecting as [`Daemon::call`] does); a release
     /// that fails is said on stderr, and the command's exit code stands.
     async fn release(&mut self, release: impl Fn(&str) -> ReleaseParams) {
-        let released = if cfg!(mutant_cli_with_release_not_reconnected) {
+        let released = if cfg!(mutant = "mutant_cli_with_release_not_reconnected") {
             // Mutant (`mutant_cli_with_release_not_reconnected`): the release is sent once on
             // the connection it has, so a restarted daemon never hears it.
             self.client
@@ -407,7 +407,7 @@ where
         release: impl Fn(&str) -> ReleaseParams,
         interrupts: &mut impl Interrupt,
     ) -> Result<(), String> {
-        if cfg!(mutant_cli_with_withdraw_reconnects) {
+        if cfg!(mutant = "mutant_cli_with_withdraw_reconnects") {
             // Mutant (`mutant_cli_with_withdraw_reconnects`): the withdrawal goes over the
             // connection the Ctrl-C cut a call short on, reconnecting for as long as a lost
             // daemon is waited for.
@@ -491,7 +491,7 @@ async fn run_under_lease(command: &[String], timeout: Option<&Span>) -> Result<i
     let pid = child.id();
     let waited = tokio::task::spawn_blocking(move || child.wait());
     tokio::pin!(waited);
-    let kill_at = if cfg!(mutant_cli_with_timeout_ignored) {
+    let kill_at = if cfg!(mutant = "mutant_cli_with_timeout_ignored") {
         // Mutant (`mutant_cli_with_timeout_ignored`): `--timeout` is ignored and the command
         // runs as long as it likes.
         None
@@ -541,7 +541,7 @@ fn kill_tree(pid: u32) -> Result<(), String> {
             reason = "the CLI ends the process tree of the command it started"
         )]
         let mut kill = std::process::Command::new(taskkill);
-        if cfg!(mutant_cli_with_timeout_kills_only_the_command) {
+        if cfg!(mutant = "mutant_cli_with_timeout_kills_only_the_command") {
             // Mutant (`mutant_cli_with_timeout_kills_only_the_command`): no `/T`, so the
             // command's children run on.
             kill.arg("/F");
@@ -634,7 +634,7 @@ fn windows_program(
     pathext: Option<&OsStr>,
 ) -> Option<PathBuf> {
     if let Some(shell) = git_shell_name(program)
-        && !cfg!(mutant_cli_with_shell_from_path)
+        && !cfg!(mutant = "mutant_cli_with_shell_from_path")
     {
         // Mutant (`mutant_cli_with_shell_from_path`): `bash` and `sh` are looked up through
         // `PATH` like any program, so the first `bash.exe` there (WSL's launcher) runs.
@@ -676,7 +676,7 @@ fn resolve(
     pathext: Option<&OsStr>,
     exists: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
-    if cfg!(mutant_cli_with_no_pathext) {
+    if cfg!(mutant = "mutant_cli_with_no_pathext") {
         // Mutant (`mutant_cli_with_no_pathext`): the program is spawned as given, so a `.cmd`
         // or `.bat` is not found.
         return None;
@@ -722,7 +722,7 @@ impl Stops {
     fn new() -> Result<Self, Failure> {
         use tokio::signal::unix::{SignalKind, signal};
         let failed = |e: std::io::Error| Failure::new(exit::FAILED, format!("signals: {e}"));
-        if cfg!(mutant_cli_with_no_signal_forward) {
+        if cfg!(mutant = "mutant_cli_with_no_signal_forward") {
             // Mutant (`mutant_cli_with_no_signal_forward`): SIGTERM and SIGHUP are not caught,
             // so `bosun` dies of them and the command runs on without the lease.
             return Ok(Self {
@@ -785,7 +785,7 @@ fn forward(pid: u32, signal: &str) {
 
 /// A command's status as its exit code: its own code, or 128 + the signal that killed it.
 fn exit_code(status: ExitStatus) -> i32 {
-    if cfg!(mutant_cli_with_exit_zero) {
+    if cfg!(mutant = "mutant_cli_with_exit_zero") {
         // Mutant (`mutant_cli_with_exit_zero`): every status maps to 0.
         return 0;
     }

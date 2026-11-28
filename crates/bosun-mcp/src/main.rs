@@ -126,7 +126,7 @@ fn retryable(e: &Error) -> bool {
         // Mutant (`mutant_mcp_retry_unauthorized`): a refused credential is retried too.
         Error::Rpc(e) => {
             e.code == code::RECOVERING
-                || (cfg!(mutant_mcp_retry_unauthorized) && e.code == code::UNAUTHORIZED)
+                || (cfg!(mutant = "mutant_mcp_retry_unauthorized") && e.code == code::UNAUTHORIZED)
         }
         _ => false,
     }
@@ -182,7 +182,7 @@ impl<C: Connect> Agent for Daemon<C> {
                 Err(e) => e,
             };
             // Mutant (`mutant_mcp_no_retry`): the first error is the call's.
-            if cfg!(mutant_mcp_no_retry) || !retryable(&e) {
+            if cfg!(mutant = "mutant_mcp_no_retry") || !retryable(&e) {
                 return Err(e.to_string());
             }
             let left = self.retry.window.saturating_sub(started.elapsed());

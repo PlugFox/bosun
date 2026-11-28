@@ -135,7 +135,7 @@ pub(crate) async fn items(
         .map(|r| (r.provider.clone(), r.session_key.clone()))
         .collect();
     let (table, folds, _) = fold_sessions(reader, &sessions).await?;
-    #[cfg(mutant_report_merge_inferred)]
+    #[cfg(mutant = "mutant_report_merge_inferred")]
     let inferred = inferred(reader, scope, repo_ref).await?;
 
     let mut out = Items::default();
@@ -145,11 +145,11 @@ pub(crate) async fn items(
         let Folded {
             attempts,
             sessions,
-            #[cfg_attr(not(mutant_report_merge_inferred), allow(unused_mut))]
+            #[cfg_attr(not(mutant = "mutant_report_merge_inferred"), allow(unused_mut))]
             mut fold,
             wall_clock_ms,
         } = attempts(history, &folds, &table, &mut out.flaky);
-        #[cfg(mutant_report_merge_inferred)]
+        #[cfg(mutant = "mutant_report_merge_inferred")]
         if let Some(row) = inferred.rows.iter().find(|r| &r.item == key) {
             // Mutant: the inferred sessions' messages folded into the item's runs.
             let ids: BTreeSet<SessionKey> = row
@@ -426,7 +426,7 @@ fn attempts(
             });
         }
         let last = index + 1 == history.attempts.len();
-        if !cfg!(mutant_report_item_last_attempt) || last {
+        if !cfg!(mutant = "mutant_report_item_last_attempt") || last {
             // Mutant `mutant_report_item_last_attempt`: only the last attempt is billed.
             item_fold.merge(&fold);
         }
@@ -515,7 +515,7 @@ fn add_commits(out: &mut Items, commits: &[RunCommitRow], repo_ref: &impl Fn(&st
 }
 
 /// The commits of the range in `scope` that a run's commit range holds.
-#[cfg(not(mutant_report_commit_by_time))]
+#[cfg(not(mutant = "mutant_report_commit_by_time"))]
 async fn run_commits(
     reader: &Reader,
     scope: Scope<'_>,
@@ -531,7 +531,7 @@ async fn run_commits(
 
 /// Mutant `mutant_report_commit_by_time`: a commit is linked to every run of the repository
 /// whose time span contains it, as the inferred link of stage 0 does.
-#[cfg(mutant_report_commit_by_time)]
+#[cfg(mutant = "mutant_report_commit_by_time")]
 async fn run_commits(
     reader: &Reader,
     scope: Scope<'_>,

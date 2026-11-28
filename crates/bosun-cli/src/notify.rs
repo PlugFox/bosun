@@ -89,7 +89,7 @@ pub(crate) struct AddArgs {
     min_gap: u64,
     /// Mutant `mutant_cli_notify_secret_argument` (#9): the secret as an option, where every
     /// process list and shell history shows it.
-    #[cfg(mutant_cli_notify_secret_argument)]
+    #[cfg(mutant = "mutant_cli_notify_secret_argument")]
     #[arg(long, value_name = "SECRET")]
     secret: Option<String>,
 }
@@ -131,9 +131,9 @@ pub(crate) fn read_secret(mut input: impl BufRead) -> Result<String, Failure> {
 /// The secret given as an argument: never, but under the mutant.
 #[allow(clippy::unnecessary_wraps, reason = "the mutant gives one")]
 fn argument(args: &AddArgs) -> Option<String> {
-    #[cfg(mutant_cli_notify_secret_argument)]
+    #[cfg(mutant = "mutant_cli_notify_secret_argument")]
     return args.secret.clone();
-    #[cfg(not(mutant_cli_notify_secret_argument))]
+    #[cfg(not(mutant = "mutant_cli_notify_secret_argument"))]
     {
         let _ = args;
         None

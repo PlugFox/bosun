@@ -191,7 +191,7 @@ fn render_status(o: &Overview, out: &mut String) {
 
 /// Each resource whose probe fails, with `probe failing since <time>: <detail>`.
 fn unhealthy(list: &[bosun_api::UnhealthyResource]) -> Vec<(&str, String)> {
-    if cfg!(mutant_cli_probe_wait_unprinted) {
+    if cfg!(mutant = "mutant_cli_probe_wait_unprinted") {
         // Mutant (`mutant_cli_probe_wait_unprinted`): the failing probes are not printed.
         return Vec::new();
     }
@@ -380,7 +380,7 @@ fn render_item(d: &ItemDetail, out: &mut String) {
             // A record written before the guard folded its list may hold thousands of paths.
             let length = reason.chars().count();
             // Mutant (`mutant_cli_item_refusal_uncut`): the reason is printed whole.
-            if length > REASON_CAP && !cfg!(mutant_cli_item_refusal_uncut) {
+            if length > REASON_CAP && !cfg!(mutant = "mutant_cli_item_refusal_uncut") {
                 reason = reason.chars().take(REASON_CAP).collect();
                 let _ = write!(reason, "... [{} more characters]", length - REASON_CAP);
             }

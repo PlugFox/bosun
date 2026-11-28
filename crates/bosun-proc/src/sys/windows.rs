@@ -71,10 +71,10 @@ impl Container {
         // Breakaway is never allowed: without `JOB_OBJECT_LIMIT_BREAKAWAY_OK` a process that
         // asks for `CREATE_BREAKAWAY_FROM_JOB` is refused, so nothing leaves the job.
         let mut flags = 0;
-        if !cfg!(mutant_proc_no_kill_on_close) {
+        if !cfg!(mutant = "mutant_proc_no_kill_on_close") {
             flags |= JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         }
-        if cfg!(mutant_proc_allow_breakaway) {
+        if cfg!(mutant = "mutant_proc_allow_breakaway") {
             // Mutant (`mutant_proc_allow_breakaway`): a grandchild may break away and outlive
             // the tree.
             flags |= JOB_OBJECT_LIMIT_BREAKAWAY_OK;
@@ -530,7 +530,9 @@ pub(crate) fn reap(pid: u32, start: u64) -> io::Result<bool> {
     };
     // The start time is read through the handle that will kill: the pid cannot change hands
     // in between.
-    if !cfg!(mutant_proc_skip_start_time) && creation_time(process.as_raw_handle())? != start {
+    if !cfg!(mutant = "mutant_proc_skip_start_time")
+        && creation_time(process.as_raw_handle())? != start
+    {
         return Ok(false);
     }
     // SAFETY: the handle is live and was opened with `PROCESS_TERMINATE`.

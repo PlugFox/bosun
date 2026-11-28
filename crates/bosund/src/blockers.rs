@@ -115,7 +115,7 @@ fn unhealthy(wait: &ProbeWait) -> UnhealthyResource {
 /// the blocked cards, then the cards that wait on a failing probe (#205). A card in both lists
 /// is listed once, with both.
 pub(crate) fn waiting_in(state: &State, repo: &str, items: &[StoredItem]) -> Vec<WaitingCard> {
-    let lists = if cfg!(mutant_api_waiting_across_identities) {
+    let lists = if cfg!(mutant = "mutant_api_waiting_across_identities") {
         // Mutant (`mutant_api_waiting_across_identities`): every repository's waiting cards,
         // not only the identity's.
         state.blockers.all().into_values().flatten().collect()
@@ -134,7 +134,7 @@ pub(crate) fn waiting_in(state: &State, repo: &str, items: &[StoredItem]) -> Vec
         })
         .collect();
     // Mutant (`mutant_api_probe_wait_unnamed`): the cards that wait on a probe are left out.
-    if !cfg!(mutant_api_probe_wait_unnamed) {
+    if !cfg!(mutant = "mutant_api_probe_wait_unnamed") {
         for wait in state.blockers.probing_of(repo) {
             if let Some((_, card)) = cards.iter_mut().find(|(id, _)| *id == wait.item) {
                 card.unhealthy.push(unhealthy(&wait));
@@ -159,7 +159,7 @@ pub(crate) fn unhealthy_of(
     item: &StoredItem,
 ) -> Vec<UnhealthyResource> {
     // Mutant (`mutant_api_probe_wait_unnamed`): `item.get` leaves the failing probes out.
-    if cfg!(mutant_api_probe_wait_unnamed) {
+    if cfg!(mutant = "mutant_api_probe_wait_unnamed") {
         return Vec::new();
     }
     let Some((name, _)) = served

@@ -553,7 +553,7 @@ pub const AGENT_GROUP: &str = "agent.";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HelloParams {
     /// Mutant `mutant_api_extra_field` (#24): a field added without regenerating the schema.
-    #[cfg(mutant_api_extra_field)]
+    #[cfg(mutant = "mutant_api_extra_field")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra: Option<u32>,
 }

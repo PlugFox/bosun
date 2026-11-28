@@ -140,7 +140,7 @@ impl Streak {
     pub(crate) fn refused(&self) -> bool {
         // Mutant (`mutant_loop_rebased_unbounded`): the same head is rebased and verified
         // again without end.
-        !cfg!(mutant_loop_rebased_unbounded) && self.count >= REBASED_LIMIT
+        !cfg!(mutant = "mutant_loop_rebased_unbounded") && self.count >= REBASED_LIMIT
     }
 }
 
@@ -286,12 +286,12 @@ impl Task<'_> {
         // Mutant (`mutant_loop_pr_based_on_local_target`): the user's local target is the
         // base of a pull request too.
         let t = match how {
-            Mode::Pr if !cfg!(mutant_loop_pr_based_on_local_target) => {
+            Mode::Pr if !cfg!(mutant = "mutant_loop_pr_based_on_local_target") => {
                 match self.forge_target(repo, wt, bundle, &target).await {
                     Some(Ok(t)) => {
                         // Mutant (`mutant_loop_pr_forge_target_unfollowed`): the claim keeps the
                         // forge's target as it was at claim.
-                        if !cfg!(mutant_loop_pr_forge_target_unfollowed) {
+                        if !cfg!(mutant = "mutant_loop_pr_forge_target_unfollowed") {
                             self.follow_forge(&target, &t).await;
                         }
                         t
@@ -369,10 +369,12 @@ impl Task<'_> {
             Some(tree) => tree,
             // Mutant (`mutant_loop_accept_pre_rebase_verdict`): the rebased head lands on the
             // strength of the verdict that passed before the rebase.
-            None if cfg!(mutant_loop_accept_pre_rebase_verdict) => match self.tree(&h).await {
-                Ok(tree) => tree,
-                Err(e) => return self.refuse(e),
-            },
+            None if cfg!(mutant = "mutant_loop_accept_pre_rebase_verdict") => {
+                match self.tree(&h).await {
+                    Ok(tree) => tree,
+                    Err(e) => return self.refuse(e),
+                }
+            }
             None => {
                 self.rebased = Some(h);
                 return Pass::Done(Some(Event::Rebased { attempt }));
@@ -432,7 +434,9 @@ impl Task<'_> {
                 }
                 // Mutant (`mutant_loop_land_while_deferred`): a deferred fast-forward is taken
                 // for a landing.
-                Ok(FastForward::Deferred { .. }) if cfg!(mutant_loop_land_while_deferred) => {
+                Ok(FastForward::Deferred { .. })
+                    if cfg!(mutant = "mutant_loop_land_while_deferred") =>
+                {
                     self.drop_offer(wt).await;
                     return Pass::Done(Some(Event::Landed));
                 }
@@ -442,7 +446,7 @@ impl Task<'_> {
                         // The user may take hours: the item waits holding nothing (E24). Its
                         // re-verdict after a restart asks again; a fast-forward needs none.
                         // Mutant (`mutant_loop_hold_leases_while_deferred`): it keeps them.
-                        if !cfg!(mutant_loop_hold_leases_while_deferred) {
+                        if !cfg!(mutant = "mutant_loop_hold_leases_while_deferred") {
                             self.shared
                                 .deps
                                 .leases
@@ -460,7 +464,7 @@ impl Task<'_> {
                         () = verdict::killed(&mut self.kill) => {
                             // Mutant (`mutant_loop_keep_landing_ref`): the offer outlives a
                             // landing killed while deferred.
-                            if !cfg!(mutant_loop_keep_landing_ref) {
+                            if !cfg!(mutant = "mutant_loop_keep_landing_ref") {
                                 self.drop_offer(wt).await;
                             }
                             return Pass::Done(None);
@@ -509,7 +513,7 @@ impl Task<'_> {
             fetch_offer(&clone, &user, &offered, &commit).map_err(|e| e.to_string())?;
             // Mutant (`mutant_loop_lfs_not_carried_to_user`): the user's repository gets the
             // commit without its Git LFS objects.
-            if cfg!(mutant_loop_lfs_not_carried_to_user) {
+            if cfg!(mutant = "mutant_loop_lfs_not_carried_to_user") {
                 return Ok(Vec::new());
             }
             carry_lfs(&clone, &user, &base, &commit).map_err(|e| {
@@ -569,7 +573,7 @@ impl Task<'_> {
             match error {
                 // Mutant (`mutant_loop_pr_refusal_is_retried`): a refusal is waited out as if
                 // the forge had not answered.
-                ForgeError::Refused(why) if !cfg!(mutant_loop_pr_refusal_is_retried) => {
+                ForgeError::Refused(why) if !cfg!(mutant = "mutant_loop_pr_refusal_is_retried") => {
                     return Some(self.pr_refused(&why).await);
                 }
                 ForgeError::Refused(why) | ForgeError::Unreachable(why) => {
@@ -694,7 +698,7 @@ impl Task<'_> {
         let (looked_at, head) = (at.clone(), new.head.clone());
         // Mutant (`mutant_loop_pr_create_without_lookup`): the pull request is opened without
         // looking for the one a landing before a crash opened.
-        let existing = if cfg!(mutant_loop_pr_create_without_lookup) {
+        let existing = if cfg!(mutant = "mutant_loop_pr_create_without_lookup") {
             None
         } else {
             blocking(move || forge.open_pull_request(&looked_at, &head)).await?
@@ -704,7 +708,7 @@ impl Task<'_> {
         if let Some(existing) = existing {
             // People edit descriptions: only the daemon's region is the daemon's.
             // Mutant (`mutant_loop_pr_body_overwritten`): the whole body is written afresh.
-            let body = if cfg!(mutant_loop_pr_body_overwritten) {
+            let body = if cfg!(mutant = "mutant_loop_pr_body_overwritten") {
                 pr::body(summary, &facts, self.spec.card)
             } else {
                 pr::update(&existing.body, &facts)
@@ -1113,7 +1117,7 @@ fn push(
     let remote_ref = format!("refs/heads/{branch}");
     let url = push_url(&git, env)?;
     // Mutant (`mutant_loop_lfs_not_pushed`): the branch goes without its Git LFS objects.
-    if !lfs.is_empty() && !cfg!(mutant_loop_lfs_not_pushed) {
+    if !lfs.is_empty() && !cfg!(mutant = "mutant_loop_lfs_not_pushed") {
         push_lfs(&git, env, lfs)?;
     }
     let now = remote_head(&git, env, &url, &remote_ref)?;
@@ -1126,7 +1130,7 @@ fn push(
     command.args(["push", "--quiet", "--no-verify"]);
     // Mutant (`mutant_loop_pr_push_without_lease`): a plain push, which a head rebased since
     // the branch was pushed cannot make.
-    if !cfg!(mutant_loop_pr_push_without_lease) {
+    if !cfg!(mutant = "mutant_loop_pr_push_without_lease") {
         command.arg(format!("--force-with-lease={remote_ref}:{expected}"));
     }
     command.args([REMOTE, &spec]);
@@ -1267,7 +1271,7 @@ pub(super) async fn abort_stale_rebase(
         let git = Git::new(&dir);
         // Mutant (`mutant_loop_land_over_stale_rebase`): the stopped rebase is left, and its
         // partial pick is the head that is checked, verified and landed.
-        if cfg!(mutant_loop_land_over_stale_rebase) || !land::rebase_in_progress(&git)? {
+        if cfg!(mutant = "mutant_loop_land_over_stale_rebase") || !land::rebase_in_progress(&git)? {
             return Ok(false);
         }
         git.run(&["rebase", "--abort"], None)?;
@@ -1292,7 +1296,7 @@ fn already_landed(clone: &Git, landed: Option<&str>, t: &str) -> Result<bool, bo
     };
     // Mutant (`mutant_loop_landed_only_when_equal`): only a target exactly at the landed commit
     // counts, and one the user committed on is rebased onto again.
-    if cfg!(mutant_loop_landed_only_when_equal) {
+    if cfg!(mutant = "mutant_loop_landed_only_when_equal") {
         return Ok(landed == t);
     }
     if landed == t {
@@ -1319,7 +1323,7 @@ fn fast_forward(
     from: &str,
 ) -> Result<FastForward, land::Error> {
     let git = Git::new(user);
-    if cfg!(mutant_loop_land_ref_only) {
+    if cfg!(mutant = "mutant_loop_land_ref_only") {
         // Mutant (`mutant_loop_land_ref_only`): only the ref moves, whoever has it checked
         // out.
         let full = format!("refs/heads/{branch}");
@@ -1364,7 +1368,7 @@ fn carry_lfs(
 fn lfs_to_push(oids: Vec<String>, installed: bool) -> Result<Vec<String>, ForgeError> {
     // Mutant (`mutant_loop_lfs_pushed_without_git_lfs`): without git-lfs nothing is pushed
     // and the branch goes with bare pointers.
-    if oids.is_empty() || (cfg!(mutant_loop_lfs_pushed_without_git_lfs) && !installed) {
+    if oids.is_empty() || (cfg!(mutant = "mutant_loop_lfs_pushed_without_git_lfs") && !installed) {
         return Ok(Vec::new());
     }
     if !installed {
@@ -1419,7 +1423,7 @@ fn fetch_offer(
     let mut args = vec!["-c", "gc.auto=0", "-c", "maintenance.auto=false", "fetch"];
     args.extend(["--quiet", "--no-tags"]);
     args.extend(["--no-write-fetch-head", "--no-auto-maintenance"]);
-    if cfg!(mutant_loop_landing_fetch_writes_fetch_head) {
+    if cfg!(mutant = "mutant_loop_landing_fetch_writes_fetch_head") {
         // Mutant (`mutant_loop_landing_fetch_writes_fetch_head`): the fetch writes the
         // user's `FETCH_HEAD` and may start maintenance there.
         args = vec!["fetch", "--quiet", "--no-tags"];

@@ -42,13 +42,13 @@ pub fn count(
     for &(name, regex) in counters {
         let mut args = vec!["grep"];
         // Mutant (`mutant_git_census_colour`): the count lines take the repository's colour.
-        if !cfg!(mutant_git_census_colour) {
+        if !cfg!(mutant = "mutant_git_census_colour") {
             args.push("--no-color");
         }
         args.extend(["-I", "--count", "-E", "-e", regex]);
         // Mutant (`mutant_git_census_reads_working_tree`): the working tree is grepped instead
         // of the commit's tree.
-        if !cfg!(mutant_git_census_reads_working_tree) {
+        if !cfg!(mutant = "mutant_git_census_reads_working_tree") {
             args.push(rev);
         }
         args.extend(["--", &pathspec]);
@@ -99,7 +99,7 @@ pub fn compare(
         check(name, |base, head| head < base);
     }
     // Mutant (`mutant_git_census_cap_unchecked`): a capped counter may rise.
-    if !cfg!(mutant_git_census_cap_unchecked) {
+    if !cfg!(mutant = "mutant_git_census_cap_unchecked") {
         for name in cap {
             check(name, |base, head| head > base);
         }

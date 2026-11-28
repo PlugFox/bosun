@@ -42,7 +42,7 @@ pub(crate) async fn open(
         let supported = migrator.iter().map(|m| m.version).max().unwrap_or(0);
         if let Some(&found) = applied.last()
             && found > supported
-            && !cfg!(mutant_store_accept_newer)
+            && !cfg!(mutant = "mutant_store_accept_newer")
         {
             return Err(Error::NewerDatabase {
                 path: path.to_owned(),
@@ -159,7 +159,7 @@ fn create_private_file(path: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        if !cfg!(mutant_store_default_perms) {
+        if !cfg!(mutant = "mutant_store_default_perms") {
             options.mode(0o600);
         }
     }
@@ -173,7 +173,7 @@ fn create_private_dir(dir: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        if !cfg!(mutant_store_default_perms) {
+        if !cfg!(mutant = "mutant_store_default_perms") {
             builder.mode(0o700);
         }
     }
@@ -187,7 +187,7 @@ fn restrict(path: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if !cfg!(mutant_store_default_perms) {
+        if !cfg!(mutant = "mutant_store_default_perms") {
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(io(path))?;
         }
     }

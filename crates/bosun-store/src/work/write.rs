@@ -134,7 +134,7 @@ pub(crate) async fn record_transition(
     let attempt_from = t.attempt_from.map(bosun_core::AttemptState::as_str);
     let attempt_to = t.attempt_to.map(bosun_core::AttemptState::as_str);
     // Without the key a replay is a second row, which the unique key refuses: the batch fails.
-    let inserted = if cfg!(mutant_store_transition_no_key) {
+    let inserted = if cfg!(mutant = "mutant_store_transition_no_key") {
         sqlx::query_scalar!(
             r#"INSERT INTO transition (transition_key, item_id, seq, attempt, from_state, to_state,
                                        to_detail, attempt_from, attempt_to, cause, effects_json,
@@ -344,7 +344,7 @@ pub(crate) async fn enqueue(
     if known.is_some() {
         return Ok(());
     }
-    let coalesce = if cfg!(mutant_store_outbox_no_coalesce) {
+    let coalesce = if cfg!(mutant = "mutant_store_outbox_no_coalesce") {
         None
     } else {
         effect.coalesce_key()
@@ -467,7 +467,7 @@ pub(crate) async fn insert_run(conn: &mut SqliteConnection, run: &RunStart) -> R
     // Every session of an attempt asks for the same effort (from the snapshot and the hashed
     // configuration), so the attempt's column is the session's.
     // Mutant (`mutant_store_attempt_effort_dropped`): the attempt's effort is never set.
-    if !cfg!(mutant_store_attempt_effort_dropped) {
+    if !cfg!(mutant = "mutant_store_attempt_effort_dropped") {
         sqlx::query!(
             "UPDATE attempt SET effort = ? WHERE id = ?",
             run.effort,
@@ -477,7 +477,7 @@ pub(crate) async fn insert_run(conn: &mut SqliteConnection, run: &RunStart) -> R
         .await?;
     }
     // A transcript ingested before this row is a run session too.
-    if !cfg!(mutant_store_run_kind_order) {
+    if !cfg!(mutant = "mutant_store_run_kind_order") {
         mark_run_session(conn, &run.provider, &run.session_key).await?;
     }
     Ok(())
@@ -1079,7 +1079,7 @@ pub(crate) async fn process_offsets(
     let stderr = to_db(stderr, "stderr offset")?;
     // Mutant (`mutant_store_process_offsets_overwrite`): the offsets are stored as given, so a
     // late write moves them back.
-    let updated = if cfg!(mutant_store_process_offsets_overwrite) {
+    let updated = if cfg!(mutant = "mutant_store_process_offsets_overwrite") {
         sqlx::query!(
             "UPDATE process SET stdout_offset = ?, stderr_offset = ? WHERE record_path = ?",
             stdout,
@@ -1139,7 +1139,7 @@ pub(crate) async fn lease_filed(
     };
     // Mutant (`mutant_store_lease_wait_duplicates`): the key is ignored, so a replayed request
     // is a second row, which the unique key refuses: the batch fails.
-    if cfg!(mutant_store_lease_wait_duplicates) {
+    if cfg!(mutant = "mutant_store_lease_wait_duplicates") {
         sqlx::query!(
             "INSERT INTO lease_wait (item_id, holder, resource, filed_ms) VALUES (?, ?, ?, ?)",
             item,
@@ -1224,7 +1224,7 @@ pub(crate) async fn upsert_landing(
     let pr_state = landing.pr_state.map(codec::pr_state);
     // Mutant (`mutant_store_landing_row_coalesces`): every column given as `None` keeps its
     // stored value, whichever attempt or head stored it.
-    if cfg!(mutant_store_landing_row_coalesces) {
+    if cfg!(mutant = "mutant_store_landing_row_coalesces") {
         sqlx::query!(
             "INSERT INTO landing (item_id, attempt, target, head_sha, verified_tree, landed_sha,
                                   delivered_ms, pr_number, pr_url, pr_state, updated_ms)

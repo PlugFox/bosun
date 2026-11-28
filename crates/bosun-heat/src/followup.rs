@@ -133,7 +133,7 @@ pub fn measure(
     let landed_ms = proposal.landed_ms?;
     let due_ms = proposal.followup_due_ms?;
     // Mutant (`mutant_heat_followup_before_due`): a landed proposal is measured at once.
-    if !cfg!(mutant_heat_followup_before_due) && now_ms < due_ms {
+    if !cfg!(mutant = "mutant_heat_followup_before_due") && now_ms < due_ms {
         return None;
     }
     let length = proposal.window_to_ms - proposal.window_from_ms;
@@ -192,7 +192,7 @@ pub fn measure(
     };
 
     // Mutant (`mutant_heat_followup_unscaled`): D1's after value is compared as measured.
-    let compared = if scaled(detector) && !cfg!(mutant_heat_followup_unscaled) {
+    let compared = if scaled(detector) && !cfg!(mutant = "mutant_heat_followup_unscaled") {
         at_sample(a.value, b.sample, a.sample)
     } else {
         a.value
@@ -213,7 +213,7 @@ pub fn measure(
         || u128::from(guard_baseline.saturating_sub(guard_after)) * 10
             >= u128::from(guard_baseline);
     // Mutant (`mutant_heat_followup_ignores_guard`): the guard is computed but not applied.
-    let outcome = if holds || cfg!(mutant_heat_followup_ignores_guard) {
+    let outcome = if holds || cfg!(mutant = "mutant_heat_followup_ignores_guard") {
         metric_outcome
     } else {
         FollowupOutcome::NotMoved
@@ -281,7 +281,7 @@ pub struct DetectorStanding {
 /// dismissed or measured ones were dismissed (`mostly_dismissed`); the first wins.
 fn flag(measured: u64, improved: u64, dismissed: u64) -> Option<&'static str> {
     // Mutant (`mutant_heat_flag_never`): no detector is flagged.
-    if cfg!(mutant_heat_flag_never) {
+    if cfg!(mutant = "mutant_heat_flag_never") {
         return None;
     }
     let decided = dismissed + measured;

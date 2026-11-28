@@ -59,7 +59,7 @@ const MAX_DEPTH: usize = 8;
 /// The kind of a script argument.
 fn exec() -> TouchKind {
     // Mutant `mutant_ingest_exec_is_read`: running a script reads it.
-    if cfg!(mutant_ingest_exec_is_read) {
+    if cfg!(mutant = "mutant_ingest_exec_is_read") {
         TouchKind::Read
     } else {
         TouchKind::Exec
@@ -69,7 +69,7 @@ fn exec() -> TouchKind {
 /// The kind of a file named by an unknown verb.
 fn unknown() -> TouchKind {
     // Mutant `mutant_ingest_unknown_is_read`: an unknown verb reads its files.
-    if cfg!(mutant_ingest_unknown_is_read) {
+    if cfg!(mutant = "mutant_ingest_unknown_is_read") {
         TouchKind::Read
     } else {
         TouchKind::Unknown

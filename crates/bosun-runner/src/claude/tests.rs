@@ -67,6 +67,7 @@ fn each_fixture_classifies_as_expected() {
         ("normal-end", Some(0), |e| *e == Exit::Ok),
         ("permission-denied", Some(0), |e| *e == Exit::Ok),
         ("question-text", Some(0), |e| *e == Exit::Ok),
+        ("background-out", Some(0), |e| *e == Exit::Ok),
         ("limit-reset", Some(1), |e| {
             *e == Exit::Limit {
                 reset: Some(at(RESET)),
@@ -314,6 +315,81 @@ fn the_command_turns_auto_memory_off() {
             "auto memory off: {env:?}"
         );
     }
+}
+
+#[test]
+fn the_command_waits_for_background_work_without_a_ceiling() {
+    let ctx = ctx();
+    for spawn in [
+        ClaudeRunner::new("claude").command(&ctx),
+        ClaudeRunner::new("claude").resume_command(&ctx.session_id, &ctx),
+    ] {
+        let env: Vec<(String, String)> = spawn
+            .env
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert!(
+            env.contains(&(
+                "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS".to_owned(),
+                "0".to_owned()
+            )),
+            "no ceiling on background work: {env:?}"
+        );
+    }
+}
+
+/// The background tasks out at the end of `lines`, as the runner reads them.
+fn background_out<'a>(lines: impl IntoIterator<Item = &'a str>) -> u32 {
+    let runner = ClaudeRunner::new("claude");
+    let mut tasks = crate::BackgroundTasks::default();
+    for line in lines {
+        tasks.observe(runner.background(line));
+    }
+    tasks.out()
+}
+
+#[test]
+fn a_background_task_still_running_at_exit_is_counted() {
+    // The command finished and the ambient task is the CLI's own: only the agent is out.
+    assert_eq!(background_out(fixture("background-out").lines()), 1);
+}
+
+#[test]
+fn a_session_without_background_work_counts_none() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/claude-stream");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if name == "background-out" || path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        seen += 1;
+        assert_eq!(background_out(fixture(&name).lines()), 0, "{name}");
+    }
+    assert!(seen >= 9, "the other fixtures: {seen}");
+    assert_eq!(background_out(["not json", "{\"type\":"]), 0);
+}
+
+#[test]
+fn a_task_the_cli_stopped_after_the_last_turn_is_counted() {
+    let started = r#"{"type":"system","subtype":"task_started","task_id":"a0000000005200001","task_type":"local_agent","is_backgrounded":true}"#;
+    let text = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Waiting for the review."}]},"parent_tool_use_id":null}"#;
+    let stopped = r#"{"type":"system","subtype":"task_notification","task_id":"a0000000005200001","status":"stopped"}"#;
+    let next = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I stopped the review."}]}}"#;
+    let subagent = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Reviewing."}]},"parent_tool_use_id":"toolu_000000000000000052090002"}"#;
+    // The CLI stopped it at exit, with no turn after it.
+    assert_eq!(background_out([started, text, stopped]), 1);
+    // Claude stopped it and went on.
+    assert_eq!(background_out([started, text, stopped, next]), 0);
+    // A subagent's turn is not the main conversation's.
+    assert_eq!(background_out([started, text, stopped, subagent]), 1);
 }
 
 #[test]

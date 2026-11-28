@@ -28,7 +28,7 @@ pub mod claude;
 pub mod prompt;
 pub mod verdict;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt::{self, Write as _};
 use std::path::PathBuf;
@@ -337,6 +337,75 @@ impl Denial {
     pub const TARGET_CAP: usize = 500;
 }
 
+/// What one line of output says about the session's background tasks (#201): commands,
+/// subagents and watches the agent started to run on while its turn ends. A runner maps its
+/// provider's events to these ([`Runner::background`]); [`BackgroundTasks`] counts them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackgroundEvent {
+    /// A background task started, or a foreground task moved to the background; its id.
+    Started(String),
+    /// A background task ended.
+    Ended {
+        /// The task's id.
+        id: String,
+        /// Whether it was stopped (killed) rather than completing or failing on its own.
+        stopped: bool,
+    },
+    /// The full set of live background tasks, by id, replacing any set counted before.
+    Live(Vec<String>),
+    /// The main conversation took a turn (not a subagent's turn).
+    Turn,
+}
+
+/// The background tasks of a session left out at its exit, counted from the
+/// [`BackgroundEvent`]s of every line of its output (#201).
+///
+/// Ids are task ids, kept in two sets, `live` and `stopped`:
+///
+/// - [`BackgroundEvent::Started`] inserts the id into `live`;
+/// - [`BackgroundEvent::Ended`] removes it from `live`, and when `stopped`, inserts it into
+///   `stopped`;
+/// - [`BackgroundEvent::Live`] replaces `live` with its ids (a missed event is corrected);
+/// - [`BackgroundEvent::Turn`] clears `stopped`;
+/// - [`BackgroundTasks::out`] is `live` plus `stopped`.
+///
+/// So a task is out at exit when it is still live at the end of the stream, or when it was
+/// stopped after the main conversation's last turn: the CLI ended it at its ceiling or at exit,
+/// with no turn left to handle it. A task the agent stopped itself is followed by the agent's
+/// next turn, and is not counted.
+#[derive(Debug, Default, Clone)]
+pub struct BackgroundTasks {
+    live: BTreeSet<String>,
+    stopped: BTreeSet<String>,
+}
+
+impl BackgroundTasks {
+    /// Counts the events of one line (or of several), in order.
+    pub fn observe(&mut self, events: impl IntoIterator<Item = BackgroundEvent>) {
+        for event in events {
+            match event {
+                BackgroundEvent::Started(id) => {
+                    self.live.insert(id);
+                }
+                BackgroundEvent::Ended { id, stopped } => {
+                    self.live.remove(&id);
+                    if stopped {
+                        self.stopped.insert(id);
+                    }
+                }
+                BackgroundEvent::Live(ids) => self.live = ids.into_iter().collect(),
+                BackgroundEvent::Turn => self.stopped.clear(),
+            }
+        }
+    }
+
+    /// The tasks out so far: live, or stopped since the main conversation's last turn.
+    #[must_use]
+    pub fn out(&self) -> u32 {
+        u32::try_from(self.live.len().saturating_add(self.stopped.len())).unwrap_or(u32::MAX)
+    }
+}
+
 /// A coding-agent CLI driven unattended (#7).
 pub trait Runner {
     /// The command of a new session under the pre-assigned [`SessionContext::session_id`].
@@ -349,6 +418,11 @@ pub trait Runner {
     /// The live-tail entries of one line of output, in order; none for a line that carries
     /// nothing to show.
     fn live_entries(&self, line: &str) -> Vec<LiveEntry>;
+
+    /// What one line of output says about the session's background tasks (#201); none for a
+    /// line that says nothing. Read from every line, as [`Runner::live_entries`] is: a task
+    /// started early in a long session has left the [`Tail`] by its end.
+    fn background(&self, line: &str) -> Vec<BackgroundEvent>;
 
     /// The class of the session's end. Never [`Exit::Question`].
     fn classify_exit(&self, exit: ProcessExit, tail: &Tail) -> Exit;
@@ -393,5 +467,43 @@ mod tests {
             tail.push(line);
         }
         assert_eq!(tail.lines().collect::<Vec<_>>(), ["b", "c"]);
+    }
+
+    #[test]
+    fn no_background_task_is_out_by_default() {
+        assert_eq!(BackgroundTasks::default().out(), 0);
+    }
+
+    #[test]
+    fn the_live_set_replaces_what_the_starts_added() {
+        let mut tasks = BackgroundTasks::default();
+        tasks.observe([
+            BackgroundEvent::Started("a".to_owned()),
+            BackgroundEvent::Started("b".to_owned()),
+        ]);
+        assert_eq!(tasks.out(), 2);
+        // The end of `a` was missed; the live set corrects it.
+        tasks.observe([BackgroundEvent::Live(vec!["b".to_owned()])]);
+        assert_eq!(tasks.out(), 1);
+        tasks.observe([BackgroundEvent::Ended {
+            id: "b".to_owned(),
+            stopped: false,
+        }]);
+        assert_eq!(tasks.out(), 0);
+    }
+
+    #[test]
+    fn a_stopped_task_counts_until_the_next_turn() {
+        let mut tasks = BackgroundTasks::default();
+        tasks.observe([
+            BackgroundEvent::Started("a".to_owned()),
+            BackgroundEvent::Ended {
+                id: "a".to_owned(),
+                stopped: true,
+            },
+        ]);
+        assert_eq!(tasks.out(), 1);
+        tasks.observe([BackgroundEvent::Turn]);
+        assert_eq!(tasks.out(), 0);
     }
 }

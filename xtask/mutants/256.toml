@@ -1,0 +1,18 @@
+# #256: the background tasks of a headless session at exit (#201), and the CLI's wait ceiling.
+[[mutant]]
+name = "mutant_runner_background_uncounted"
+breaks = "the Claude runner reads no background events: a task still running at exit is not counted"
+package = "bosun-runner"
+test = "claude::tests::a_background_task_still_running_at_exit_is_counted"
+
+[[mutant]]
+name = "mutant_runner_background_counts_ambient"
+breaks = "the CLI's own ambient tasks are counted as the session's background work"
+package = "bosun-runner"
+test = "claude::tests::a_background_task_still_running_at_exit_is_counted"
+
+[[mutant]]
+name = "mutant_runner_bg_wait_ceiling_kept"
+breaks = "the session keeps the CLI's 10-minute ceiling on waiting for background work"
+package = "bosun-runner"
+test = "claude::tests::the_command_waits_for_background_work_without_a_ceiling"

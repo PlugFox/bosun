@@ -106,3 +106,4 @@ class of each file, with its exit code, is the table in `each_fixture_classifies
 | 7 | `crash-error-result.jsonl` | only an `error_during_execution` result (resuming an unknown session) | crash |
 | 8 | `permission-denied.jsonl` | a `git push` refused by the deny list (`permission_denied`, an error tool result), then a normal end | ok |
 | 9 | `question-text.jsonl` | a normal end whose final text asks a question and says "I am done" | ok: text is never a question |
+| 10 | `background-out.jsonl` (#0) | a background command that finishes, a background agent still live at the end, an ambient task | ok |

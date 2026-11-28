@@ -17,7 +17,8 @@
 //!        [--model <model>] [--effort <level>]
 //! ```
 //!
-//! with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` ([`AUTO_MEMORY_OFF`]) added to the environment.
+//! with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` ([`AUTO_MEMORY_OFF`]) and
+//! `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` ([`BG_WAIT_UNBOUNDED`]) added to the environment.
 //!
 //! - `--strict-mcp-config` makes the CLI load the servers of `--mcp-config` only, so neither
 //!   the user's nor the repository's own MCP configuration (`.mcp.json`) reaches the session.
@@ -37,6 +38,9 @@
 //! - Auto memory is off ([`AUTO_MEMORY_OFF`], #135): the identity's `CLAUDE_CONFIG_DIR` is the
 //!   user's own, and its `projects/<project>/memory/` would carry one session's notes into the
 //!   prompt of every later session, unreviewed. What an agent learns goes into its summary.
+//! - The run waits for its background work without a ceiling ([`BG_WAIT_UNBOUNDED`], #201):
+//!   the daemon's item caps bound the session instead, and a background subagent cut off at the
+//!   CLI's ceiling loses its result.
 //! - The tools of `bosun` and of the repository's servers are pre-allowed; the policy's
 //!   rules follow. Push is denied unless the policy allows it ([`PUSH_RULES`]).
 //! - `--disallowedTools` carries, after the push rules and before the policy's own deny rules,
@@ -97,6 +101,32 @@
 //! `Claude AI usage limit reached|<epoch s>`. Expired OAuth credentials are assumed to take the
 //! observed shape of a rejected API key: `authentication_failed`, status 401.
 //!
+//! # Background tasks
+//!
+//! **Inferred, not observed**: the shapes below are those of the Agent SDK's TypeScript
+//! reference (<https://code.claude.com/docs/en/agent-sdk/typescript>, read on 2026-11-28); no
+//! stream this crate has seen holds them, and the fixture `background-out.jsonl` is written
+//! from the documentation. [`Runner::background`] reads them from every line (#201), for
+//! [`crate::BackgroundTasks`] to count the tasks left out at exit:
+//!
+//! - `{"type":"system","subtype":"task_started","task_id":...,"task_type":...,
+//!   "is_backgrounded":...,"ambient":...}`: with `is_backgrounded` true and `ambient` not true,
+//!   [`BackgroundEvent::Started`]. `ambient` marks a task the CLI runs for its own operation,
+//!   not the session's work.
+//! - `{"type":"system","subtype":"task_updated","task_id":...,"patch":{"status":...,
+//!   "is_backgrounded":...}}`: a foreground task moved to the background (`is_backgrounded`
+//!   true) is `Started`; `status` `completed` or `failed` is [`BackgroundEvent::Ended`], not
+//!   stopped; `killed` is `Ended`, stopped.
+//! - `{"type":"system","subtype":"task_notification","task_id":...,"status":...,"ambient":...}`
+//!   with `ambient` not true: `Ended`, stopped for `status` `stopped`.
+//! - `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":...,
+//!   "ambient":...},...]}` (CLI 2.1.203 or later), the full live set:
+//!   [`BackgroundEvent::Live`] of the ids of its entries whose `ambient` is not true.
+//! - An `assistant` event whose `parent_tool_use_id` is null or absent (the main conversation,
+//!   not a subagent): [`BackgroundEvent::Turn`].
+//!
+//! A line that is not JSON says nothing.
+//!
 //! # Classification
 //!
 //! In order: exit code 0 with a `result` that is not an error is [`Exit::Ok`]; a rejected
@@ -124,7 +154,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value};
 
 use crate::{
-    Denial, Exit, LiveEntry, McpServer, ProcessExit, Runner, SessionContext, SessionId, Spawn, Tail,
+    BackgroundEvent, Denial, Exit, LiveEntry, McpServer, ProcessExit, Runner, SessionContext,
+    SessionId, Spawn, Tail,
 };
 
 /// The name of the daemon's MCP server in the per-session configuration.
@@ -154,6 +185,27 @@ pub const SETTING_SOURCES: &str = "project";
 /// than `autoMemoryEnabled` through `--settings`: `0` forces auto memory on over the setting,
 /// so the variable is the switch that wins, and no repository settings file can turn it back on.
 pub const AUTO_MEMORY_OFF: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
+/// The environment variable that lifts Claude Code's ceiling on waiting for background work at
+/// the end of a `-p` run, and its value (#201). The documentation
+/// (<https://code.claude.com/docs/en/env-vars>): "Ceiling in milliseconds on idle waiting for
+/// background work, such as subagents and workflows, after the final turn in non-interactive
+/// mode with the `-p` flag. Idle waiting starts over each time Claude takes a turn to handle a
+/// background result. Default: `600000`, or 10 minutes. When idle waiting reaches the ceiling,
+/// Claude Code stops waiting for the remaining background tasks. A running background command
+/// that the main conversation started holds the run open past it. Set to `0` to wait
+/// indefinitely. Requires Claude Code v2.1.182 or later". The headless page
+/// (<https://code.claude.com/docs/en/headless>, "Background tasks at exit") adds that the CLI
+/// "stops whatever is still running ... and drops its partial result".
+///
+/// `0` rather than a larger finite value: the daemon already bounds a session by the item's
+/// caps (`hold.rs`'s `item_caps` kills an item over its eqv or wall-clock budget, and the
+/// session shim caps it in worktree mode, `session::shim_cap`). A background subagent cut off
+/// after ten idle minutes loses its result, and the agent's final summary may depend on it.
+///
+/// A known limit, not set here: `BASH_DEFAULT_TIMEOUT_MS` still bounds a background *command*
+/// (10 minutes in a `-p` run whose prompt is text, as bosun's is).
+pub const BG_WAIT_UNBOUNDED: (&str, &str) = ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "0");
 
 /// The prompt a resumed session receives.
 pub const RESUME_PROMPT: &str = "The session was interrupted (a usage limit, a sleep or a \
@@ -211,11 +263,15 @@ impl ClaudeRunner {
             args.push(effort.into());
         }
         // Mutant `mutant_runner_auto_memory_on` (#135): the switch is not passed.
-        let env: Vec<(OsString, OsString)> = if cfg!(mutant = "mutant_runner_auto_memory_on") {
+        let mut env: Vec<(OsString, OsString)> = if cfg!(mutant = "mutant_runner_auto_memory_on") {
             Vec::new()
         } else {
             vec![(AUTO_MEMORY_OFF.0.into(), AUTO_MEMORY_OFF.1.into())]
         };
+        // Mutant (`mutant_runner_bg_wait_ceiling_kept`): the CLI's ceiling is left in place.
+        if !cfg!(mutant = "mutant_runner_bg_wait_ceiling_kept") {
+            env.push((BG_WAIT_UNBOUNDED.0.into(), BG_WAIT_UNBOUNDED.1.into()));
+        }
         Spawn {
             program: self.program.clone(),
             args,
@@ -460,6 +516,17 @@ impl Runner for ClaudeRunner {
         }
     }
 
+    fn background(&self, line: &str) -> Vec<BackgroundEvent> {
+        // Mutant (`mutant_runner_background_uncounted`): no line says anything.
+        if cfg!(mutant = "mutant_runner_background_uncounted") {
+            return Vec::new();
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return Vec::new();
+        };
+        background_events(&value).into_iter().collect()
+    }
+
     fn classify_exit(&self, exit: ProcessExit, tail: &Tail) -> Exit {
         classify(exit, &Seen::read(tail))
     }
@@ -474,6 +541,62 @@ impl Runner for ClaudeRunner {
 
     fn resume_command(&self, id: &SessionId, ctx: &SessionContext) -> Spawn {
         self.spawn(["--resume", id.as_str()], ctx, RESUME_PROMPT.to_owned())
+    }
+}
+
+/// The background event of one stream event (see the module doc's "Background tasks").
+fn background_events(event: &Value) -> Option<BackgroundEvent> {
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    // Mutant (`mutant_runner_background_counts_ambient`): the CLI's own tasks count too.
+    let ambient = |v: &Value| {
+        !cfg!(mutant = "mutant_runner_background_counts_ambient")
+            && v.get("ambient").and_then(Value::as_bool) == Some(true)
+    };
+    let id = || text(event, "task_id");
+    match (
+        text(event, "type").as_deref(),
+        text(event, "subtype").as_deref(),
+    ) {
+        (Some("system"), Some("task_started")) => {
+            let backgrounded = event.get("is_backgrounded").and_then(Value::as_bool) == Some(true);
+            (backgrounded && !ambient(event))
+                .then(id)
+                .flatten()
+                .map(BackgroundEvent::Started)
+        }
+        (Some("system"), Some("task_updated")) => {
+            let patch = event.get("patch")?;
+            let id = id()?;
+            match patch.get("status").and_then(Value::as_str) {
+                Some("completed" | "failed") => {
+                    return Some(BackgroundEvent::Ended { id, stopped: false });
+                }
+                Some("killed") => return Some(BackgroundEvent::Ended { id, stopped: true }),
+                _ => {}
+            }
+            (patch.get("is_backgrounded").and_then(Value::as_bool) == Some(true))
+                .then_some(BackgroundEvent::Started(id))
+        }
+        (Some("system"), Some("task_notification")) if !ambient(event) => {
+            Some(BackgroundEvent::Ended {
+                id: id()?,
+                stopped: event.get("status").and_then(Value::as_str) == Some("stopped"),
+            })
+        }
+        (Some("system"), Some("background_tasks_changed")) => Some(BackgroundEvent::Live(
+            event
+                .get("tasks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|task| !ambient(task))
+                .filter_map(|task| text(task, "task_id"))
+                .collect(),
+        )),
+        (Some("assistant"), _) if event.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+            Some(BackgroundEvent::Turn)
+        }
+        _ => None,
     }
 }
 

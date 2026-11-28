@@ -196,7 +196,7 @@
 //! | Code | Meaning |
 //! | --- | --- |
 //! | 0 | success |
-//! | 1 | failed: the daemon refused the request, or the connection failed; `heat evaluate`: a repository's evaluation failed |
+//! | 1 | failed: the daemon refused the request, or the connection failed; `heat evaluate`: a repository could not be evaluated |
 //! | 2 | bad arguments |
 //! | 3 | the configuration could not be read or is invalid |
 //! | 4 | the daemon is not running |
@@ -267,7 +267,7 @@ const EXIT_CODES: &str = "\
 Exit codes:
   0  success
   1  failed: the daemon refused the request, or the connection failed;
-     heat evaluate: a repository's evaluation failed
+     heat evaluate: a repository could not be evaluated
   2  bad arguments
   3  the configuration could not be read or is invalid
   4  the daemon is not running

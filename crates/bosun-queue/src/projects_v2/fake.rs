@@ -11,8 +11,8 @@
 //! ([`FakeGitHub::requests`]).
 //!
 //! The mutations the backend sends (`UpdateStatus`, `AddComment`, `UpdateComment`,
-//! `AddLabels`, `RemoveLabels`, `AddDraft`) are carried out as the viewer ([`FakeGitHub::set_viewer`]), the
-//! login the token belongs to. A label exists in a repository once an issue of it carries the
+//! `AddLabels`, `RemoveLabels`, `AddDraft`) are carried out as the viewer
+//! ([`FakeGitHub::set_viewer`]), the login the token belongs to. A label exists in a repository once an issue of it carries the
 //! label or [`FakeGitHub::define_label`] made it; a repository is private unless
 //! [`FakeGitHub::set_visibility`] says otherwise, and a project private unless
 //! [`FakeGitHub::set_project_public`] says otherwise. Faults are

@@ -298,22 +298,12 @@ fn a_lazy_board_creates_drafts_through_its_backend() {
         Ok(std::sync::Arc::new(bosun_queue::LocalFile::new(file.clone())) as Shared)
     }));
     let draft = lazy
-        .create_draft(
-            "proposal:1",
-            "A proposal",
-            "Why and how.
-",
-        )
+        .create_draft("proposal:1", "A proposal", "Why and how.\n")
         .expect("create_draft through the lazy board");
     assert_eq!(draft.item, Some(bosun_queue::ItemId(1)));
     assert_eq!(
-        lazy.create_draft(
-            "proposal:1",
-            "A proposal",
-            "Why and how.
-"
-        )
-        .unwrap(),
+        lazy.create_draft("proposal:1", "A proposal", "Why and how.\n")
+            .unwrap(),
         draft
     );
     let text = std::fs::read_to_string(&path).unwrap();

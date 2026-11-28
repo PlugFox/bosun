@@ -3,8 +3,8 @@
 //!
 //! - [`Queue`]: `poll`, `project`, `comment`, `upsert_comment`, `add_label`, `remove_label`,
 //!   `create_draft` (a Backlog draft per key, for heat's proposals), `lint_target`,
-//!   `rate_limit`. A backend never decides anything; every write is idempotent. [`Changes::since`] computes the deltas of a
-//!   poll the same way for every backend.
+//!   `rate_limit`. A backend never decides anything; every write is idempotent.
+//!   [`Changes::since`] computes the deltas of a poll the same way for every backend.
 //! - [`contract`]: the fenced `bosun` block of a card's body, parsed into a [`Contract`].
 //! - [`lint`](mod@lint): the static checks of #5 (the "already passes on the base commit" check
 //!   runs the verdict and lives with the claim, D7 of #7), with the #44 B warnings. Program

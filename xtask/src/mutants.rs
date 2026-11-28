@@ -4129,7 +4129,8 @@ const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mutant_heat_timer_at_start",
         issue: 227,
-        breaks: "the daemon's heat timer ignores the stored last evaluation: every start                  evaluates again",
+        breaks: "the daemon's heat timer ignores the stored last evaluation: every start \
+                 evaluates again",
         package: "bosund",
         check: Check::Test("heat::tests::a_restart_does_not_evaluate_again"),
         platform: None,
@@ -4607,7 +4608,8 @@ const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mutant_heat_stale_evaluation_promotes",
         issue: 248,
-        breaks: "an evaluation without a newly finished session promotes, forgets and sees                  again as a fresh one does",
+        breaks: "an evaluation without a newly finished session promotes, forgets and sees \
+                 again as a fresh one does",
         package: "bosun-heat",
         check: Check::Test(
             "reconcile::tests::an_evaluation_without_a_new_session_promotes_and_forgets_nothing",
@@ -4740,6 +4742,14 @@ const MUTANTS: &[Mutant] = &[
         check: Check::Test(
             "heat_card::tests::a_draft_body_names_its_proposal_and_carries_no_contract",
         ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_card_multiline",
+        issue: 252,
+        breaks: "a heat draft keeps the line breaks of its subject and evidence: a transcript's                  text can open a `bosun` block or add a `Proposal:` line",
+        package: "bosund",
+        check: Check::Test("heat_card::tests::a_multiline_subject_or_evidence_stays_on_its_line"),
         platform: None,
     },
     Mutant {

@@ -525,29 +525,14 @@ pub fn one_key_is_one_draft(harness: &mut dyn Harness) {
     harness.user_writes(&[card(1, Column::Ready, "true")]);
     let queue = harness.queue();
     let first = queue
-        .create_draft(
-            "proposal:suite",
-            "A proposal",
-            "Why and how.
-",
-        )
+        .create_draft("proposal:suite", "A proposal", "Why and how.\n")
         .expect("create_draft");
     let again = queue
-        .create_draft(
-            "proposal:suite",
-            "A proposal",
-            "Why and how.
-",
-        )
+        .create_draft("proposal:suite", "A proposal", "Why and how.\n")
         .expect("create_draft replayed");
     assert_eq!(first, again, "a replay answers the same card");
     let other = queue
-        .create_draft(
-            "proposal:other",
-            "Another",
-            "Else.
-",
-        )
+        .create_draft("proposal:other", "Another", "Else.\n")
         .expect("create_draft of another key");
     assert_ne!(first, other);
     let board = poll(harness, None);

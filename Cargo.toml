@@ -712,6 +712,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mutant_store_publish_sighting)",
   "cfg(mutant_config_publish_proposals_default_on)",
   "cfg(mutant_heat_card_without_proposal_line)",
+  "cfg(mutant_heat_card_multiline)",
   "cfg(mutant_heat_publish_sighting)",
   "cfg(mutant_heat_publish_published_again)",
   "cfg(mutant_heat_publish_no_rate_limit)",

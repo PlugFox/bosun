@@ -14,6 +14,9 @@ use crate::state::{self, State};
 pub(crate) const TOKEN: &str = "bosun-operator-notify-tests";
 const SECRET: &str = "synthetic-secret-4f1c9a";
 
+/// A repository of [`World::with_boards`]: its name and, with a board, its `publish_proposals`.
+pub(crate) type RepoBoard<'a> = (&'a str, Option<bool>);
+
 /// Two identities, `a` (repository `alpha`) and `b` (`beta`), served from one configuration;
 /// `notify_outbox_tests` shares it.
 pub(crate) struct World {
@@ -28,6 +31,22 @@ impl World {
 
     /// The identities `identities`, each with its repositories, served from one configuration.
     pub(crate) async fn with(identities: &[(&str, &[&str])]) -> Self {
+        let boardless: Vec<(&str, Vec<RepoBoard<'_>>)> = identities
+            .iter()
+            .map(|(identity, repos)| (*identity, repos.iter().map(|r| (*r, None)).collect()))
+            .collect();
+        let boardless: Vec<(&str, &[RepoBoard<'_>])> = boardless
+            .iter()
+            .map(|(identity, repos)| (*identity, repos.as_slice()))
+            .collect();
+        Self::with_boards(&boardless).await
+    }
+
+    /// The identities `identities`, each with its repositories, served from one configuration;
+    /// a repository with `Some(publish)` has a local-file board (an empty file
+    /// `<repo>-board.toml` in the temp dir, read by [`World::board`]), `model = "opus"` and
+    /// `publish_proposals = publish`. The daemon's control is attached to heat (#252).
+    pub(crate) async fn with_boards(identities: &[(&str, &[RepoBoard<'_>])]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let mut config = String::new();
@@ -40,24 +59,39 @@ impl World {
                 claude.display(),
                 d.join(identity).join("bosun.db").display(),
             );
-            for repo in *repos {
+            for (repo, publish) in *repos {
                 std::fs::create_dir_all(d.join(repo)).unwrap();
                 let _ = write!(
                     config,
-                    "[repo.{repo}]\npath = '{}'\nidentity = '{identity}'\n\n",
+                    "[repo.{repo}]\npath = '{}'\nidentity = '{identity}'\n",
                     d.join(repo).display(),
                 );
+                if let Some(publish) = publish {
+                    let board = d.join(format!("{repo}-board.toml"));
+                    std::fs::write(&board, "").unwrap();
+                    let _ = write!(
+                        config,
+                        "queue = {{ kind = 'local_file', file = '{}' }}\nmodel = 'opus'\n\
+                         publish_proposals = {publish}\n",
+                        board.display(),
+                    );
+                }
+                config.push('\n');
             }
         }
         let path = d.join("config.toml");
         std::fs::write(&path, config).unwrap();
         let identities = Self::open(&path).await;
+        let control = crate::control::Control::with_token(TOKEN, None);
+        for served in identities.values() {
+            served.heat.attach(control.clone());
+        }
         Self {
             state: State {
                 started_ms: 0,
                 identities,
                 credentials: crate::agent::Credentials::default(),
-                control: crate::control::Control::with_token(TOKEN, None),
+                control,
                 leases: std::sync::Arc::new(crate::leases::Leases::none()),
                 gh: std::path::PathBuf::from("gh"),
                 blockers: std::sync::Arc::default(),
@@ -81,6 +115,14 @@ impl World {
         let identities = std::mem::take(&mut self.state.identities);
         state::shut_down(identities).await;
         self.state.identities = Self::open(&self.dir.path().join("config.toml")).await;
+        for served in self.state.identities.values() {
+            served.heat.attach(self.state.control.clone());
+        }
+    }
+
+    /// The text of repository `repo`'s local-file board (see [`World::with_boards`]).
+    pub(crate) fn board(&self, repo: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join(format!("{repo}-board.toml"))).unwrap()
     }
 
     pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value, Value> {

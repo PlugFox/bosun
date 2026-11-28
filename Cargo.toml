@@ -709,6 +709,16 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mutant_queue_draft_lookup_skipped)",
   "cfg(mutant_queue_draft_on_public_project)",
   "cfg(mutant_loop_lazy_draft_unsupported)",
+  "cfg(mutant_store_publish_sighting)",
+  "cfg(mutant_config_publish_proposals_default_on)",
+  "cfg(mutant_heat_card_without_proposal_line)",
+  "cfg(mutant_heat_publish_sighting)",
+  "cfg(mutant_heat_publish_published_again)",
+  "cfg(mutant_heat_publish_no_rate_limit)",
+  "cfg(mutant_heat_publish_ignores_opt_in)",
+  "cfg(mutant_heat_publish_any_repo)",
+  "cfg(mutant_heat_publish_during_kill_switch)",
+  "cfg(mutant_heat_tick_never_publishes)",
 ] }
 
 [workspace.lints.clippy]

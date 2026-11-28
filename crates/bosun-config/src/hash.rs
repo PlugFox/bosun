@@ -122,6 +122,7 @@ impl Config {
     /// part of it, so editing them during a session does not disturb this repository's item.
     /// Neither is `repo.<name>.auto_pause`: it decides when the loop claims, not how an item
     /// runs, so changing it while an item is in flight does not send that item to Needs you.
+    /// Nor is `repo.<name>.publish_proposals`: it decides what heat writes, not how an item runs.
     #[must_use]
     pub fn repo_hash(&self, name: &str) -> Option<String> {
         self.repo_hash_with(name, FastDeath::WhenNotDefault)
@@ -258,6 +259,7 @@ fn extensions(canon: &mut Canon, repo: &Repo) {
     }
     // `auto_pause` is deliberately absent (#7): it decides when the loop claims, not how an
     // item runs, so changing it while an item is in flight must not send it to Needs you.
+    // `publish_proposals` is absent too (#252): it decides what heat writes to the board.
     // Mutant (`mutant_config_auto_pause_hashed`): the key is encoded when set.
     if cfg!(mutant_config_auto_pause_hashed)
         && let Some(auto_pause) = repo.auto_pause

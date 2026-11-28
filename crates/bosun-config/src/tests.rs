@@ -1529,6 +1529,69 @@ fn a_repository_auto_pause_defaults_to_the_global_value_without_a_worktree_and_o
     }
 }
 
+/// #252: `publish_proposals` is off unless set; set with a `queue` it is on; set without one it
+/// is off with a notice, since heat's drafts have no board to go to. It is not part of the
+/// repository hash (`mutant_config_publish_proposals_default_on` reads an absent key as on).
+#[test]
+fn publish_proposals_is_off_by_default_and_needs_a_queue() {
+    let queue = format!(
+        "queue = {{ kind = 'local_file', file = '{}' }}
+model = 'opus'
+",
+        abs("board.toml")
+    );
+    let absent = parse(&with_repo(&queue), &Local).unwrap();
+    assert!(!absent.repos["bosun"].publish_proposals);
+    assert!(absent.notices.is_empty(), "{:?}", absent.notices);
+    let bare = parse(&with_repo(""), &Local).unwrap();
+    assert!(!bare.repos["bosun"].publish_proposals);
+
+    let on = parse(
+        &with_repo(&format!(
+            "{queue}publish_proposals = true
+"
+        )),
+        &Local,
+    )
+    .unwrap();
+    assert!(on.repos["bosun"].publish_proposals);
+    assert!(on.notices.is_empty(), "{:?}", on.notices);
+    assert_eq!(
+        on.repo_hash("bosun"),
+        absent.repo_hash("bosun"),
+        "not part of the hash"
+    );
+
+    let without = parse(
+        &with_repo(
+            "publish_proposals = true
+",
+        ),
+        &Local,
+    )
+    .unwrap();
+    assert!(!without.repos["bosun"].publish_proposals);
+    let notices: Vec<String> = without.notices.iter().map(ToString::to_string).collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains(
+            "`repo.bosun.publish_proposals` takes effect with `repo.bosun.queue`; ignored"
+        ),
+        "{notices:?}"
+    );
+
+    let found = problems(&with_repo(
+        "publish_proposals = 'yes'
+",
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|p| p.contains("repo.bosun.publish_proposals")),
+        "{found:?}"
+    );
+}
+
 /// #204: the not-ready keys of a verdict are off by default, a code that means something else
 /// is refused, and the repository hash covers them only when one is not at its default.
 #[test]

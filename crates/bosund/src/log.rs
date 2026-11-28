@@ -115,7 +115,7 @@ fn now_ms() -> i64 {
 }
 
 /// `at_ms` as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
-fn timestamp(at_ms: i64) -> String {
+pub(crate) fn timestamp(at_ms: i64) -> String {
     let (days, ms) = (at_ms.div_euclid(86_400_000), at_ms.rem_euclid(86_400_000));
     // H. Hinnant's `civil_from_days`.
     let z = days + 719_468;

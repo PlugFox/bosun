@@ -60,6 +60,7 @@
 //!                               # Windows); `unready_exit` is off by default
 //! landing = { mode = "merge", target = "main", merge = { method = "squash", push = false } }
 //! auto_pause = false            # default: `daemon.auto_pause`; false with a `worktree`
+//! publish_proposals = true      # heat's proposals as draft cards in Backlog; default false
 //! worktree = { root = 'C:\wt\bosun', setup = "cargo fetch", disk_floor = "20GB", shared_build = { dir = 'C:\wt\bosun-target', resource = "target", env = "CARGO_TARGET_DIR" } }
 //!
 //! [repo.bosun.policy]
@@ -183,6 +184,16 @@
 //!   and the items no longer share a tree; `true` keeps the pause. It decides when the loop
 //!   claims, not how an item runs, so it is not part of [`Config::repo_hash`]: changing it while
 //!   an item is in flight does not send that item to Needs you.
+//! - `repo.<name>.publish_proposals` (#11 D, #252): whether heat writes each of the
+//!   repository's proposals (a finding seen by two evaluations, never a sighting) to the
+//!   repository's own board, under its identity, as one draft card in Backlog (never Ready) with
+//!   its metric, numbers, window and evidence and a `Proposal: <key>` line; at most three a day
+//!   per repository, after an evaluation of the daemon's timer ([`Repo::publish_proposals`]).
+//!   Default false: the text is derived from transcripts and lands on a board others may read
+//!   (an organisation's project of a work identity), the detectors' noise is not measured yet,
+//!   and `bosun heat --format md` gives the planner every proposal anyway. Without `queue` it
+//!   is a notice and ignored. It decides what heat writes, not how an item runs, so it is not
+//!   part of [`Config::repo_hash`].
 //! - `[resource.<name>]` (#8): a resource items may name in `needs`. `kind` is required. They
 //!   are read at daemon start (an edit takes effect at the next start) and leased in worktree
 //!   mode: a card of a repository with `repo.<name>.worktree` may need them, and holds them from
@@ -368,6 +379,10 @@ pub struct Repo {
     /// `auto_pause`: whether an interactive session in the checkout pauses the repository
     /// (#7). Default `None`: see [`Repo::auto_pause`]. Not part of [`Config::repo_hash`].
     pub auto_pause: Option<bool>,
+    /// `publish_proposals`: whether heat publishes the repository's proposals as draft cards
+    /// on its board (#11 D, #252). Default false; false without a `queue` (a notice). Not
+    /// part of [`Config::repo_hash`].
+    pub publish_proposals: bool,
 }
 
 impl Repo {
@@ -814,6 +829,11 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     }),
                     sweep: r.sweep,
                     auto_pause: r.auto_pause,
+                    // Mutant (`mutant_config_publish_proposals_default_on`): absent reads as on.
+                    publish_proposals: r.publish_proposals.map_or(
+                        cfg!(mutant_config_publish_proposals_default_on),
+                        |(on, _)| on,
+                    ),
                 },
             ))
         })

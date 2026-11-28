@@ -60,6 +60,7 @@ mod events;
 mod executor;
 mod health;
 mod heat;
+mod heat_card;
 #[cfg(test)]
 mod heat_tests;
 mod item;

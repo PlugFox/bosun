@@ -173,6 +173,52 @@ async fn a_second_active_proposal_for_the_same_subject_is_refused() {
     store.close().await.unwrap();
 }
 
+/// #252: a sighting (seen by one evaluation) is not a proposal yet and is not published; seen
+/// again, it is, with its card's key, issue number and time read back; published once, it is
+/// not published again (`mutant_store_publish_sighting` skips the check).
+#[tokio::test]
+async fn a_sighting_cannot_be_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let reader = store.reader();
+    opened(&store, finding("p1", ALPHA, "docs/guide.md", T0))
+        .await
+        .unwrap();
+    let published = || ProposalStep::Published {
+        card_key: "#1".to_owned(),
+        issue_number: Some(1),
+    };
+    let early = stepped(&store, "p1", published(), T0 + 1).await;
+    assert_eq!(
+        refused(&early),
+        "proposal p1: a sighting cannot be published",
+        "{early:?}"
+    );
+    let p1 = reader.proposal("p1").await.unwrap().unwrap();
+    assert_eq!(p1.state, ProposalState::Open);
+    assert_eq!((p1.card_key, p1.published_ms), (None, None));
+
+    store
+        .writer()
+        .write(vec![Write::ProposalSeen {
+            key: "p1".to_owned(),
+            at_ms: T0 + 2,
+        }])
+        .await
+        .unwrap();
+    stepped(&store, "p1", published(), T0 + 3).await.unwrap();
+    let p1 = reader.proposal("p1").await.unwrap().unwrap();
+    assert_eq!(p1.state, ProposalState::Published);
+    assert_eq!(p1.card_key.as_deref(), Some("#1"));
+    assert_eq!((p1.issue_number, p1.published_ms), (Some(1), Some(T0 + 3)));
+
+    let again = stepped(&store, "p1", published(), T0 + 4).await;
+    refused(&again);
+    let after = reader.proposal("p1").await.unwrap().unwrap();
+    assert_eq!(after.published_ms, Some(T0 + 3));
+    store.close().await.unwrap();
+}
+
 /// #11 D: "Every proposal card contains a metric, a current value, a target and a window; a
 /// card without them is not created" (`mutant_proposal_allow_incomplete` lets the schema refuse
 /// it with an error that names nothing).

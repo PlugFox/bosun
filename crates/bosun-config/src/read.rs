@@ -87,6 +87,8 @@ pub(crate) struct DraftRepo {
     pub(crate) worktree: Option<DraftWorktree>,
     pub(crate) sweep: Option<Sweep>,
     pub(crate) auto_pause: Option<bool>,
+    /// `publish_proposals`, with where it is written: for the notice without a `queue`.
+    pub(crate) publish_proposals: Option<(bool, Option<Location>)>,
 }
 
 /// `repo.<name>.landing`, with where its mode and `merge.push` are written, for the checks
@@ -408,6 +410,7 @@ impl Reader<'_> {
             worktree: None,
             sweep: None,
             auto_pause: None,
+            publish_proposals: None,
         };
         let Some(table) = item.as_table_like() else {
             return repo;
@@ -453,6 +456,9 @@ impl Reader<'_> {
                     }
                 }
                 "auto_pause" => repo.auto_pause = self.bool(item, &what),
+                "publish_proposals" => {
+                    repo.publish_proposals = self.bool(item, &what).map(|on| (on, key_at));
+                }
                 _ => self.ignored(key_at, &what),
             }
         }
@@ -468,6 +474,7 @@ impl Reader<'_> {
                 format!("`{path}.landing.target` takes effect with `{path}.worktree`; ignored"),
             );
         }
+        self.publish_needs_queue(&path, &mut repo);
         for key in ["path", "identity"] {
             if table.get(key).is_none() {
                 self.problem(at, format!("`{path}` has no `{key}`"));
@@ -486,6 +493,20 @@ impl Reader<'_> {
             );
         }
         repo
+    }
+
+    /// #252: heat's drafts go to the repository's board; without one there is nowhere to write
+    /// them, so `publish_proposals = true` without a `queue` is a notice and off.
+    fn publish_needs_queue(&mut self, path: &str, repo: &mut DraftRepo) {
+        if repo.queue.is_none()
+            && let Some((true, key_at)) = repo.publish_proposals
+        {
+            repo.publish_proposals = Some((false, key_at));
+            self.notice(
+                key_at,
+                format!("`{path}.publish_proposals` takes effect with `{path}.queue`; ignored"),
+            );
+        }
     }
 
     fn queue(&mut self, item: &Item, what: &str, at: Option<Location>) -> Option<Queue> {

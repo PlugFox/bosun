@@ -10,7 +10,8 @@
 //! repository, provider, subject) and a repeat inside the cooldown
 //! ([`bosun_core::proposal::COOLDOWN_MS`]) after a dismissal or a follow-up that did not move the
 //! metric. The schema refuses an incomplete row too. [`Write::ProposalSeen`] counts the
-//! evaluations that found it again; [`Write::ProposalStep`] takes one arrow of the machine.
+//! evaluations that found it again; [`Write::ProposalStep`] takes one arrow of the machine. A
+//! sighting (seen by one evaluation only) is not a proposal yet and cannot be published (#252).
 //!
 //! [`Write::ProposalOpened`]: crate::Write::ProposalOpened
 //! [`Write::ProposalSeen`]: crate::Write::ProposalSeen
@@ -420,6 +421,20 @@ pub(crate) async fn step(
             card_key,
             issue_number,
         } => {
+            // Mutant (`mutant_store_publish_sighting`): a sighting is published like a proposal.
+            if !cfg!(mutant_store_publish_sighting) {
+                let seen = sqlx::query_scalar!(
+                    "SELECT seen_count FROM proposal WHERE proposal_key = ?",
+                    key
+                )
+                .fetch_one(&mut *conn)
+                .await?;
+                if seen < 2 {
+                    return Err(Error::Refused(format!(
+                        "proposal {key}: a sighting cannot be published"
+                    )));
+                }
+            }
             let issue = issue_number
                 .map(|n| to_db(n, "the issue number"))
                 .transpose()?;

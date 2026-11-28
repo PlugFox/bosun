@@ -230,9 +230,11 @@ pub(crate) async fn run(
             )
         }
     };
-    // The notification drainers hold their sends while the kill switch is thrown.
+    // The notification drainers hold their sends while the kill switch is thrown, and heat's
+    // timer its drafts (#252).
     for served in identities.values() {
         served.notify.attach(operator.clone());
+        served.heat.attach(operator.clone());
     }
     // Kept to withdraw the token at the end: the state may outlive shutdown.
     let control = operator.clone();
@@ -388,7 +390,7 @@ pub(crate) async fn open(
             .filter(|(_, repo)| repo.identity == plan.identity)
             .map(|(name, repo)| (name.clone(), repo.clone()))
             .collect::<Vec<_>>();
-        let boards = repos
+        let boards: BTreeMap<String, Result<executor::board::Board, String>> = repos
             .iter()
             .map(|(name, repo)| (name.clone(), executor::board::Board::of(config, repo)))
             .collect();
@@ -398,7 +400,12 @@ pub(crate) async fn open(
             repos.clone(),
         );
         let commit_task = commits.spawn();
-        let heat = crate::heat::Heat::of(&store, repos.clone());
+        // Heat publishes a repository's proposals to that repository's board only (#252).
+        let heat_boards = boards
+            .iter()
+            .filter_map(|(name, board)| Some((name.clone(), board.as_ref().ok()?.queue.clone())))
+            .collect();
+        let heat = crate::heat::Heat::of(&store, repos.clone(), heat_boards);
         let heat_task = heat.spawn(plan.identity.clone());
         // The identity's notification drainer (#9): its own store and credential store only.
         let notify = crate::notify::Handle::started(&plan.identity, &store, &everyone);

@@ -948,3 +948,264 @@ async fn a_file_subject_is_listed_with_its_tracked_name() {
     assert_eq!(only(&world).await["subject"], expected);
     world.close().await;
 }
+
+/// The key of the `n`th seeded proposal: 16 lower-case hex digits.
+fn seeded_key(n: u64) -> String {
+    format!("{:016x}", 0x2520_0000_0000_0000_u64 + n)
+}
+
+/// Opens proposal `n` of `identity`'s repository `index` at `at_ms` straight in the store, with
+/// impact `impact`; with `promoted`, one more evaluation sees it, so it is a proposal, not a
+/// sighting. Its key.
+async fn seed_proposal(
+    world: &World,
+    identity: &str,
+    index: usize,
+    n: u64,
+    impact: Option<u64>,
+    promoted: bool,
+    at_ms: i64,
+) -> String {
+    use bosun_core::proposal::SubjectKind;
+
+    let served = &world.state.identities[identity];
+    let repo = served.repos[index].1.key.clone();
+    let key = seeded_key(n);
+    let mut writes = vec![Write::ProposalOpened(bosun_store::NewProposal {
+        key: key.clone(),
+        repo,
+        provider: "claude".to_owned(),
+        detector: "file_read_across_runs".to_owned(),
+        detector_version: 1,
+        remedy: "split_file".to_owned(),
+        subject_kind: SubjectKind::File,
+        subject: format!("src/f{n}.rs"),
+        metric: "file_read_sessions".to_owned(),
+        unit: "sessions".to_owned(),
+        estimate: false,
+        baseline_value: Some(6),
+        threshold: 5,
+        target_value: Some(2),
+        window: Some((at_ms - 14 * DAY, at_ms)),
+        sample: 10,
+        guard: None,
+        impact_eqv_estimate: impact,
+        params_json: "{}".to_owned(),
+        evidence_json: format!(r#"["session s-{n} read src/f{n}.rs"]"#),
+        at_ms,
+    })];
+    if promoted {
+        writes.push(Write::ProposalSeen {
+            key: key.clone(),
+            at_ms: at_ms + 1,
+        });
+    }
+    served.store.writer().write(writes).await.unwrap();
+    key
+}
+
+/// The cards of repository `repo`'s local-file board.
+fn cards(world: &World, repo: &str) -> Vec<bosun_queue::Card> {
+    use bosun_queue::Queue;
+
+    let path = world.dir.path().join(format!("{repo}-board.toml"));
+    bosun_queue::LocalFile::new(&path).poll(None).unwrap().cards
+}
+
+/// `identity`'s stored row of proposal `key`.
+async fn row(world: &World, identity: &str, key: &str) -> bosun_store::ProposalRow {
+    world.state.identities[identity]
+        .store
+        .reader()
+        .proposal(key)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// Whether `body` has the line `Proposal: <key>`.
+fn names(body: &str, key: &str) -> bool {
+    let line = format!("Proposal: {key}");
+    body.lines().any(|l| l == line)
+}
+
+/// #252: a proposal of a repository that opted in becomes one draft card in Backlog on its
+/// board, naming it, and the row is `published` with the card's key; a sighting gets none, and
+/// a second pass writes nothing (`mutant_heat_publish_sighting` takes the sighting too, a
+/// second card; `mutant_heat_publish_published_again` takes the published row again, which the
+/// store refuses).
+#[tokio::test]
+async fn a_promoted_proposal_becomes_one_draft_in_backlog_and_a_sighting_none() {
+    use bosun_core::proposal::ProposalState;
+
+    let world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let now = crate::overview::now_ms();
+    let proposal = seed_proposal(&world, "b", 0, 1, Some(100), true, now - DAY).await;
+    let sighting = seed_proposal(&world, "b", 0, 2, Some(900), false, now - DAY).await;
+    let heat = &world.state.identities["b"].heat;
+
+    assert_eq!(heat.publish("beta", now, false).await, Ok(1));
+    let cards = cards(&world, "beta");
+    assert_eq!(cards.len(), 1, "{}", world.board("beta"));
+    let card = &cards[0];
+    assert!(card.draft, "{card:?}");
+    assert_eq!(card.column, bosun_queue::Column::Backlog, "{card:?}");
+    assert!(names(&card.body, &proposal), "{}", card.body);
+    assert!(
+        card.title.starts_with("Heat: split_file for src/f1.rs"),
+        "{card:?}"
+    );
+
+    let published = row(&world, "b", &proposal).await;
+    assert_eq!(published.state, ProposalState::Published, "{published:?}");
+    assert_eq!(published.card_key.as_deref(), Some("#1"), "{published:?}");
+    assert_eq!(published.issue_number, Some(1), "{published:?}");
+    assert_eq!(published.published_ms, Some(now), "{published:?}");
+    let seen_once = row(&world, "b", &sighting).await;
+    assert_eq!(seen_once.state, ProposalState::Open, "{seen_once:?}");
+    assert_eq!(seen_once.card_key, None, "{seen_once:?}");
+
+    let before = world.board("beta");
+    assert_eq!(heat.publish("beta", now + 60_000, false).await, Ok(0));
+    assert_eq!(world.board("beta"), before);
+    world.close().await;
+}
+
+/// #252: at most three drafts per repository in any 24 hours, counted from the stored
+/// publication times: the three highest impacts first, none an hour later, the other two once
+/// the first three are more than a day old (`mutant_heat_publish_no_rate_limit`).
+#[tokio::test]
+async fn publishing_stops_at_three_a_day_per_repository() {
+    use bosun_core::proposal::ProposalState::{Open, Published};
+
+    let world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let now = crate::overview::now_ms();
+    let mut keys = Vec::new();
+    for (n, impact) in [(1, 10), (2, 50), (3, 30), (4, 40), (5, 20)] {
+        keys.push(seed_proposal(&world, "b", 0, n, Some(impact), true, now - DAY).await);
+    }
+    let heat = &world.state.identities["b"].heat;
+
+    assert_eq!(heat.publish("beta", now, false).await, Ok(3));
+    let mut states = Vec::new();
+    for key in &keys {
+        states.push(row(&world, "b", key).await.state);
+    }
+    assert_eq!(states, [Open, Published, Published, Published, Open]);
+    assert_eq!(cards(&world, "beta").len(), 3);
+
+    let hour = 60 * 60 * 1000;
+    assert_eq!(heat.publish("beta", now + hour, false).await, Ok(0));
+    assert_eq!(cards(&world, "beta").len(), 3);
+
+    // The window is inclusive: a day and a millisecond after, the first three are out of it.
+    assert_eq!(heat.publish("beta", now + DAY + 1, false).await, Ok(2));
+    assert_eq!(cards(&world, "beta").len(), 5);
+    for key in &keys {
+        assert_eq!(row(&world, "b", key).await.state, Published, "{key}");
+    }
+    world.close().await;
+}
+
+/// #252: a repository without `publish_proposals` gets no draft and its proposals stay open
+/// (`mutant_heat_publish_ignores_opt_in`).
+#[tokio::test]
+async fn a_repository_without_the_opt_in_gets_no_draft() {
+    use bosun_core::proposal::ProposalState;
+
+    let world = World::with_boards(&[("b", &[("beta", Some(false))])]).await;
+    let now = crate::overview::now_ms();
+    let key = seed_proposal(&world, "b", 0, 1, Some(100), true, now - DAY).await;
+    let heat = &world.state.identities["b"].heat;
+    assert_eq!(heat.publish("beta", now, false).await, Ok(0));
+    assert_eq!(world.board("beta"), "");
+    assert_eq!(row(&world, "b", &key).await.state, ProposalState::Open);
+    world.close().await;
+}
+
+/// #252, #2: a proposal reaches only the board of its own repository, of its own identity:
+/// `b`'s passes put `beta`'s proposal on `beta`'s board and `gamma`'s on `gamma`'s, and `a`'s
+/// `alpha` gets nothing (`mutant_heat_publish_any_repo` reads every repository's proposals of
+/// the identity).
+#[tokio::test]
+async fn a_proposal_is_published_only_to_the_board_of_its_own_repository_and_identity() {
+    let world = World::with_boards(&[
+        ("a", &[("alpha", Some(true))]),
+        ("b", &[("beta", Some(true)), ("gamma", Some(true))]),
+    ])
+    .await;
+    let now = crate::overview::now_ms();
+    let beta = seed_proposal(&world, "b", 0, 1, Some(100), true, now - DAY).await;
+    let gamma = seed_proposal(&world, "b", 1, 2, Some(100), true, now - DAY).await;
+    let b = &world.state.identities["b"].heat;
+    assert_eq!(b.publish("beta", now, false).await, Ok(1));
+    assert_eq!(b.publish("gamma", now, false).await, Ok(1));
+    let a = &world.state.identities["a"].heat;
+    assert_eq!(a.publish("alpha", now, false).await, Ok(0));
+
+    for (repo, own, other) in [("beta", &beta, &gamma), ("gamma", &gamma, &beta)] {
+        let cards = cards(&world, repo);
+        assert_eq!(cards.len(), 1, "{repo}: {}", world.board(repo));
+        assert!(names(&cards[0].body, own), "{repo}: {}", cards[0].body);
+        assert!(!world.board(repo).contains(other.as_str()), "{repo}");
+    }
+    assert_eq!(world.board("alpha"), "");
+    world.close().await;
+}
+
+/// #252: while the kill switch is thrown nothing is written to the board and the proposal stays
+/// open; once released, it is published (`mutant_heat_publish_during_kill_switch`).
+#[tokio::test]
+async fn the_kill_switch_holds_publishing() {
+    use bosun_core::proposal::ProposalState;
+
+    let world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let now = crate::overview::now_ms();
+    let key = seed_proposal(&world, "b", 0, 1, Some(100), true, now - DAY).await;
+    let heat = &world.state.identities["b"].heat;
+    assert_eq!(heat.publish("beta", now, true).await, Ok(0));
+    assert_eq!(world.board("beta"), "");
+    assert_eq!(row(&world, "b", &key).await.state, ProposalState::Open);
+
+    assert_eq!(heat.publish("beta", now + 1, false).await, Ok(1));
+    assert_eq!(row(&world, "b", &key).await.state, ProposalState::Published);
+    assert_eq!(cards(&world, "beta").len(), 1);
+    world.close().await;
+}
+
+/// #252: the timer publishes right after the evaluation that promoted a sighting, in the same
+/// tick: nothing at the tick that only sighted it, one draft at the tick that promoted it
+/// (`mutant_heat_tick_never_publishes`).
+#[tokio::test]
+async fn a_tick_publishes_what_its_evaluation_promoted() {
+    use crate::heat::SETTLE_MS;
+    use bosun_core::proposal::ProposalState;
+
+    let world =
+        World::with_boards(&[("a", &[("alpha", None)]), ("b", &[("beta", Some(true))])]).await;
+    seed_b(&world).await;
+    let served = &world.state.identities["b"];
+    let now = crate::overview::now_ms();
+
+    let first = served.heat.tick("b", now).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].1.sightings, 1, "{first:?}");
+    assert_eq!(world.board("beta"), "");
+
+    let ended = now + 90_000;
+    end_session_at(&world, 0, ended).await;
+    let second = served.heat.tick("b", ended + SETTLE_MS).await;
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].1.error, None, "{second:?}");
+    assert_eq!(second[0].1.promoted, 1, "{second:?}");
+
+    let key = only(&world).await["key"].as_str().unwrap().to_owned();
+    let cards = cards(&world, "beta");
+    assert_eq!(cards.len(), 1, "{}", world.board("beta"));
+    assert!(cards[0].draft, "{:?}", cards[0]);
+    assert!(names(&cards[0].body, &key), "{}", cards[0].body);
+    let published = row(&world, "b", &key).await;
+    assert_eq!(published.state, ProposalState::Published, "{published:?}");
+    assert_eq!(published.published_ms, Some(ended + SETTLE_MS));
+    world.close().await;
+}

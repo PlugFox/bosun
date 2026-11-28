@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT seen_count FROM proposal WHERE proposal_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "seen_count",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposal",
+            "name": "seen_count"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7c384d8eb35d08c9ec8297009294ed39611aa53dde7bc4fb7cdf01ac21780d2d"
+}

@@ -24,7 +24,9 @@
 //! evaluation's batch never carries a step for a proposal the user moved after it read them.
 //!
 //! Besides `heat.evaluate`, a timer per identity ([`Heat::spawn`]) evaluates its repositories
-//! through the same handle and mutex. What is due is decided from what is stored, per
+//! through the same handle and mutex, and publishes after each evaluation that succeeded (see
+//! below); `heat.evaluate` never publishes, so it writes only heat's own rows and needs no
+//! operator token. What is due is decided from what is stored, per
 //! repository ([`due`] over its [`HeatEvaluationRow`] and its newest finished session of the
 //! loop, [`bosun_heat::newest_session`]), so a restart of the daemon neither delays nor repeats
 //! an evaluation: a repository is evaluated [`SETTLE_MS`] after a session of it finished (at
@@ -32,8 +34,43 @@
 //! failed evaluation is stored with its error and retried [`RETRY_MS`] later. Whether an
 //! evaluation counts what it finds again is the fresh rule of [`bosun_heat::reconcile_fresh`],
 //! so `heat.evaluate` always evaluates and asking twice changes nothing.
+//!
+//! # Publishing (#252)
+//!
+//! A repository with `repo.<name>.publish_proposals = true` gets each of its proposals (a
+//! finding seen by two evaluations; never a sighting) as one draft card in Backlog on its own
+//! board ([`Heat::publish`], the text of [`crate::heat_card`]). Never Ready: a proposal is a
+//! hypothesis with numbers, not a specified card; the planner specifies it (scope, acceptance,
+//! mutants, verdict) and keeps its `Proposal: <key>` line, which links the landing. The body has
+//! no `bosun` block, so even moved to Ready it fails lint (and a draft fails lint there anyway).
+//!
+//! - **Opt-in, default off.** The text is derived from transcripts and lands on a board others
+//!   may read (an organisation's project of a work identity), the detectors' noise is not
+//!   measured yet, and `bosun heat --format md` gives the planner every proposal already.
+//! - **Only from the timer.** The pass runs in [`Heat::tick`] right after a repository's
+//!   evaluation succeeded, so as often as evaluations do (a finished session, or once a day),
+//!   and a failure (a public project, a lost scope) is retried at the next evaluation, not
+//!   every tick. Never while the kill switch is thrown
+//!   ([`Control::board_writes_stopped`]).
+//! - **The proposal row is its own outbox.** An `open` proposal with `seen_count >= 2` is the
+//!   pending write and `published` its acknowledgement; `create_draft` is idempotent per key,
+//!   so a crash between the draft and the step re-sends the same key and finds the same card.
+//!   The store refuses to publish a sighting, or a published proposal again.
+//! - **At most [`PUBLISH_PER_DAY`] drafts per repository in any [`DAY_MS`]**, counted from the
+//!   stored `published_ms`, so a restart does not reset it: the planner specifies each by hand,
+//!   and more a day is a backlog nobody reads. `MAX_ACTIVE` bounds the total.
+//! - **Identity isolation (#2).** Each identity's [`Heat`] holds its own store, its own
+//!   repositories and only their boards, so a proposal is read from one identity's store and
+//!   written to the board of the repository it was found in, under that identity's `gh`.
+//! - The pass holds the identity's mutex between its read and its step, so a `heat.dismiss`
+//!   cannot interleave and leave a draft for a proposal it dismissed meanwhile.
+//!
+//! Out of scope: a dismissed or expired proposal leaves its draft on the board (removing the
+//! user's cards is the user's), and the planner is not told through the notify outbox that a
+//! draft was published.
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bosun_api::rpc::{ErrorObject, code};
@@ -49,6 +86,8 @@ use serde_json::Value;
 use tokio::task::JoinHandle;
 
 use crate::api::{call, failed};
+use crate::control::Control;
+use crate::executor::board::Shared;
 use crate::overview::now_ms;
 use crate::state::{Served, State};
 
@@ -62,6 +101,8 @@ pub(crate) const RETRY_MS: i64 = 60 * 60 * 1000;
 /// the ingest of its transcript has had time: the ingest runs on its own schedule (its watcher
 /// and its periodic scan), not with the end of the session.
 pub(crate) const SETTLE_MS: i64 = 2 * 60 * 1000;
+/// The most drafts the publish pass writes per repository in any [`DAY_MS`].
+pub(crate) const PUBLISH_PER_DAY: usize = 3;
 /// How often the timer asks [`due`].
 const TICK: Duration = Duration::from_secs(60);
 
@@ -122,25 +163,54 @@ pub(crate) fn failure<T>(key: &str, now_ms: i64, outcome: &Result<T, String>) ->
 
 /// The evaluations of one identity: its reader, its writer (the daemon is the store's single
 /// writer) and its repositories, by name. Clones share one mutex.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Heat {
     reader: Reader,
     writer: Writer,
     repos: Arc<Vec<(String, Repo)>>,
+    /// The board of each repository that has one, by repository name: where its proposals are
+    /// published, and nowhere else.
+    boards: Arc<BTreeMap<String, Shared>>,
+    /// The daemon's control, for the kill switch: attached once the daemon has it. Until then
+    /// the timer publishes nothing.
+    control: Arc<OnceLock<Control>>,
     /// Held for the whole of an evaluation, the timer's and `heat.evaluate`'s alike, and around
-    /// the read and write of `heat.dismiss` and `heat.land`.
+    /// the read and write of `heat.dismiss` and `heat.land`, and of each publish pass.
     running: Arc<tokio::sync::Mutex<()>>,
 }
 
+impl std::fmt::Debug for Heat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Heat")
+            .field("repos", &self.repos)
+            .field("boards", &self.boards.keys().collect::<Vec<_>>())
+            .field("control", &self.control)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Heat {
-    /// The evaluations of the identity whose store is `store` and repositories `repos`.
-    pub(crate) fn of(store: &bosun_store::Store, repos: Vec<(String, Repo)>) -> Self {
+    /// The evaluations of the identity whose store is `store`, repositories `repos` and boards
+    /// `boards` (by repository name; a repository without a board is absent).
+    pub(crate) fn of(
+        store: &bosun_store::Store,
+        repos: Vec<(String, Repo)>,
+        boards: BTreeMap<String, Shared>,
+    ) -> Self {
         Self {
             reader: store.reader().clone(),
             writer: store.writer().clone(),
             repos: Arc::new(repos),
+            boards: Arc::new(boards),
+            control: Arc::default(),
             running: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// Gives the timer the daemon's control: from now on its publish passes run, held while
+    /// the kill switch is thrown.
+    pub(crate) fn attach(&self, control: Control) {
+        let _ = self.control.set(control);
     }
 
     /// The identity's mutex of evaluations and of the user's writes, held until the guard drops.
@@ -198,11 +268,127 @@ impl Heat {
                 continue;
             }
             match self.evaluate(identity, Some(name), now_ms).await {
-                Ok(evaluated) => out.extend(evaluated),
+                Ok(evaluated) => {
+                    let succeeded = evaluated.iter().any(|(_, s)| s.error.is_none());
+                    out.extend(evaluated);
+                    // Mutant (`mutant_heat_tick_never_publishes`): the timer only evaluates.
+                    if succeeded && !cfg!(mutant_heat_tick_never_publishes) {
+                        // Not attached yet: held, as with the kill switch thrown.
+                        let stopped = self.control.get().is_none_or(Control::board_writes_stopped);
+                        if let Err(e) = self.publish(name, now_ms, stopped).await {
+                            crate::log::log!(
+                                "bosund: identity {identity}: heat of {name}: publishing: {e}"
+                            );
+                        }
+                    }
+                }
                 Err(e) => crate::log::log!("bosund: identity {identity}: heat: {e}"),
             }
         }
         out
+    }
+
+    /// Publishes the proposals of the repository named `repo` at `now_ms` as draft cards on
+    /// its board, under the identity's mutex: nothing while `stopped` (the kill switch), for a
+    /// repository without `publish_proposals` or without a board. The open proposals (seen at
+    /// least twice), highest impact first (none last), then oldest, then by key, up to what is
+    /// left of [`PUBLISH_PER_DAY`] in the last [`DAY_MS`]: each one's draft, then its
+    /// `Published` step. The drafts published.
+    ///
+    /// # Errors
+    ///
+    /// `repo` names no repository of the identity, or the board's or the store's first error,
+    /// which ends the pass: the rows left stay `open` for the next one.
+    pub(crate) async fn publish(
+        &self,
+        repo: &str,
+        now_ms: i64,
+        stopped: bool,
+    ) -> Result<u64, String> {
+        // Mutant (`mutant_heat_publish_during_kill_switch`): the kill switch is ignored.
+        if stopped && !cfg!(mutant_heat_publish_during_kill_switch) {
+            return Ok(0);
+        }
+        let (_, config) = self
+            .repos
+            .iter()
+            .find(|(n, _)| n == repo)
+            .ok_or_else(|| format!("no repository named {repo:?}"))?;
+        // Mutant (`mutant_heat_publish_ignores_opt_in`): every repository publishes.
+        if !config.publish_proposals && !cfg!(mutant_heat_publish_ignores_opt_in) {
+            return Ok(0);
+        }
+        let Some(board) = self.boards.get(repo) else {
+            return Ok(0);
+        };
+        let _running = self.lock().await;
+        // Mutant (`mutant_heat_publish_any_repo`): every repository's proposals are read.
+        let asked = if cfg!(mutant_heat_publish_any_repo) {
+            None
+        } else {
+            Some(config.key.as_str())
+        };
+        let rows = self
+            .reader
+            .proposals(asked)
+            .await
+            .map_err(|e| e.to_string())?;
+        let recent = rows
+            .iter()
+            .filter(|row| row.published_ms.is_some_and(|at| at >= now_ms - DAY_MS))
+            .count();
+        // Mutant (`mutant_heat_publish_no_rate_limit`): no daily limit.
+        let left = if cfg!(mutant_heat_publish_no_rate_limit) {
+            usize::MAX
+        } else {
+            PUBLISH_PER_DAY.saturating_sub(recent)
+        };
+        let mut candidates: Vec<&ProposalRow> = rows
+            .iter()
+            .filter(|row| {
+                // Mutant (`mutant_heat_publish_published_again`): a published row is taken too.
+                let state = row.state == ProposalState::Open
+                    || (cfg!(mutant_heat_publish_published_again)
+                        && row.state == ProposalState::Published);
+                // Mutant (`mutant_heat_publish_sighting`): a sighting is taken too.
+                state && (row.seen_count >= 2 || cfg!(mutant_heat_publish_sighting))
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            let impact = |row: &ProposalRow| std::cmp::Reverse(row.impact_eqv_estimate);
+            impact(a)
+                .cmp(&impact(b))
+                .then(a.created_ms.cmp(&b.created_ms))
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        let mut published = 0;
+        for row in candidates.into_iter().take(left) {
+            let (key, title, body) = crate::heat_card::draft(row, &subject(row));
+            let queue = board.clone();
+            let draft =
+                tokio::task::spawn_blocking(move || queue.create_draft(&key, &title, &body))
+                    .await
+                    .map_err(|e| format!("the draft of proposal {} stopped: {e}", row.key))?
+                    .map_err(|e| format!("the draft of proposal {}: {e}", row.key))?;
+            self.writer
+                .write(vec![Write::ProposalStep {
+                    key: row.key.clone(),
+                    step: ProposalStep::Published {
+                        card_key: draft.card_key.clone(),
+                        issue_number: draft.item.map(|i| i.0),
+                    },
+                    at_ms: now_ms,
+                }])
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::log::log!(
+                "bosund: heat: published proposal {} as {} on {repo}",
+                row.key,
+                draft.card_key
+            );
+            published += 1;
+        }
+        Ok(published)
     }
 
     /// Evaluates the repository named `repo`, or each one, at `now_ms`, and writes each
@@ -406,7 +592,9 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
     }
 }
 
-/// Evaluates now, with the real clock, the identity's repository `p.repo` or each of them.
+/// Evaluates now, with the real clock, the identity's repository `p.repo` or each of them. It
+/// writes only heat's own rows, so it takes no operator token: it never publishes a draft
+/// (only the timer does, [`Heat::tick`]).
 async fn evaluate(state: &State, p: &HeatEvaluateParams) -> Result<HeatEvaluation, ErrorObject> {
     let served = state.identity(&p.identity)?;
     let now = now_ms();
@@ -652,10 +840,17 @@ fn confounder(params: &Value) -> Option<String> {
     ))
 }
 
+/// The subject of `row` as shown ([`shown_subject`] over its stored parameters): what
+/// `heat.list` shows and a published draft names.
+pub(crate) fn subject(row: &ProposalRow) -> String {
+    let params: Value = serde_json::from_str(&row.params_json).unwrap_or(Value::Null);
+    shown_subject(row, &params)
+}
+
 /// The subject as shown: for a file or a directory the `subject_path` its sighting stored
 /// (#249), else (a row older than it) its key with `/`; any other subject as stored. The key
 /// itself stays the stored subject: the dedup and the follow-up read it.
-fn shown_subject(row: &ProposalRow, params: &Value) -> String {
+pub(crate) fn shown_subject(row: &ProposalRow, params: &Value) -> String {
     if !matches!(row.subject_kind, SubjectKind::File | SubjectKind::Dir) {
         return row.subject.clone();
     }

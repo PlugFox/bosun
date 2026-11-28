@@ -738,6 +738,85 @@ async fn a_parked_item_holds_no_lease_and_takes_it_again_to_resume() {
     assert!(rows.iter().all(|r| r.granted_ms.is_some()), "{rows:?}");
 }
 
+/// #7, #246: a session whose lease is refused never ran, and the fast-death breaker does not
+/// see it. With the breaker at one death, a card that needs `rig` parks on a rate limit (not a
+/// crash); while it is parked the test gives the item `other`, so the resume's request for
+/// `rig` is refused (the holder holds another set). The item ends Needs you
+/// (`config_changed`) and the repository is not paused
+/// (`mutant_breaker_counts_a_refused_lease`: the refusal is an unstarted agent's crash, which
+/// trips the breaker).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_lease_is_no_session_end_for_the_breaker() {
+    let mut scene = Scene::with_worktrees(None).await;
+    scene.config_more = format!(
+        "{RIG}[resource.other]\nkind = \"device\"\ncapacity = 1\n[daemon]\nfast_death_sessions \
+         = 1\n"
+    );
+    configure(&scene);
+    assert_eq!(scene.config().daemon.fast_death_sessions, 1);
+    let leases = Arc::new(
+        Leases::new(
+            &scene.config(),
+            &crate::leases::journal_path(&scene.path("state").join("bosun.token")),
+        )
+        .unwrap(),
+    );
+    scene.leases = Some(leases.clone());
+    scene.write_board(&[card_needing(1, "test -f done.txt", &["rig"])]);
+    scene.script(
+        1,
+        &[
+            format!(
+                "once {} replay {}",
+                scene.path("m1").display(),
+                Scene::stream("limit-no-reset.jsonl")
+            ),
+            format!("once {} exit 1", scene.path("m2").display()),
+            "commit done.txt done".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    let id = ItemId::new("demo#1");
+    let item = Holder::Item(id.clone());
+
+    wait_for("the limit to park the item", LIMIT, async || {
+        let state = scene.state(1).await;
+        matches!(state, Some(State::Parked(_))) || terminal(state)
+    })
+    .await;
+    let state = scene.state(1).await;
+    assert!(matches!(state, Some(State::Parked(_))), "{state:?}");
+    assert_eq!(leases.holds(&item), Vec::<String>::new());
+    leases
+        .acquire(Request {
+            holder: item.clone(),
+            names: vec!["other".to_owned()],
+            repo: "demo".to_owned(),
+            identity: "test".to_owned(),
+            writer: None,
+        })
+        .await
+        .unwrap();
+
+    // Past the park: the resume asks for `rig` and is refused.
+    scene.clock.advance(Duration::from_mins(16));
+    let mut state = None;
+    wait_for("the refusal to end the item", LIMIT, async || {
+        state = scene.state(1).await;
+        terminal(state) || super::fast_death::tripped(&scene).is_some()
+    })
+    .await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(
+        super::fast_death::tripped(&scene),
+        None,
+        "the breaker saw the refused session"
+    );
+    assert_eq!(state, Some(State::NeedsYou(Reason::ConfigChanged)));
+    assert_eq!(scene.runs(1).await.len(), 1, "no session after the park");
+}
+
 /// E24: as `a_dirty_checkout_of_the_target_defers_the_landing_and_holds_the_queue`, with a card
 /// that needs `rig`: once the fast-forward is reported deferred, the item holds nothing and
 /// this process is granted `rig` at once. The test lets go and deletes the file: the item ends

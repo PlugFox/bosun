@@ -89,6 +89,13 @@ impl Heat {
         self.running.lock().await
     }
 
+    /// The mutex's guard if it is free now. The mutex is fair: a released guard goes to the
+    /// first waiter, so this is `None` right after a release while a call waits for it.
+    #[cfg(test)]
+    pub(crate) fn try_lock(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.running.try_lock().ok()
+    }
+
     /// The daily timer of the identity `identity`, for a daemon started at `started_ms`: every
     /// [`TICK`] it asks [`due`] and, when due, evaluates every repository through
     /// [`Heat::evaluate`] (which logs a repository that fails and goes on with the others),
@@ -420,7 +427,13 @@ async fn land(served: &Served, p: &HeatLandParams) -> Result<ProposalView, Error
             format!("{sha:?} is not a commit id: 7 to 40 hex digits"),
         ));
     }
-    let _running = served.heat.lock().await;
+    // Mutant (`mutant_heat_land_without_lock`): the landing does not wait for a running
+    // evaluation.
+    let _running = if cfg!(mutant_heat_land_without_lock) {
+        None
+    } else {
+        Some(served.heat.lock().await)
+    };
     let reader = served.store.reader();
     let row = reader
         .proposal(&p.key)

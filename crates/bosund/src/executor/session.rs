@@ -795,6 +795,11 @@ pub(crate) async fn session(
             // A refusal is the configuration's change since the daemon started (E24).
             Err(Some(e)) => {
                 shared.trouble(format!("{}: its leases: {e}", run.item));
+                // Mutant (`mutant_breaker_counts_a_refused_lease`): the refusal returns as an
+                // agent that could not be started, which the breaker counts.
+                if cfg!(mutant_breaker_counts_a_refused_lease) {
+                    return unstarted;
+                }
                 return Some(refused(Event::ConfigChanged));
             }
         }

@@ -256,11 +256,7 @@ fn opened(finding: &Finding, kind: SubjectKind, dedup: &str, now_ms: i64) -> New
     let keyed = if cfg!(mutant_heat_proposal_key_without_repo) {
         dedup.to_owned()
     } else {
-        format!(
-            "{}
-{dedup}",
-            finding.repo
-        )
+        format!("{}\n{dedup}", finding.repo)
     };
     NewProposal {
         key: proposal_key(&keyed, now_ms),

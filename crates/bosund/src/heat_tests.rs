@@ -580,43 +580,73 @@ async fn two_repositories_with_one_subject_get_two_proposals() {
     world.close().await;
 }
 
+/// Calls `method` with `params` on identity `b`'s proposal `key` while the test holds the
+/// identity's mutex of evaluations, and checks that the call waits for it: polled once, it is
+/// pending; the mutex released, it is not free (the mutex is fair, so a released guard goes to
+/// the first waiter, the call), and the proposal is still `open` (the call, not spawned, has not
+/// run since); awaited, it completes with the proposal in state `done`. The call's path is
+/// synchronous up to the lock, so its first poll queues it there however loaded the machine
+/// is; a call that skips the lock leaves the mutex free.
+async fn waits_for_the_lock(world: &World, method: &str, params: Value, key: &str, done: &str) {
+    use std::future::Future;
+    use std::task::Poll;
+
+    let served = &world.state.identities["b"];
+    let state = || async {
+        let row = served.store.reader().proposal(key).await.unwrap().unwrap();
+        row.state.as_str().to_owned()
+    };
+    let running = served.heat.lock().await;
+    let call = world.call(method, params);
+    tokio::pin!(call);
+    let early = std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await;
+    assert!(early.is_pending(), "{method} ran under the lock: {early:?}");
+    drop(running);
+    assert!(
+        served.heat.try_lock().is_none(),
+        "{method} did not wait for the lock"
+    );
+    assert_eq!(state().await, "open");
+
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(30), call)
+        .await
+        .unwrap_or_else(|_| panic!("{method} completes once the lock is released"))
+        .unwrap();
+    assert_eq!(answered["state"], done, "{answered}");
+    assert_eq!(state().await, done);
+}
+
+/// Identity `b`'s one proposal after two evaluations: its key.
+async fn promoted(world: &World) -> String {
+    seed_b(world).await;
+    evaluate(world, "b").await;
+    let second = evaluate(world, "b").await;
+    assert_eq!(second["promoted"], 1, "{second}");
+    only(world).await["key"].as_str().unwrap().to_owned()
+}
+
 /// #242: a dismissal holds the identity's mutex of evaluations around its read and write: while
-/// an evaluation holds it, the dismissal writes nothing, and it completes once the mutex is
-/// released (`mutant_heat_user_write_without_lock` dismisses without it).
+/// an evaluation holds it, the dismissal waits for it and writes nothing, and it completes once
+/// the mutex is released (`mutant_heat_user_write_without_lock` dismisses without it).
 #[tokio::test]
 async fn a_dismiss_waits_for_a_running_evaluation() {
     let world = World::new().await;
-    seed_b(&world).await;
-    evaluate(&world, "b").await;
-    let second = evaluate(&world, "b").await;
-    assert_eq!(second["promoted"], 1, "{second}");
-    let key = only(&world).await["key"].as_str().unwrap().to_owned();
-    let served = &world.state.identities["b"];
-    let state = || async {
-        let row = served.store.reader().proposal(&key).await.unwrap().unwrap();
-        row.state.as_str().to_owned()
-    };
-
-    {
-        let running = served.heat.lock().await;
-        let params = json!({"operator": crate::notify_tests::TOKEN, "identity": "b", "key": key,
+    let key = promoted(&world).await;
+    let params = json!({"operator": crate::notify_tests::TOKEN, "identity": "b", "key": key,
                         "reason": "synthetic"});
-        let dismiss = world.call("heat.dismiss", params);
-        tokio::pin!(dismiss);
-        let early = tokio::time::timeout(std::time::Duration::from_millis(500), &mut dismiss).await;
-        assert!(
-            early.is_err(),
-            "the dismissal ran under the lock: {early:?}"
-        );
-        assert_eq!(state().await, "open");
+    waits_for_the_lock(&world, "heat.dismiss", params, &key, "dismissed").await;
+    world.close().await;
+}
 
-        drop(running);
-        let dismissed = tokio::time::timeout(std::time::Duration::from_secs(30), dismiss)
-            .await
-            .expect("the dismissal completes once the lock is released")
-            .unwrap();
-        assert_eq!(dismissed["state"], "dismissed", "{dismissed}");
-        assert_eq!(state().await, "dismissed");
-    }
+/// #246: a manual landing holds the same mutex as a dismissal: while an evaluation holds it, the
+/// landing waits for it and writes nothing, and it completes once the mutex is released
+/// (`mutant_heat_land_without_lock` lands without it).
+#[tokio::test]
+async fn a_land_waits_for_a_running_evaluation() {
+    let world = World::new().await;
+    let key = promoted(&world).await;
+    let params = json!({"operator": crate::notify_tests::TOKEN, "identity": "b", "key": key,
+                        "sha": "abcdef1"});
+    waits_for_the_lock(&world, "heat.land", params, &key, "landed").await;
     world.close().await;
 }

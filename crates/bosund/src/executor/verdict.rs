@@ -422,14 +422,21 @@ async fn run_in(
     .await;
     let Some(checked) = checked else {
         // Killed during the check: a killed run; the unchecked run does not stand. Its child
-        // exited before the check; its row is told so, as a run killed while it ran.
-        let (recorded, told) = killed_in_check();
-        if let Some(recorded) = recorded {
-            record_end(shared, run, &verdict, recorded).await;
-        } else {
-            child_gone(shared, &started).await;
+        // exited before the check; its row is told so, as a run killed while it ran. The
+        // writes are the helper's, all of them and only them.
+        let key = *started.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut writes = killed_in_check(run, &verdict, key);
+        // Mutant (`mutant_verdict_kill_in_device_check_records_at_call_site`): the call site
+        // records the killed run as not ready whatever the helper decided.
+        if cfg!(mutant_verdict_kill_in_device_check_records_at_call_site) {
+            writes.extend(ended_writes(run, &verdict, RunResult::Unready));
         }
-        return (fail(told), Vec::new());
+        if !writes.is_empty()
+            && let Err(e) = shared.deps.writer.write(writes).await
+        {
+            shared.trouble(format!("the killed verdict run cannot be recorded: {e}"));
+        }
+        return (fail(KILLED), Vec::new());
     };
     if let Some(note) = &checked.note {
         // Stored before the event is applied: the Needs-you comment quotes it.
@@ -496,20 +503,42 @@ async fn child_gone(shared: &Shared, started: &Mutex<Option<ProcessKey>>) {
 /// What the machine is told of a verdict run killed while it ran: nothing is recorded for it.
 const KILLED: RunResult = RunResult::Fail;
 
-/// A run killed during its device check (#44 C), as one killed while it ran: what it records
-/// (nothing, so the store and the machine agree on the attempt's runs) and what the machine is
-/// told ([`KILLED`]).
-fn killed_in_check() -> (Option<RunResult>, RunResult) {
+/// The writes of `run` (its report `verdict`, its child `child` if one started) killed during
+/// its device check (#44 C), as of one killed while it ran: its child's row told it is gone,
+/// and no end of the run, so the store and the machine (told [`KILLED`]) agree on the
+/// attempt's runs. The call site makes exactly these.
+fn killed_in_check(run: &Run, verdict: &VerdictRun, child: Option<ProcessKey>) -> Vec<Write> {
     // Mutant (`mutant_verdict_kill_in_device_check_recorded`): the killed run is recorded as not
     // ready again.
     if cfg!(mutant_verdict_kill_in_device_check_recorded) {
-        (Some(RunResult::Unready), KILLED)
-    } else {
-        (None, KILLED)
+        return ended_writes(run, verdict, RunResult::Unready);
     }
+    child
+        .map(|key| Write::ChildGone {
+            pid: key.pid,
+            started_ms: key.start.raw().cast_signed(),
+        })
+        .into_iter()
+        .collect()
 }
 
 async fn record_end(shared: &Shared, run: &Run, verdict: &VerdictRun, result: RunResult) {
+    let writes = ended_writes(run, verdict, result);
+    if let Err(e) = shared.deps.writer.write(writes).await {
+        shared.trouble(format!("the verdict run cannot be recorded: {e}"));
+    }
+    shared.publish(EventBody::VerdictFinished {
+        item: run.item.to_string(),
+        attempt: run.attempt,
+        run: run.number,
+        result: events::run_result_name(result).to_owned(),
+        duration_ms: u64::try_from(verdict.duration.as_millis()).unwrap_or(u64::MAX),
+    });
+}
+
+/// The writes that record the end of `run` with `result`: its end, and its flaky tests when it
+/// passed after a run that did not.
+fn ended_writes(run: &Run, verdict: &VerdictRun, result: RunResult) -> Vec<Write> {
     let mut writes = vec![Write::VerdictEnded(VerdictEnd {
         item: run.item.clone(),
         attempt: run.attempt,
@@ -532,16 +561,7 @@ async fn record_end(shared: &Shared, run: &Run, verdict: &VerdictRun, result: Ru
             at_ms: now_ms(),
         });
     }
-    if let Err(e) = shared.deps.writer.write(writes).await {
-        shared.trouble(format!("the verdict run cannot be recorded: {e}"));
-    }
-    shared.publish(EventBody::VerdictFinished {
-        item: run.item.to_string(),
-        attempt: run.attempt,
-        run: run.number,
-        result: events::run_result_name(result).to_owned(),
-        duration_ms: u64::try_from(verdict.duration.as_millis()).unwrap_or(u64::MAX),
-    });
+    writes
 }
 
 #[cfg(test)]
@@ -550,10 +570,43 @@ mod tests {
 
     #[test]
     fn a_kill_during_the_device_check_records_no_verdict_run() {
-        let (recorded, told) = killed_in_check();
-        // Nothing stored, as for a run killed while it ran: `report_facts` and the machine
-        // then agree on the attempt's runs.
-        assert_eq!(recorded, None);
-        assert_eq!(told, KILLED);
+        use bosun_runner::verdict::StreamTail;
+        let run = Run {
+            item: ItemId::new("demo#1"),
+            attempt: 1,
+            number: 2,
+            first_failing: None,
+            unready: 0,
+        };
+        let tail = || StreamTail {
+            text: String::new(),
+            total_bytes: 0,
+        };
+        let verdict = VerdictRun {
+            outcome: Outcome::Pass,
+            exit: bosun_runner::ProcessExit { code: Some(0) },
+            duration: std::time::Duration::from_secs(1),
+            stdout: tail(),
+            stderr: tail(),
+            interleaved: tail(),
+        };
+        let pid = std::process::id();
+        let key = ProcessKey {
+            pid,
+            start: bosun_proc::start_time(pid).unwrap().unwrap(),
+        };
+        // Nothing of the run stored, as for a run killed while it ran: `report_facts` and the
+        // machine then agree on the attempt's runs. Its child is told gone.
+        let writes = killed_in_check(&run, &verdict, Some(key));
+        assert!(
+            !writes.iter().any(|w| matches!(w, Write::VerdictEnded(_))),
+            "{writes:?}"
+        );
+        assert!(
+            matches!(writes.as_slice(), [Write::ChildGone { pid: p, .. }] if *p == pid),
+            "{writes:?}"
+        );
+        assert_eq!(killed_in_check(&run, &verdict, None), Vec::<Write>::new());
+        assert_eq!(KILLED, RunResult::Fail);
     }
 }

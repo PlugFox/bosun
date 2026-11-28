@@ -17,6 +17,12 @@ const LIMIT: Duration = Duration::from_secs(180);
 /// the digest), and card 1 that needs `rig`, whose session commits `app.txt` with `new`, with
 /// `verdict` (`{device}` stands for the device's directory). Returns the scene and the device.
 async fn scene(verdict: &str) -> (Scene, PathBuf) {
+    scene_asking(verdict, "").await
+}
+
+/// [`scene`], whose digest command runs `before` first (a shell line ending in `;`, or
+/// nothing).
+async fn scene_asking(verdict: &str, before: &str) -> (Scene, PathBuf) {
     let mut scene = Scene::with_worktrees(None).await;
     let device = scene.path("device");
     std::fs::create_dir_all(&device).unwrap();
@@ -28,7 +34,7 @@ async fn scene(verdict: &str) -> (Scene, PathBuf) {
          [resource.rig.artifact.app]\n\
          local = \"out/app\"\n\
          device = '{on_device}/app'\n\
-         digest = 'sha256sum \"$BOSUN_ARTIFACT_DEVICE\" 2>/dev/null | cut -d\" \" -f1'\n"
+         digest = '{before}sha256sum \"$BOSUN_ARTIFACT_DEVICE\" 2>/dev/null | cut -d\" \" -f1'\n"
     );
     std::fs::write(&scene.config_path, scene.config_text("'docs/frozen'")).unwrap();
     let verdict = verdict.replace("{device}", &on_device);
@@ -161,4 +167,62 @@ async fn a_verdict_that_puts_its_own_build_on_the_device_stands() {
     // What the session committed (`commit` writes the text and a newline).
     assert_eq!(std::fs::read(device.join("app")).unwrap(), b"new\n");
     assert_eq!(unready_note(&scene).await, None);
+}
+
+/// #246: a kill (the kill switch) while the device check asks the device: the killed run is
+/// recorded as no run at all, as one killed while it ran. Its row has its start and no result,
+/// and the item parks `killed` to verify again. The digest command waits only in the run's own
+/// checkout (the one with `app.txt`), so the base verdict's check goes on at once
+/// (`mutant_verdict_kill_in_device_check_records_at_call_site` records the run `unready`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kill_during_the_device_check_records_no_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let (asked, go) = (dir.path().join("asked"), dir.path().join("go"));
+    let before = format!(
+        "if [ -f app.txt ]; then echo x > \"{}\"; while [ ! -f \"{}\" ]; do sleep 0.1; done; \
+         fi; ",
+        sh_path(&asked),
+        sh_path(&go)
+    );
+    let (scene, _device) = scene_asking("mkdir -p out && cp app.txt out/app", &before).await;
+    let (task, watcher) = scene.start(None);
+    wait_for("the device check to ask the device", LIMIT, async || {
+        asked.exists() || terminal(scene.state(1).await)
+    })
+    .await;
+    assert!(asked.exists(), "{:?}", scene.state(1).await);
+    assert_eq!(scene.state(1).await, Some(State::Verifying));
+
+    scene.control.set_killed(true);
+    wait_for("the item to park killed", LIMIT, async || {
+        matches!(
+            scene.state(1).await,
+            Some(State::Parked(bosun_core::Park {
+                reason: ParkReason::Killed,
+                ..
+            }))
+        ) || terminal(scene.state(1).await)
+    })
+    .await;
+    std::fs::write(&go, "x").unwrap();
+    task.abort();
+    watcher.abort();
+    let state = scene.state(1).await;
+    assert!(
+        matches!(
+            state,
+            Some(State::Parked(bosun_core::Park {
+                reason: ParkReason::Killed,
+                ..
+            }))
+        ),
+        "{state:?}"
+    );
+    assert_eq!(
+        verdicts(&scene).await,
+        [None],
+        "no result for the killed run"
+    );
+    let item = scene.item(1).await.unwrap();
+    assert_eq!(item.failed, 0, "{item:?}");
 }

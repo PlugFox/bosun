@@ -384,3 +384,45 @@ async fn stop_tries_the_pending_marks_once_more() {
     );
     world.close().await;
 }
+
+/// #246: a mark the store refuses at the send and again at the stop is logged before its last
+/// try, with its notices' ids, and logged again once that try is refused, each line with
+/// `warning:` first: the daemon aborts the drainer after its stop deadline, so the first line
+/// is said whatever the tries do. The row stays pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_refused_twice_is_logged_at_stop() {
+    const SINK: &str = "notify-outbox-tests-stop-marks-logged";
+    let world = World::new().await;
+    channel_with(&world, "a", SINK, &[("delay_ms", "1000")]).await;
+    // The drainer's first write is the mark of the send, its second the try at the stop: both
+    // refused.
+    let faults = world.state.identities["a"].notify.faults().clone();
+    faults.refuse_next.store(2, Ordering::SeqCst);
+    needs_you(&world, "a", "alpha").await;
+    wait_for("the send to begin", Duration::from_secs(10), async || {
+        bosun_notify::fake::sends(SINK) >= 1
+    })
+    .await;
+
+    world.state.identities["a"].notify.stop().await;
+    assert_eq!(bosun_notify::fake::sent(SINK).len(), 1);
+    assert_eq!(faults.refuse_next.load(Ordering::SeqCst), 0, "both refused");
+    let rows = pending(&world, "a").await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let ids = format!("{:?}", [rows[0].id]);
+    let lines = faults.lines.lock().unwrap().clone();
+    let warned = |what: &str| {
+        lines
+            .iter()
+            .filter(|l| l.starts_with("warning: ") && l.contains(&ids) && l.contains(what))
+            .count()
+    };
+    assert_eq!(warned("is pending at the stop"), 1, "{lines:#?}");
+    assert_eq!(warned("is lost at the stop"), 1, "{lines:#?}");
+    let pending_at = lines
+        .iter()
+        .position(|l| l.contains("is pending at the stop"));
+    let lost_at = lines.iter().position(|l| l.contains("is lost at the stop"));
+    assert!(pending_at < lost_at, "{lines:#?}");
+    world.close().await;
+}

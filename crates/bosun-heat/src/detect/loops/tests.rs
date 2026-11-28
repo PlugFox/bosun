@@ -378,9 +378,6 @@ fn a_flaky_test_of_an_attempt_before_the_window_is_not_counted() {
     let found = of(&detection, FLAKY_TEST_ACROSS_ATTEMPTS);
     assert_eq!(found.len(), 1, "{detection:#?}");
     assert_eq!(found[0].value, 2, "{found:#?}");
-    let lines = found[0].evidence.lines().join(
-        "
-",
-    );
+    let lines = found[0].evidence.lines().join("\n");
     assert!(!lines.contains("attempt 1"), "{lines}");
 }

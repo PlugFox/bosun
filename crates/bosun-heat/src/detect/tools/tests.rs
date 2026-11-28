@@ -367,3 +367,25 @@ fn a_provider_without_tool_figures_is_insufficient_with_its_own_reason() {
     );
     assert!(!NO_TOOL_FIGURES.contains("reingest"));
 }
+
+/// #246: T1's subject scrubs a shell call's command head, as R1's and V1's are: a token typed
+/// as the command's first word, split by a zero-width character, is redacted in the subject and
+/// reaches no finding (`mutant_heat_t1_subject_unscrubbed` keeps it raw).
+#[test]
+fn t1_scrubs_the_command_head() {
+    let body = "a".repeat(36);
+    let token = format!("ghp_\u{200B}{body}");
+    let mut scene = Scene::ten();
+    for n in 0..10 {
+        let from = 1_000_000 * i64::from(n + 1);
+        scene.timed(&session(n + 1), ("Bash", Some(&token)), from, 90_000);
+    }
+    let detection = scene.detect();
+    let t1 = of(&detection, TOOL_WALL_TIME);
+    assert_eq!(t1.len(), 1, "{detection:#?}");
+    assert_eq!(t1[0].subject, "Bash [redacted]");
+    assert!(
+        !format!("{:?}", detection.findings).contains(&body),
+        "no token reaches a finding"
+    );
+}

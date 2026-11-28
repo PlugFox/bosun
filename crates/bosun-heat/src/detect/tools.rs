@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bosun_core::publish::scrub;
 use bosun_store::ToolRow;
 
 use super::{
@@ -93,10 +94,19 @@ pub(crate) struct ToolCalls<'a> {
     result_bytes: u64,
 }
 
-/// T1's subject of `call`: its tool, and for a shell its command head.
+/// T1's subject of `call`: its tool, and for a shell its command head, scrubbed (cleaned of
+/// invisible characters, then redacted, #138) as R1's and V1's are: a token typed as a
+/// command's first word does not reach a proposal.
 fn subject(call: &ToolRow) -> String {
     match &call.target {
-        Some(head) if SHELLS.contains(&call.name.as_str()) => format!("{} {head}", call.name),
+        // Mutant (`mutant_heat_t1_subject_unscrubbed`): the head goes into the subject raw.
+        Some(head) if SHELLS.contains(&call.name.as_str()) => {
+            if cfg!(mutant_heat_t1_subject_unscrubbed) {
+                format!("{} {head}", call.name)
+            } else {
+                format!("{} {}", call.name, scrub(head))
+            }
+        }
         _ => call.name.clone(),
     }
 }

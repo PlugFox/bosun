@@ -72,12 +72,13 @@ pub(crate) type Stop = watch::Sender<bool>;
 
 /// The faults a test throws into a drainer: while `refuse_writes` is set, every write of the
 /// drainer fails, as a store that refuses writes would; `refuse_next` writes fail after it,
-/// each counting it down.
+/// each counting it down. `lines` keeps every line the drainer logged, for the test to read.
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct Faults {
     pub(crate) refuse_writes: std::sync::atomic::AtomicBool,
     pub(crate) refuse_next: std::sync::atomic::AtomicU32,
+    pub(crate) lines: Mutex<Vec<String>>,
 }
 
 /// The readers of every identity this daemon opened, for `mutant_notify_shared_channel` only:
@@ -127,28 +128,41 @@ impl Drainer {
         (task, stop)
     }
 
-    /// At a stop: each mark the store refused is written once more; the ones still refused are
-    /// logged, as their rows, pending in the store, may be sent again at the next start.
+    /// At a stop: each mark the store refused is logged, then written once more; the ones still
+    /// refused are logged again, as their rows, pending in the store, may be sent again at the
+    /// next start. The first lines come before any try: the daemon aborts this task after
+    /// [`STOP_DEADLINE`], and an abort inside the tries would drop the marks untried and unsaid.
     async fn last_marks(&self, memory: &mut Memory) {
         // Mutant (`mutant_outbox_stop_drops_pending_marks`): the marks are dropped untried.
         if cfg!(mutant_outbox_stop_drops_pending_marks) {
             return;
         }
-        for (channel, mark) in std::mem::take(&mut memory.unmarked) {
+        let pending = std::mem::take(&mut memory.unmarked);
+        for (channel, mark) in &pending {
+            self.warn(&format!(
+                "channel {channel}: the mark of notice(s) {:?} is pending at the stop and is \
+                 tried once more; unless it lands they may be sent again at the next start",
+                mark_ids(mark)
+            ));
+        }
+        for (channel, mark) in pending {
             if self.write(mark.clone()).await {
                 continue;
             }
-            let ids = match &mark {
-                Write::NoticesSent { ids, .. }
-                | Write::NoticesFailed { ids, .. }
-                | Write::NoticesDropped { ids, .. } => ids.clone(),
-                _ => Vec::new(),
-            };
-            self.log(&format!(
-                "warning: channel {channel}: the mark of notice(s) {ids:?} is lost at the \
-                 stop; they may be sent again at the next start"
+            self.warn(&format!(
+                "channel {channel}: the mark of notice(s) {:?} is lost at the stop; they may be \
+                 sent again at the next start",
+                mark_ids(&mark)
             ));
         }
+    }
+
+    /// Logs `line` as a warning: `warning:` first, as the loop's lines say it.
+    fn warn(&self, line: &str) {
+        self.say(&format!(
+            "warning: bosund: identity {}: {line}",
+            self.identity
+        ));
     }
 
     fn stopped(&self) -> bool {
@@ -158,7 +172,19 @@ impl Drainer {
     }
 
     fn log(&self, line: &str) {
-        crate::log::log!("bosund: identity {}: {line}", self.identity);
+        self.say(&format!("bosund: identity {}: {line}", self.identity));
+    }
+
+    /// Writes `line` to the daemon's log (and, in a test, to [`Faults::lines`]).
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    fn say(&self, line: &str) {
+        #[cfg(test)]
+        self.faults
+            .lines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(line.to_owned());
+        crate::log::log!("{line}");
     }
 
     /// One look at every live channel; a stop asked for ends it before the next channel.
@@ -403,6 +429,16 @@ fn dropped(rows: &[&NoticeRow], why: &str) -> Write {
         ids: rows.iter().map(|r| r.id).collect(),
         why: why.to_owned(),
         at_ms: now_ms(),
+    }
+}
+
+/// The ids of the notices `mark` marks.
+fn mark_ids(mark: &Write) -> Vec<i64> {
+    match mark {
+        Write::NoticesSent { ids, .. }
+        | Write::NoticesFailed { ids, .. }
+        | Write::NoticesDropped { ids, .. } => ids.clone(),
+        _ => Vec::new(),
     }
 }
 

@@ -4547,7 +4547,8 @@ const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "mutant_report_attempts_unbudgeted",
         issue: 247,
-        breaks: "the item report renders its attempts without the body's budget, and a body                  with long entries exceeds GitHub's cap",
+        breaks: "the item report renders its attempts without the body's budget, and a body \
+                 with long entries exceeds GitHub's cap",
         package: "bosun-core",
         check: Check::Test("publish::report::tests::maximal_facts_stay_under_the_cap"),
         platform: None,
@@ -4560,6 +4561,47 @@ const MUTANTS: &[Mutant] = &[
         check: Check::Test(
             "publish::report::tests::many_mid_sized_entries_keep_the_body_under_the_cap",
         ),
+        platform: None,
+    },
+    // #246: the refusals' and the device-check kill's writes checked where they are made, the
+    // user's writes waiting for the lock deterministically, T1's subject scrubbed.
+    Mutant {
+        name: "mutant_breaker_counts_a_refused_lease",
+        issue: 246,
+        breaks: "a session whose lease is refused returns as an agent that could not be started, \
+                 and the fast-death breaker counts it",
+        package: "bosund",
+        check: Check::Test(
+            "executor::tests::leases::a_refused_lease_is_no_session_end_for_the_breaker",
+        ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_verdict_kill_in_device_check_records_at_call_site",
+        issue: 246,
+        breaks: "the call site records a run killed during its device check as not ready, \
+                 whatever the helper decided",
+        package: "bosund",
+        check: Check::Test(
+            "executor::tests::artifacts::a_kill_during_the_device_check_records_no_result",
+        ),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_land_without_lock",
+        issue: 246,
+        breaks: "heat.land writes while an evaluation holds the identity's lock",
+        package: "bosund",
+        check: Check::Test("heat_tests::a_land_waits_for_a_running_evaluation"),
+        platform: None,
+    },
+    Mutant {
+        name: "mutant_heat_t1_subject_unscrubbed",
+        issue: 246,
+        breaks: "T1's subject keeps a shell call's command head raw: a token typed as its first \
+                 word reaches a proposal",
+        package: "bosun-heat",
+        check: Check::Test("detect::tools::tests::t1_scrubs_the_command_head"),
         platform: None,
     },
 ];

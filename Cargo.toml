@@ -688,6 +688,12 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   # summary leave, the latest first.
   "cfg(mutant_report_attempts_unbudgeted)",
   "cfg(mutant_report_drops_latest_attempt)",
+  # #246: the refusals' and the device-check kill's writes checked where they are made, the
+  # user's writes waiting for the lock deterministically, T1's subject scrubbed.
+  "cfg(mutant_breaker_counts_a_refused_lease)",
+  "cfg(mutant_verdict_kill_in_device_check_records_at_call_site)",
+  "cfg(mutant_heat_land_without_lock)",
+  "cfg(mutant_heat_t1_subject_unscrubbed)",
 ] }
 
 [workspace.lints.clippy]

@@ -720,6 +720,8 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   "cfg(mutant_heat_publish_any_repo)",
   "cfg(mutant_heat_publish_during_kill_switch)",
   "cfg(mutant_heat_tick_never_publishes)",
+  # #263: a session counts for freshness only once it settled, whoever evaluates.
+  "cfg(mutant_heat_fresh_unsettled)",
 ] }
 
 [workspace.lints.clippy]

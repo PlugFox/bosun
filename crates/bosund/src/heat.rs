@@ -81,6 +81,7 @@ use bosun_api::{
 };
 use bosun_config::Repo;
 use bosun_core::proposal::{LandedHow, ProposalState, SubjectKind, is_active};
+use bosun_heat::SETTLE_MS;
 use bosun_store::{HeatEvaluationRow, ProposalRow, ProposalStep, Reader, Write, Writer};
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -97,10 +98,6 @@ pub(crate) const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The wait after a failed evaluation before the next try: a deterministic failure is not
 /// retried and logged at every tick.
 pub(crate) const RETRY_MS: i64 = 60 * 60 * 1000;
-/// The wait after a session of the loop finished before its repository's evaluation, so that
-/// the ingest of its transcript has had time: the ingest runs on its own schedule (its watcher
-/// and its periodic scan), not with the end of the session.
-pub(crate) const SETTLE_MS: i64 = 2 * 60 * 1000;
 /// The most drafts the publish pass writes per repository in any [`DAY_MS`].
 pub(crate) const PUBLISH_PER_DAY: usize = 3;
 /// How often the timer asks [`due`].

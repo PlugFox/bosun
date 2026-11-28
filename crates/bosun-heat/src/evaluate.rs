@@ -8,7 +8,8 @@
 //! one transaction.
 //!
 //! An evaluation is **fresh** when the repository finished a session of the loop since the last
-//! stored evaluation ([`newest_session`] against the stored watermark, #248); only a fresh one
+//! stored evaluation ([`newest_session`] against the stored watermark, #248), at least
+//! [`SETTLE_MS`] ago (#263); only a fresh one
 //! counts its findings again ([`crate::reconcile_fresh`]). The batch ends with the
 //! [`Write::HeatEvaluated`] that stores the evaluation and its watermark, so the proposals and
 //! the watermark are written in one transaction.
@@ -27,6 +28,14 @@ use crate::reconcile::Summary;
 
 /// The window an evaluation looks at: the 14 days before it.
 pub const WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// The margin after a session of the loop ended before it counts for freshness (#263): a
+/// session counts only once it ended this long ago, so that the ingest of its transcript has
+/// had time (the ingest runs on its own schedule, its watcher and its periodic scan, not with
+/// the end of the session). [`evaluate`] reads the newest session up to `now_ms - SETTLE_MS`,
+/// whoever starts it, so an unsettled session stays newer than the stored watermark; the
+/// daemon's timer evaluates a repository once its newest session settled.
+pub const SETTLE_MS: i64 = 2 * 60 * 1000;
 
 /// What one evaluation of one repository found and would write.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -99,7 +108,14 @@ pub async fn evaluate(
     };
     let detection = detect(&inputs, scope, &Thresholds::default());
     let existing = reader.proposals(Some(repo)).await?;
-    let newest = newest_session(reader, repo, now_ms).await?;
+    // Only a settled session counts (#263). Mutant (`mutant_heat_fresh_unsettled`): no margin,
+    // so a session that ended a moment ago is fresh before its transcript is ingested.
+    let settled_ms = if cfg!(mutant_heat_fresh_unsettled) {
+        now_ms
+    } else {
+        now_ms - SETTLE_MS
+    };
+    let newest = newest_session(reader, repo, settled_ms).await?;
     // An absent watermark is older than any session (`None < Some`).
     let fresh = match reader.heat_evaluation(repo).await? {
         Some(last) if last.at_ms.is_some() => newest > last.run_ms,
@@ -214,3 +230,6 @@ impl Window {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -61,7 +61,7 @@ pub use detect::{
     UNOPENED_DOCUMENTS, VerdictEvidence, WallEvidence, detect,
 };
 pub use estimate::{BYTES_PER_TOKEN, estimates};
-pub use evaluate::{Evaluation, WINDOW_MS, evaluate, newest_session};
+pub use evaluate::{Evaluation, SETTLE_MS, WINDOW_MS, evaluate, newest_session};
 pub use exact::{Scope, exact};
 pub use followup::{DIR_READ_BYTES_PER_CLOSED_ITEM, DetectorStanding, measure, scaled, standings};
 pub use items::item_row;

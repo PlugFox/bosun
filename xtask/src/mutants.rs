@@ -4814,6 +4814,14 @@ const MUTANTS: &[Mutant] = &[
         check: Check::Test("heat_tests::a_tick_publishes_what_its_evaluation_promoted"),
         platform: None,
     },
+    Mutant {
+        name: "mutant_heat_fresh_unsettled",
+        issue: 263,
+        breaks: "an evaluation counts a session that ended inside the settle margin as new,                  before its transcript is ingested",
+        package: "bosun-heat",
+        check: Check::Test("evaluate::tests::a_session_inside_the_settle_margin_is_not_fresh_yet"),
+        platform: None,
+    },
 ];
 
 /// The card of #11 (part D) that adds the tool detectors X1, T1 and M1 of #210 over the columns

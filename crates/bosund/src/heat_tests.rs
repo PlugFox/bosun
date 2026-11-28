@@ -220,15 +220,16 @@ async fn end_session_at(world: &World, index: usize, ended_ms: i64) {
         .unwrap();
 }
 
-/// Ends another session of `b`'s repository `index` now, later than every session before it.
+/// Ends another session of `b`'s repository `index` at least `SETTLE_MS` before now (so an
+/// evaluation started at once counts it, #263), later than every session before it.
 async fn end_session(world: &World, index: usize) {
     let served = &world.state.identities["b"];
     let key = &served.repos[index].1.key;
-    let now = crate::overview::now_ms();
+    let settled = crate::overview::now_ms() - bosun_heat::SETTLE_MS;
     let newest = bosun_heat::newest_session(served.store.reader(), key, i64::MAX)
         .await
         .unwrap();
-    end_session_at(world, index, newest.map_or(now, |n| now.max(n + 1))).await;
+    end_session_at(world, index, newest.map_or(settled, |n| settled.max(n + 1))).await;
 }
 
 async fn evaluate(world: &World, identity: &str) -> Value {
@@ -733,7 +734,7 @@ async fn a_land_waits_for_a_running_evaluation() {
 /// session of it ended, at the next tick, freshly: the sighting is promoted.
 #[tokio::test]
 async fn a_finished_session_is_evaluated_at_the_next_tick() {
-    use crate::heat::SETTLE_MS;
+    use bosun_heat::SETTLE_MS;
 
     let world = World::new().await;
     seed_b(&world).await;
@@ -1178,8 +1179,8 @@ async fn the_kill_switch_holds_publishing() {
 /// (`mutant_heat_tick_never_publishes`).
 #[tokio::test]
 async fn a_tick_publishes_what_its_evaluation_promoted() {
-    use crate::heat::SETTLE_MS;
     use bosun_core::proposal::ProposalState;
+    use bosun_heat::SETTLE_MS;
 
     let world =
         World::with_boards(&[("a", &[("alpha", None)]), ("b", &[("beta", Some(true))])]).await;

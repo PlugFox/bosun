@@ -1600,7 +1600,7 @@ mod tests {
         assert_eq!(ok.status, Status::Ok, "{ok:?}");
         assert_eq!(
             ok.detail,
-            "installed (UserPromptSubmit, Notification, Stop, PreToolUse)"
+            "installed (UserPromptSubmit, Notification, Stop, PreToolUse, SessionStart)"
         );
 
         // Another identity's hook.
@@ -1616,6 +1616,20 @@ mod tests {
         let some = check();
         assert_eq!(some.status, Status::Warn, "{some:?}");
         assert!(some.detail.contains("Stop"), "{some:?}");
+        // The four events of an install before `SessionStart` (#208): install again.
+        let mut four = full.clone();
+        four["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SessionStart");
+        write(&four);
+        let older = check();
+        assert_eq!(older.status, Status::Warn, "{older:?}");
+        assert!(older.detail.contains("lacks SessionStart"), "{older:?}");
+        assert!(
+            older.fix.as_deref().unwrap().starts_with("install again"),
+            "{older:?}"
+        );
 
         // A path that is gone.
         let gone = command("test").replace("bosun.exe", "gone.exe");

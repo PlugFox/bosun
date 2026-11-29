@@ -9,7 +9,7 @@
 //!
 //! # `hook claude`
 //!
-//! Claude Code runs it on four events of a session a person runs in their own terminal, with
+//! Claude Code runs it on five events of a session a person runs in their own terminal, with
 //! the event's JSON on standard input (at most 1 MiB is read; a larger payload is dropped
 //! unread). It reduces the payload to which session, where, and what happened, and forwards
 //! that to `notify.hook` with the operator token, all within 3 s:
@@ -20,6 +20,7 @@
 //! | `Notification` | `waiting`, `kind` = its `notification_type` (`unknown` when absent) |
 //! | `PreToolUse` of `AskUserQuestion` | `waiting`, `kind` `question` (a dialog inside a turn is no `Stop`); every other tool is dropped |
 //! | `Stop` | `stopped`, `background` = its `background_tasks` plus its one-shot (`recurring: false`) `session_crons`; an absent array counts 0 |
+//! | `SessionStart` | `started`, `source` = its `source` (`startup`, `resume`, `clear`, `compact`, `fork`) |
 //!
 //! Every other event, and a payload without `session_id`, `transcript_path` or `cwd`, is
 //! dropped. The prompt, the notification's message and title, a tool's input and the
@@ -30,17 +31,22 @@
 //! A run's session does not load the user settings this hook is installed in
 //! (`--setting-sources project`); this is the second guard.
 //!
-//! It never prints and always exits 0: a bad payload, a daemon that is down, a missing token,
-//! a refusal or a timeout are all swallowed. Exit 2 would block the prompt or the end of the
-//! turn, and for `UserPromptSubmit` Claude Code adds standard output to the model's context: a
-//! notifier that can do either is worse than one that misses a message.
+//! It always exits 0: a bad payload, a daemon that is down, a missing token, a refusal or a
+//! timeout are all swallowed. Exit 2 would block the prompt or the end of the turn: a notifier
+//! that can do that is worse than one that misses a message. It prints one thing only: when the
+//! daemon answers a `started` with a `system_message` (the identity's unread Needs-you items),
+//! one line `{"systemMessage": ...}`, which Claude Code shows the user. Never plain text: for
+//! `SessionStart` and `UserPromptSubmit` Claude Code adds plain standard output to the model's
+//! context, and the items are for the person, not the model. A timeout prints nothing.
 //!
 //! # `hook install` and `hook uninstall`
 //!
 //! Both edit `<claude_config_dir>/settings.json` of the identity (from the configuration) and
 //! no other file: the identity's own Claude user settings, so a session is attributed to the
 //! identity whose directory it runs under (#2). `install` adds one group per event, each with
-//! one `async` command hook of timeout 10 s (`PreToolUse` with the matcher `AskUserQuestion`):
+//! one `async` command hook of timeout 10 s (`PreToolUse` with the matcher `AskUserQuestion`),
+//! but `SessionStart`'s: synchronous, timeout 5 s, since an async hook's `systemMessage`
+//! reaches the model on its next turn, not the user:
 //!
 //! ```text
 //! "<this bosun's path>" hook claude --identity <name> [--endpoint "<endpoint>"]
@@ -67,7 +73,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use bosun_api::{HookParams, method};
+use bosun_api::{HookAnswer, HookParams, method};
 use bosun_client::{Client, Endpoint};
 use bosun_config::SystemProbe;
 use clap::Subcommand;
@@ -89,7 +95,13 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(3);
 const MARK: &str = " hook claude --identity ";
 
 /// The events `install` writes, in its order.
-pub(crate) const EVENTS: [&str; 4] = ["UserPromptSubmit", "Notification", "Stop", "PreToolUse"];
+pub(crate) const EVENTS: [&str; 5] = [
+    "UserPromptSubmit",
+    "Notification",
+    "Stop",
+    "PreToolUse",
+    "SessionStart",
+];
 
 /// The settings file of a Claude configuration directory.
 pub(crate) const SETTINGS: &str = "settings.json";
@@ -97,7 +109,8 @@ pub(crate) const SETTINGS: &str = "settings.json";
 #[derive(Debug, Subcommand)]
 pub(crate) enum HookCommand {
     /// Claude Code's hook: reads one event's payload from standard input and forwards it,
-    /// reduced, to the daemon. Prints nothing and exits 0 whatever happens.
+    /// reduced, to the daemon. Prints at most the daemon's message for the user, as JSON, and
+    /// exits 0 whatever happens.
     Claude,
     /// Adds bosun's hook to the identity's Claude user settings (`<claude_config_dir>/settings.json`).
     #[command(after_help = crate::EXIT_CODES)]
@@ -118,6 +131,8 @@ pub(crate) struct Reduced {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) kind: Option<String>,
     pub(crate) background: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
 }
 
 /// Reduces one hook payload; `None` for what is not forwarded.
@@ -125,6 +140,7 @@ pub(crate) fn reduce(payload: &Value) -> Option<Reduced> {
     let text = |key: &str| payload.get(key).and_then(Value::as_str).map(str::to_owned);
     let (session_id, transcript_path, cwd) =
         (text("session_id")?, text("transcript_path")?, text("cwd")?);
+    let mut source = None;
     let (event, kind, background) = match payload.get("hook_event_name")?.as_str()? {
         "UserPromptSubmit" => {
             let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
@@ -175,6 +191,10 @@ pub(crate) fn reduce(payload: &Value) -> Option<Reduced> {
                 u32::try_from(tasks + one_shot).unwrap_or(u32::MAX),
             )
         }
+        "SessionStart" => {
+            source = Some(text("source").unwrap_or_else(|| "unknown".to_owned()));
+            ("started", None, 0)
+        }
         _ => return None,
     };
     Some(Reduced {
@@ -184,6 +204,7 @@ pub(crate) fn reduce(payload: &Value) -> Option<Reduced> {
         event: event.to_owned(),
         kind,
         background,
+        source,
     })
 }
 
@@ -193,7 +214,7 @@ pub(crate) enum Outcome {
     /// Nothing to forward, and why.
     Skipped(String),
     /// `notify.hook` answered.
-    Sent,
+    Sent(HookAnswer),
     /// The forward failed, and why.
     Failed(String),
 }
@@ -231,15 +252,15 @@ pub(crate) async fn forward(
             event: reduced.event,
             kind: reduced.kind,
             background: reduced.background,
+            source: reduced.source,
         };
         client
             .call::<method::NotifyHook>(&params)
             .await
-            .map_err(|e| e.to_string())?;
-        Ok::<(), String>(())
+            .map_err(|e| e.to_string())
     };
     match tokio::time::timeout(FORWARD_TIMEOUT, send).await {
-        Ok(Ok(())) => Outcome::Sent,
+        Ok(Ok(answer)) => Outcome::Sent(answer),
         Ok(Err(why)) => Outcome::Failed(why),
         Err(_) => Outcome::Failed("timed out".to_owned()),
     }
@@ -256,8 +277,29 @@ fn exit_code(outcome: &Outcome) -> u8 {
     0
 }
 
+/// Writes what `outcome` has for the user to `stdout`: one line `{"systemMessage": ...}` when
+/// the daemon answered one, else nothing. A failed write is swallowed.
+fn print(outcome: &Outcome, stdout: &mut dyn Write) {
+    let Outcome::Sent(HookAnswer {
+        system_message: Some(message),
+    }) = outcome
+    else {
+        return;
+    };
+    // Mutant `mutant_hook_start_prints_plain_text` (#208): the message is printed bare, which
+    // Claude Code adds to the model's context instead of showing the user.
+    let line = if cfg!(mutant = "mutant_hook_start_prints_plain_text") {
+        message.clone()
+    } else {
+        json!({"systemMessage": message}).to_string()
+    };
+    let _ = writeln!(stdout, "{line}");
+    let _ = stdout.flush();
+}
+
 /// `hook claude` as `main` runs it: reads at most [`MAX_PAYLOAD`] of `input`, forwards it,
-/// writes nothing to `stdout` (nor anywhere else) and returns the exit code with the outcome.
+/// writes at most the answer's `systemMessage` line to `stdout` (and nothing anywhere else)
+/// and returns the exit code with the outcome.
 pub(crate) async fn claude(
     input: &mut dyn Read,
     identity: Option<&str>,
@@ -265,8 +307,8 @@ pub(crate) async fn claude(
     var: &dyn Fn(&str) -> Option<String>,
     stdout: &mut dyn Write,
 ) -> (Outcome, u8) {
-    let _ = stdout;
     let outcome = claude_outcome(input, identity, endpoint, var).await;
+    print(&outcome, stdout);
     let code = exit_code(&outcome);
     (outcome, code)
 }
@@ -305,12 +347,15 @@ fn entry(command: &str) -> Value {
     json!({"type": "command", "command": command, "async": true, "timeout": 10})
 }
 
-/// The group `install` writes for `event`.
+/// The group `install` writes for `event`. `SessionStart`'s runs synchronously, for at most
+/// 5 s: an async hook's `systemMessage` would go to the model, not the user.
 fn group(event: &str, command: &str) -> Value {
-    if event == "PreToolUse" {
-        json!({"matcher": "AskUserQuestion", "hooks": [entry(command)]})
-    } else {
-        json!({"hooks": [entry(command)]})
+    match event {
+        "PreToolUse" => json!({"matcher": "AskUserQuestion", "hooks": [entry(command)]}),
+        "SessionStart" => {
+            json!({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
+        }
+        _ => json!({"hooks": [entry(command)]}),
     }
 }
 
@@ -730,7 +775,10 @@ mod tests {
                 with("Stop", json!({"last_assistant_message": SECRET_LAST})),
                 Some(("stopped", None, 0)),
             ),
-            (with("SessionStart", json!({"source": "startup"})), None),
+            (
+                with("SessionStart", json!({"source": "startup"})),
+                Some(("started", None, 0)),
+            ),
             (
                 json!({"hook_event_name": "Stop", "session_id": "s", "cwd": "/fixture"}),
                 None,
@@ -745,6 +793,8 @@ mod tests {
                     assert_eq!(r.event, event, "{payload}");
                     assert_eq!(r.kind.as_deref(), kind, "{payload}");
                     assert_eq!(r.background, background, "{payload}");
+                    let source = (event == "started").then(|| "startup".to_owned());
+                    assert_eq!(r.source, source, "{payload}");
                     assert_eq!(r.session_id, "s-1");
                     assert_eq!(r.cwd, "/fixture/repo");
                     assert_eq!(r.transcript_path, "/fixture/claude/projects/p/s-1.jsonl");
@@ -827,6 +877,34 @@ mod tests {
         assert_eq!(stdout, b"");
     }
 
+    #[test]
+    fn a_session_start_answer_is_printed_as_a_system_message() {
+        let message = "bosun test: 1 item(s) need you: demo#4 (lint)";
+        let mut stdout = Vec::new();
+        print(
+            &Outcome::Sent(HookAnswer {
+                system_message: Some(message.to_owned()),
+            }),
+            &mut stdout,
+        );
+        let text = String::from_utf8(stdout).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1, "{text:?}");
+        assert!(text.ends_with('\n'), "{text:?}");
+        let value: Value = serde_json::from_str(lines[0]).expect(&text);
+        assert_eq!(value, json!({"systemMessage": message}));
+
+        for quiet in [
+            Outcome::Sent(HookAnswer::default()),
+            Outcome::Failed("timed out".to_owned()),
+            Outcome::Skipped("not an event that is forwarded".to_owned()),
+        ] {
+            let mut stdout = Vec::new();
+            print(&quiet, &mut stdout);
+            assert_eq!(stdout, b"", "{quiet:?}");
+        }
+    }
+
     const CMD: &str = "\"C:/fixture/bin/bosun.exe\" hook claude --identity test";
     const MOVED: &str = "\"/fixture/other/bosun\" hook claude --identity test";
 
@@ -870,7 +948,7 @@ mod tests {
     fn install_keeps_the_users_hooks_and_is_idempotent() {
         let once = install(users(), CMD).unwrap();
         keeps_the_users(&once);
-        assert_eq!(bosun_groups(&once), 4, "{once}");
+        assert_eq!(bosun_groups(&once), 5, "{once}");
         for event in EVENTS {
             let groups = once["hooks"][event].as_array().unwrap();
             let ours: Vec<_> = groups
@@ -881,8 +959,14 @@ mod tests {
             let hook = &ours[0]["hooks"][0];
             assert_eq!(hook["command"], CMD);
             assert_eq!(hook["type"], "command");
-            assert_eq!(hook["async"], true);
-            assert_eq!(hook["timeout"], 10);
+            if event == "SessionStart" {
+                // Synchronous: its `systemMessage` is for the user, now.
+                assert_eq!(hook.get("async"), None, "{once}");
+                assert_eq!(hook["timeout"], 5);
+            } else {
+                assert_eq!(hook["async"], true);
+                assert_eq!(hook["timeout"], 10);
+            }
             if event == "PreToolUse" {
                 assert_eq!(ours[0]["matcher"], "AskUserQuestion");
             }
@@ -891,9 +975,16 @@ mod tests {
         assert_eq!(twice, once);
         let moved = install(twice, MOVED).unwrap();
         keeps_the_users(&moved);
-        assert_eq!(bosun_groups(&moved), 4, "{moved}");
-        assert_eq!(installed_commands(&moved), vec![MOVED; 4]);
-        assert_eq!(installed_events(&moved).len(), 4);
+        assert_eq!(bosun_groups(&moved), 5, "{moved}");
+        assert_eq!(installed_commands(&moved), vec![MOVED; 5]);
+        assert_eq!(installed_events(&moved).len(), 5);
+        // An install of the four events before `SessionStart` gains it.
+        let mut four = once.clone();
+        four["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SessionStart");
+        assert_eq!(install(four, CMD).unwrap(), once);
 
         // On a file: the backup is the user's file, the keys are kept.
         let dir = tempfile::tempdir().unwrap();
@@ -901,7 +992,7 @@ mod tests {
         std::fs::write(&file, users().to_string()).unwrap();
         let edited = edit(&file, |s| install(s, CMD), true).unwrap();
         assert!(edited.written);
-        assert_eq!(edited.events.len(), 4);
+        assert_eq!(edited.events.len(), 5);
         let backup = dir.path().join("settings.json.bosun-backup");
         let saved: Value =
             serde_json::from_str(&std::fs::read_to_string(&backup).unwrap()).unwrap();

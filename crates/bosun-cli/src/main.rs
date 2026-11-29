@@ -992,7 +992,8 @@ fn main() -> ExitCode {
         }
     };
     if let Command::Hook(hook::HookCommand::Claude) = &cli.command {
-        // Nothing on stdout or stderr, and 0, whatever happened (`hook.rs`).
+        // At most the `systemMessage` line on stdout, nothing on stderr, and 0, whatever
+        // happened (`hook.rs`).
         let var = |name: &str| std::env::var(name).ok();
         let (_, code) = runtime.block_on(hook::claude(
             &mut std::io::stdin().lock(),

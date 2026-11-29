@@ -1,0 +1,42 @@
+# #288 (#9, #10): the session slots of an identity and the repository priority.
+[[mutant]]
+name = "mutant_config_sessions_zero_accepted"
+breaks = "`identity.<name>.sessions = 0` is accepted, and the identity could never claim"
+package = "bosun-config"
+test = "tests::the_session_limit_and_the_priority_are_read_with_their_defaults"
+
+[[mutant]]
+name = "mutant_config_session_keys_hashed"
+breaks = "`sessions` and `priority` are part of the repository hash: changing one sends an item in flight to Needs you"
+package = "bosun-config"
+test = "tests::the_session_limit_and_the_priority_leave_the_repository_hash_alone"
+
+[[mutant]]
+name = "mutant_slots_limit_ignored"
+breaks = "a claim is granted whatever the count of slots held"
+package = "bosund"
+test = "slots::tests::a_claim_waits_for_a_free_slot_under_the_identitys_limit"
+
+[[mutant]]
+name = "mutant_slots_priority_ignored"
+breaks = "a lower repository claims while a higher one wants a slot"
+package = "bosund"
+test = "slots::tests::a_lower_repository_claims_only_when_no_higher_one_wants_a_slot"
+
+[[mutant]]
+name = "mutant_slots_unknown_ignored"
+breaks = "a claim is granted while another loop of the identity has not polled yet"
+package = "bosund"
+test = "slots::tests::a_repository_still_starting_or_just_released_holds_every_claim_back"
+
+[[mutant]]
+name = "mutant_slots_release_known"
+breaks = "a released seat is idle at once, and a lower loop slips in before it looks at its next card"
+package = "bosund"
+test = "slots::tests::a_repository_still_starting_or_just_released_holds_every_claim_back"
+
+[[mutant]]
+name = "mutant_cli_status_slots_unshown"
+breaks = "`bosun status` does not show the identity's session slots"
+package = "bosun-cli"
+test = "work::tests::the_status_shows_the_session_slots_and_who_waits_for_one"

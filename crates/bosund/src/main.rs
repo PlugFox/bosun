@@ -80,6 +80,7 @@ mod overview;
 mod pace;
 mod quarantine;
 mod repo_set;
+mod slots;
 mod state;
 #[cfg(test)]
 mod stream_tests;

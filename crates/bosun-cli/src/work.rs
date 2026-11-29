@@ -119,28 +119,9 @@ pub(crate) async fn status(global: &Global) -> Result<String, Failure> {
     Ok(output(global, sections))
 }
 
-fn render_status(o: &Overview, out: &mut String) {
-    out.push_str(&crate::render::header(&o.identity));
-    let _ = writeln!(
-        out,
-        "daemon {} since {}",
-        o.daemon_version,
-        time::format(o.started_ms)
-    );
-    if o.killed {
-        let _ = writeln!(out, "the kill switch is thrown");
-    }
-    if o.paused {
-        let _ = writeln!(out, "every repository is paused by hand");
-    }
-    if let Some(until) = o.daily_cap_until_ms {
-        let _ = writeln!(
-            out,
-            "the daily cap holds the queue until {}",
-            time::format(until)
-        );
-    }
-    for account in &o.accounts {
+/// The identity's accounts with their window limits (#10).
+fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
+    for account in accounts {
         if cfg!(mutant = "mutant_cli_status_window_unshown") {
             // Mutant (`mutant_cli_status_window_unshown`): no account line is printed.
             break;
@@ -169,6 +150,37 @@ fn render_status(o: &Overview, out: &mut String) {
             );
         }
     }
+}
+
+fn render_status(o: &Overview, out: &mut String) {
+    out.push_str(&crate::render::header(&o.identity));
+    let _ = writeln!(
+        out,
+        "daemon {} since {}",
+        o.daemon_version,
+        time::format(o.started_ms)
+    );
+    if o.killed {
+        let _ = writeln!(out, "the kill switch is thrown");
+    }
+    if o.paused {
+        let _ = writeln!(out, "every repository is paused by hand");
+    }
+    if let Some(until) = o.daily_cap_until_ms {
+        let _ = writeln!(
+            out,
+            "the daily cap holds the queue until {}",
+            time::format(until)
+        );
+    }
+    render_accounts(&o.accounts, out);
+    // The identity's session slots (#10).
+    // Mutant (`mutant_cli_status_slots_unshown`): the line is not printed.
+    if let Some(slots) = &o.sessions
+        && !cfg!(mutant = "mutant_cli_status_slots_unshown")
+    {
+        let _ = writeln!(out, "sessions: {} of {} in use", slots.held, slots.limit);
+    }
     for repo in &o.repos {
         let hold = repo
             .hold
@@ -179,7 +191,21 @@ fn render_status(o: &Overview, out: &mut String) {
             .tripped
             .as_deref()
             .map_or_else(String::new, |why| format!(": {why}"));
-        let _ = writeln!(out, "repo {}: {}{hold}{tripped}", repo.repo, repo.state);
+        let priority = if repo.priority == 0 {
+            String::new()
+        } else {
+            format!(" (priority {})", repo.priority)
+        };
+        let slot = if repo.slot.as_deref() == Some("waiting") {
+            ", waits for a session slot"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "repo {}{priority}: {}{hold}{tripped}{slot}",
+            repo.repo, repo.state
+        );
         if let Some(item) = &repo.current {
             let detail = remark(item.detail.as_deref(), &item.waiting);
             let _ = writeln!(
@@ -616,6 +642,54 @@ mod tests {
         assert_eq!(split_item("#3"), None);
         assert_eq!(split_item("demo"), None);
         assert_eq!(split_item("demo#x"), None);
+    }
+
+    /// #10: `bosun status` shows the identity's session slots in use, a repository's priority
+    /// when it is not 0, and which repository waits for a slot.
+    #[test]
+    fn the_status_shows_the_session_slots_and_who_waits_for_one() {
+        let mut json = serde_json::json!({
+            "identity": "personal",
+            "daemon_version": "0.0.0",
+            "started_ms": 0,
+            "now_ms": 0,
+            "killed": false,
+            "paused": false,
+            "sessions": {"limit": 1, "held": 1},
+            "events": {"epoch": "1-1", "head": 0, "subscribers": 0},
+            "repos": [{
+                "repo": "hi",
+                "path": "/repos/hi",
+                "queue": "local_file",
+                "state": "working",
+                "priority": 10,
+                "slot": "held",
+            }, {
+                "repo": "lo",
+                "path": "/repos/lo",
+                "queue": "local_file",
+                "state": "idle",
+                "slot": "waiting",
+            }],
+        });
+        let render = |json: &serde_json::Value| {
+            let overview: Overview = serde_json::from_value(json.clone()).unwrap();
+            let mut out = String::new();
+            render_status(&overview, &mut out);
+            out
+        };
+        let out = render(&json);
+        // Mutant (`mutant_cli_status_slots_unshown`) drops the first line.
+        for line in [
+            "sessions: 1 of 1 in use\n",
+            "repo hi (priority 10): working\n",
+            "repo lo: idle, waits for a session slot\n",
+        ] {
+            assert!(out.contains(line), "{line}: {out}");
+        }
+        json.as_object_mut().unwrap().remove("sessions");
+        let out = render(&json);
+        assert!(!out.contains("sessions:"), "{out}");
     }
 
     /// #5: a card that waits on an open blocker says, in `bosun status` and `bosun item`,

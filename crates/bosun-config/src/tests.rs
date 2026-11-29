@@ -1367,6 +1367,58 @@ verdict = { timeout = '5m' }
     assert_ne!(hash(&worktree), bare);
 }
 
+/// [`with_repo`], with `identity` appended to the identity's table.
+fn with_identity(identity: &str, repo: &str) -> String {
+    with_repo(repo).replace("[repo.bosun]", &format!("{identity}[repo.bosun]"))
+}
+
+#[test]
+fn the_session_limit_and_the_priority_are_read_with_their_defaults() {
+    let config = parse(&with_repo(""), &Local).unwrap();
+    assert_eq!(config.identities["personal"].sessions, 1);
+    assert_eq!(config.repos["bosun"].priority, 0);
+
+    let config = parse(&with_identity("sessions = 3\n", "priority = 10\n"), &Local).unwrap();
+    assert_eq!(config.notices, []);
+    assert_eq!(config.identities["personal"].sessions, 3);
+    assert_eq!(config.repos["bosun"].priority, 10);
+    let config = parse(&with_repo("priority = 0\n"), &Local).unwrap();
+    assert_eq!(config.repos["bosun"].priority, 0);
+
+    // 0 is refused: to stop an identity, pause it (mutant_config_sessions_zero_accepted).
+    for (identity, repo, key) in [
+        ("sessions = 0\n", "", "identity.personal.sessions"),
+        ("sessions = -1\n", "", "identity.personal.sessions"),
+        ("sessions = 4294967296\n", "", "identity.personal.sessions"),
+        ("", "priority = -1\n", "repo.bosun.priority"),
+        ("", "priority = 'high'\n", "repo.bosun.priority"),
+        ("", "priority = 4294967296\n", "repo.bosun.priority"),
+    ] {
+        let found = problems(&with_identity(identity, repo));
+        assert!(
+            found.iter().any(|p| p.contains(key)),
+            "{identity}{repo}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn the_session_limit_and_the_priority_leave_the_repository_hash_alone() {
+    let hash = |text: &str| parse(text, &Local).unwrap().repo_hash("bosun").unwrap();
+    let bare = hash(&with_repo(""));
+    // Mutant (`mutant_config_session_keys_hashed`) makes each of these differ.
+    assert_eq!(
+        hash(&with_identity("sessions = 3\n", "priority = 10\n")),
+        bare
+    );
+    assert_eq!(hash(&with_identity("sessions = 3\n", "")), bare);
+    assert_eq!(hash(&with_identity("", "priority = 10\n")), bare);
+    assert_eq!(
+        hash(&with_identity("sessions = 1\n", "priority = 0\n")),
+        bare
+    );
+}
+
 #[test]
 fn a_sweep_lists_process_names_and_refuses_anything_else() {
     let text =

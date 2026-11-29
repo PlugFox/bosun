@@ -401,6 +401,7 @@ pub(crate) mod tests {
             paused: false,
             daily_cap_until_ms: None,
             accounts: Vec::new(),
+            sessions: None,
             events: StreamStatus {
                 epoch: "1-1".to_owned(),
                 head: 41,
@@ -431,6 +432,8 @@ pub(crate) mod tests {
                         ended_ms: now_ms - 800_000,
                     }),
                     waiting: Vec::new(),
+                    priority: 0,
+                    slot: None,
                 },
                 RepoOverview {
                     repo: "beta".to_owned(),
@@ -449,6 +452,8 @@ pub(crate) mod tests {
                         ended_ms: now_ms - 9_000_000,
                     }),
                     waiting: Vec::new(),
+                    priority: 0,
+                    slot: None,
                 },
             ],
         }

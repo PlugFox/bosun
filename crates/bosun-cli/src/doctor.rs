@@ -1932,6 +1932,8 @@ mod tests {
             current: None,
             last_verdict: None,
             waiting: Vec::new(),
+            priority: 0,
+            slot: None,
         };
         let moved = d.join("moved.toml").display().to_string();
         let served = BTreeMap::from([

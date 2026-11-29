@@ -142,7 +142,7 @@ pub use report::{
 };
 pub use status::{
     AccountLimit, CurrentItem, LastVerdict, LimitWindowView, OpenBlocker, Overview, RepoOverview,
-    StreamStatus, UnhealthyResource, WaitingCard,
+    SessionSlots, StreamStatus, UnhealthyResource, WaitingCard,
 };
 pub use wire::{Picodollars, Wide};
 

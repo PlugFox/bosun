@@ -48,6 +48,7 @@
 //! codex_home = 'C:\Users\me\.codex-personal'               # CODEX_HOME
 //! remote_allowlist = ["me"]     # owners whose repositories this identity may touch
 //! author_allowlist = ["me"]     # logins whose text is inlined into prompts
+//! sessions = 1                  # items of the identity in flight at once; default 1
 //!
 //! [identity.personal.preset.high] # what a card labelled `high` runs with (#9)
 //! provider = "claude"           # the identity's Claude account; the only provider now
@@ -57,6 +58,7 @@
 //! [repo.bosun]
 //! path = 'C:\git\bosun'
 //! identity = 'personal'
+//! priority = 10                 # higher claims first; default 0; ties by name
 //! build_dirs = ["target"]       # new ignored files are expected here only
 //! queue = { kind = "projects", owner = "me", number = 7 }  # or kind = "local_file", file = '...'
 //! model = "opus"                # the sessions' default model; required with a queue (#133)
@@ -198,6 +200,15 @@
 //!   and the items no longer share a tree; `true` keeps the pause. It decides when the loop
 //!   claims, not how an item runs, so it is not part of [`Config::repo_hash`]: changing it while
 //!   an item is in flight does not send that item to Needs you.
+//! - `identity.<name>.sessions` and `repo.<name>.priority` (#9, #10): the strict repository
+//!   priority. `sessions` (positive, default 1) is how many items of the identity's
+//!   repositories may be in flight at once; a slot is held from an item's claim until it leaves
+//!   the loop (parked, verifying and landing included), and nothing is preempted. `priority`
+//!   (non-negative, default 0) orders the identity's repositories, higher first, ties by name:
+//!   a lower one claims only when no higher one has a claimable card. Behaviour change: with
+//!   the default, repositories of one identity that ran side by side run one item at a time,
+//!   in priority order; `sessions = 2` lets two run at once. Neither key is part of
+//!   [`Config::repo_hash`], and a change takes effect at the loop's next poll.
 //! - `repo.<name>.publish_proposals` (#11 D, #252): whether heat writes each of the
 //!   repository's proposals (a finding seen by two evaluations, never a sighting) to the
 //!   repository's own board, under its identity, as one draft card in Backlog (never Ready) with
@@ -361,6 +372,12 @@ pub struct Identity {
     pub author_allowlist: BTreeSet<String>,
     /// `preset.<label>`: the identity's presets by label (#9); empty when none.
     pub presets: BTreeMap<String, Preset>,
+    /// `sessions`: how many items of the identity's repositories may be in flight at once (#9,
+    /// #10): the session slots of the strict repository priority. A positive whole number;
+    /// default 1. A slot is held from an item's claim until it leaves the loop; a lower-priority
+    /// loop of the identity claims only when no higher-priority loop of it wants a slot. Not
+    /// part of [`Config::repo_hash`].
+    pub sessions: u32,
 }
 
 /// The providers a preset may name: those that have a runner. Only `claude` now (#9, #10).
@@ -423,6 +440,10 @@ pub struct Repo {
     /// on its board (#11 D, #252). Default false; false without a `queue` (a notice). Not
     /// part of [`Config::repo_hash`].
     pub publish_proposals: bool,
+    /// `priority`: the repository's place in the strict order of claims among the repositories
+    /// of its identity (#9, #10). Default 0; higher claims first; equal priorities are ordered
+    /// by the repository's name, ascending. Not part of [`Config::repo_hash`].
+    pub priority: u32,
 }
 
 impl Repo {
@@ -841,6 +862,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     remote_allowlist: i.remote_allowlist,
                     author_allowlist: i.author_allowlist,
                     presets: i.presets,
+                    sessions: i.sessions,
                 },
             ))
         })
@@ -886,6 +908,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                         cfg!(mutant = "mutant_config_publish_proposals_default_on"),
                         |(on, _)| on,
                     ),
+                    priority: r.priority,
                 },
             ))
         })

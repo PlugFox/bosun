@@ -23,11 +23,25 @@ pub struct Overview {
     /// in force (#10); absent when none. Only this identity's own accounts (#2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<AccountLimit>,
+    /// The identity's session slots (#10): how many items of its repositories may be in
+    /// flight at once and how many are. Absent before any loop of the identity runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<SessionSlots>,
     /// The identity's event stream: a client that subscribes with this epoch and
     /// `from_seq = head + 1` misses nothing published after this answer.
     pub events: StreamStatus,
     /// Each repository of the identity, by name.
     pub repos: Vec<RepoOverview>,
+}
+
+/// An identity's session slots (#9, #10): the strict repository priority's limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionSlots {
+    /// `identity.<name>.sessions`, as the identity's loops last reported it.
+    pub limit: u32,
+    /// The slots held now: items of the identity in flight. It can exceed `limit` after a
+    /// restart under a lowered limit, until enough of them have left their loops.
+    pub held: u32,
 }
 
 /// Where an identity's event stream stands.
@@ -104,6 +118,14 @@ pub struct RepoOverview {
     /// wait on a probe, in board order. Absent when none waits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<WaitingCard>,
+    /// `repo.<name>.priority` (#9, #10): higher claims first among the identity's
+    /// repositories; ties by name. Default 0.
+    #[serde(default)]
+    pub priority: u32,
+    /// Its session slot (#10): `held` while its loop holds one, `waiting` while it would
+    /// claim but a slot is not granted; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
 }
 
 /// A Ready card that is not claimed because a blocker of it is open (#5) or a resource it

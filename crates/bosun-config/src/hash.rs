@@ -124,6 +124,8 @@ impl Config {
     /// Neither is `repo.<name>.auto_pause`: it decides when the loop claims, not how an item
     /// runs, so changing it while an item is in flight does not send that item to Needs you.
     /// Nor is `repo.<name>.publish_proposals`: it decides what heat writes, not how an item runs.
+    /// Nor are `identity.<name>.sessions` and `repo.<name>.priority` (#9, #10): they decide when
+    /// a loop claims (the session slots and their order), not how an item runs.
     #[must_use]
     pub fn repo_hash(&self, name: &str) -> Option<String> {
         self.repo_hash_with(name, FastDeath::WhenNotDefault)
@@ -281,6 +283,19 @@ fn extensions(canon: &mut Canon, repo: &Repo, identity: &Identity) {
         && let Some(auto_pause) = repo.auto_pause
     {
         canon.str("auto_pause/2").bool(auto_pause);
+    }
+    // `identity.<name>.sessions` and `repo.<name>.priority` are absent too (#9, #10): they
+    // decide when a loop claims (how many items of the identity are in flight, and in which
+    // order its repositories claim), not how an item runs.
+    // Mutant (`mutant_config_session_keys_hashed`): the keys are encoded when not at their
+    // defaults.
+    if cfg!(mutant = "mutant_config_session_keys_hashed")
+        && (identity.sessions != 1 || repo.priority != 0)
+    {
+        canon
+            .str("slots/2")
+            .u64(u64::from(identity.sessions))
+            .u64(u64::from(repo.priority));
     }
 }
 

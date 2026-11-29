@@ -3906,6 +3906,17 @@
           },
           "type": "array"
         },
+        "sessions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionSlots"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The identity's session slots (#10): how many items of its repositories may be in\nflight at once and how many are. Absent before any loop of the identity runs."
+        },
         "started_ms": {
           "description": "When the daemon started.",
           "format": "int64",
@@ -4779,6 +4790,13 @@
           "description": "Its checkout as configured.",
           "type": "string"
         },
+        "priority": {
+          "default": 0,
+          "description": "`repo.<name>.priority` (#9, #10): higher claims first among the identity's\nrepositories; ties by name. Default 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "queue": {
           "description": "Its queue's kind: `local_file`, `projects_v2`, or `none` when it has no queue.",
           "type": "string"
@@ -4793,6 +4811,13 @@
         "repo": {
           "description": "Its name in the configuration.",
           "type": "string"
+        },
+        "slot": {
+          "description": "Its session slot (#10): `held` while its loop holds one, `waiting` while it would\nclaim but a slot is not granted; absent otherwise.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "state": {
           "description": "`working` while an item of the repository is in flight, else `idle`.",
@@ -5625,6 +5650,28 @@
       "required": [
         "session",
         "sums"
+      ],
+      "type": "object"
+    },
+    "SessionSlots": {
+      "description": "An identity's session slots (#9, #10): the strict repository priority's limit.",
+      "properties": {
+        "held": {
+          "description": "The slots held now: items of the identity in flight. It can exceed `limit` after a\nrestart under a lowered limit, until enough of them have left their loops.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit": {
+          "description": "`identity.<name>.sessions`, as the identity's loops last reported it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "limit",
+        "held"
       ],
       "type": "object"
     },

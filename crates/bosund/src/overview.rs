@@ -6,13 +6,14 @@
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     AccountLimit, CurrentItem, LastVerdict, LimitWindowView, Method, Overview, RepoOverview,
-    StreamStatus, method,
+    SessionSlots, StreamStatus, method,
 };
 use bosun_config::Queue;
 use bosun_store::StoredItem;
 use serde_json::Value;
 
 use crate::api::{call, failed};
+use crate::slots::SlotState;
 use crate::state::{Served, State};
 
 pub(crate) fn now_ms() -> i64 {
@@ -67,6 +68,7 @@ async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObjec
     let accounts = accounts(state, served, now).await?;
     // The lease manager, read once for every repository of the identity.
     let waits = crate::leases::waits_of(state, served);
+    let slots = state.control.slots_of(&served.name);
     let mut repos = Vec::new();
     for ((name, repo), held) in snapshot.list.iter().zip(&control.repos) {
         let mine: Vec<&StoredItem> = items
@@ -98,6 +100,15 @@ async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObjec
             }),
             last_verdict,
             waiting: crate::blockers::waiting_in(state, name, &items),
+            priority: repo.priority,
+            slot: slots
+                .as_ref()
+                .and_then(|view| match view.repos.get(name)? {
+                    SlotState::Held => Some("held"),
+                    SlotState::Wanting => Some("waiting"),
+                    SlotState::Idle | SlotState::Starting => None,
+                })
+                .map(str::to_owned),
         });
     }
     Ok(Overview {
@@ -109,6 +120,10 @@ async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObjec
         paused: control.paused,
         daily_cap_until_ms: control.daily_cap_until_ms,
         accounts,
+        sessions: slots.map(|view| SessionSlots {
+            limit: view.limit,
+            held: view.held,
+        }),
         events: StreamStatus {
             epoch: served.events.epoch().to_owned(),
             head: served.events.head(),

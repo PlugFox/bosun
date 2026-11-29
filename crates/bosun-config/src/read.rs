@@ -71,6 +71,7 @@ pub(crate) struct DraftIdentity {
     pub(crate) remote_allowlist: BTreeSet<String>,
     pub(crate) author_allowlist: BTreeSet<String>,
     pub(crate) presets: BTreeMap<String, Preset>,
+    pub(crate) sessions: u32,
 }
 
 #[derive(Debug)]
@@ -91,6 +92,7 @@ pub(crate) struct DraftRepo {
     pub(crate) auto_pause: Option<bool>,
     /// `publish_proposals`, with where it is written: for the notice without a `queue`.
     pub(crate) publish_proposals: Option<(bool, Option<Location>)>,
+    pub(crate) priority: u32,
 }
 
 /// `repo.<name>.landing`, with where its mode and `merge.push` are written, for the checks
@@ -356,6 +358,7 @@ impl Reader<'_> {
             remote_allowlist: BTreeSet::new(),
             author_allowlist: BTreeSet::new(),
             presets: BTreeMap::new(),
+            sessions: 1,
         };
         let Some(table) = item.as_table_like() else {
             return identity;
@@ -390,6 +393,15 @@ impl Reader<'_> {
                         }
                     }
                 }
+                "sessions" => {
+                    // Mutant (`mutant_config_sessions_zero_accepted`): 0 is accepted.
+                    let sessions = if cfg!(mutant = "mutant_config_sessions_zero_accepted") {
+                        self.non_negative_count(item, &what)
+                    } else {
+                        self.count(item, &what)
+                    };
+                    set(&mut identity.sessions, sessions);
+                }
                 _ => self.ignored(key_at, &what),
             }
         }
@@ -422,6 +434,7 @@ impl Reader<'_> {
             sweep: None,
             auto_pause: None,
             publish_proposals: None,
+            priority: 0,
         };
         let Some(table) = item.as_table_like() else {
             return repo;
@@ -470,6 +483,7 @@ impl Reader<'_> {
                 "publish_proposals" => {
                     repo.publish_proposals = self.bool(item, &what).map(|on| (on, key_at));
                 }
+                "priority" => set(&mut repo.priority, self.non_negative_count(item, &what)),
                 _ => self.ignored(key_at, &what),
             }
         }
@@ -1444,6 +1458,17 @@ impl Reader<'_> {
     /// A positive count that fits 32 bits.
     fn count(&mut self, item: &Item, what: &str) -> Option<u32> {
         let value = self.positive(item, what)?;
+        let count = u32::try_from(value).ok();
+        if count.is_none() {
+            let at = self.at(item.span());
+            self.problem(at, format!("`{what}` is too large"));
+        }
+        count
+    }
+
+    /// A non-negative count that fits 32 bits.
+    fn non_negative_count(&mut self, item: &Item, what: &str) -> Option<u32> {
+        let value = self.non_negative(item, what)?;
         let count = u32::try_from(value).ok();
         if count.is_none() {
             let at = self.at(item.span());

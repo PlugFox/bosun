@@ -46,6 +46,7 @@ use tokio::sync::watch;
 
 use crate::api::call;
 use crate::executor::PROVIDER;
+use crate::slots::{Seat, Slots, SlotsView};
 use crate::state::{Served, State};
 
 /// The reset until which the window limit of `identity`'s account holds its repositories. Every
@@ -112,6 +113,9 @@ struct Trip {
 #[derive(Debug)]
 struct Inner {
     flags: Mutex<Flags>,
+    /// The identities' session slots (#9, #10, [`crate::slots`]). Not in [`Flags`], and a
+    /// change does not bump: a slot moving must not wake every loop's `on_control`.
+    slots: Mutex<Slots>,
     /// The board writes are stopped (the kill switch).
     stopped: AtomicBool,
     /// Bumped at every change.
@@ -156,6 +160,7 @@ impl Control {
         Self {
             inner: Arc::new(Inner {
                 flags: Mutex::new(Flags::default()),
+                slots: Mutex::new(Slots::default()),
                 stopped: AtomicBool::new(false),
                 changed: watch::Sender::new(0),
                 operator: digest(token),
@@ -169,6 +174,25 @@ impl Control {
             .flags
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn slots(&self) -> MutexGuard<'_, Slots> {
+        self.inner
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Seats repository `repo`'s loop in `identity`'s session slots, unknown until its first
+    /// poll ends; a seat of `repo` already there is replaced.
+    #[cfg_attr(not(test), allow(dead_code))] // called by the loop's gate (the next card)
+    pub(crate) fn slot_join(&self, identity: &str, repo: &str, priority: u32, limit: u32) -> Seat {
+        Seat::join(self, identity, repo, priority, limit)
+    }
+
+    /// `identity`'s session slots, for `status`; `None` while no loop of it has a seat.
+    pub(crate) fn slots_of(&self, identity: &str) -> Option<SlotsView> {
+        self.slots().view(identity)
     }
 
     fn bump(&self) {

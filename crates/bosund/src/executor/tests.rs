@@ -817,6 +817,7 @@ impl Scene {
             options,
             deps,
             worktrees: workspace::Registry::default(),
+            presets: BTreeMap::new(),
         }
     }
 

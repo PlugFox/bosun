@@ -46,6 +46,7 @@ pub use claim::{Claim, claim};
 pub use contract::{Budget, Contract, ContractError};
 pub use lint::{
     Code, Finding, FnResolver, Lint, LintContext, Resolve, Severity, ShellResolver, lint,
+    preset_label,
 };
 #[cfg(feature = "local_file")]
 pub use local::LocalFile;

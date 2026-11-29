@@ -1668,6 +1668,7 @@ mod tests {
                     options,
                     deps,
                     worktrees: Registry::default(),
+                    presets: std::collections::BTreeMap::new(),
                 },
                 _store: store,
                 item,

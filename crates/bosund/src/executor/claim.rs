@@ -60,12 +60,14 @@ pub(crate) fn hashes(config: &Config, repo: &str) -> Option<(String, String)> {
 
 /// The static lint of `card` (#5): programs resolve through the repository's verdict shell in
 /// its checkout; `blocked-by` targets must be on the board; `needs` names `resources`
-/// ([`super::lint_resources`]).
+/// ([`super::lint_resources`]); at most one label names one of `presets`, the preset names of
+/// the repository's identity (#9).
 pub(crate) fn static_lint(
     card: &Card,
     repo: &Repo,
     on_board: &BTreeSet<u64>,
     resources: &BTreeSet<String>,
+    presets: &BTreeSet<String>,
 ) -> Lint {
     let shell =
         verdict_shell(repo.verdict.shell.as_deref().map(Path::new)).unwrap_or_else(|| "sh".into());
@@ -76,6 +78,7 @@ pub(crate) fn static_lint(
         &LintContext {
             resolver: &resolver,
             resources,
+            presets,
             item_exists: &exists,
         },
     )
@@ -151,13 +154,14 @@ pub(crate) async fn claim(
     let on_board = BTreeSet::from([card.id.0]);
     let (lint_card, lint_repo) = (card.clone(), repo.clone());
     let resources = super::lint_resources(repo, &shared.deps.leases.names());
+    let presets = shared.preset_names();
     let lint_span = shared.deps.timings.span(item, attempt, Step::Lint);
     let lint = blocking(move || {
         // The re-read card's blockers were checked against the whole board before the claim;
         // here only the card itself is linted again.
         let mut card = lint_card;
         card.blocked_by.clear();
-        let mut lint = static_lint(&card, &lint_repo, &on_board, &resources);
+        let mut lint = static_lint(&card, &lint_repo, &on_board, &resources, &presets);
         lint.findings
             .retain(|f| !matches!(f.code, bosun_queue::Code::UnknownBlocker(_)));
         lint

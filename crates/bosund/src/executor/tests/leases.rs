@@ -676,7 +676,7 @@ async fn a_card_that_needs_a_resource_is_refused_without_worktree_mode() {
         )
         .unwrap();
         let resources = lint_resources(repo, &leases.names());
-        claim::static_lint(&card, repo, &on_board, &resources)
+        claim::static_lint(&card, repo, &on_board, &resources, &BTreeSet::new())
     };
     let refused = lint(&stage1);
     assert!(!refused.claimable(), "{:?}", refused.findings);

@@ -384,9 +384,18 @@ pub(crate) struct Shared {
     pub(crate) deps: Deps,
     /// The worktrees and setup children of this loop's own, for the sweep (#8).
     pub(crate) worktrees: workspace::Registry,
+    /// The presets of the repository's identity (#9), by label, as read when the loop started:
+    /// a change takes effect at the next daemon start. Empty when the repository or its
+    /// identity is not configured.
+    pub(crate) presets: BTreeMap<String, bosun_config::Preset>,
 }
 
 impl Shared {
+    /// The names of [`Shared::presets`]: what lint checks a card's labels against.
+    pub(crate) fn preset_names(&self) -> BTreeSet<String> {
+        self.presets.keys().cloned().collect()
+    }
+
     fn publish(&self, body: EventBody) {
         self.deps.events.publish(body);
     }
@@ -604,10 +613,12 @@ struct Current {
     census_logged: bool,
 }
 
-/// A lint result, cached per card body.
+/// A lint result, cached per card body and labels.
 #[derive(Debug, Clone)]
 struct Linted {
     body: String,
+    /// The card's labels: a label edit alone may make or end two preset labels (#9).
+    labels: Vec<String>,
     claimable: bool,
     findings: Vec<String>,
     blockers: Vec<bosun_queue::ItemId>,
@@ -714,11 +725,14 @@ impl Loop {
             }),
             ..deps
         };
+        let presets = lookup(&config.borrow(), &options.repo)
+            .map_or_else(BTreeMap::new, |(_, identity)| identity.presets.clone());
         Self {
             shared: Arc::new(Shared {
                 options,
                 deps,
                 worktrees: workspace::Registry::default(),
+                presets,
             }),
             config,
             current: None,
@@ -2523,10 +2537,11 @@ impl Loop {
         true
     }
 
-    /// The static lint of a Ready card, cached until its body changes.
+    /// The static lint of a Ready card, cached until its body or its labels change.
     async fn lint(&mut self, card: &Card, repo: &Repo, on_board: &BTreeSet<u64>) -> Linted {
         if let Some(cached) = self.lints.get(&card.id.0)
             && cached.body == card.body
+            && cached.labels == card.labels
         {
             return cached.clone();
         }
@@ -2538,12 +2553,16 @@ impl Loop {
         );
         let card_owned = card.clone();
         let resources = lint_resources(repo, &self.shared.deps.leases.names());
+        let presets = self.shared.preset_names();
         let repo = repo.clone();
         let on_board = on_board.clone();
-        let lint =
-            blocking(move || claim::static_lint(&card_owned, &repo, &on_board, &resources)).await;
+        let lint = blocking(move || {
+            claim::static_lint(&card_owned, &repo, &on_board, &resources, &presets)
+        })
+        .await;
         let linted = Linted {
             body: card.body.clone(),
+            labels: card.labels.clone(),
             claimable: lint.claimable(),
             findings: lint.findings.iter().map(ToString::to_string).collect(),
             blockers: lint

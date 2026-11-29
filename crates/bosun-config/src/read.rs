@@ -12,9 +12,9 @@ use toml_edit::{Document, Item, TableLike};
 use crate::error::{Location, Notice, Problem};
 use crate::policy::{Census, Policy, relative_entry};
 use crate::{
-    ARTIFACT_TIMEOUT, Artifact, Budget, Daemon, Landing, LandingMode, McpServer, PROBE_TIMEOUT,
-    PROBE_TIMEOUT_MAX, PullRequest, QUARANTINE_GRACE, QUARANTINE_GRACE_MAX, Queue, Resource, Sweep,
-    Verdict,
+    ARTIFACT_TIMEOUT, Artifact, Budget, Daemon, Landing, LandingMode, McpServer, PRESET_PROVIDERS,
+    PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE, QUARANTINE_GRACE_MAX,
+    Queue, Resource, Sweep, Verdict,
 };
 
 /// Sections of #4 that this version accepts and does not read.
@@ -70,6 +70,7 @@ pub(crate) struct DraftIdentity {
     pub(crate) codex_home: Option<PathValue>,
     pub(crate) remote_allowlist: BTreeSet<String>,
     pub(crate) author_allowlist: BTreeSet<String>,
+    pub(crate) presets: BTreeMap<String, Preset>,
 }
 
 #[derive(Debug)]
@@ -354,6 +355,7 @@ impl Reader<'_> {
             codex_home: None,
             remote_allowlist: BTreeSet::new(),
             author_allowlist: BTreeSet::new(),
+            presets: BTreeMap::new(),
         };
         let Some(table) = item.as_table_like() else {
             return identity;
@@ -379,6 +381,14 @@ impl Reader<'_> {
                 }
                 "author_allowlist" => {
                     identity.author_allowlist = self.words(item, &what).unwrap_or_default();
+                }
+                "preset" => {
+                    let section = format!("{path}.preset");
+                    for (label, item, at) in self.named_tables(item, &section, key_at) {
+                        if let Some(preset) = self.preset(&format!("{section}.{label}"), item, at) {
+                            identity.presets.insert(label.to_owned(), preset);
+                        }
+                    }
                 }
                 _ => self.ignored(key_at, &what),
             }
@@ -1066,6 +1076,73 @@ impl Reader<'_> {
         }
         resource.kind = kind?;
         Some(resource)
+    }
+
+    /// Reads `[identity.<name>.preset.<label>]` (#9). An unknown key is refused: a misspelt
+    /// `effort` must not silently run without it. A preset with a problem is left out.
+    fn preset(&mut self, path: &str, item: &Item, at: Option<Location>) -> Option<Preset> {
+        let table = item.as_table_like()?;
+        let (mut provider, mut model, mut effort) = (None, None, None);
+        let mut refused = false;
+        for (key, item) in table.iter() {
+            let key_at = self.key_at(table, key, item);
+            let what = format!("{path}.{key}");
+            match key {
+                "provider" => {
+                    let Some(word) = self.word(item, &what) else {
+                        refused = true;
+                        continue;
+                    };
+                    // Mutant (`mutant_config_preset_provider_unchecked`): any word is taken as a
+                    // provider.
+                    if cfg!(mutant = "mutant_config_preset_provider_unchecked")
+                        || PRESET_PROVIDERS.contains(&word.as_str())
+                    {
+                        provider = Some(word);
+                    } else {
+                        let value_at = self.at(item.span());
+                        self.problem(
+                            value_at,
+                            format!(
+                                "`{what}` is {word:?}; a preset's provider is one of {}",
+                                PRESET_PROVIDERS.join(", ")
+                            ),
+                        );
+                        refused = true;
+                    }
+                }
+                "model" => {
+                    model = self.word(item, &what);
+                    refused |= model.is_none();
+                }
+                "effort" => {
+                    effort = self.effort(item, &what);
+                    refused |= effort.is_none();
+                }
+                other => {
+                    self.problem(
+                        key_at,
+                        format!(
+                            "unknown key `{path}.{other}`; a preset has `provider`, `model`, `effort`"
+                        ),
+                    );
+                    refused = true;
+                }
+            }
+        }
+        for key in ["provider", "model"] {
+            if table.get(key).is_none() {
+                self.problem(at, format!("`{path}` has no `{key}`"));
+            }
+        }
+        if refused {
+            return None;
+        }
+        Some(Preset {
+            provider: provider?,
+            model: model?,
+            effort,
+        })
     }
 
     /// Reads `[resource.<name>.artifact.<artifact>]` (#44 C). An unknown key (a `push` among

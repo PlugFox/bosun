@@ -11,6 +11,8 @@
 //!   before it may then fail on the broken pipe, and the verdict's result depends on timing.
 //! - Every `blocked-by` target exists, and no card blocks itself.
 //! - Every resource in `needs` is known.
+//! - At most one of the card's labels names a preset of its repository's identity (#9,
+//!   [`preset_label`]).
 //!
 //! Three warnings, which leave the card claimable (#44 B):
 //!
@@ -62,6 +64,8 @@ pub enum Code {
     BlocksItself,
     /// A resource in `needs` that the configuration does not declare.
     UnknownResource(String),
+    /// Two of the card's labels both name a preset (#9): the first two, in label order.
+    TwoPresets(String, String),
     /// The verdict turns on `pipefail` and pipes into a quiet `grep` (error).
     ///
     /// An error, not a warning: `grep -q` exits at its first match and closes the pipe, so the
@@ -105,6 +109,9 @@ impl fmt::Display for Finding {
             Code::UnknownBlocker(item) => write!(f, "`blocked-by` names {item}, which does not exist"),
             Code::BlocksItself => f.write_str("`blocked-by` names the card itself"),
             Code::UnknownResource(r) => write!(f, "`needs` names `{r}`, which is not a configured resource"),
+            Code::TwoPresets(a, b) => {
+                write!(f, "the labels `{a}` and `{b}` both name a preset; keep one")
+            }
             Code::QuietGrepUnderPipefail => f.write_str(
                 "the verdict sets `pipefail` and pipes into a quiet `grep`: `grep -q` exits at its \
                  first match, and the broken pipe of the command before it fails the verdict even \
@@ -190,6 +197,8 @@ pub struct LintContext<'a> {
     pub resolver: &'a dyn Resolve,
     /// The resources the repository's configuration declares.
     pub resources: &'a BTreeSet<String>,
+    /// The preset names of the repository's identity (#9).
+    pub presets: &'a BTreeSet<String>,
     /// Whether an item exists (on the board, or as an issue of the repository).
     pub item_exists: &'a dyn Fn(ItemId) -> bool,
 }
@@ -198,6 +207,7 @@ impl fmt::Debug for LintContext<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LintContext")
             .field("resources", &self.resources)
+            .field("presets", &self.presets)
             .finish_non_exhaustive()
     }
 }
@@ -259,6 +269,12 @@ pub fn lint(card: &Card, context: &LintContext<'_>) -> Lint {
             lint.error(Code::UnknownResource(resource.clone()));
         }
     }
+    // Mutant (`mutant_queue_lint_two_presets_unflagged`): two preset labels are no finding.
+    if !cfg!(mutant = "mutant_queue_lint_two_presets_unflagged")
+        && let Err((first, second)) = preset_label(&card.labels, context.presets)
+    {
+        lint.error(Code::TwoPresets(first, second));
+    }
     // Mutant (`mutant_queue_lint_references_unwarned`): no reference is ever warned about.
     if !cfg!(mutant = "mutant_queue_lint_references_unwarned") {
         for n in leaned_on_references(&card.body, &contract.verdict) {
@@ -267,6 +283,28 @@ pub fn lint(card: &Card, context: &LintContext<'_>) -> Lint {
     }
     lint.contract = Some(contract);
     lint
+}
+
+/// The label of `labels` that picks a preset (#9): a label picks the preset whose name it
+/// equals exactly (case-sensitive), and a label that names no preset is just a label. `None`
+/// when no label names a preset (the card gets `medium`, #277); `Err` with the first two such
+/// labels, in label order, when more than one does.
+///
+/// # Errors
+///
+/// The first two labels that name a preset, when there are two or more.
+pub fn preset_label<'l>(
+    labels: &'l [String],
+    presets: &BTreeSet<String>,
+) -> Result<Option<&'l str>, (String, String)> {
+    let mut named = labels.iter().filter(|label| presets.contains(*label));
+    let Some(first) = named.next() else {
+        return Ok(None);
+    };
+    match named.next() {
+        None => Ok(Some(first)),
+        Some(second) => Err((first.clone(), second.clone())),
+    }
 }
 
 fn stdout_discarded(step: Option<&Step>) -> bool {
@@ -686,9 +724,51 @@ mod tests {
             &LintContext {
                 resolver: &resolver,
                 resources: &resources,
+                presets: &BTreeSet::new(),
                 item_exists: &exists,
             },
         )
+    }
+
+    #[test]
+    fn two_preset_labels_are_refused_and_other_labels_are_not() {
+        let presets = BTreeSet::from(["low".to_owned(), "high".to_owned()]);
+        let resolver = FnResolver(|p: &str| INSTALLED.contains(&p));
+        let resources = BTreeSet::new();
+        let labelled = |labels: &[&str]| Card {
+            labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+            ..card(1, Some("cargo test"), "")
+        };
+        let run = |card: &Card| {
+            lint(
+                card,
+                &LintContext {
+                    resolver: &resolver,
+                    resources: &resources,
+                    presets: &presets,
+                    item_exists: &|_| true,
+                },
+            )
+        };
+
+        let two = labelled(&["high", "low"]);
+        let found = run(&two);
+        assert!(!found.claimable(), "{found:?}");
+        assert_eq!(
+            codes(&found),
+            [&Code::TwoPresets("high".into(), "low".into())]
+        );
+        let text = found.findings[0].to_string();
+        assert!(text.contains("`high`") && text.contains("`low`"), "{text}");
+
+        let one = labelled(&["bug", "high"]);
+        assert!(run(&one).claimable());
+        assert_eq!(preset_label(&one.labels, &presets), Ok(Some("high")));
+        for labels in [&["bug"][..], &["High"][..], &[][..]] {
+            let card = labelled(labels);
+            assert!(run(&card).claimable(), "{labels:?}");
+            assert_eq!(preset_label(&card.labels, &presets), Ok(None), "{labels:?}");
+        }
     }
 
     fn codes(lint: &Lint) -> Vec<&Code> {
@@ -789,6 +869,7 @@ mod tests {
             &LintContext {
                 resolver: &NoShell,
                 resources: &resources,
+                presets: &BTreeSet::new(),
                 item_exists: &|_| true,
             },
         );

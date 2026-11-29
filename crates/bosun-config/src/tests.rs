@@ -1698,3 +1698,114 @@ fn the_verdict_unready_keys_are_read_checked_and_hashed_only_when_set() {
     assert_ne!(hash(&with_repo("verdict = { unready_exit = 76 }\n")), on);
     assert_ne!(hash(&with_repo("verdict = { unready_cap = 3 }\n")), plain);
 }
+
+/// `with_repo("")` with `preset` appended: tables of identity `personal`.
+fn with_preset(preset: &str) -> String {
+    format!("{}{preset}", with_repo(""))
+}
+
+#[test]
+fn a_preset_is_read_per_identity_and_checked() {
+    let high =
+        "[identity.personal.preset.high]\nprovider = 'claude'\nmodel = 'opus'\neffort = 'high'\n";
+    let config = parse(&with_preset(high), &Local).unwrap();
+    let preset = &config.identities["personal"].presets["high"];
+    assert_eq!(preset.provider, "claude");
+    assert_eq!(preset.model, "opus");
+    assert_eq!(preset.effort.as_deref(), Some("high"));
+    assert_eq!(config.identities["personal"].presets.len(), 1);
+
+    let bare = "[identity.personal.preset.low]\nprovider = 'claude'\nmodel = 'sonnet'\n";
+    let config = parse(&with_preset(bare), &Local).unwrap();
+    assert_eq!(config.identities["personal"].presets["low"].effort, None);
+    assert_eq!(config.identities["personal"].presets["low"].model, "sonnet");
+
+    let none = parse(&with_repo(""), &Local).unwrap();
+    assert!(none.identities["personal"].presets.is_empty());
+
+    let path = "identity.personal.preset.high";
+    let codex = problems(&with_preset(
+        "[identity.personal.preset.high]\nprovider = 'codex'\nmodel = 'opus'\n",
+    ));
+    assert!(
+        codex.iter().any(|p| p.contains(&format!("{path}.provider"))
+            && p.contains("codex")
+            && p.contains("claude")),
+        "{codex:?}"
+    );
+    for (table, key) in [
+        ("model = 'opus'\n", "provider"),
+        ("provider = 'claude'\n", "model"),
+    ] {
+        let found = problems(&with_preset(&format!("[{path}]\n{table}")));
+        assert!(
+            found
+                .iter()
+                .any(|p| p.contains(&format!("`{path}` has no `{key}`"))),
+            "{table}: {found:?}"
+        );
+    }
+    let ultra = problems(&with_preset(&format!(
+        "[{path}]\nprovider = 'claude'\nmodel = 'opus'\neffort = 'ultra'\n"
+    )));
+    assert!(
+        ultra
+            .iter()
+            .any(|p| p.contains(&format!("{path}.effort")) && p.contains("ultra")),
+        "{ultra:?}"
+    );
+    let misspelt = problems(&with_preset(&format!(
+        "[{path}]\nprovider = 'claude'\nmodel = 'opus'\nefort = 'high'\n"
+    )));
+    assert!(
+        misspelt
+            .iter()
+            .any(|p| p.contains(&format!("{path}.efort"))),
+        "{misspelt:?}"
+    );
+    let spaced = problems(&with_preset(
+        "[identity.personal.preset.'two words']\nprovider = 'claude'\nmodel = 'opus'\n",
+    ));
+    assert!(
+        spaced
+            .iter()
+            .any(|p| p.contains("identity.personal.preset.two words")),
+        "{spaced:?}"
+    );
+}
+
+#[test]
+fn the_presets_change_the_hash_only_when_set() {
+    let hash = |text: &str| parse(text, &Local).unwrap().repo_hash("bosun").unwrap();
+    let plain = hash(&with_repo(""));
+    assert_eq!(hash(&with_preset("[identity.personal.preset]\n")), plain);
+
+    let preset = |name: &str, model: &str, effort: &str| {
+        format!(
+            "[identity.personal.preset.{name}]\nprovider = 'claude'\nmodel = '{model}'\n{effort}"
+        )
+    };
+    let high = hash(&with_preset(&preset("high", "opus", "effort = 'high'\n")));
+    assert_ne!(high, plain);
+    assert_ne!(
+        hash(&with_preset(&preset("high", "sonnet", "effort = 'high'\n"))),
+        high
+    );
+    assert_ne!(
+        hash(&with_preset(&preset("high", "opus", "effort = 'max'\n"))),
+        high
+    );
+    assert_ne!(hash(&with_preset(&preset("high", "opus", ""))), high);
+    assert_ne!(
+        hash(&with_preset(&preset("top", "opus", "effort = 'high'\n"))),
+        high
+    );
+
+    let work = format!(
+        "[identity.work]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
+         [identity.work.preset.high]\nprovider = 'claude'\nmodel = 'opus'\n",
+        abs("home/.claude-work"),
+        abs("data/work.db"),
+    );
+    assert_eq!(hash(&with_preset(&work)), plain);
+}

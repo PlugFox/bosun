@@ -54,6 +54,9 @@ pub(crate) struct Served {
     /// The names of `[resource.<name>]` as read at start (#8): what the lint of a repository
     /// in worktree mode admits in `needs`.
     pub(crate) resources: std::collections::BTreeSet<String>,
+    /// The identity's presets (#9) as read at start: what `queue.lint` and `queue.get` check a
+    /// card's labels against. A change takes effect at the next daemon start.
+    pub(crate) presets: BTreeMap<String, bosun_config::Preset>,
     pub(crate) store: Store,
     pub(crate) ingest: Handle,
     /// The commit reader of the repositories.
@@ -77,6 +80,11 @@ pub(crate) struct Served {
 }
 
 impl Served {
+    /// The names of [`Served::presets`].
+    pub(crate) fn preset_names(&self) -> std::collections::BTreeSet<String> {
+        self.presets.keys().cloned().collect()
+    }
+
     /// `[budget]` as in force now.
     pub(crate) fn budget(&self) -> Budget {
         self.budget
@@ -409,6 +417,10 @@ pub(crate) async fn open(
         let heat_task = heat.spawn(plan.identity.clone());
         // The identity's notification drainer (#9): its own store and credential store only.
         let notify = crate::notify::Handle::started(&plan.identity, &store, &everyone);
+        let presets = config
+            .identities
+            .get(&plan.identity)
+            .map_or_else(BTreeMap::new, |i| i.presets.clone());
         let author_allowlist = config
             .identities
             .get(&plan.identity)
@@ -430,6 +442,7 @@ pub(crate) async fn open(
                 boards,
                 author_allowlist,
                 resources: config.resources.keys().cloned().collect(),
+                presets,
                 store,
                 ingest: bosun_ingest::spawn(ingest),
                 commits,

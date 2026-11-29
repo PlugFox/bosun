@@ -20,7 +20,9 @@
 //!   reads through `executor::identity::bundle`: `github_login`, `gh_config_dir`,
 //!   `git_config`, `ssh_key`, `claude_config_dir`, `codex_home`, `github_host` and
 //!   `remote_allowlist`; and `author_allowlist` in the Projects v2 binding), and each
-//!   identity's `author_allowlist` and resource names.
+//!   identity's `author_allowlist` and resource names, and its presets (#9: what `queue.lint`
+//!   and `queue.get` check a card's labels against).
+//! - Each loop reads the presets of its repository's identity once, when it starts (#9).
 //! - `state::start_loops` starts one loop per repository with a queue, as configured then.
 //! - `leases::Leases::new` reads `[resource.<name>]`.
 //!
@@ -203,6 +205,11 @@ fn identity_changes(before: &Identity, after: &Identity) -> Vec<&'static str> {
         (
             "author_allowlist",
             before.author_allowlist != after.author_allowlist,
+        ),
+        // Mutant (`mutant_reload_preset_unnamed`): the presets are not compared.
+        (
+            "preset",
+            !cfg!(mutant = "mutant_reload_preset_unnamed") && before.presets != after.presets,
         ),
     ]
     .into_iter()
@@ -439,6 +446,30 @@ mod tests {
                 "repository demo is removed: its loop claims nothing new and its item in \
                  flight goes to Needs you; the rest takes effect at the next daemon start"
             ],
+        );
+    }
+
+    /// #9: the presets are read at start, so a change of one waits for the next start.
+    #[test]
+    fn a_preset_change_waits_for_the_next_daemon_start() {
+        let dir = scene();
+        let d = dir.path();
+        let high = |model: &str| {
+            format!("[identity.test.preset.high]\nprovider = 'claude'\nmodel = '{model}'\n")
+        };
+        let of = |more: &str| parse(&text_of(d, "repo", "board.toml", "'a'", more));
+        let start = of(&high("opus"));
+        let line = ["identity test: its preset changed: takes effect at the next daemon start"];
+        assert_eq!(restart_only(&start, &of(&high("sonnet"))), line);
+        assert_eq!(restart_only(&start, &of("")), line);
+        let low = "[identity.test.preset.low]\nprovider = 'claude'\nmodel = 'haiku'\n";
+        assert_eq!(
+            restart_only(&start, &of(&format!("{}{low}", high("opus")))),
+            line
+        );
+        assert_eq!(
+            restart_only(&start, &of(&high("opus"))),
+            Vec::<String>::new()
         );
     }
 

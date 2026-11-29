@@ -109,7 +109,10 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 let on_board: BTreeSet<u64> = cards.iter().map(|c| c.id.0).collect();
                 let repo = repo.clone();
                 let resources = crate::executor::lint_resources(&repo, &served.resources);
-                let lint = blocking(move || static_lint(&card, &repo, &on_board, &resources)).await;
+                let presets = served.preset_names();
+                let lint =
+                    blocking(move || static_lint(&card, &repo, &on_board, &resources, &presets))
+                        .await;
                 Ok(LintResult {
                     repo: name.clone(),
                     card: p.card,
@@ -191,13 +194,16 @@ async fn repo_queue(
         .collect();
     let lint_repo = repo.clone();
     let resources = crate::executor::lint_resources(repo, &served.resources);
+    let presets = served.preset_names();
     let lints: BTreeMap<u64, Vec<LintFinding>> = blocking(move || {
         ready
             .iter()
             .map(|card| {
                 (
                     card.id.0,
-                    findings(&static_lint(card, &lint_repo, &on_board, &resources)),
+                    findings(&static_lint(
+                        card, &lint_repo, &on_board, &resources, &presets,
+                    )),
                 )
             })
             .collect()
@@ -263,12 +269,14 @@ fn edit_pending(served: &Served, card: &Card, item: &StoredItem) -> bool {
 }
 
 /// The static lint of `card`, as the loop runs it before a claim: `resources` are the names a
-/// card may need ([`crate::executor::lint_resources`]).
+/// card may need ([`crate::executor::lint_resources`]); `presets` the preset names of the
+/// identity (#9), as read at start.
 fn static_lint(
     card: &Card,
     repo: &Repo,
     on_board: &BTreeSet<u64>,
     resources: &BTreeSet<String>,
+    presets: &BTreeSet<String>,
 ) -> Lint {
     let shell =
         verdict_shell(repo.verdict.shell.as_deref().map(Path::new)).unwrap_or_else(|| "sh".into());
@@ -279,6 +287,7 @@ fn static_lint(
         &LintContext {
             resolver: &resolver,
             resources,
+            presets,
             item_exists: &exists,
         },
     )

@@ -49,6 +49,11 @@
 //! remote_allowlist = ["me"]     # owners whose repositories this identity may touch
 //! author_allowlist = ["me"]     # logins whose text is inlined into prompts
 //!
+//! [identity.personal.preset.high] # what a card labelled `high` runs with (#9)
+//! provider = "claude"           # the identity's Claude account; the only provider now
+//! model = "opus"
+//! effort = "high"               # optional
+//!
 //! [repo.bosun]
 //! path = 'C:\git\bosun'
 //! identity = 'personal'
@@ -136,6 +141,14 @@
 //! - `repo.<name>.effort` (#7, #9): the effort level a session asks for (`--effort`) when its
 //!   card names none; one of `low`, `medium`, `high`, `xhigh`, `max`
 //!   ([`bosun_core::EFFORT_LEVELS`]), anything else is refused. Default: no `--effort` is passed.
+//! - `identity.<name>.preset.<label>` (#9): a preset, picked by a card whose label equals
+//!   `<label>` exactly (case-sensitive); a card without such a label gets `medium` (#277).
+//!   `provider` (required) is one of [`PRESET_PROVIDERS`], the providers that have a runner:
+//!   only `claude`, the identity's Claude account; `model` (required) is a non-empty word;
+//!   `effort` (optional) is one of [`bosun_core::EFFORT_LEVELS`]. An unknown key is refused, so
+//!   that a misspelt `effort` cannot run without it. The presets are read at daemon start: a
+//!   change takes effect at the next daemon start. The repository hash covers the presets of
+//!   the repository's identity only when it has one.
 //! - `repo.<name>.landing` (#8): how an item's commits land. `mode` is `local` (the default),
 //!   `merge` or `pr`. `local` is not "stage 1 only": it is the dogfood mode, `merge` with the
 //!   method `ff` and no push onto the branch the item was claimed from (E6, E20); without a
@@ -346,6 +359,24 @@ pub struct Identity {
     pub remote_allowlist: BTreeSet<String>,
     /// `author_allowlist`: logins whose issue bodies and comments are inlined into prompts.
     pub author_allowlist: BTreeSet<String>,
+    /// `preset.<label>`: the identity's presets by label (#9); empty when none.
+    pub presets: BTreeMap<String, Preset>,
+}
+
+/// The providers a preset may name: those that have a runner. Only `claude` now (#9, #10).
+pub const PRESET_PROVIDERS: &[&str] = &["claude"];
+
+/// `[identity.<name>.preset.<label>]`: what a card's label picks (#9), a runner (a provider of
+/// the identity), a model and an effort level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Preset {
+    /// `provider`: one of [`PRESET_PROVIDERS`], the identity's account of that provider.
+    pub provider: String,
+    /// `model`: the model the session asks for (`--model`).
+    pub model: String,
+    /// `effort`: the effort level the session asks for (`--effort`); `None`: none passed.
+    pub effort: Option<String>,
 }
 
 /// `[repo.<name>]`.
@@ -809,6 +840,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     codex_home: path(i.codex_home),
                     remote_allowlist: i.remote_allowlist,
                     author_allowlist: i.author_allowlist,
+                    presets: i.presets,
                 },
             ))
         })

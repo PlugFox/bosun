@@ -1706,10 +1706,13 @@ fn modes(runs: &[bosun_store::RunRow]) -> Vec<(u32, SpawnMode)> {
 /// #66: a limit message parks the item, the park timer (the default backoff, then a parsed
 /// reset) runs out on the loop's clock, and the session is resumed by id; the attempt counter
 /// does not move (`mutant_loop_limit_counts` reports the limit as a crash: the second one fails
-/// the attempt).
+/// the attempt). The limit with a reset writes the account's window, once, first seen on the
+/// loop's clock; the first, without a reset, writes none (#10, `mutant_loop_window_not_written`:
+/// no window is written).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_parks_and_resumes_without_counting() {
     let scene = Scene::new().await;
+    let started = scene.clock.wall_ms();
     let m = |name: &str| scene.path(name).display().to_string();
     scene.write_board(&[card(1, "Limited", "test -f one.txt", "Item one.")]);
     scene.script(
@@ -1796,6 +1799,17 @@ async fn a_limit_parks_and_resumes_without_counting() {
         .filter(|t| t.to == "parked")
         .count();
     assert_eq!(parks, 2);
+    let windows = scene.store.reader().limit_windows(0).await.unwrap();
+    let start_ms = windows.first().map_or(0, |w| w.start_ms);
+    let window = bosun_store::LimitWindow {
+        provider: "claude".to_owned(),
+        kind: "five_hour".to_owned(),
+        start_ms,
+        reset_ms: 946_706_400_000,
+        source: bosun_store::WindowSource::Reported,
+    };
+    assert_eq!(windows, [window]);
+    assert!((started..=scene.clock.wall_ms()).contains(&start_ms));
 }
 
 /// #66: a resume that fails (the CLI finds no conversation) resets the tree to the last commit

@@ -1,0 +1,24 @@
+# #268: an account's limit window is stored once per reset with its first sighting.
+[[mutant]]
+name = "mutant_store_window_keeps_last_sighting"
+breaks = "the same window seen again replaces its first sighting with the later one"
+package = "bosun-store"
+test = "limit::tests::a_window_is_stored_once_per_reset_with_its_first_sighting"
+
+[[mutant]]
+name = "mutant_store_windows_unfiltered"
+breaks = "the windows read include those that reset before the time asked"
+package = "bosun-store"
+test = "limit::tests::a_window_is_stored_once_per_reset_with_its_first_sighting"
+
+[[mutant]]
+name = "mutant_loop_busy_is_window"
+breaks = "an overload or a short rate limit is stored as a window resetting with its backoff"
+package = "bosund"
+test = "executor::session::tests::only_a_window_limit_with_a_reset_is_a_window"
+
+[[mutant]]
+name = "mutant_loop_window_not_written"
+breaks = "a session that ends on a window limit with a reset writes no window"
+package = "bosund"
+test = "executor::tests::a_limit_parks_and_resumes_without_counting"

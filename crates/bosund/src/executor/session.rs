@@ -72,8 +72,8 @@ use bosun_runner::{
     Tail, ToolPolicy, prompt,
 };
 use bosun_store::{
-    DenialSource, DeniedCall, NewProcess, ProcessRow, RunCommits, RunDenials, RunEnd, RunRow,
-    RunStart, Write,
+    DenialSource, DeniedCall, LimitWindow, NewProcess, ProcessRow, RunCommits, RunDenials, RunEnd,
+    RunRow, RunStart, WindowSource, Write,
 };
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -288,17 +288,54 @@ pub(crate) fn exit_of(exit: &bosun_runner::Exit, now_ms: i64) -> Exit {
             ),
         },
         bosun_runner::Exit::Limit { reset, .. } => Exit::Limit {
-            reset_ms: reset.and_then(|t| {
-                t.duration_since(UNIX_EPOCH)
-                    .ok()
-                    .and_then(|d| i64::try_from(d.as_millis()).ok())
-            }),
+            reset_ms: reset.and_then(epoch_ms),
         },
         // Mutant: an expired authentication is retried like a crash.
         bosun_runner::Exit::Auth if cfg!(mutant = "mutant_loop_auth_retries") => Exit::Crash,
         bosun_runner::Exit::Auth => Exit::Auth,
         // A runner never reads a question from output; it is an MCP call (#63).
         bosun_runner::Exit::Question | bosun_runner::Exit::Crash { .. } => Exit::Crash,
+    }
+}
+
+/// `t` in milliseconds since the epoch; `None` before the epoch or out of range.
+fn epoch_ms(t: SystemTime) -> Option<i64> {
+    t.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+}
+
+/// The account's window the runner's `exit` ran into, first seen at `now_ms` (the loop's clock)
+/// (#10): only a window limit with a reset is one, of the window the provider named (`other`
+/// when it named none), as reported. A limit without a reset (the default backoff), an
+/// overload, a short rate limit and every other exit are none.
+pub(crate) fn window_of(exit: &bosun_runner::Exit, now_ms: i64) -> Option<LimitWindow> {
+    match exit {
+        bosun_runner::Exit::Limit {
+            reset: Some(reset),
+            window,
+        } => Some(LimitWindow {
+            provider: PROVIDER.to_owned(),
+            kind: window.clone().unwrap_or_else(|| "other".to_owned()),
+            start_ms: now_ms,
+            reset_ms: epoch_ms(*reset)?,
+            source: WindowSource::Reported,
+        }),
+        // Mutant (`mutant_loop_busy_is_window`): an overload or a short rate limit is a window
+        // that resets with its backoff.
+        bosun_runner::Exit::Overloaded | bosun_runner::Exit::RateLimited
+            if cfg!(mutant = "mutant_loop_busy_is_window") =>
+        {
+            Some(LimitWindow {
+                provider: PROVIDER.to_owned(),
+                kind: "other".to_owned(),
+                start_ms: now_ms,
+                reset_ms: now_ms
+                    .saturating_add(i64::try_from(BUSY_BACKOFF.as_millis()).unwrap_or(i64::MAX)),
+                source: WindowSource::Reported,
+            })
+        }
+        _ => None,
     }
 }
 
@@ -1098,6 +1135,7 @@ pub(crate) async fn session(
                 &git_repo,
                 &[],
                 Some(0),
+                None,
             )
             .await;
             return crash;
@@ -1133,6 +1171,7 @@ pub(crate) async fn session(
                 &git_repo,
                 &[],
                 Some(0),
+                None,
             )
             .await;
             return Some((run.exited(Exit::Crash), unspawned.session_end()));
@@ -1484,6 +1523,7 @@ async fn follow(
             &git_repo,
             &denials,
             background_out,
+            None,
         )
         .await;
         shared.publish(EventBody::SessionEnded {
@@ -1498,17 +1538,16 @@ async fn follow(
         };
         return Some((event, Some(end_of(Exit::Crash))));
     }
-    let (exit, published) = match status {
+    let (exit, published, window) = match status {
         Some(status) => {
             let code = status.ok().and_then(|s| s.code());
-            let exit = exit_of(
-                &runner.classify_exit(ProcessExit { code }, &tail),
-                shared.deps.clock.wall_ms(),
-            );
-            (exit, Some(exit))
+            let classified = runner.classify_exit(ProcessExit { code }, &tail);
+            let now = shared.deps.clock.wall_ms();
+            let exit = exit_of(&classified, now);
+            (exit, Some(exit), window_of(&classified, now))
         }
         // Killed by the daemon: recorded as a crash; the machine has moved on already.
-        None => (Exit::Crash, None),
+        None => (Exit::Crash, None, None),
     };
     let denials = runner.denials(&tail);
     let background_out = background_left(run, &background);
@@ -1520,6 +1559,7 @@ async fn follow(
         &git_repo,
         &denials,
         background_out,
+        window,
     )
     .await;
     shared.publish(EventBody::SessionEnded {
@@ -1984,7 +2024,8 @@ fn background_left(run: &Run, background: &BackgroundTasks) -> Option<u32> {
 
 /// Records the end of a session: the run row's exit and HEAD, its commit range (#72), the tool
 /// calls its CLI denied (#7), read from its tail by the caller, and the background tasks it
-/// left running at exit (#201).
+/// left running at exit (#201), and the account's window it ran into (#10), all in one batch.
+#[allow(clippy::too_many_arguments)]
 async fn end(
     shared: &Shared,
     run: &Run,
@@ -1993,6 +2034,7 @@ async fn end(
     git_repo: &Git,
     denials: &[Denial],
     background_out: Option<u32>,
+    window: Option<LimitWindow>,
 ) {
     let _t = shared
         .deps
@@ -2047,6 +2089,10 @@ async fn end(
                 .collect(),
         }));
     }
+    // Mutant (`mutant_loop_window_not_written`): the window is dropped.
+    if let Some(window) = window.filter(|_| !cfg!(mutant = "mutant_loop_window_not_written")) {
+        writes.push(Write::LimitWindow(window));
+    }
     if let Err(e) = shared.deps.writer.write(writes).await {
         shared.trouble(format!("{}: the end of the session: {e}", run.item));
     }
@@ -2077,6 +2123,55 @@ mod tests {
             window: Some("five_hour".to_owned()),
         };
         assert_eq!(exit_of(&window, T), Exit::Limit { reset_ms: None });
+    }
+
+    /// #10: only a window limit with a reset is an account's window, of the window named
+    /// (`other` when none was) and first seen now, as reported; a limit without a reset, an
+    /// overload, a short rate limit and every other exit are none
+    /// (`mutant_loop_busy_is_window`: an overload and a short rate limit are windows).
+    #[test]
+    fn only_a_window_limit_with_a_reset_is_a_window() {
+        const T: i64 = 946_684_800_000;
+        const R: u64 = 946_706_400;
+        let reset = Some(UNIX_EPOCH + Duration::from_secs(R));
+        let named = bosun_runner::Exit::Limit {
+            reset,
+            window: Some("five_hour".to_owned()),
+        };
+        let expected = LimitWindow {
+            provider: "claude".to_owned(),
+            kind: "five_hour".to_owned(),
+            start_ms: T,
+            reset_ms: 946_706_400_000,
+            source: WindowSource::Reported,
+        };
+        assert_eq!(window_of(&named, T), Some(expected.clone()));
+        let unnamed = bosun_runner::Exit::Limit {
+            reset,
+            window: None,
+        };
+        assert_eq!(
+            window_of(&unnamed, T),
+            Some(LimitWindow {
+                kind: "other".to_owned(),
+                ..expected
+            })
+        );
+        for none in [
+            bosun_runner::Exit::Limit {
+                reset: None,
+                window: Some("five_hour".to_owned()),
+            },
+            bosun_runner::Exit::Overloaded,
+            bosun_runner::Exit::RateLimited,
+            bosun_runner::Exit::Ok,
+            bosun_runner::Exit::Auth,
+            bosun_runner::Exit::Crash {
+                reason: "exit code 1".to_owned(),
+            },
+        ] {
+            assert_eq!(window_of(&none, T), None, "{none:?}");
+        }
     }
 
     /// #7: what the daemon could not prepare for the spawn under the shim (the shim's copy, its

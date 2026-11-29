@@ -14,6 +14,7 @@
 //! | `identity` | `--identity` names an identity the configuration does not have (fail) |
 //! | `claude_config_dir` | an identity's Claude configuration directory does not exist (fail) |
 //! | `retention` | Claude Code deletes transcripts (`cleanupPeriodDays` of the directory's `settings.json`, 30 when absent) sooner than `retention.reingest_window` (warn, #3) |
+//! | `notify_hook` | per identity, from `<claude_config_dir>/settings.json` (`bosun hook install`, #208): ok `installed (...)` naming the events, or ok `not installed` (the hook is optional); warn when only some of the four events have bosun's group, when its command names another `--identity` (the daemon would refuse every call: the transcripts lie under this identity's directory), when the quoted path in its command does not exist, or when the file is not valid JSON |
 //! | `database_disk` | an identity's database directory is on a network or synced disk (fail) |
 //! | `stop_hook` | a repository's `.claude/settings.json` or `.claude/settings.local.json` still has a `hooks.Stop` entry, left over from an in-repository loop (warn, #75); either file is not valid JSON (warn) |
 //! | `auto_memory` | never; names a repository's auto memory directory under its identity's Claude configuration directory when it exists, for review (#135) |
@@ -76,6 +77,7 @@ use bosun_client::{Client, Endpoint, Error};
 use bosun_config::{Config, Disk, DiskProbe, Queue, SystemProbe, tools};
 use serde::Serialize;
 
+use crate::hook;
 use crate::install::{self, Platform};
 
 /// Claude Code's `cleanupPeriodDays` when its settings do not set it.
@@ -397,6 +399,7 @@ fn identities(inputs: &Inputs, config: &Config, checks: &mut Vec<Check>) {
             if !cfg!(mutant = "mutant_doctor_skip_retention") {
                 checks.push(retention(dir, window).of(name));
             }
+            checks.push(notify_hook(name, dir).of(name));
         } else {
             checks.push(
                 Check::fail(
@@ -493,6 +496,93 @@ pub(crate) fn retention(dir: &Path, window: Duration) -> Check {
     } else {
         Check::ok("retention", format!("{source}, at least {window_text}"))
     }
+}
+
+/// `notify_hook`: bosun's hook in the identity `name`'s Claude user settings in `dir`.
+pub(crate) fn notify_hook(name: &str, dir: &Path) -> Check {
+    let file = dir.join(hook::SETTINGS);
+    let install = format!("bosun hook install --identity {name}");
+    let settings = match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Value::Null,
+        Err(e) => {
+            return Check::warn(
+                "notify_hook",
+                format!("cannot read {}: {e}", file.display()),
+                "make the file readable",
+            );
+        }
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(e) => {
+                return Check::warn(
+                    "notify_hook",
+                    format!("{} is not valid JSON: {e}", file.display()),
+                    "correct the file; Claude Code reads it too",
+                );
+            }
+        },
+    };
+    let events = hook::installed_events(&settings);
+    if events.is_empty() {
+        return Check::ok(
+            "notify_hook",
+            format!("not installed in {}", file.display()),
+        )
+        .fix(install);
+    }
+    let commands = hook::installed_commands(&settings);
+    for command in &commands {
+        let named = hook::command_identity(command);
+        // Mutant `mutant_doctor_hook_other_identity_ok` (#208): a hook of another identity
+        // passes.
+        if !cfg!(mutant = "mutant_doctor_hook_other_identity_ok") && named != Some(name) {
+            return Check::warn(
+                "notify_hook",
+                format!(
+                    "the hook in {} names the identity {}, not {name}: the daemon refuses \
+                     every call, the transcripts lying under {name}'s directory",
+                    file.display(),
+                    named.unwrap_or("(none)")
+                ),
+                format!("bosun hook uninstall --identity {name}, then {install}"),
+            );
+        }
+    }
+    for command in &commands {
+        match hook::command_path(command) {
+            Some(path) if Path::new(path).is_file() => {}
+            path => {
+                return Check::warn(
+                    "notify_hook",
+                    format!(
+                        "the hook in {} runs {}, which does not exist",
+                        file.display(),
+                        path.unwrap_or(command)
+                    ),
+                    format!("install again: {install}"),
+                );
+            }
+        }
+    }
+    let missing: Vec<&str> = hook::EVENTS
+        .into_iter()
+        .filter(|e| !events.iter().any(|have| have == e))
+        .collect();
+    if !missing.is_empty() {
+        return Check::warn(
+            "notify_hook",
+            format!(
+                "the hook in {} lacks {}",
+                file.display(),
+                missing.join(", ")
+            ),
+            format!("install again: {install}"),
+        );
+    }
+    Check::ok(
+        "notify_hook",
+        format!("installed ({})", hook::EVENTS.join(", ")),
+    )
 }
 
 fn database_disk(probe: &SystemProbe, name: &str, database: &Path) -> Check {
@@ -1480,6 +1570,63 @@ mod tests {
             "{present:?}"
         );
         assert!(present.fix.is_some(), "{present:?}");
+    }
+
+    #[test]
+    fn the_notify_hook_check_names_a_hook_of_another_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let exe = dir.path().join("bosun.exe");
+        std::fs::write(&exe, "").unwrap();
+        let exe_text = exe.to_string_lossy().replace('\\', "/");
+        let command = |identity: &str| format!("\"{exe_text}\" hook claude --identity {identity}");
+        let write = |value: &serde_json::Value| std::fs::write(&file, value.to_string()).unwrap();
+        let check = || notify_hook("test", dir.path());
+
+        // No file, and a file without the hook: ok, with the fix.
+        let absent = check();
+        assert_eq!(absent.status, Status::Ok, "{absent:?}");
+        assert!(absent.detail.contains("not installed"), "{absent:?}");
+        assert_eq!(
+            absent.fix.as_deref(),
+            Some("bosun hook install --identity test")
+        );
+        write(&serde_json::json!({"cleanupPeriodDays": 90}));
+        assert!(check().detail.contains("not installed"));
+
+        let full = hook::install(serde_json::json!({}), &command("test")).unwrap();
+        write(&full);
+        let ok = check();
+        assert_eq!(ok.status, Status::Ok, "{ok:?}");
+        assert_eq!(
+            ok.detail,
+            "installed (UserPromptSubmit, Notification, Stop, PreToolUse)"
+        );
+
+        // Another identity's hook.
+        write(&hook::install(serde_json::json!({}), &command("other")).unwrap());
+        let other = check();
+        assert_eq!(other.status, Status::Warn, "{other:?}");
+        assert!(other.detail.contains("other"), "{other:?}");
+
+        // Some events only.
+        let mut partial = full.clone();
+        partial["hooks"].as_object_mut().unwrap().remove("Stop");
+        write(&partial);
+        let some = check();
+        assert_eq!(some.status, Status::Warn, "{some:?}");
+        assert!(some.detail.contains("Stop"), "{some:?}");
+
+        // A path that is gone.
+        let gone = command("test").replace("bosun.exe", "gone.exe");
+        write(&hook::install(serde_json::json!({}), &gone).unwrap());
+        let moved = check();
+        assert_eq!(moved.status, Status::Warn, "{moved:?}");
+        assert!(moved.detail.contains("does not exist"), "{moved:?}");
+
+        // Not JSON.
+        std::fs::write(&file, "{ nope").unwrap();
+        assert_eq!(check().status, Status::Warn);
     }
 
     #[test]

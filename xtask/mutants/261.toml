@@ -1,0 +1,44 @@
+# #261: bosun hook claude, install and uninstall, and doctor's notify_hook check (#208).
+# bosun-cli's unit tests only (--bin bosun): never tests/install.rs (#117).
+
+[[mutant]]
+name = "mutant_hook_task_notification_is_a_prompt"
+breaks = "a finished background task's <task-notification> counts as a person's prompt"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "hook::tests::reduce_maps_each_event_and_drops_what_is_not_a_person", "--exact"]
+
+[[mutant]]
+name = "mutant_hook_runs_in_bosun_session"
+breaks = "a hook call inside one of bosun's runs (BOSUN_ITEM set) is forwarded"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "hook::tests::a_hook_call_inside_a_bosun_run_forwards_nothing", "--exact"]
+
+[[mutant]]
+name = "mutant_hook_one_shot_crons_ignored"
+breaks = "a Stop's background count leaves out its one-shot session crons"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "hook::tests::reduce_maps_each_event_and_drops_what_is_not_a_person", "--exact"]
+
+[[mutant]]
+name = "mutant_hook_exits_nonzero_when_down"
+breaks = "bosun hook claude exits 1 when the forward fails, the daemon down included"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "hook::tests::a_hook_call_prints_nothing_and_exits_zero_when_the_daemon_is_down", "--exact"]
+
+[[mutant]]
+name = "mutant_hook_install_drops_other_hooks"
+breaks = "bosun hook install replaces hooks with bosun's groups alone, dropping the user's"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "hook::tests::install_keeps_the_users_hooks_and_is_idempotent", "--exact"]
+
+[[mutant]]
+name = "mutant_hook_uninstall_removes_others"
+breaks = "bosun hook uninstall removes bosun's events whole, the user's groups in them too"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "hook::tests::uninstall_removes_only_bosuns_entries", "--exact"]
+
+[[mutant]]
+name = "mutant_doctor_hook_other_identity_ok"
+breaks = "doctor's notify_hook passes a hook whose command names another identity"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "doctor::tests::the_notify_hook_check_names_a_hook_of_another_identity", "--exact"]

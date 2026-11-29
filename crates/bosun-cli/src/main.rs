@@ -31,6 +31,9 @@
 //! bosun notify list [--identity <name>]
 //! bosun notify remove <name> --identity <name>
 //! bosun notify test <name> --identity <name>
+//! bosun hook claude --identity <name>   < hook payload
+//! bosun hook install --identity <name>
+//! bosun hook uninstall --identity <name>
 //! ```
 //!
 //! Every command also takes `--format text|json` (default `text`; `report` and `heat` also
@@ -157,6 +160,19 @@
 //!   with whether each one's secret is in the OS credential store, `remove` one, `test` one by
 //!   sending a test message now. `add`, `remove` and `test` need `--identity` and send the
 //!   operator token.
+//! - `hook claude`: Claude Code's hook of an interactive session of `--identity`: reads the
+//!   event's payload from standard input, reduces it to the session, its directory and what
+//!   happened (never the prompt, a message or a tool's input) and forwards it to `notify.hook`
+//!   with the operator token, within 3 s. Inside one of bosun's runs (`BOSUN_ITEM` set) it
+//!   forwards nothing. It prints nothing and exits 0 in every case, the daemon down included
+//!   (`hook.rs`).
+//! - `hook install`: adds that hook, for `UserPromptSubmit`, `Notification`, `Stop` and
+//!   `PreToolUse` of `AskUserQuestion`, to the identity's `<claude_config_dir>/settings.json`
+//!   (from the configuration) and no other file, replacing bosun's own groups in place and
+//!   keeping every other group and key, after a backup to `settings.json.bosun-backup`; the
+//!   keys come back sorted. `hook uninstall`: removes bosun's groups only. Both refuse a file
+//!   that is not valid JSON (exit 2) and leave it unchanged; `--format json` prints
+//!   `{"file": ..., "events": [...]}`.
 //!
 //! `--name` names the registration (default `bosun`): a second daemon, or a test.
 //!
@@ -229,6 +245,7 @@ mod artefact;
 mod control;
 mod doctor;
 mod heat;
+mod hook;
 mod install;
 mod lease;
 mod markdown;
@@ -410,6 +427,11 @@ enum Command {
     /// remove, test.
     #[command(subcommand, after_help = EXIT_CODES)]
     Notify(notify::NotifyCommand),
+    /// Claude Code's hooks of an interactive session: `hook claude` forwards one event to the
+    /// daemon (silently, always exit 0); `hook install` and `uninstall` edit the identity's
+    /// Claude user settings.
+    #[command(subcommand, after_help = EXIT_CODES)]
+    Hook(hook::HookCommand),
 }
 
 #[derive(Debug, Args)]
@@ -777,6 +799,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Tui => tui(global).await,
         Command::Notify(command) => notify::run(global, command).await,
         Command::Lease(command) => lease::run(global, command).await,
+        Command::Hook(command) => hook::run(global, command),
         Command::Heat(heat::HeatArgs {
             command: Some(heat::HeatCommand::Dismiss(args)),
             ..
@@ -968,6 +991,18 @@ fn main() -> ExitCode {
             return ExitCode::from(exit::FAILED);
         }
     };
+    if let Command::Hook(hook::HookCommand::Claude) = &cli.command {
+        // Nothing on stdout or stderr, and 0, whatever happened (`hook.rs`).
+        let var = |name: &str| std::env::var(name).ok();
+        let (_, code) = runtime.block_on(hook::claude(
+            &mut std::io::stdin().lock(),
+            cli.global.identity.as_deref(),
+            cli.global.endpoint.as_deref(),
+            &var,
+            &mut std::io::stdout().lock(),
+        ));
+        return ExitCode::from(code);
+    }
     if let Command::With(args) = &cli.command {
         // The command's own exit code, which may not fit a `u8` (Windows).
         match runtime.block_on(with::with(&cli.global, args)) {

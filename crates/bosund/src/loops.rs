@@ -1,0 +1,511 @@
+//! The repositories' loops (#62, #10): one per repository with a queue, a local file (#62) or a
+//! Projects v2 board (#99).
+//!
+//! A loop is started from what its identity serves: the repository's board in
+//! [`Served::repos`] (the one the API reads and writes, #111, never built again), the
+//! identity's store and events, and the daemon's parts every loop shares ([`Kit`]): one
+//! [`executor::Live`] per daemon, so no loop's process sweep kills another loop's tree (#2),
+//! the lease manager, the credentials, the control and the blockers.
+//!
+//! The start at boot ([`Loops::start_all`]) and a later start of one repository go through the
+//! same [`Loops::start`], so a loop started later is built as one started at boot.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bosun_client::Endpoint;
+use bosun_config::{Config, Repo};
+use bosun_proc::{NativeSpawner, SystemPower};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use crate::executor;
+use crate::state::{Served, State};
+
+/// How often a repository's loop polls its board and wakes a parked item.
+pub(crate) const LOOP_POLL: Duration = Duration::from_secs(2);
+
+/// Builds the options and the dependencies of one repository's loop.
+pub(crate) trait Make: Send + Sync {
+    /// The options and dependencies of the loop of repository `name` of `served`'s identity,
+    /// reading and writing `board`.
+    fn parts(
+        &self,
+        name: &str,
+        served: &Served,
+        board: &executor::board::Board,
+    ) -> (executor::Options, executor::Deps);
+}
+
+/// The daemon's [`Make`]: what every loop shares, computed once.
+#[derive(Debug, Clone)]
+pub(crate) struct Kit {
+    /// The agent CLI, `claude` on `PATH`.
+    agent: Option<PathBuf>,
+    mcp: PathBuf,
+    shim: PathBuf,
+    daemon_id: String,
+    endpoint: Endpoint,
+    /// The daemon's own directory (the operator token's and the lease journal's).
+    daemon_dir: PathBuf,
+    leases: Arc<crate::leases::Leases>,
+    /// The trees of every loop, which no loop's process sweep kills (#2): one per daemon.
+    pub(crate) live: Arc<executor::Live>,
+    credentials: crate::agent::Credentials,
+    control: crate::control::Control,
+    blockers: Arc<crate::blockers::Blockers>,
+}
+
+impl Kit {
+    /// The parts of the daemon listening at `endpoint`, whose directory is `daemon_dir`, over
+    /// `state`.
+    pub(crate) fn new(state: &State, endpoint: &Endpoint, daemon_dir: &Path) -> Self {
+        Self {
+            agent: bosun_config::tools::find_program("claude", std::env::var_os("PATH").as_deref()),
+            mcp: executor::find_mcp(),
+            shim: executor::find_shim(),
+            daemon_id: daemon_id(),
+            endpoint: endpoint.clone(),
+            daemon_dir: daemon_dir.to_owned(),
+            leases: state.leases.clone(),
+            live: Arc::new(executor::Live::default()),
+            credentials: state.credentials.clone(),
+            control: state.control.clone(),
+            blockers: state.blockers.clone(),
+        }
+    }
+}
+
+impl Make for Kit {
+    fn parts(
+        &self,
+        name: &str,
+        served: &Served,
+        board: &executor::board::Board,
+    ) -> (executor::Options, executor::Deps) {
+        // A Projects v2 board is connected at the loop's first poll (#99) and polled at the
+        // backend's active pace rather than the local file's, backing off while idle (#106).
+        let (idle_backoff, poll) = if board.idle_backoff {
+            (true, bosun_queue::projects_v2::ACTIVE)
+        } else {
+            (false, LOOP_POLL)
+        };
+        let work_dir = served
+            .database
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("bosun-work")
+            .join(&served.name);
+        let options = executor::Options {
+            repo: name.to_owned(),
+            daemon_id: self.daemon_id.clone(),
+            agent: self.agent.clone(),
+            work_dir,
+            poll,
+            idle_backoff,
+            recheck: Duration::from_mins(1),
+            question_grace: executor::QUESTION_GRACE,
+            pr_poll: executor::PR_POLL,
+            mcp: self.mcp.clone(),
+            shim: self.shim.clone(),
+            daemon_dir: self.daemon_dir.clone(),
+            endpoint: self.endpoint.clone(),
+            handshake: executor::HANDSHAKE,
+            boot: Some(served.boot),
+            watch_every: executor::WATCH_EVERY,
+            #[cfg(test)]
+            failpoint: None,
+        };
+        // Mutant (`mutant_loops_live_per_repo`): each loop gets a set of its own.
+        let live = if cfg!(mutant = "mutant_loops_live_per_repo") {
+            Arc::new(executor::Live::default())
+        } else {
+            self.live.clone()
+        };
+        let deps = executor::Deps {
+            reader: served.store.reader().clone(),
+            writer: served.store.writer().clone(),
+            events: served.events.clone(),
+            queue: board.queue.clone(),
+            visibility: board.visibility.clone(),
+            spawner: Arc::new(NativeSpawner),
+            sessions: Arc::new(executor::ThroughShim),
+            power: Arc::new(SystemPower),
+            logins: Arc::new(executor::GhLogins),
+            credentials: self.credentials.clone(),
+            clock: Arc::new(executor::SystemClock::new()),
+            alive: Arc::new(bosun_proc::is_running),
+            control: self.control.clone(),
+            leases: self.leases.clone(),
+            blockers: self.blockers.clone(),
+            live,
+            free_space: Arc::new(executor::Disk),
+            forge: Arc::new(executor::GhForge),
+            timings: Arc::default(),
+        };
+        (options, deps)
+    }
+}
+
+/// This daemon's id on boards: host and OS user, as claim markers need it stable (#61).
+fn daemon_id() -> String {
+    let var = |names: &[&str]| {
+        names
+            .iter()
+            .find_map(|n| std::env::var(n).ok())
+            .unwrap_or_else(|| "unknown".to_owned())
+    };
+    let raw = format!(
+        "{}/{}",
+        var(&["COMPUTERNAME", "HOSTNAME"]),
+        var(&["USERNAME", "USER"])
+    );
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_./".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(100)
+        .collect()
+}
+
+/// What a loop was started with: the fields of its repository that only a start reads
+/// (`config_watch::restart_only`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Started {
+    pub(crate) identity: String,
+    pub(crate) queue: Option<bosun_config::Queue>,
+    pub(crate) path: PathBuf,
+}
+
+impl Started {
+    /// What `repo`'s loop starts with.
+    pub(crate) fn of(repo: &Repo) -> Self {
+        Self {
+            identity: repo.identity.clone(),
+            queue: repo.queue.clone(),
+            path: repo.path.clone(),
+        }
+    }
+}
+
+/// Starts a loop from its options, dependencies and the configuration in force.
+pub(crate) type Spawn = Box<
+    dyn Fn(executor::Options, executor::Deps, watch::Receiver<Arc<Config>>) -> JoinHandle<()>
+        + Send
+        + Sync,
+>;
+
+/// The loops that run, by repository name.
+pub(crate) struct Loops {
+    make: Arc<dyn Make>,
+    /// The configuration in force; each loop gets a receiver of its own.
+    config: watch::Receiver<Arc<Config>>,
+    spawn: Spawn,
+    running: BTreeMap<String, (Started, JoinHandle<()>)>,
+}
+
+impl std::fmt::Debug for Loops {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Loops")
+            .field("running", &self.names())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Loops {
+    /// The loops of the daemon, built by `make`, run as tasks.
+    pub(crate) fn new(make: Arc<dyn Make>, config: watch::Receiver<Arc<Config>>) -> Self {
+        Self::with_spawn(
+            make,
+            config,
+            Box::new(|options, deps, config| {
+                tokio::spawn(executor::Loop::new(options, deps, config).run())
+            }),
+        )
+    }
+
+    /// As [`Loops::new`], with `spawn` starting each loop.
+    pub(crate) fn with_spawn(
+        make: Arc<dyn Make>,
+        config: watch::Receiver<Arc<Config>>,
+        spawn: Spawn,
+    ) -> Self {
+        Self {
+            make,
+            config,
+            spawn,
+            running: BTreeMap::new(),
+        }
+    }
+
+    /// Starts the loop of repository `name` (configured as `repo`) of `served`'s identity, on
+    /// the board `served` serves for it: whether a loop started. A repository without a queue
+    /// has no loop; one whose board this version cannot read logs why.
+    pub(crate) fn start(&mut self, name: &str, repo: &Repo, served: &Served) -> bool {
+        let board = match served.repos.snapshot().boards.get(name) {
+            // Mutant (`mutant_loops_board_rebuilt`): the loop builds a board of its own.
+            Some(Ok(_)) if cfg!(mutant = "mutant_loops_board_rebuilt") => {
+                match executor::board::Board::of(&self.config.borrow(), repo) {
+                    Ok(board) => board,
+                    Err(_) => return false,
+                }
+            }
+            Some(Ok(board)) => board.clone(),
+            Some(Err(e)) if repo.queue.is_some() => {
+                crate::log::log!("bosund: repository {name}: {e}; its loop does not run");
+                return false;
+            }
+            _ => return false,
+        };
+        let (options, deps) = self.make.parts(name, served, &board);
+        crate::log::log!("bosund: repository {name}: the loop runs");
+        let handle = (self.spawn)(options, deps, self.config.clone());
+        self.running
+            .insert(name.to_owned(), (Started::of(repo), handle));
+        true
+    }
+
+    /// Starts the loop of every repository of `config`, in order, whose identity `state`
+    /// serves.
+    pub(crate) fn start_all(&mut self, config: &Config, state: &State) {
+        for (name, repo) in &config.repos {
+            if let Some(served) = state.identities.get(&repo.identity) {
+                self.start(name, repo, served);
+            }
+        }
+    }
+
+    /// The names of the repositories whose loops run.
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.running.keys().cloned().collect()
+    }
+
+    /// Waits for every loop to end (at shutdown, once the configuration's sender is gone).
+    pub(crate) async fn join(self) {
+        for (_, (_, handle)) in self.running {
+            let _ = handle.await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+    use std::sync::Mutex;
+
+    use bosun_config::SystemProbe;
+
+    use super::*;
+
+    /// What one call of [`Make::parts`] built.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Call {
+        name: String,
+        repo: String,
+        work_dir: PathBuf,
+        poll: Duration,
+        idle_backoff: bool,
+        boot: Option<u32>,
+        /// The address of the loop's `Live` set.
+        live: usize,
+        /// The address of the loop's board backend.
+        queue: usize,
+    }
+
+    /// The address `arc` points at: what two loops share when they share it.
+    fn addr<T: ?Sized>(arc: &Arc<T>) -> usize {
+        Arc::as_ptr(arc).cast::<()>().addr()
+    }
+
+    /// The daemon's [`Kit`], keeping what each loop is built with.
+    struct Recording {
+        kit: Kit,
+        calls: Mutex<Vec<Call>>,
+    }
+
+    impl Recording {
+        fn calls(&self) -> Vec<Call> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Make for Recording {
+        fn parts(
+            &self,
+            name: &str,
+            served: &Served,
+            board: &executor::board::Board,
+        ) -> (executor::Options, executor::Deps) {
+            let (options, deps) = self.kit.parts(name, served, board);
+            self.calls.lock().unwrap().push(Call {
+                name: name.to_owned(),
+                repo: options.repo.clone(),
+                work_dir: options.work_dir.clone(),
+                poll: options.poll,
+                idle_backoff: options.idle_backoff,
+                boot: options.boot,
+                live: addr(&deps.live),
+                queue: addr(&deps.queue),
+            });
+            (options, deps)
+        }
+    }
+
+    /// A spawn that starts nothing: a task that never ends.
+    fn pending() -> Spawn {
+        Box::new(|_, _, _| tokio::spawn(std::future::pending()))
+    }
+
+    /// Identity `test` with `demo` and `beta` (local-file queues, a board file each) and
+    /// `bare` (no queue), opened; the daemon's kit over it.
+    struct World {
+        dir: tempfile::TempDir,
+        config: Config,
+        state: State,
+        kit: Kit,
+        tx: watch::Sender<Arc<Config>>,
+    }
+
+    impl World {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            for sub in ["claude/projects", "db", "demo", "beta", "bare"] {
+                std::fs::create_dir_all(root.join(sub)).unwrap();
+            }
+            let mut text = format!(
+                "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
+                 github_login = 'synthetic-login'\n\n",
+                root.join("claude").display(),
+                root.join("db").join("bosun.db").display(),
+            );
+            for name in ["demo", "beta"] {
+                writeln!(
+                    text,
+                    "[repo.{name}]\npath = '{}'\nidentity = 'test'\n\
+                     queue = {{ kind = 'local_file', file = '{}' }}\nmodel = 'opus'\n",
+                    root.join(name).display(),
+                    root.join(format!("{name}.board.toml")).display(),
+                )
+                .unwrap();
+            }
+            writeln!(
+                text,
+                "[repo.bare]\npath = '{}'\nidentity = 'test'\n",
+                root.join("bare").display(),
+            )
+            .unwrap();
+            let path = root.join("config.toml");
+            std::fs::write(&path, text).unwrap();
+            let config = bosun_config::load(&path, &SystemProbe::new()).unwrap();
+            let identities =
+                crate::state::open(&config, "loops-epoch", crate::events::Options::default())
+                    .await
+                    .map_err(|(_, e)| e)
+                    .unwrap();
+            let state = State {
+                started_ms: 0,
+                identities,
+                credentials: crate::agent::Credentials::default(),
+                control: crate::control::Control::default(),
+                leases: Arc::new(crate::leases::Leases::none()),
+                gh: PathBuf::from("gh"),
+                blockers: Arc::default(),
+            };
+            let kit = Kit::new(&state, &Endpoint::new("bosun-test-loops"), root);
+            let (tx, _) = watch::channel(Arc::new(config.clone()));
+            Self {
+                dir,
+                config,
+                state,
+                kit,
+                tx,
+            }
+        }
+
+        /// Loops over the kit, recorded, that start nothing.
+        fn loops(&self) -> (Loops, Arc<Recording>) {
+            let recording = Arc::new(Recording {
+                kit: self.kit.clone(),
+                calls: Mutex::default(),
+            });
+            let make: Arc<dyn Make> = recording.clone();
+            (
+                Loops::with_spawn(make, self.tx.subscribe(), pending()),
+                recording,
+            )
+        }
+
+        fn served(&self) -> &Served {
+            &self.state.identities["test"]
+        }
+
+        /// What a loop of `name` must be built with.
+        fn expected(&self, name: &str) -> Call {
+            let snapshot = self.served().repos.snapshot();
+            let board = snapshot.boards[name].as_ref().unwrap();
+            Call {
+                name: name.to_owned(),
+                repo: name.to_owned(),
+                work_dir: self.dir.path().join("db").join("bosun-work").join("test"),
+                poll: Duration::from_secs(2),
+                idle_backoff: false,
+                boot: Some(self.served().boot),
+                live: addr(&self.kit.live),
+                queue: addr(&board.queue),
+            }
+        }
+
+        async fn close(self) {
+            crate::state::shut_down(self.state.identities).await;
+        }
+    }
+
+    /// #2, #111, #10: every loop started at boot shares the daemon's one `Live` set and reads
+    /// the board the API serves; a repository without a queue has no loop.
+    #[tokio::test]
+    async fn every_loop_at_start_shares_one_live_set_and_the_board_the_api_serves() {
+        let world = World::new().await;
+        let (mut loops, recording) = world.loops();
+        loops.start_all(&world.config, &world.state);
+        assert_eq!(loops.names(), ["beta", "demo"]);
+        let calls = recording.calls();
+        // `config.repos` is in name order: `bare` (no loop), `beta`, `demo`.
+        assert_eq!(calls, [world.expected("beta"), world.expected("demo")]);
+        assert_eq!(calls[0].live, calls[1].live);
+        assert_ne!(calls[0].queue, calls[1].queue);
+        drop(loops);
+        world.close().await;
+    }
+
+    /// #10: a loop started on its own, as the reload will start one, is built as the same
+    /// loop started at boot, in the same `Live` set; a repository without a queue starts none.
+    #[tokio::test]
+    async fn a_loop_started_alone_is_built_as_one_started_at_boot() {
+        let world = World::new().await;
+        let (mut at_boot, booted) = world.loops();
+        at_boot.start_all(&world.config, &world.state);
+        let demo_at_boot = booted
+            .calls()
+            .into_iter()
+            .find(|c| c.name == "demo")
+            .unwrap();
+
+        let (mut alone, recording) = world.loops();
+        let served = world.served();
+        assert!(alone.start("demo", &world.config.repos["demo"], served));
+        assert_eq!(recording.calls(), std::slice::from_ref(&demo_at_boot));
+        assert_eq!(demo_at_boot, world.expected("demo"));
+        assert!(!alone.start("bare", &world.config.repos["bare"], served));
+        assert_eq!(recording.calls().len(), 1);
+        assert_eq!(alone.names(), ["demo"]);
+        drop((at_boot, alone));
+        world.close().await;
+    }
+}

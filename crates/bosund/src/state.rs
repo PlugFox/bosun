@@ -10,9 +10,8 @@ use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{EventBody, Wide};
 use bosun_client::framing;
 use bosun_client::{Endpoint, Stream};
-use bosun_config::{Budget, Config, Repo, SystemProbe};
+use bosun_config::{Budget, Config, SystemProbe};
 use bosun_ingest::{Handle, Ingest, Options as IngestOptions, Report, claude};
-use bosun_proc::{NativeSpawner, SystemPower};
 use bosun_store::{Options as StoreOptions, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
@@ -27,6 +26,7 @@ use crate::events::{self, Batch, Events, Subscriber};
 use crate::executor;
 use crate::leases::Leases;
 use crate::listen::{self, ClaimError, Listener};
+use crate::repo_set::RepoSet;
 
 /// How often the ingest's counters are compared for `ingest_progress` and `ingest_pass`.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
@@ -34,20 +34,16 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 /// The most events written to a subscriber in one batch.
 const BATCH: usize = 256;
 
-/// How often a repository's loop polls its board and wakes a parked item.
-const LOOP_POLL: Duration = Duration::from_secs(2);
-
 /// One identity: its own store, its own ingest and its own event stream.
 #[derive(Debug)]
 pub(crate) struct Served {
     pub(crate) name: String,
     pub(crate) database: PathBuf,
     pub(crate) transcripts: PathBuf,
-    /// The repositories bound to this identity, by name.
-    pub(crate) repos: Vec<(String, Repo)>,
-    /// The board of each of [`Served::repos`], built once and shared by its loop and the API
-    /// (#111); the error says why a repository has none this version reads.
-    pub(crate) boards: BTreeMap<String, Result<executor::board::Board, String>>,
+    /// The repositories bound to this identity now, by name, and the board of each, built once
+    /// and shared by its loop and the API (#111). The commit reader and heat share the set: a
+    /// reader takes a snapshot at each use (#10).
+    pub(crate) repos: RepoSet,
     /// The logins whose card text the snapshot inlines (`author_allowlist`), lowercased: what
     /// `queue.get` needs to tell an edit waiting for the next claim (#70).
     pub(crate) author_allowlist: Vec<String>,
@@ -80,6 +76,16 @@ pub(crate) struct Served {
 }
 
 impl Served {
+    /// The names of the repositories the identity serves now, in name order.
+    pub(crate) fn repo_names(&self) -> Vec<String> {
+        self.repos
+            .snapshot()
+            .list
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// The names of [`Served::presets`].
     pub(crate) fn preset_names(&self) -> std::collections::BTreeSet<String> {
         self.presets.keys().cloned().collect()
@@ -267,15 +273,14 @@ pub(crate) async fn run(
         config_watch::Reported::default(),
     );
     let budget = tokio::spawn(follow_budget(state.clone(), config_rx.clone()));
-    let loops = start_loops(&config, &state, &config_rx, &endpoint, &leases, &lease_dir);
-    drop(config_rx);
+    let kit = crate::loops::Kit::new(&state, &endpoint, &lease_dir);
+    let mut loops = crate::loops::Loops::new(Arc::new(kit), config_rx);
+    loops.start_all(&config, &state);
     serve(listener, &state, stop).await;
     // The watcher holds the sender: without it every loop ends, killing its child first.
     watcher.abort();
     let _ = watcher.await;
-    for task in loops {
-        let _ = task.await;
-    }
+    loops.join().await;
     progress.abort();
     let _ = progress.await;
     budget.abort();
@@ -402,6 +407,9 @@ pub(crate) async fn open(
             .iter()
             .map(|(name, repo)| (name.clone(), executor::board::Board::of(config, repo)))
             .collect();
+        // One set of the identity's repositories, which the API, the commit reader and heat
+        // read at each use (#10).
+        let repos = RepoSet::new(repos, boards);
         let commits = Commits::new(
             store.reader().clone(),
             store.writer().clone(),
@@ -409,11 +417,7 @@ pub(crate) async fn open(
         );
         let commit_task = commits.spawn();
         // Heat publishes a repository's proposals to that repository's board only (#252).
-        let heat_boards = boards
-            .iter()
-            .filter_map(|(name, board)| Some((name.clone(), board.as_ref().ok()?.queue.clone())))
-            .collect();
-        let heat = crate::heat::Heat::of(&store, repos.clone(), heat_boards);
+        let heat = crate::heat::Heat::of(&store, repos.clone());
         let heat_task = heat.spawn(plan.identity.clone());
         // The identity's notification drainer (#9): its own store and credential store only.
         let notify = crate::notify::Handle::started(&plan.identity, &store, &everyone);
@@ -439,7 +443,6 @@ pub(crate) async fn open(
                 database: plan.database,
                 transcripts: plan.claude_projects,
                 repos,
-                boards,
                 author_allowlist,
                 resources: config.resources.keys().cloned().collect(),
                 presets,
@@ -606,123 +609,6 @@ async fn watch_ingest(state: Arc<State>) {
             }
         }
     }
-}
-
-/// This daemon's id on boards: host and OS user, as claim markers need it stable (#61).
-fn daemon_id() -> String {
-    let var = |names: &[&str]| {
-        names
-            .iter()
-            .find_map(|n| std::env::var(n).ok())
-            .unwrap_or_else(|| "unknown".to_owned())
-    };
-    let raw = format!(
-        "{}/{}",
-        var(&["COMPUTERNAME", "HOSTNAME"]),
-        var(&["USERNAME", "USER"])
-    );
-    raw.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "-_./".contains(c) {
-                c
-            } else {
-                '-'
-            }
-        })
-        .take(100)
-        .collect()
-}
-
-/// Starts the loop of every repository with a queue: a local file (#62) or a Projects v2 board
-/// (#99).
-fn start_loops(
-    config: &Config,
-    state: &State,
-    config_rx: &watch::Receiver<Arc<Config>>,
-    endpoint: &Endpoint,
-    leases: &Arc<crate::leases::Leases>,
-    daemon_dir: &std::path::Path,
-) -> Vec<JoinHandle<()>> {
-    let agent = bosun_config::tools::find_program("claude", std::env::var_os("PATH").as_deref());
-    let mcp = executor::find_mcp();
-    let shim = executor::find_shim();
-    let daemon_id = daemon_id();
-    // The trees of every loop, which no loop's process sweep kills (#2).
-    let live = Arc::new(executor::Live::default());
-    let mut loops = Vec::new();
-    for (name, repo) in &config.repos {
-        let Some(served) = state.identities.get(&repo.identity) else {
-            continue;
-        };
-        // The board: a local file, or a Projects v2 board connected at the loop's first poll
-        // (#99), polled at the backend's active pace rather than the local file's, backing
-        // off while idle (#106). The API reads and writes the same one (#111).
-        let board = match served.boards.get(name) {
-            Some(Ok(board)) => board.clone(),
-            Some(Err(e)) if repo.queue.is_some() => {
-                crate::log::log!("bosund: repository {name}: {e}; its loop does not run");
-                continue;
-            }
-            _ => continue,
-        };
-        let (idle_backoff, poll) = if board.idle_backoff {
-            (true, bosun_queue::projects_v2::ACTIVE)
-        } else {
-            (false, LOOP_POLL)
-        };
-        let work_dir = served
-            .database
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("bosun-work")
-            .join(&served.name);
-        let options = executor::Options {
-            repo: name.clone(),
-            daemon_id: daemon_id.clone(),
-            agent: agent.clone(),
-            work_dir,
-            poll,
-            idle_backoff,
-            recheck: Duration::from_mins(1),
-            question_grace: executor::QUESTION_GRACE,
-            pr_poll: executor::PR_POLL,
-            mcp: mcp.clone(),
-            shim: shim.clone(),
-            daemon_dir: daemon_dir.to_owned(),
-            endpoint: endpoint.clone(),
-            handshake: executor::HANDSHAKE,
-            boot: Some(served.boot),
-            watch_every: executor::WATCH_EVERY,
-            #[cfg(test)]
-            failpoint: None,
-        };
-        let deps = executor::Deps {
-            reader: served.store.reader().clone(),
-            writer: served.store.writer().clone(),
-            events: served.events.clone(),
-            queue: board.queue,
-            visibility: board.visibility,
-            spawner: Arc::new(NativeSpawner),
-            sessions: Arc::new(executor::ThroughShim),
-            power: Arc::new(SystemPower),
-            logins: Arc::new(executor::GhLogins),
-            credentials: state.credentials.clone(),
-            clock: Arc::new(executor::SystemClock::new()),
-            alive: Arc::new(bosun_proc::is_running),
-            control: state.control.clone(),
-            leases: leases.clone(),
-            blockers: state.blockers.clone(),
-            live: live.clone(),
-            free_space: Arc::new(executor::Disk),
-            forge: Arc::new(executor::GhForge),
-            timings: Arc::default(),
-        };
-        crate::log::log!("bosund: repository {name}: the loop runs");
-        loops.push(tokio::spawn(
-            executor::Loop::new(options, deps, config_rx.clone()).run(),
-        ));
-    }
-    loops
 }
 
 #[cfg(test)]

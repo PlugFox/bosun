@@ -354,7 +354,7 @@ async fn restart(state: &State, served: &Served, id: &str) -> Result<RestartResu
         .and_then(|(repo, n)| Some((repo, n.parse::<u64>().ok()?)))
         .ok_or_else(|| ErrorObject::new(code::INVALID_PARAMS, format!("{id:?} is no item id")))?;
     let (name, _) = crate::board::repo_named(state, served, repo_name)?;
-    let board = crate::board::board_of(served, name)
+    let board = crate::board::board_of(served, &name)
         .map_err(|e| ErrorObject::new(code::FAILED, format!("repository {repo_name}: {e}")))?;
     tokio::task::spawn_blocking(move || board.add_label(bosun_queue::ItemId(card), RESTART_LABEL))
         .await

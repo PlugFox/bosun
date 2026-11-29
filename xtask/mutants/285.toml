@@ -1,0 +1,19 @@
+# #285 (#10): one repository's loop through `Loops::start`; each identity's repositories as one
+# live `RepoSet`.
+[[mutant]]
+name = "mutant_loops_live_per_repo"
+breaks = "each loop gets a `Live` set of its own: a loop's sweep could kill another loop's tree"
+package = "bosund"
+test = "loops::tests::every_loop_at_start_shares_one_live_set_and_the_board_the_api_serves"
+
+[[mutant]]
+name = "mutant_loops_board_rebuilt"
+breaks = "a loop builds its own board instead of reading the one the API serves"
+package = "bosund"
+test = "loops::tests::every_loop_at_start_shares_one_live_set_and_the_board_the_api_serves"
+
+[[mutant]]
+name = "mutant_repos_copied_at_start"
+breaks = "heat keeps the repositories it was built with and misses one added or removed later"
+package = "bosund"
+test = "repo_set::tests::the_commit_reader_and_heat_read_the_repositories_the_identity_serves_now"

@@ -192,7 +192,7 @@ async fn a_run_sessions_hook_call_queues_nothing() {
     let world = World::new().await;
     channel(&world, "a", "run").await;
     let served = &world.state.identities["a"];
-    let (name, repo) = &served.repos[0];
+    let (name, repo) = &served.repos.snapshot().list[0].clone();
     let item = ItemId::new(format!("{name}#1"));
     let start = crate::executor::now_ms();
     let ctx = Ctx::at(start);

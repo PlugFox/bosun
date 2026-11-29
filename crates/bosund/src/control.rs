@@ -449,17 +449,20 @@ fn now_ms() -> i64 {
 
 /// The status of `served`'s identity.
 fn status_of(state: &State, served: &Served) -> ControlStatus {
-    let repos: Vec<String> = served.repos.iter().map(|(name, _)| name.clone()).collect();
-    state.control.status(&served.name, &repos, now_ms())
+    state
+        .control
+        .status(&served.name, &served.repo_names(), now_ms())
 }
 
 /// The repository `repo` of `served`, by name; refused when the identity has none of that name.
 fn check_repo(served: &Served, repo: Option<&str>) -> Result<(), ErrorObject> {
     match repo {
-        Some(name) if !served.repos.iter().any(|(n, _)| n == name) => Err(ErrorObject::new(
-            code::INVALID_PARAMS,
-            format!("identity {} has no repository named {name:?}", served.name),
-        )),
+        Some(name) if !served.repos.snapshot().list.iter().any(|(n, _)| n == name) => {
+            Err(ErrorObject::new(
+                code::INVALID_PARAMS,
+                format!("identity {} has no repository named {name:?}", served.name),
+            ))
+        }
         _ => Ok(()),
     }
 }

@@ -248,9 +248,10 @@ fn repo_of(served: &Served, cwd: &str) -> Option<String> {
     if climbs(cwd) {
         return None;
     }
-    let root = bosun_core::repo_root(cwd, served.repos.iter().map(|(_, r)| r.key.as_str()))?;
-    served
-        .repos
+    let repos = served.repos.snapshot();
+    let root = bosun_core::repo_root(cwd, repos.list.iter().map(|(_, r)| r.key.as_str()))?;
+    repos
+        .list
         .iter()
         .find(|(_, r)| r.key == root)
         .map(|(name, _)| name.clone())

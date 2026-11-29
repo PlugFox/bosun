@@ -1357,8 +1357,10 @@ pub(crate) fn waits_of(state: &State, served: &Served) -> Vec<(ItemId, Vec<Waiti
         // Mutant (`mutant_api_wait_unnamed`): what an item waits for is left out.
         return Vec::new();
     }
-    let repos: Vec<String> = served.repos.iter().map(|(n, _)| n.clone()).collect();
-    state.leases.seen_by(&served.name, &repos).waiting
+    state
+        .leases
+        .seen_by(&served.name, &served.repo_names())
+        .waiting
 }
 
 /// What `item` waits for in `waits` ([`waits_of`]); empty when it waits for nothing.
@@ -1435,7 +1437,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                     return Err(refuse(format!("no resource named {}", unknown.join(", "))));
                 }
                 if let Some(repo) = &p.repo
-                    && !served.repos.iter().any(|(n, _)| n == repo)
+                    && !served.repos.snapshot().list.iter().any(|(n, _)| n == repo)
                 {
                     return Err(refuse(format!(
                         "identity {} has no repository named {repo:?}",
@@ -1487,8 +1489,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 }
                 let served = state.identity(&p.identity)?;
                 // An identity cannot clear what it cannot lease.
-                let repos: Vec<String> = served.repos.iter().map(|(n, _)| n.clone()).collect();
-                let seen = leases.seen_by(&served.name, &repos);
+                let seen = leases.seen_by(&served.name, &served.repo_names());
                 if !seen.resources.iter().any(|r| r.name == p.resource) {
                     return Err(ErrorObject::new(
                         code::INVALID_PARAMS,

@@ -59,14 +59,16 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
 
 async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObject> {
     let now = now_ms();
-    let names: Vec<String> = served.repos.iter().map(|(name, _)| name.clone()).collect();
+    // One snapshot for the whole overview, so the names and the rows agree.
+    let snapshot = served.repos.snapshot();
+    let names: Vec<String> = snapshot.list.iter().map(|(name, _)| name.clone()).collect();
     let control = state.control.status(&served.name, &names, now);
     let items = served.store.reader().items(false).await.map_err(failed)?;
     let accounts = accounts(state, served, now).await?;
     // The lease manager, read once for every repository of the identity.
     let waits = crate::leases::waits_of(state, served);
     let mut repos = Vec::new();
-    for ((name, repo), held) in served.repos.iter().zip(&control.repos) {
+    for ((name, repo), held) in snapshot.list.iter().zip(&control.repos) {
         let mine: Vec<&StoredItem> = items
             .iter()
             .filter(|i| crate::executor::of_repo(i, name, repo))

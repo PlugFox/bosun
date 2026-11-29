@@ -162,8 +162,9 @@ pub(crate) fn unhealthy_of(
     if cfg!(mutant = "mutant_api_probe_wait_unnamed") {
         return Vec::new();
     }
-    let Some((name, _)) = served
-        .repos
+    let repos = served.repos.snapshot();
+    let Some((name, _)) = repos
+        .list
         .iter()
         .find(|(name, repo)| crate::executor::of_repo(item, name, repo))
     else {
@@ -184,8 +185,9 @@ pub(crate) async fn blocked_by(
     served: &Served,
     item: &StoredItem,
 ) -> Result<Vec<OpenBlocker>, ErrorObject> {
-    let Some((name, _)) = served
-        .repos
+    let repos = served.repos.snapshot();
+    let Some((name, _)) = repos
+        .list
         .iter()
         .find(|(name, repo)| crate::executor::of_repo(item, name, repo))
     else {

@@ -18,6 +18,7 @@ use serde_json::Value;
 
 use crate::agent;
 use crate::events::Subscriber;
+use crate::repo_set::Snapshot;
 use crate::state::{Served, State};
 
 /// The answer to one line.
@@ -299,8 +300,7 @@ async fn lease_list(state: &State, p: Value) -> Result<Value, ErrorObject> {
 }
 
 async fn resources(state: &State, served: &Served) -> Result<Resources, ErrorObject> {
-    let repos: Vec<String> = served.repos.iter().map(|(n, _)| n.clone()).collect();
-    let seen = state.leases.seen_by(&served.name, &repos);
+    let seen = state.leases.seen_by(&served.name, &served.repo_names());
     let reader = served.store.reader();
     let mut worktrees = reader.open_worktrees().await.map_err(failed)?;
     worktrees.extend(reader.quarantined_worktrees().await.map_err(failed)?);
@@ -430,10 +430,11 @@ async fn reingest(served: &Served) -> Result<ReingestResult, ErrorObject> {
 /// A configured repository: its name and configuration.
 type NamedRepo = (String, bosun_config::Repo);
 
-/// The configured repositories a report covers (the one `p` names, else every one) and its
-/// scope.
+/// The configured repositories a report covers (the one `p` names, else every one of
+/// `served`, whose repositories are `snapshot`) and its scope.
 fn report_scope<'a>(
-    served: &'a Served,
+    served: &Served,
+    snapshot: &'a Snapshot,
     p: &ReportParams,
 ) -> Result<(Vec<&'a NamedRepo>, bosun_heat::Scope<'a>), ErrorObject> {
     if p.from_ms >= p.to_ms {
@@ -443,10 +444,10 @@ fn report_scope<'a>(
         ));
     }
     let repos: Vec<&NamedRepo> = match &p.repo {
-        None => served.repos.iter().collect(),
+        None => snapshot.list.iter().collect(),
         Some(name) => {
-            let found = served
-                .repos
+            let found = snapshot
+                .list
                 .iter()
                 .find(|(n, _)| n == name)
                 .ok_or_else(|| {
@@ -469,7 +470,8 @@ fn report_scope<'a>(
 /// The exact sections of the report of one identity. Reads only: the commits are those the
 /// commit reader has stored.
 async fn report(served: &Served, p: &ReportParams) -> Result<Report, ErrorObject> {
-    let (repos, scope) = report_scope(served, p)?;
+    let snapshot = served.repos.snapshot();
+    let (repos, scope) = report_scope(served, &snapshot, p)?;
     let scans = repos
         .iter()
         .map(|(name, repo)| CommitScan {
@@ -490,7 +492,8 @@ async fn report(served: &Served, p: &ReportParams) -> Result<Report, ErrorObject
 
 /// The estimate sections of the report of one identity. Reads only.
 async fn estimates(served: &Served, p: &ReportParams) -> Result<Estimates, ErrorObject> {
-    let (_, scope) = report_scope(served, p)?;
+    let snapshot = served.repos.snapshot();
+    let (_, scope) = report_scope(served, &snapshot, p)?;
     bosun_heat::estimates(served.store.reader(), &served.name, scope, |key| {
         served.repo(key)
     })
@@ -502,7 +505,8 @@ async fn estimates(served: &Served, p: &ReportParams) -> Result<Estimates, Error
 pub(crate) async fn heat_metrics(state: &State, p: Value) -> Result<Value, ErrorObject> {
     call::<method::HeatMetrics, _, _>(p, |p| async move {
         let served = state.identity(&p.identity)?;
-        let (_, scope) = report_scope(served, &p)?;
+        let snapshot = served.repos.snapshot();
+        let (_, scope) = report_scope(served, &snapshot, &p)?;
         bosun_heat::heat_metrics(served.store.reader(), &served.name, scope, |key| {
             served.repo(key)
         })
@@ -591,6 +595,8 @@ impl Served {
     /// configuration no longer names it.
     pub(crate) fn repo(&self, key: &str) -> RepoRef {
         self.repos
+            .snapshot()
+            .list
             .iter()
             .find(|(_, repo)| repo.key == key)
             .map_or_else(

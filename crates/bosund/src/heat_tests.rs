@@ -97,7 +97,7 @@ async fn seed_b(world: &World) {
 /// them read `src/big.rs`.
 async fn seed(world: &World, index: usize, base: usize) {
     let served = &world.state.identities["b"];
-    let (name, repo) = &served.repos[index];
+    let (name, repo) = &served.repos.snapshot().list[index].clone();
     let cwd = world.dir.path().join(name).display().to_string();
     let big = world
         .dir
@@ -189,7 +189,7 @@ async fn seed(world: &World, index: usize, base: usize) {
 /// repository is fresh and counts what it finds again.
 async fn end_session_at(world: &World, index: usize, ended_ms: i64) {
     let served = &world.state.identities["b"];
-    let (name, _) = &served.repos[index];
+    let (name, _) = &served.repos.snapshot().list[index].clone();
     let item = ItemId::new(format!("{name}#1"));
     let runs = served.store.reader().runs(&item).await.unwrap();
     let spawn = u32::try_from(runs.len() + 1).unwrap();
@@ -227,7 +227,7 @@ async fn end_session_at(world: &World, index: usize, ended_ms: i64) {
 /// evaluation started at once counts it, #263), later than every session before it.
 async fn end_session(world: &World, index: usize) {
     let served = &world.state.identities["b"];
-    let key = &served.repos[index].1.key;
+    let key = &served.repos.snapshot().list[index].1.key.clone();
     let settled = crate::overview::now_ms() - bosun_heat::SETTLE_MS;
     let newest = bosun_heat::newest_session(served.store.reader(), key, i64::MAX)
         .await
@@ -300,7 +300,10 @@ async fn an_evaluation_stores_proposals_only_in_the_identity_that_owns_the_repos
     assert_eq!(p["detector"], "file_read_across_runs", "{p}");
     assert_eq!(p["provider"], "claude", "{p}");
     assert_eq!(p["subject_kind"], "file", "{p}");
-    let repo_key = &world.state.identities["b"].repos[0].1.key;
+    let repo_key = &world.state.identities["b"].repos.snapshot().list[0]
+        .1
+        .key
+        .clone();
     let style = style_of(repo_key);
     assert_eq!(
         canonical_path(p["subject"].as_str().unwrap(), style),
@@ -492,7 +495,12 @@ async fn a_manual_landing_is_recorded_with_an_annotation() {
     assert!(b[0].text.contains(&key) && b[0].text.contains(sha), "{b:?}");
     assert_eq!(
         b[0].repo.as_deref(),
-        Some(world.state.identities["b"].repos[0].1.key.as_str()),
+        Some(
+            world.state.identities["b"].repos.snapshot().list[0]
+                .1
+                .key
+                .as_str()
+        ),
         "{b:?}"
     );
     assert_eq!(annotations("a").await, []);
@@ -541,7 +549,7 @@ async fn a_due_followup_is_measured_by_an_evaluation_and_listed() {
     let landed_ms = landed["landed_ms"].as_i64().unwrap();
 
     let served = &world.state.identities["b"];
-    let repo = served.repos[0].1.key.clone();
+    let repo = served.repos.snapshot().list[0].1.key.clone();
     let reader = served.store.reader();
     let waiting = bosun_heat::evaluate(reader, &repo, None, None, due)
         .await
@@ -589,7 +597,10 @@ async fn a_due_followup_is_measured_by_an_evaluation_and_listed() {
 async fn an_evaluation_survives_a_repository_whose_documents_cannot_be_listed() {
     let world = World::new().await;
     seed_b(&world).await;
-    let root = &world.state.identities["b"].repos[0].1.path;
+    let root = &world.state.identities["b"].repos.snapshot().list[0]
+        .1
+        .path
+        .clone();
     assert!(
         bosun_git::tracked::files(&bosun_git::Git::new(root), "HEAD", &["md"]).is_err(),
         "{} must be no git repository",
@@ -743,7 +754,7 @@ async fn a_finished_session_is_evaluated_at_the_next_tick() {
     let world = World::new().await;
     seed_b(&world).await;
     let served = &world.state.identities["b"];
-    let key = served.repos[0].1.key.clone();
+    let key = served.repos.snapshot().list[0].1.key.clone();
     let now = crate::overview::now_ms();
 
     let first = served.heat.tick("b", now).await;
@@ -857,7 +868,10 @@ async fn a_sighting_is_listed_only_when_asked_for_and_is_counted_either_way() {
     assert_eq!(a["waiting"], 0, "{a}");
     assert_eq!(a["evaluations"][0]["repo"]["name"], "alpha", "{a}");
     assert_eq!(a["evaluations"][0].get("at_ms"), None, "{a}");
-    let alpha = world.state.identities["a"].repos[0].1.key.clone();
+    let alpha = world.state.identities["a"].repos.snapshot().list[0]
+        .1
+        .key
+        .clone();
     world.state.identities["a"]
         .store
         .writer()
@@ -911,7 +925,10 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 #[tokio::test]
 async fn a_file_subject_is_listed_with_its_tracked_name() {
     let world = World::new().await;
-    let root = world.state.identities["b"].repos[0].1.path.clone();
+    let root = world.state.identities["b"].repos.snapshot().list[0]
+        .1
+        .path
+        .clone();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src").join("Big.rs"), "fn synthetic_big() {}\n").unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
@@ -921,7 +938,10 @@ async fn a_file_subject_is_listed_with_its_tracked_name() {
     let first = evaluate(&world, "b").await;
     assert_eq!(first["sightings"], 1, "{first}");
 
-    let key = world.state.identities["b"].repos[0].1.key.clone();
+    let key = world.state.identities["b"].repos.snapshot().list[0]
+        .1
+        .key
+        .clone();
     let style = style_of(&key);
     let expected = match style {
         bosun_core::PathStyle::Windows => "src/Big.rs",
@@ -974,7 +994,7 @@ async fn seed_proposal(
     use bosun_core::proposal::SubjectKind;
 
     let served = &world.state.identities[identity];
-    let repo = served.repos[index].1.key.clone();
+    let repo = served.repos.snapshot().list[index].1.key.clone();
     let key = seeded_key(n);
     let mut writes = vec![Write::ProposalOpened(bosun_store::NewProposal {
         key: key.clone(),
@@ -1244,7 +1264,7 @@ async fn land_and_measure(
     use bosun_store::ProposalStep;
 
     let served = &world.state.identities[identity];
-    let (name, repo) = &served.repos[index];
+    let (name, repo) = &served.repos.snapshot().list[index].clone();
     let item = ItemId::new(format!("{name}#{n}"));
     let step = |step: ProposalStep, at_ms: i64| Write::ProposalStep {
         key: key.to_owned(),

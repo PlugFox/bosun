@@ -23,7 +23,7 @@
 //!   identity's `author_allowlist` and resource names, and its presets (#9: what `queue.lint`
 //!   and `queue.get` check a card's labels against).
 //! - Each loop reads the presets of its repository's identity once, when it starts (#9).
-//! - `state::start_loops` starts one loop per repository with a queue, as configured then.
+//! - `loops::Loops::start_all` starts one loop per repository with a queue, as configured then.
 //! - `leases::Leases::new` reads `[resource.<name>]`.
 //!
 //! So [`restart_only`] names, against the configuration the daemon started with: a repository

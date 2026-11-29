@@ -157,8 +157,8 @@ impl World {
             .write(vec![
                 Write::Item(NewItem {
                     item: id.clone(),
-                    name: served.repos[0].0.clone(),
-                    repo: served.repos[0].1.key.clone(),
+                    name: served.repos.snapshot().list[0].0.clone(),
+                    repo: served.repos.snapshot().list[0].1.key.clone(),
                     card_key: Some("3".to_owned()),
                     at_ms: T0,
                 }),
@@ -525,7 +525,7 @@ async fn the_queue_methods_and_restart_item_work_on_a_projects_v2_board() {
 
     use crate::executor::board::{Board, Lazy, Shared, Visibility};
 
-    let mut world = World::new().await;
+    let world = World::new().await;
     world.claim_three().await;
     let fake = Arc::new(FakeGitHub::new());
     fake.add_project(
@@ -561,13 +561,9 @@ async fn the_queue_methods_and_restart_item_work_on_a_projects_v2_board() {
         idle_backoff: true,
         visibility: Arc::new(Visibility::fixed(false)),
     };
-    world
-        .state
-        .identities
-        .get_mut("a")
-        .unwrap()
-        .boards
-        .insert("alpha".to_owned(), Ok(board));
+    let repos = &world.state.identities["a"].repos;
+    let (_, alpha) = repos.snapshot().list[0].clone();
+    repos.insert("alpha", alpha, Ok(board));
 
     let view = world
         .ok("queue.get", json!({"identity": "a", "repo": "alpha"}))
@@ -1098,8 +1094,8 @@ async fn status_item_and_queue_show_a_waiting_card_and_its_open_blocker() {
     let new = |id: &ItemId, card: &str| {
         Write::Item(NewItem {
             item: id.clone(),
-            name: served.repos[0].0.clone(),
-            repo: served.repos[0].1.key.clone(),
+            name: served.repos.snapshot().list[0].0.clone(),
+            repo: served.repos.snapshot().list[0].1.key.clone(),
             card_key: Some(card.to_owned()),
             at_ms: T0,
         })
@@ -1174,8 +1170,8 @@ async fn a_card_waiting_on_a_failing_probe_is_shown_to_its_own_identity() {
         .writer()
         .write(vec![Write::Item(NewItem {
             item: four.clone(),
-            name: served.repos[0].0.clone(),
-            repo: served.repos[0].1.key.clone(),
+            name: served.repos.snapshot().list[0].0.clone(),
+            repo: served.repos.snapshot().list[0].1.key.clone(),
             card_key: Some("4".to_owned()),
             at_ms: T0,
         })])

@@ -37,7 +37,8 @@ async fn channel(world: &World, identity: &str, sink: &str, fail: u32) {
 /// claim; returns the lint transition.
 pub(crate) async fn needs_you(world: &World, identity: &str, repo: &str) -> Stepped {
     let served = &world.state.identities[identity];
-    let (_, configured) = served.repos.iter().find(|(name, _)| name == repo).unwrap();
+    let repos = served.repos.snapshot();
+    let (_, configured) = repos.list.iter().find(|(name, _)| name == repo).unwrap();
     let id = ItemId::new(format!("{repo}#1"));
     let ctx = Ctx::at(crate::executor::now_ms());
     let claimed = step(&Item::new(id.clone()), &Event::Claim, &ctx).unwrap();

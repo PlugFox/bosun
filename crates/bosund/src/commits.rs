@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bosun_api::ScanState;
-use bosun_config::Repo;
 use bosun_store::{Reader, Writer};
 use tokio::task::JoinHandle;
+
+use crate::repo_set::RepoSet;
 
 /// How often every repository is scanned.
 const INTERVAL: Duration = Duration::from_secs(300);
@@ -21,30 +22,33 @@ const INTERVAL: Duration = Duration::from_secs(300);
 pub(crate) struct Commits {
     reader: Reader,
     writer: Writer,
-    /// The repositories, by name.
-    repos: Arc<Vec<(String, Repo)>>,
+    /// The repositories the identity serves now, read at each scan (#10).
+    repos: RepoSet,
     /// The last scan of each repository, by name.
     states: Arc<Mutex<BTreeMap<String, ScanState>>>,
 }
 
 impl Commits {
-    pub(crate) fn new(reader: Reader, writer: Writer, repos: Vec<(String, Repo)>) -> Self {
+    pub(crate) fn new(reader: Reader, writer: Writer, repos: RepoSet) -> Self {
         let states = repos
+            .snapshot()
+            .list
             .iter()
             .map(|(name, _)| (name.clone(), ScanState::Pending))
             .collect();
         Self {
             reader,
             writer,
-            repos: Arc::new(repos),
+            repos,
             states: Arc::new(Mutex::new(states)),
         }
     }
 
-    /// Scans every repository once, one after the other, and records each outcome. A
-    /// repository that fails does not stop the others.
+    /// Scans every repository the identity serves now once, one after the other, and records
+    /// each outcome. A repository that fails does not stop the others.
     pub(crate) async fn refresh(&self) {
-        for (name, repo) in self.repos.iter() {
+        let repos = self.repos.snapshot();
+        for (name, repo) in &repos.list {
             let state =
                 match bosun_ingest::git::refresh(&self.reader, &self.writer, &repo.path).await {
                     Ok(_) => ScanState::Done,

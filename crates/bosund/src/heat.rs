@@ -120,6 +120,7 @@ use crate::control::Control;
 use crate::executor::board::Shared;
 use crate::executor::said::Said;
 use crate::overview::now_ms;
+use crate::repo_set::{RepoSet, Snapshot};
 use crate::state::{Served, State};
 
 /// The longest time between two evaluations of a repository: the follow-ups and the expiries
@@ -194,10 +195,9 @@ pub(crate) fn failure<T>(key: &str, now_ms: i64, outcome: &Result<T, String>) ->
 pub(crate) struct Heat {
     reader: Reader,
     writer: Writer,
-    repos: Arc<Vec<(String, Repo)>>,
-    /// The board of each repository that has one, by repository name: where its proposals are
-    /// published, and nowhere else.
-    boards: Arc<BTreeMap<String, Shared>>,
+    /// The repositories the identity serves now, read at each use (#10); the board of each
+    /// that has one is where its proposals are published, and nowhere else.
+    repos: RepoSet,
     /// The daemon's control, for the kill switch: attached once the daemon has it. Until then
     /// the timer publishes nothing.
     control: Arc<OnceLock<Control>>,
@@ -213,29 +213,35 @@ impl std::fmt::Debug for Heat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Heat")
             .field("repos", &self.repos)
-            .field("boards", &self.boards.keys().collect::<Vec<_>>())
             .field("control", &self.control)
             .finish_non_exhaustive()
     }
 }
 
 impl Heat {
-    /// The evaluations of the identity whose store is `store`, repositories `repos` and boards
-    /// `boards` (by repository name; a repository without a board is absent).
-    pub(crate) fn of(
-        store: &bosun_store::Store,
-        repos: Vec<(String, Repo)>,
-        boards: BTreeMap<String, Shared>,
-    ) -> Self {
+    /// The evaluations of the identity whose store is `store` and whose repositories, with
+    /// their boards, are `repos`.
+    pub(crate) fn of(store: &bosun_store::Store, repos: RepoSet) -> Self {
+        // Mutant (`mutant_repos_copied_at_start`): heat keeps the repositories as they are now.
+        let repos = if cfg!(mutant = "mutant_repos_copied_at_start") {
+            let now = repos.snapshot();
+            RepoSet::new(now.list.clone(), now.boards.clone())
+        } else {
+            repos
+        };
         Self {
             reader: store.reader().clone(),
             writer: store.writer().clone(),
-            repos: Arc::new(repos),
-            boards: Arc::new(boards),
+            repos,
             control: Arc::default(),
             running: Arc::new(tokio::sync::Mutex::new(())),
             followup_said: Arc::default(),
         }
+    }
+
+    /// The board of the repository `repo` in `repos`, if it has one this version reads.
+    fn board(repos: &Snapshot, repo: &str) -> Option<Shared> {
+        Some(repos.boards.get(repo)?.as_ref().ok()?.queue.clone())
     }
 
     /// Whether the failure `text` of the follow-up of proposal `key` is to be logged: its first
@@ -301,7 +307,8 @@ impl Heat {
         now_ms: i64,
     ) -> Vec<(String, HeatRepoEvaluation)> {
         let mut out = Vec::new();
-        for (name, config) in self.repos.iter() {
+        let repos = self.repos.snapshot();
+        for (name, config) in &repos.list {
             let key = config.key.as_str();
             let state = async {
                 let last = self.reader.heat_evaluation(key).await?;
@@ -368,8 +375,9 @@ impl Heat {
         if stopped && !cfg!(mutant = "mutant_heat_publish_during_kill_switch") {
             return Ok(0);
         }
-        let (_, config) = self
-            .repos
+        let repos = self.repos.snapshot();
+        let (_, config) = repos
+            .list
             .iter()
             .find(|(n, _)| n == repo)
             .ok_or_else(|| format!("no repository named {repo:?}"))?;
@@ -377,7 +385,7 @@ impl Heat {
         if !config.publish_proposals && !cfg!(mutant = "mutant_heat_publish_ignores_opt_in") {
             return Ok(0);
         }
-        let Some(board) = self.boards.get(repo) else {
+        let Some(board) = Self::board(&repos, repo) else {
             return Ok(0);
         };
         let _running = self.lock().await;
@@ -477,15 +485,16 @@ impl Heat {
         if stopped {
             return Ok(0);
         }
-        let (_, config) = self
-            .repos
+        let repos = self.repos.snapshot();
+        let (_, config) = repos
+            .list
             .iter()
             .find(|(n, _)| n == repo)
             .ok_or_else(|| format!("no repository named {repo:?}"))?;
         if !config.publish_proposals {
             return Ok(0);
         }
-        let Some(board) = self.boards.get(repo) else {
+        let Some(board) = Self::board(&repos, repo) else {
             return Ok(0);
         };
         let _running = self.lock().await;
@@ -576,10 +585,11 @@ impl Heat {
         repo: Option<&str>,
         now_ms: i64,
     ) -> Result<Vec<(String, HeatRepoEvaluation)>, String> {
+        let served = self.repos.snapshot();
         let repos: Vec<&(String, Repo)> = match repo {
-            None => self.repos.iter().collect(),
+            None => served.list.iter().collect(),
             Some(name) => {
-                vec![self.repos.iter().find(|(n, _)| n == name).ok_or_else(|| {
+                vec![served.list.iter().find(|(n, _)| n == name).ok_or_else(|| {
                     format!("identity {identity} has no repository named {name:?}")
                 })?]
             }
@@ -809,20 +819,15 @@ async fn list(
     p: &HeatListParams,
     now_ms: i64,
 ) -> Result<HeatProposals, ErrorObject> {
+    let repos = served.repos.snapshot();
     let asked: Vec<&(String, Repo)> = match &p.repo {
-        None => served.repos.iter().collect(),
-        Some(name) => vec![
-            served
-                .repos
-                .iter()
-                .find(|(n, _)| n == name)
-                .ok_or_else(|| {
-                    ErrorObject::new(
-                        code::INVALID_PARAMS,
-                        format!("identity {} has no repository named {name:?}", served.name),
-                    )
-                })?,
-        ],
+        None => repos.list.iter().collect(),
+        Some(name) => vec![repos.list.iter().find(|(n, _)| n == name).ok_or_else(|| {
+            ErrorObject::new(
+                code::INVALID_PARAMS,
+                format!("identity {} has no repository named {name:?}", served.name),
+            )
+        })?],
     };
     let repo = p.repo.as_ref().map(|_| asked[0].1.key.as_str());
     let reader = served.store.reader();

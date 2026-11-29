@@ -67,6 +67,7 @@ mod item;
 mod leases;
 mod listen;
 mod log;
+mod loops;
 mod notify;
 #[cfg(test)]
 mod notify_hook_tests;
@@ -78,6 +79,7 @@ mod notify_tests;
 mod overview;
 mod pace;
 mod quarantine;
+mod repo_set;
 mod state;
 #[cfg(test)]
 mod stream_tests;

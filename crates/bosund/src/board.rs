@@ -33,26 +33,26 @@ use crate::state::{Served, State};
 /// A configured repository: its name and configuration.
 type NamedRepo = (String, Repo);
 
-/// The repositories a request of `served`'s identity may read: its own.
-fn repos_of<'a>(state: &'a State, served: &'a Served) -> Vec<&'a NamedRepo> {
+/// The repositories a request of `served`'s identity may read now: its own.
+fn repos_of(state: &State, served: &Served) -> Vec<NamedRepo> {
     if cfg!(mutant = "mutant_api_queue_other_identity") {
         // Mutant: the repositories of every identity the daemon serves.
         let _ = served;
         return state
             .identities
             .values()
-            .flat_map(|s| s.repos.iter())
+            .flat_map(|s| s.repos.snapshot().list.clone())
             .collect();
     }
-    served.repos.iter().collect()
+    served.repos.snapshot().list.clone()
 }
 
 /// The repository `name` of `served`'s identity; refused when it has none of that name.
-pub(crate) fn repo_named<'a>(
-    state: &'a State,
-    served: &'a Served,
+pub(crate) fn repo_named(
+    state: &State,
+    served: &Served,
     name: &str,
-) -> Result<&'a NamedRepo, ErrorObject> {
+) -> Result<NamedRepo, ErrorObject> {
     repos_of(state, served)
         .into_iter()
         .find(|(n, _)| n == name)
@@ -77,7 +77,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 let items = served.store.reader().items(false).await.map_err(failed)?;
                 let mut out = Vec::new();
                 for named in repos {
-                    out.push(repo_queue(state, served, named, &items).await);
+                    out.push(repo_queue(state, served, &named, &items).await);
                 }
                 Ok(QueueView {
                     identity: served.name.clone(),
@@ -91,7 +91,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 let served = state.identity(&p.identity)?;
                 let (name, repo) = repo_named(state, served, &p.repo)?;
                 let board =
-                    board_of(served, name).map_err(|e| ErrorObject::new(code::FAILED, e))?;
+                    board_of(served, &name).map_err(|e| ErrorObject::new(code::FAILED, e))?;
                 let card_id = bosun_queue::ItemId(p.card);
                 let (cards, card) = blocking(move || {
                     let changes = board.poll(None)?;
@@ -107,16 +107,15 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                     )
                 })?;
                 let on_board: BTreeSet<u64> = cards.iter().map(|c| c.id.0).collect();
-                let repo = repo.clone();
                 let resources = crate::executor::lint_resources(&repo, &served.resources);
                 let presets = served.preset_names();
                 let lint =
                     blocking(move || static_lint(&card, &repo, &on_board, &resources, &presets))
                         .await;
                 Ok(LintResult {
-                    repo: name.clone(),
                     card: p.card,
-                    item: item_id(name, p.card),
+                    item: item_id(&name, p.card),
+                    repo: name,
                     claimable: lint.claimable(),
                     findings: findings(&lint),
                 })
@@ -137,7 +136,7 @@ pub(crate) fn item_id(repo: &str, card: u64) -> String {
 
 /// The board of `served`'s repository `name`: the one its loop reads and writes (#111).
 pub(crate) fn board_of(served: &Served, name: &str) -> Result<Shared, String> {
-    match served.boards.get(name) {
+    match served.repos.snapshot().boards.get(name) {
         Some(Ok(board)) => Ok(board.queue.clone()),
         Some(Err(e)) => Err(e.clone()),
         None => Err("the repository has no queue".to_owned()),

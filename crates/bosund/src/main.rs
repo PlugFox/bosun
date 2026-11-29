@@ -68,6 +68,8 @@ mod leases;
 mod listen;
 mod log;
 mod notify;
+#[cfg(test)]
+mod notify_hook_tests;
 mod notify_outbox;
 #[cfg(test)]
 mod notify_outbox_tests;

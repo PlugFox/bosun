@@ -2825,6 +2825,61 @@
       ],
       "type": "object"
     },
+    "HookAnswer": {
+      "description": "Result of `notify.hook`: empty, also when the call queued nothing.",
+      "type": "object"
+    },
+    "HookParams": {
+      "description": "Params of `notify.hook`: one hook call of an interactive session, reduced. There is no\nfield for the prompt, the assistant's message or a tool's input.",
+      "properties": {
+        "background": {
+          "default": 0,
+          "description": "The session's tasks still in flight at `stopped`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "The session's working directory: inside one of the identity's repositories.",
+          "type": "string"
+        },
+        "event": {
+          "description": "`prompt` (a person typed a prompt), `waiting` (a person is waited on, for `kind`) or\n`stopped` (the turn ended).",
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "kind": {
+          "description": "What `waiting` waits for: the `notification_type`, or `question`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operator": {
+          "default": "",
+          "description": "The operator token the daemon wrote at start. Missing, it is refused like a wrong one.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "The provider's session id.",
+          "type": "string"
+        },
+        "transcript_path": {
+          "description": "The session's transcript: under the identity's Claude configuration directory.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "session_id",
+        "transcript_path",
+        "cwd",
+        "event"
+      ],
+      "type": "object"
+    },
     "IdentityParams": {
       "description": "Params of a method that names only an identity.",
       "properties": {
@@ -6694,6 +6749,15 @@
       },
       "result": {
         "$ref": "#/$defs/ChannelTested"
+      }
+    },
+    "notify.hook": {
+      "description": "Takes one hook call of an interactive session of the identity (#208): queues a          `session_needs_you` or `session_done` notice on its channels when the interactive          policy says so, and sends nothing itself. Refuses a transcript outside the identity's          Claude configuration directory; a working directory in none of its repositories, or a          run's own session, queues nothing. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/HookParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HookAnswer"
       }
     },
     "queue.get": {

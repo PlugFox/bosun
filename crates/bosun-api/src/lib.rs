@@ -63,12 +63,13 @@
 //! | `notify.channel.list` | [`IdentityParams`] | [`Channels`] |
 //! | `notify.channel.remove` | [`ChannelParams`] | [`ChannelRemoved`] |
 //! | `notify.channel.test` | [`ChannelParams`] | [`ChannelTested`] |
+//! | `notify.hook` | [`HookParams`] | [`HookAnswer`] |
 //!
 //! The `agent.*` methods name no identity: their credential does ([`agent`]). `control.kill`
 //! names none either: the kill switch is daemon-wide. The `control.*` methods that change
 //! anything take the operator token ([`control`]), and so do `item.restart`, `heat.dismiss`, `heat.land`, the `lease.*`
 //! methods but `lease.list` (`lease.acquire`, `lease.release`, `lease.clear`; [`lease`]) and the
-//! `notify.channel.*` methods that change or send anything ([`notify`]); `lease.release` names
+//! `notify.channel.*` methods that change or send anything and `notify.hook` ([`notify`]); `lease.release` names
 //! no identity: its holder is a process.
 
 pub mod agent;
@@ -128,7 +129,7 @@ pub use lease::{
 };
 pub use notify::{
     ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelTested, ChannelView,
-    Channels,
+    Channels, HookAnswer, HookParams,
 };
 pub use pace::{Pace, PaceParams, PaceReference};
 pub use queue::{
@@ -511,6 +512,13 @@ pub mod method {
         "Sends a test message on a notification channel of the identity now, outside any outbox, \
          and says whether its service accepted it. Takes the operator token."
     );
+    method!(
+        NotifyHook,
+        "notify.hook",
+        crate::HookParams,
+        crate::HookAnswer,
+        "Takes one hook call of an interactive session of the identity (#208): queues a          `session_needs_you` or `session_done` notice on its channels when the interactive          policy says so, and sends nothing itself. Refuses a transcript outside the identity's          Claude configuration directory; a working directory in none of its repositories, or a          run's own session, queues nothing. Takes the operator token."
+    );
 }
 
 /// The names of every method, in the order of the module documentation.
@@ -555,6 +563,7 @@ pub const METHODS: &[&str] = &[
     method::NotifyChannelList::NAME,
     method::NotifyChannelRemove::NAME,
     method::NotifyChannelTest::NAME,
+    method::NotifyHook::NAME,
 ];
 
 /// The prefix of the `agent.*` group: the only methods an agent credential admits.
@@ -876,6 +885,7 @@ pub fn schema() -> Value {
     add_method::<method::NotifyChannelList>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelRemove>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelTest>(&mut generator, &mut methods);
+    add_method::<method::NotifyHook>(&mut generator, &mut methods);
     let notifications = json!({
         event::EVENT: {
             "description": "One event of the subscribed identity, in sequence order.",

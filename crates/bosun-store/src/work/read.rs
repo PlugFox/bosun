@@ -728,6 +728,23 @@ impl Reader {
         .await?)
     }
 
+    /// Whether `session_key` of `provider` is the session of a run of the loop: an interactive
+    /// session's hook call (#208) of a run's own session notifies nothing.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn is_run_session(&self, provider: &str, session_key: &str) -> Result<bool, Error> {
+        Ok(sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM run WHERE provider = ? AND session_key = ?)
+                AS "found!: bool""#,
+            provider,
+            session_key,
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// The node ids of every board comment the daemon created for `item`: the prompt builder
     /// leaves them out (#2).
     ///

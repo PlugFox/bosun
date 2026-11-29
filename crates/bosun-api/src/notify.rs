@@ -25,6 +25,19 @@
 //!
 //! # Content
 //!
+//! # Interactive sessions
+//!
+//! `notify.hook` takes one hook call of an interactive session (one a person runs in their own
+//! terminal, outside any run), already reduced by `bosun hook` to [`HookParams`]: which
+//! session, where, and what happened, never the prompt, the assistant's message or a tool's
+//! input. The daemon keeps the session's turn and, by `bosun_notify::interactive`, queues a
+//! `session_needs_you` or a `session_done` notice on the identity's channels; it sends nothing
+//! itself. It takes the operator token. A transcript outside the identity's Claude
+//! configuration directory is refused; a session whose working directory is in none of the
+//! identity's repositories, and a run's own session, queue nothing.
+//!
+//! # Content
+//!
 //! Messages are plain text, redacted and capped, and carry ids, states and numbers (#208).
 //! `notify.channel.test` sends `bosun <identity>: test message from channel <name>`, now and
 //! outside any outbox.
@@ -147,6 +160,50 @@ pub struct ChannelTested {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
+
+/// Params of `notify.hook`: one hook call of an interactive session, reduced. There is no
+/// field for the prompt, the assistant's message or a tool's input.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HookParams {
+    /// The operator token the daemon wrote at start. Missing, it is refused like a wrong one.
+    #[serde(default)]
+    pub operator: String,
+    pub identity: String,
+    /// The provider's session id.
+    pub session_id: String,
+    /// The session's transcript: under the identity's Claude configuration directory.
+    pub transcript_path: String,
+    /// The session's working directory: inside one of the identity's repositories.
+    pub cwd: String,
+    /// `prompt` (a person typed a prompt), `waiting` (a person is waited on, for `kind`) or
+    /// `stopped` (the turn ended).
+    pub event: String,
+    /// What `waiting` waits for: the `notification_type`, or `question`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The session's tasks still in flight at `stopped`.
+    #[serde(default)]
+    pub background: u32,
+}
+
+impl fmt::Debug for HookParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HookParams")
+            .field("operator", &"<hidden>")
+            .field("identity", &self.identity)
+            .field("session_id", &self.session_id)
+            .field("transcript_path", &self.transcript_path)
+            .field("cwd", &self.cwd)
+            .field("event", &self.event)
+            .field("kind", &self.kind)
+            .field("background", &self.background)
+            .finish()
+    }
+}
+
+/// Result of `notify.hook`: empty, also when the call queued nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HookAnswer {}
 
 #[cfg(test)]
 mod tests {

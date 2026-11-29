@@ -1,0 +1,47 @@
+[[mutant]]
+name = "mutant_outbox_gap_ignored"
+breaks = "the drainer passes no minimum gap to the policy, so each notice of a burst goes out at its own pass"
+package = "bosund"
+test = "notify_outbox_tests::a_burst_within_the_gap_is_sent_as_one_message_after_it"
+
+[[mutant]]
+name = "mutant_session_done_twice_per_prompt"
+breaks = "a second stop of the same prompt is a done again"
+package = "bosun-notify"
+test = "interactive::tests::a_long_prompt_ending_with_nothing_in_the_background_is_one_done"
+
+[[mutant]]
+name = "mutant_session_done_despite_background"
+breaks = "a stop with tasks still in the background is a done"
+package = "bosun-notify"
+test = "interactive::tests::a_stop_with_a_task_in_the_background_is_not_done"
+
+[[mutant]]
+name = "mutant_session_done_under_threshold"
+breaks = "a prompt shorter than the threshold is a done"
+package = "bosun-notify"
+test = "interactive::tests::a_prompt_shorter_than_the_threshold_is_not_done"
+
+[[mutant]]
+name = "mutant_session_idle_after_done"
+breaks = "an idle reminder after a done of the same prompt is a needs you"
+package = "bosun-notify"
+test = "interactive::tests::a_question_and_a_permission_prompt_are_one_needs_you_and_an_idle_reminder_after_done_is_dropped"
+
+[[mutant]]
+name = "mutant_hook_any_transcript"
+breaks = "notify.hook takes a transcript outside the identity's Claude configuration directory"
+package = "bosund"
+test = "notify_hook_tests::a_hook_call_with_another_identitys_transcript_is_refused"
+
+[[mutant]]
+name = "mutant_hook_run_session_notifies"
+breaks = "notify.hook queues the notices of a run's own session"
+package = "bosund"
+test = "notify_hook_tests::a_run_sessions_hook_call_queues_nothing"
+
+[[mutant]]
+name = "mutant_hook_any_cwd"
+breaks = "notify.hook queues the notices of a session working in none of the identity's repositories"
+package = "bosund"
+test = "notify_hook_tests::a_hook_call_from_outside_the_identitys_repositories_queues_nothing"

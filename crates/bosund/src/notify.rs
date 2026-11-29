@@ -12,6 +12,18 @@
 //! - `list` reads each entry only to say whether it is there, and drops the value at once.
 //! - `test` sends one message now, outside any outbox.
 //!
+//! `notify.hook` takes one hook call of an interactive session (#208) and queues at most one
+//! notice; it sends nothing. In order: the operator token; the identity, and the transcript
+//! under its Claude configuration directory (else refused, so a hook copied into another
+//! identity's directory never notifies the wrong identity's channels, #2); the working
+//! directory inside one of its repositories (else nothing: where two identities share one
+//! Claude configuration directory, the other identity's sessions run the same hook); a run's
+//! own session (nothing: its hooks normally never run, `--setting-sources project`, and this is
+//! the second guard); then the session's [`Turn`] and [`interactive::on_hook`]. A "needs you"
+//! or a done is one `Write::NoticeQueued`, naming the repository by its name, never its path;
+//! the channels' gap, coalescing and cap apply as to every notice. The turns are in memory: a
+//! restart forgets them, and a prompt whose start was forgotten sends no done.
+//!
 //! The [`Handle`] also holds the identity's notification drainer
 //! ([`crate::notify_outbox`]), which delivers the notices its outbox queues. Its stop lets the
 //! pass in flight land its send and its mark, at most [`STOP_DEADLINE`], so a message handed to
@@ -22,16 +34,19 @@
 //! event or result. The credential store is called on the blocking pool: the OS may take its
 //! time (a locked keychain, a D-Bus round trip).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 
 use bosun_api::notify::EVENTS;
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    ChannelAdded, ChannelRemoved, ChannelTested, ChannelView, Channels, Method, method,
+    ChannelAdded, ChannelRemoved, ChannelTested, ChannelView, Channels, HookAnswer, HookParams,
+    Method, method,
 };
+use bosun_notify::interactive::{self, Hook, Outcome, Turn};
 use bosun_notify::secret::Secrets;
 use bosun_notify::{Kinds, Notifier};
-use bosun_store::{ChannelRow, NewChannel, Store, Write};
+use bosun_store::{ChannelRow, NewChannel, NewNotice, Store, Write};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
@@ -52,6 +67,9 @@ pub(crate) struct Handle {
     control: Arc<OnceLock<Control>>,
     /// The drainer's task and its stop; stopped at shutdown.
     drainer: StdMutex<Option<(JoinHandle<()>, Stop)>>,
+    /// The turn of each interactive session `notify.hook` saw, by session id, and when it was
+    /// last seen: at most [`TURNS`], none unseen for [`TURN_AGE_MS`].
+    turns: StdMutex<BTreeMap<String, (Turn, i64)>>,
     /// The faults the tests throw into the drainer.
     #[cfg(test)]
     faults: Arc<crate::notify_outbox::Faults>,
@@ -69,6 +87,7 @@ impl Handle {
             writes: tokio::sync::Mutex::new(()),
             control: Arc::default(),
             drainer: StdMutex::new(None),
+            turns: StdMutex::default(),
             #[cfg(test)]
             faults: Arc::default(),
         }
@@ -177,6 +196,183 @@ impl Handle {
             .await
             .map_err(failed)
     }
+}
+
+/// The most interactive sessions whose turn is kept; the least recently seen go first.
+const TURNS: usize = 1_000;
+
+/// A session not seen for this long is forgotten.
+const TURN_AGE_MS: i64 = 3 * 24 * 60 * 60 * 1_000;
+
+/// The longest session id and `kind` a hook call may name.
+const HOOK_FIELD_CAP: usize = 128;
+
+/// The shortest prompt whose end is a done: [`interactive::DONE_AFTER`]; 200 ms in tests, as
+/// the drainer's poll is shortened.
+fn done_after_ms() -> i64 {
+    if cfg!(test) {
+        200
+    } else {
+        i64::try_from(interactive::DONE_AFTER.as_millis()).unwrap_or(i64::MAX)
+    }
+}
+
+/// Whether `path` names a `..` component: refused before any comparison, as the Unix form of
+/// [`bosun_core::canonical_path`] keeps it.
+fn climbs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// Whether `path` lies under `root` by the platform's rules (case, separators).
+fn under(path: &str, root: &std::path::Path) -> bool {
+    !climbs(path)
+        && root
+            .to_str()
+            .is_some_and(|root| bosun_core::repo_root(path, [root]).is_some())
+}
+
+/// The repository of `served` whose root holds `cwd`, by name; `None` when none does.
+fn repo_of(served: &Served, cwd: &str) -> Option<String> {
+    if climbs(cwd) {
+        return None;
+    }
+    let root = bosun_core::repo_root(cwd, served.repos.iter().map(|(_, r)| r.key.as_str()))?;
+    served
+        .repos
+        .iter()
+        .find(|(_, r)| r.key == root)
+        .map(|(name, _)| name.clone())
+}
+
+/// What a notice calls a directory no repository holds: its last segment, never the path.
+fn dir_label(cwd: &str) -> String {
+    cwd.split(['/', '\\'])
+        .rfind(|s| !s.is_empty())
+        .unwrap_or("repository")
+        .to_owned()
+}
+
+/// The [`Hook`] of `p`, its fields checked.
+fn reduce(p: &HookParams) -> Result<Hook, ErrorObject> {
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.len() <= HOOK_FIELD_CAP
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if !word(&p.session_id) {
+        return Err(invalid(format!(
+            "a session id is 1 to {HOOK_FIELD_CAP} of a-z, A-Z, 0-9, - and _"
+        )));
+    }
+    match p.event.as_str() {
+        "prompt" => Ok(Hook::Prompt),
+        "waiting" => match p.kind.as_deref() {
+            Some(kind) if word(kind) => Ok(Hook::Waiting {
+                kind: kind.to_owned(),
+            }),
+            _ => Err(invalid(format!(
+                "a waiting hook call names its kind: 1 to {HOOK_FIELD_CAP} of a-z, A-Z, 0-9, - \
+                 and _"
+            ))),
+        },
+        "stopped" => Ok(Hook::Stopped {
+            background: p.background,
+        }),
+        other => Err(invalid(format!(
+            "unknown hook event {other:?}; the known ones: prompt, waiting, stopped"
+        ))),
+    }
+}
+
+impl Handle {
+    /// Applies `hook` of `session` at `now` to its turn and says what it is worth, with the
+    /// turn's start; forgets the sessions unseen too long, or too many.
+    fn on_hook(&self, session: &str, hook: &Hook, now: i64) -> (Outcome, Option<i64>) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.retain(|_, (_, seen)| now.saturating_sub(*seen) < TURN_AGE_MS);
+        let (turn, seen) = turns.entry(session.to_owned()).or_default();
+        *seen = now;
+        let outcome = interactive::on_hook(turn, hook, done_after_ms(), now);
+        let began = turn.began_ms;
+        while turns.len() > TURNS {
+            let Some(oldest) = turns
+                .iter()
+                .min_by_key(|(_, (_, seen))| *seen)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            turns.remove(&oldest);
+        }
+        (outcome, began)
+    }
+}
+
+/// `notify.hook` on `served`, the operator token checked.
+async fn hook(served: &Served, p: &HookParams) -> Result<HookAnswer, ErrorObject> {
+    let hook = reduce(p)?;
+    // Mutant (`mutant_hook_any_transcript`): the transcript may lie anywhere.
+    if !cfg!(mutant = "mutant_hook_any_transcript")
+        && !under(&p.transcript_path, &served.transcripts)
+    {
+        return Err(invalid(format!(
+            "the session's transcript is not under identity {}'s Claude configuration directory",
+            served.name
+        )));
+    }
+    let repo = match repo_of(served, &p.cwd) {
+        Some(repo) => repo,
+        // Mutant (`mutant_hook_any_cwd`): a directory in none of the identity's repositories
+        // notifies too.
+        None if cfg!(mutant = "mutant_hook_any_cwd") => dir_label(&p.cwd),
+        // Another identity's session, under a shared Claude configuration directory.
+        None => return Ok(HookAnswer {}),
+    };
+    // Mutant (`mutant_hook_run_session_notifies`): a run's own session notifies.
+    if !cfg!(mutant = "mutant_hook_run_session_notifies")
+        && served
+            .store
+            .reader()
+            .is_run_session("claude", &p.session_id)
+            .await
+            .map_err(failed)?
+    {
+        return Ok(HookAnswer {});
+    }
+    let now = now_ms();
+    let (outcome, began) = served.notify.on_hook(&p.session_id, &hook, now);
+    let (key, event, fact) = match outcome {
+        Outcome::Nothing => return Ok(HookAnswer {}),
+        Outcome::NeedsYou { kind } => (
+            format!("session_needs_you:{}:{now}", p.session_id),
+            "session_needs_you",
+            ("kind", kind),
+        ),
+        Outcome::Done { elapsed_ms } => (
+            format!("session_done:{}:{}", p.session_id, began.unwrap_or(now)),
+            "session_done",
+            ("elapsed_s", (elapsed_ms / 1_000).to_string()),
+        ),
+    };
+    let notice = NewNotice {
+        key,
+        event: event.to_owned(),
+        repo,
+        item: None,
+        facts: BTreeMap::from([
+            ("session".to_owned(), p.session_id.chars().take(8).collect()),
+            (fact.0.to_owned(), fact.1),
+        ]),
+        at_ms: now,
+    };
+    served
+        .store
+        .writer()
+        .write(vec![Write::NoticeQueued(notice)])
+        .await
+        .map_err(failed)?;
+    Ok(HookAnswer {})
 }
 
 /// The kinds a channel may have here: `fake` in tests only.
@@ -419,6 +615,14 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 ));
                 let sent = blocking(move || send(&*notifier, &text)).await;
                 Ok(tested(sent.err()))
+            })
+            .await
+        }
+        method::NotifyHook::NAME => {
+            call::<method::NotifyHook, _, _>(p, |p| async move {
+                authorize(state, &p.operator)?;
+                let served = state.identity(&p.identity)?;
+                hook(served, &p).await
             })
             .await
         }

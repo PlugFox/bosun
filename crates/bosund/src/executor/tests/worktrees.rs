@@ -560,7 +560,9 @@ async fn a_fresh_session_after_a_reset_finds_the_setup_output() {
 /// The setup marks its start outside the repository and sleeps for two minutes. Once it runs,
 /// the card goes to Backlog: the item is Cancelled and its worktree closed within 20 seconds,
 /// and no worktree directory is left (`mutant_loop_setup_ignores_kill` lets the setup run to
-/// the verdict timeout first).
+/// the verdict timeout first). The 20 seconds are not stretched by `BOSUN_TEST_SLOWDOWN`: they
+/// are what tells the kill from the scene's 60-second verdict timeout, and CI's factor of 3
+/// made them 60 (the mutant stayed green on Linux at 8fe6520..36018e7).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_during_setup_ends_it_at_once() {
     let mut scene = Scene::with_worktrees(None).await;
@@ -576,9 +578,10 @@ async fn a_cancel_during_setup_ends_it_at_once() {
     cards[0].column = Column::Backlog;
     scene.write_board(&cards);
     let mut state = None;
-    wait_for(
+    wait_until(
         "the cancelled item's worktree to close",
         Duration::from_secs(20),
+        1,
         async || {
             state = scene.state(1).await;
             let rows = rows(&scene, 1).await;

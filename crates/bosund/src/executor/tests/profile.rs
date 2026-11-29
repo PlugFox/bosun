@@ -251,12 +251,29 @@ async fn one_attempt_spawns_at_most_the_counted_git_processes() {
         .filter(|s| s.git > 0)
         .map(|s| (s.step, s.git))
         .collect();
+    // The total varies between runs and platforms by more than the mutant's two processes
+    // (it stayed green on Linux at 8fe6520); the preconditions' own count does not, so it is
+    // checked first.
+    let preconditions: usize = split
+        .iter()
+        .filter(|(step, _)| *step == Step::Preconditions)
+        .map(|(_, git)| git)
+        .sum();
+    assert!(
+        preconditions <= PRECONDITIONS_GIT,
+        "{preconditions} git processes in the preconditions, more than {PRECONDITIONS_GIT}; \
+         by step: {split:?}"
+    );
     assert!(
         commands.len() <= ONE_ATTEMPT_GIT,
         "{} git processes, more than {ONE_ATTEMPT_GIT}: {commands:?}; by step: {split:?}",
         commands.len()
     );
 }
+
+/// The git processes of the `preconditions` step itself, its guards' span apart, measured on
+/// Windows on 2026-11-30 (the same in three runs): the mutant's second HEAD and log make 15.
+const PRECONDITIONS_GIT: usize = 13;
 
 /// The git processes of one claim and one passing attempt, measured on Windows after #255
 /// removed the second `rev-parse HEAD` and `log` of the preconditions (44 before):

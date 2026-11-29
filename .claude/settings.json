@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/no_heredoc.py\"",
+            "command": "python -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/bash_spool.py\"",
             "timeout": 10
           }
         ]

@@ -32,9 +32,10 @@ Ready (only the user moves cards here), In progress, Verify, Done, Needs you.
 ## Editing on Windows
 The Bash tool reaches Git Bash through a Windows command line, and MSYS2 halves every run of
 backslashes on the way (measured 2026-11-29: `'a\\b'` arrives as `a\b`, a `<<'EOF'` heredoc
-too; croft's D-059). Files change through Edit or Write, which are byte-exact; Bash may read and
-verify. `.claude/hooks/no_heredoc.py` refuses a heredoc into a file or an interpreter; a heredoc
-into `git commit -F -` or `gh ... -F -` is allowed.
+too; croft's D-059). `.claude/hooks/bash_spool.py` (a PreToolUse hook) repairs it: a Bash
+command that holds `\\` is written byte-exact to a temp file and sourced from there, so heredocs
+and backslashes arrive intact (`python .claude/hooks/bash_spool.py --self-test`). Files still
+change through Edit or Write by preference: they are byte-exact and reviewable as diffs.
 
 ## Tests
 The runner is cargo-nextest, configured in `.config/nextest.toml`: the bosund scenario tests

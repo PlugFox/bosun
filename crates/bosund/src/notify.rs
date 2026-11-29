@@ -24,6 +24,14 @@
 //! the channels' gap, coalescing and cap apply as to every notice. The turns are in memory: a
 //! restart forgets them, and a prompt whose start was forgotten sends no done.
 //!
+//! A `started` hook call (#208) whose `source` is `startup` or `resume`, a person arriving,
+//! passes the same checks and then answers the identity's items in Needs you, read from its
+//! own store only (#2), as a `system_message` for the user: each `(item, seq)` once, so an
+//! item that leaves Needs you and comes back is raised again. `clear`, `compact` and `fork`
+//! raise nothing. Nothing is queued: the channels had the item's `needs_you` already. The
+//! raised set is in memory, a decision: a daemon restart raises each unread item once more,
+//! which is a second look, not a lost one.
+//!
 //! The [`Handle`] also holds the identity's notification drainer
 //! ([`crate::notify_outbox`]), which delivers the notices its outbox queues. Its stop lets the
 //! pass in flight land its send and its mark, at most [`STOP_DEADLINE`], so a message handed to
@@ -34,7 +42,8 @@
 //! event or result. The credential store is called on the blocking pool: the OS may take its
 //! time (a locked keychain, a D-Bus round trip).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 
 use bosun_api::notify::EVENTS;
@@ -70,6 +79,8 @@ pub(crate) struct Handle {
     /// The turn of each interactive session `notify.hook` saw, by session id, and when it was
     /// last seen: at most [`TURNS`], none unseen for [`TURN_AGE_MS`].
     turns: StdMutex<BTreeMap<String, (Turn, i64)>>,
+    /// The Needs-you items a session start already raised, by item id and transition count.
+    raised: StdMutex<BTreeSet<(String, u32)>>,
     /// The faults the tests throw into the drainer.
     #[cfg(test)]
     faults: Arc<crate::notify_outbox::Faults>,
@@ -88,6 +99,7 @@ impl Handle {
             control: Arc::default(),
             drainer: StdMutex::new(None),
             turns: StdMutex::default(),
+            raised: StdMutex::default(),
             #[cfg(test)]
             faults: Arc::default(),
         }
@@ -252,8 +264,19 @@ fn dir_label(cwd: &str) -> String {
         .to_owned()
 }
 
-/// The [`Hook`] of `p`, its fields checked.
-fn reduce(p: &HookParams) -> Result<Hook, ErrorObject> {
+/// The most items a session start names; the rest are counted.
+const RAISED_NAMED: usize = 10;
+
+/// What one hook call is.
+enum Call {
+    /// A turn's event, for the session's [`Turn`].
+    Turn(Hook),
+    /// The session started; `arriving` when a person did (`startup` or `resume`).
+    Started { arriving: bool },
+}
+
+/// The [`Call`] of `p`, its fields checked.
+fn reduce(p: &HookParams) -> Result<Call, ErrorObject> {
     let word = |s: &str| {
         !s.is_empty()
             && s.len() <= HOOK_FIELD_CAP
@@ -265,7 +288,12 @@ fn reduce(p: &HookParams) -> Result<Hook, ErrorObject> {
             "a session id is 1 to {HOOK_FIELD_CAP} of a-z, A-Z, 0-9, - and _"
         )));
     }
-    match p.event.as_str() {
+    let hook = match p.event.as_str() {
+        "started" => {
+            return Ok(Call::Started {
+                arriving: matches!(p.source.as_deref(), Some("startup" | "resume")),
+            });
+        }
         "prompt" => Ok(Hook::Prompt),
         "waiting" => match p.kind.as_deref() {
             Some(kind) if word(kind) => Ok(Hook::Waiting {
@@ -280,9 +308,10 @@ fn reduce(p: &HookParams) -> Result<Hook, ErrorObject> {
             background: p.background,
         }),
         other => Err(invalid(format!(
-            "unknown hook event {other:?}; the known ones: prompt, waiting, stopped"
+            "unknown hook event {other:?}; the known ones: prompt, waiting, stopped, started"
         ))),
-    }
+    };
+    hook.map(Call::Turn)
 }
 
 impl Handle {
@@ -309,9 +338,70 @@ impl Handle {
     }
 }
 
+/// The message of a session start of `served`: its items in Needs you not raised before, oldest
+/// first, now marked raised; `None` when there is none.
+async fn raise(state: &State, served: &Served) -> Result<Option<String>, ErrorObject> {
+    let mut items = Vec::new();
+    // Mutant (`mutant_hook_raises_every_identity`): every served identity's items are read.
+    let stores: Vec<&Served> = if cfg!(mutant = "mutant_hook_raises_every_identity") {
+        state.identities.values().collect()
+    } else {
+        vec![served]
+    };
+    for one in stores {
+        items.extend(one.store.reader().items(false).await.map_err(failed)?);
+    }
+    let mut waiting: Vec<_> = items
+        .into_iter()
+        .filter_map(|stored| match stored.item.state {
+            bosun_core::State::NeedsYou(reason) => Some((stored, reason)),
+            _ => None,
+        })
+        .collect();
+    waiting.sort_by_key(|(stored, _)| (stored.updated_ms, stored.item.id.0.clone()));
+    let fresh: Vec<_> = {
+        let mut raised = served
+            .notify
+            .raised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        waiting
+            .into_iter()
+            .filter(|(stored, _)| {
+                let key = (stored.item.id.0.clone(), stored.item.seq);
+                // Mutant (`mutant_hook_raises_twice`): the raised set is ignored.
+                raised.insert(key) || cfg!(mutant = "mutant_hook_raises_twice")
+            })
+            .collect()
+    };
+    if fresh.is_empty() {
+        return Ok(None);
+    }
+    let mut named = fresh
+        .iter()
+        .take(RAISED_NAMED)
+        .map(|(stored, reason)| {
+            format!(
+                "{} ({})",
+                stored.item.id.0,
+                bosun_store::reason_name(*reason)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    if fresh.len() > RAISED_NAMED {
+        let _ = write!(named, ", ... and {} more", fresh.len() - RAISED_NAMED);
+    }
+    Ok(Some(bosun_notify::text(&format!(
+        "bosun {}: {} item(s) need you: {named}",
+        served.name,
+        fresh.len()
+    ))))
+}
+
 /// `notify.hook` on `served`, the operator token checked.
-async fn hook(served: &Served, p: &HookParams) -> Result<HookAnswer, ErrorObject> {
-    let hook = reduce(p)?;
+async fn hook(state: &State, served: &Served, p: &HookParams) -> Result<HookAnswer, ErrorObject> {
+    let call = reduce(p)?;
     // Mutant (`mutant_hook_any_transcript`): the transcript may lie anywhere.
     if !cfg!(mutant = "mutant_hook_any_transcript")
         && !under(&p.transcript_path, &served.transcripts)
@@ -327,7 +417,7 @@ async fn hook(served: &Served, p: &HookParams) -> Result<HookAnswer, ErrorObject
         // notifies too.
         None if cfg!(mutant = "mutant_hook_any_cwd") => dir_label(&p.cwd),
         // Another identity's session, under a shared Claude configuration directory.
-        None => return Ok(HookAnswer {}),
+        None => return Ok(HookAnswer::default()),
     };
     // Mutant (`mutant_hook_run_session_notifies`): a run's own session notifies.
     if !cfg!(mutant = "mutant_hook_run_session_notifies")
@@ -338,12 +428,21 @@ async fn hook(served: &Served, p: &HookParams) -> Result<HookAnswer, ErrorObject
             .await
             .map_err(failed)?
     {
-        return Ok(HookAnswer {});
+        return Ok(HookAnswer::default());
     }
+    let hook = match call {
+        Call::Turn(hook) => hook,
+        Call::Started { arriving: false } => return Ok(HookAnswer::default()),
+        Call::Started { arriving: true } => {
+            return Ok(HookAnswer {
+                system_message: raise(state, served).await?,
+            });
+        }
+    };
     let now = now_ms();
     let (outcome, began) = served.notify.on_hook(&p.session_id, &hook, now);
     let (key, event, fact) = match outcome {
-        Outcome::Nothing => return Ok(HookAnswer {}),
+        Outcome::Nothing => return Ok(HookAnswer::default()),
         Outcome::NeedsYou { kind } => (
             format!("session_needs_you:{}:{now}", p.session_id),
             "session_needs_you",
@@ -372,7 +471,7 @@ async fn hook(served: &Served, p: &HookParams) -> Result<HookAnswer, ErrorObject
         .write(vec![Write::NoticeQueued(notice)])
         .await
         .map_err(failed)?;
-    Ok(HookAnswer {})
+    Ok(HookAnswer::default())
 }
 
 /// The kinds a channel may have here: `fake` in tests only.
@@ -622,7 +721,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             call::<method::NotifyHook, _, _>(p, |p| async move {
                 authorize(state, &p.operator)?;
                 let served = state.identity(&p.identity)?;
-                hook(served, &p).await
+                hook(state, served, &p).await
             })
             .await
         }

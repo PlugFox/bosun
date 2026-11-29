@@ -69,7 +69,7 @@ pub use work::{
     ItemHistory, LandingRow, LeaseWaitRow, NewItem, NewProcess, NewWorktree, OutboxOp, OutboxRow,
     PrState, ProcessRow, RecordedChild, RunCommitRow, RunCommits, RunDenials, RunEnd, RunRow,
     RunStart, Snapshot, StoredItem, TransitionRow, VerdictEnd, VerdictRow, VerdictStart,
-    WorktreeKind, WorktreeRow, WorktreeState,
+    WorktreeKind, WorktreeRow, WorktreeState, reason_name,
 };
 pub use writer::{Configured, PriceChange, Repo, SourceFile, Write, Writer};
 

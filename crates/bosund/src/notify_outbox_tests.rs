@@ -35,7 +35,7 @@ async fn channel(world: &World, identity: &str, sink: &str, fail: u32) {
 
 /// Registers card 1 of `repo` in `identity`'s store and sends it to Needs you (lint) at its
 /// claim; returns the lint transition.
-async fn needs_you(world: &World, identity: &str, repo: &str) -> Stepped {
+pub(crate) async fn needs_you(world: &World, identity: &str, repo: &str) -> Stepped {
     let served = &world.state.identities[identity];
     let (_, configured) = served.repos.iter().find(|(name, _)| name == repo).unwrap();
     let id = ItemId::new(format!("{repo}#1"));

@@ -255,3 +255,59 @@ async fn a_run_sessions_hook_call_queues_nothing() {
     assert_eq!(pending(&world, "a").await, []);
     world.close().await;
 }
+
+/// The `system_message` of a `started` of `session` of `identity` from `source`, in `repo`.
+async fn started(world: &World, identity: &str, repo: &str, source: &str) -> Option<String> {
+    let mut start = params(
+        world,
+        identity,
+        identity,
+        SESSION,
+        &inside(world, repo),
+        "started",
+    );
+    start["source"] = json!(source);
+    let answer = world.ok("notify.hook", start).await;
+    answer
+        .get("system_message")
+        .map(|m| m.as_str().unwrap().to_owned())
+}
+
+/// #208: an item of `a` in Needs you (lint) is named at the first session start of `a`, and
+/// not at the next one; a compaction names nothing (`mutant_hook_raises_twice`: the second
+/// start names it again). Nothing is queued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unread_needs_you_item_is_raised_once_at_the_next_session_start() {
+    let world = World::new().await;
+    channel(&world, "a", "started").await;
+    assert_eq!(started(&world, "a", "alpha", "startup").await, None);
+    crate::notify_outbox_tests::needs_you(&world, "a", "alpha").await;
+
+    assert_eq!(started(&world, "a", "alpha", "compact").await, None);
+    let message = started(&world, "a", "alpha", "startup").await;
+    assert_eq!(
+        message.as_deref(),
+        Some("bosun a: 1 item(s) need you: alpha#1 (lint)")
+    );
+    assert_eq!(started(&world, "a", "alpha", "startup").await, None);
+    assert_eq!(started(&world, "a", "alpha", "resume").await, None);
+    assert_eq!(started(&world, "a", "alpha", "compact").await, None);
+    assert_eq!(pending(&world, "a").await, []);
+    world.close().await;
+}
+
+/// #2: with items in Needs you in both `a` and `b`, `a`'s session start names only `a`'s
+/// (`mutant_hook_raises_every_identity`: `beta#1` too).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_start_raises_only_its_identitys_items() {
+    let world = World::new().await;
+    crate::notify_outbox_tests::needs_you(&world, "a", "alpha").await;
+    crate::notify_outbox_tests::needs_you(&world, "b", "beta").await;
+    let message = started(&world, "a", "alpha", "resume").await.unwrap();
+    assert!(message.contains("alpha#1 (lint)"), "{message}");
+    assert!(!message.contains("beta"), "{message}");
+    let message = started(&world, "b", "beta", "startup").await.unwrap();
+    assert!(message.contains("beta#1 (lint)"), "{message}");
+    assert!(!message.contains("alpha"), "{message}");
+    world.close().await;
+}

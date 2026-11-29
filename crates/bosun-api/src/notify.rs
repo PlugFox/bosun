@@ -175,8 +175,8 @@ pub struct HookParams {
     pub transcript_path: String,
     /// The session's working directory: inside one of the identity's repositories.
     pub cwd: String,
-    /// `prompt` (a person typed a prompt), `waiting` (a person is waited on, for `kind`) or
-    /// `stopped` (the turn ended).
+    /// `prompt` (a person typed a prompt), `waiting` (a person is waited on, for `kind`),
+    /// `stopped` (the turn ended) or `started` (the session started, from `source`).
     pub event: String,
     /// What `waiting` waits for: the `notification_type`, or `question`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,6 +184,9 @@ pub struct HookParams {
     /// The session's tasks still in flight at `stopped`.
     #[serde(default)]
     pub background: u32,
+    /// How `started` started: `startup`, `resume`, `clear`, `compact` or `fork`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl fmt::Debug for HookParams {
@@ -197,13 +200,20 @@ impl fmt::Debug for HookParams {
             .field("event", &self.event)
             .field("kind", &self.kind)
             .field("background", &self.background)
+            .field("source", &self.source)
             .finish()
     }
 }
 
-/// Result of `notify.hook`: empty, also when the call queued nothing.
+/// Result of `notify.hook`: empty, also when the call queued nothing, but for a `started` of a
+/// person arriving (`startup` or `resume`) while items of the identity need them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HookAnswer {}
+pub struct HookAnswer {
+    /// The identity's Needs-you items not named before in this daemon's lifetime, for the
+    /// user (Claude Code's `systemMessage`), never for the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_message: Option<String>,
+}
 
 #[cfg(test)]
 mod tests {

@@ -2826,7 +2826,16 @@
       "type": "object"
     },
     "HookAnswer": {
-      "description": "Result of `notify.hook`: empty, also when the call queued nothing.",
+      "description": "Result of `notify.hook`: empty, also when the call queued nothing, but for a `started` of a\nperson arriving (`startup` or `resume`) while items of the identity need them.",
+      "properties": {
+        "system_message": {
+          "description": "The identity's Needs-you items not named before in this daemon's lifetime, for the\nuser (Claude Code's `systemMessage`), never for the model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "HookParams": {
@@ -2844,7 +2853,7 @@
           "type": "string"
         },
         "event": {
-          "description": "`prompt` (a person typed a prompt), `waiting` (a person is waited on, for `kind`) or\n`stopped` (the turn ended).",
+          "description": "`prompt` (a person typed a prompt), `waiting` (a person is waited on, for `kind`),\n`stopped` (the turn ended) or `started` (the session started, from `source`).",
           "type": "string"
         },
         "identity": {
@@ -2865,6 +2874,13 @@
         "session_id": {
           "description": "The provider's session id.",
           "type": "string"
+        },
+        "source": {
+          "description": "How `started` started: `startup`, `resume`, `clear`, `compact` or `fork`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "transcript_path": {
           "description": "The session's transcript: under the identity's Claude configuration directory.",
@@ -6752,7 +6768,7 @@
       }
     },
     "notify.hook": {
-      "description": "Takes one hook call of an interactive session of the identity (#208): queues a          `session_needs_you` or `session_done` notice on its channels when the interactive          policy says so, and sends nothing itself. Refuses a transcript outside the identity's          Claude configuration directory; a working directory in none of its repositories, or a          run's own session, queues nothing. Takes the operator token.",
+      "description": "Takes one hook call of an interactive session of the identity (#208): queues a          `session_needs_you` or `session_done` notice on its channels when the interactive          policy says so, and sends nothing itself. Refuses a transcript outside the identity's          Claude configuration directory; a working directory in none of its repositories, or a          run's own session, queues nothing. A `started` of `startup` or `resume` answers the          identity's Needs-you items not raised before as `system_message`. Takes the operator          token.",
       "params": {
         "$ref": "#/$defs/HookParams"
       },

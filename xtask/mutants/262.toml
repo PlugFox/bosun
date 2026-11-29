@@ -1,0 +1,20 @@
+# #262: a session start raises the identity's unread Needs-you items once, as systemMessage (#208).
+# bosun-cli's unit tests only (--bin bosun): never tests/install.rs (#117).
+
+[[mutant]]
+name = "mutant_hook_raises_twice"
+breaks = "a session start names a Needs-you item again, the raised set ignored"
+package = "bosund"
+test = "notify_hook_tests::an_unread_needs_you_item_is_raised_once_at_the_next_session_start"
+
+[[mutant]]
+name = "mutant_hook_raises_every_identity"
+breaks = "a session start of one identity names every served identity's Needs-you items"
+package = "bosund"
+test = "notify_hook_tests::a_session_start_raises_only_its_identitys_items"
+
+[[mutant]]
+name = "mutant_hook_start_prints_plain_text"
+breaks = "bosun hook claude prints the session start's message as plain text, the model's context"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "hook::tests::a_session_start_answer_is_printed_as_a_system_message", "--exact"]

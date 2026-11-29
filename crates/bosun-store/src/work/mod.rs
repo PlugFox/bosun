@@ -13,13 +13,14 @@
 //! The reader gives the loop its items back as [`bosun_core::Item`], exactly as recorded, and
 //! gives the report and the API the history.
 
-mod codec;
+pub(crate) mod codec;
 mod read;
 mod report;
 #[cfg(test)]
 mod tests;
 pub(crate) mod write;
 
+pub use codec::reason as reason_name;
 pub use read::{
     AgentCallRow, AttemptRow, DenialRow, LandingRow, LeaseWaitRow, OutboxOp, OutboxRow, ProcessRow,
     RecordedChild, RunRow, StoredItem, TransitionRow, VerdictRow, WorktreeRow,

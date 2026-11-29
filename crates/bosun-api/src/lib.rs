@@ -517,7 +517,7 @@ pub mod method {
         "notify.hook",
         crate::HookParams,
         crate::HookAnswer,
-        "Takes one hook call of an interactive session of the identity (#208): queues a          `session_needs_you` or `session_done` notice on its channels when the interactive          policy says so, and sends nothing itself. Refuses a transcript outside the identity's          Claude configuration directory; a working directory in none of its repositories, or a          run's own session, queues nothing. Takes the operator token."
+        "Takes one hook call of an interactive session of the identity (#208): queues a          `session_needs_you` or `session_done` notice on its channels when the interactive          policy says so, and sends nothing itself. Refuses a transcript outside the identity's          Claude configuration directory; a working directory in none of its repositories, or a          run's own session, queues nothing. A `started` of `startup` or `resume` answers the          identity's Needs-you items not raised before as `system_message`. Takes the operator          token."
     );
 }
 

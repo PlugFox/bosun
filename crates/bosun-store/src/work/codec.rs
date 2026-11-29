@@ -137,7 +137,9 @@ fn parse_outcome(name: &str) -> Result<Outcome, Error> {
     })
 }
 
-pub(crate) fn reason(reason: Reason) -> &'static str {
+/// The stored word of a Needs-you `reason` (`lint`, `verdict`, ...).
+#[must_use]
+pub fn reason(reason: Reason) -> &'static str {
     match reason {
         Reason::Lint => "lint",
         Reason::Cycle => "cycle",

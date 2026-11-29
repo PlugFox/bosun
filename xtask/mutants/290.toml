@@ -1,0 +1,30 @@
+# #290 (#10, #2): the parts of the account's reserve.
+[[mutant]]
+name = "mutant_config_reserve_any_share"
+breaks = "any whole number before `%` is taken as a reserve, 0 and 100 and above included"
+package = "bosun-config"
+test = "tests::a_reserve_is_a_whole_percent_of_the_window"
+
+[[mutant]]
+name = "mutant_store_spend_kind_ignored"
+breaks = "every message of a span counts as interactive spend"
+package = "bosun-store"
+test = "limit::tests::the_spend_of_a_span_splits_run_and_interactive_sessions_of_one_provider"
+
+[[mutant]]
+name = "mutant_core_reserve_hold_ignored"
+breaks = "a spent reserve holds nothing"
+package = "bosun-core"
+test = "schedule::tests::a_spent_reserve_holds_claims_back_while_it_is_spent"
+
+[[mutant]]
+name = "mutant_control_reserve_of_any_identity"
+breaks = "any identity's held reserve of the provider holds every identity's repositories"
+package = "bosund"
+test = "control::tests::a_spent_reserve_holds_every_repository_of_its_identity_and_no_other"
+
+[[mutant]]
+name = "mutant_reload_reserve_named"
+breaks = "a reserve change is reported as waiting for the next daemon start"
+package = "bosund"
+test = "config_watch::tests::a_reserve_change_takes_effect_without_a_restart"

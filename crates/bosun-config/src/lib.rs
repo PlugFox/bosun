@@ -55,6 +55,9 @@
 //! model = "opus"
 //! effort = "high"               # optional
 //!
+//! [identity.personal.budget]
+//! reserve = "20%"           # share of each account's window runs leave for interactive work (#10)
+//!
 //! [repo.bosun]
 //! path = 'C:\git\bosun'
 //! identity = 'personal'
@@ -135,6 +138,11 @@
 //!   is not ready, which is what it is; `bosun with --timeout` exits 124, a failure. A not-ready
 //!   run cannot lead toward Done. The repository hash covers the three keys only when one is not
 //!   at its default.
+//! - `identity.<name>.budget.reserve` (#10): the share of each of the identity's accounts'
+//!   windows (one account per provider) that runs may not consume, a whole percent from `"1%"`
+//!   to `"99%"`; anything else is refused at its place, and so is an unknown key of the table.
+//!   Until a window's size is learned the reserve holds nothing and `[budget] daily_eqv` (less
+//!   `reserve_eqv`) is the limit. The loop reads it live: an edit takes effect without a restart.
 //! - An unknown key of a `policy` is refused, so that a misspelt `protected` cannot leave paths
 //!   unprotected; so is an unknown key of a `resource`, a `worktree`, a
 //!   `worktree.shared_build`, a `landing.merge`, a `landing.pr` or a `sweep`.
@@ -378,6 +386,12 @@ pub struct Identity {
     /// loop of the identity claims only when no higher-priority loop of it wants a slot. Not
     /// part of [`Config::repo_hash`].
     pub sessions: u32,
+    /// `budget.reserve`: the share, in percent (1 to 99), of each of the identity's accounts'
+    /// windows (one account per provider; only `claude` now) that runs may not consume (#10),
+    /// written `"20%"`. `None` (the default): no reserve. Until a window's size is learned the
+    /// reserve holds nothing and `[budget] daily_eqv` (less `reserve_eqv`) is the limit. Read
+    /// live by the loop; not part of [`Config::repo_hash`].
+    pub reserve_pct: Option<u8>,
 }
 
 /// The providers a preset may name: those that have a runner. Only `claude` now (#9, #10).
@@ -863,6 +877,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     author_allowlist: i.author_allowlist,
                     presets: i.presets,
                     sessions: i.sessions,
+                    reserve_pct: i.reserve_pct,
                 },
             ))
         })

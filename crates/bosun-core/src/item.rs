@@ -10,7 +10,8 @@
 //!             |          |           +-> running        (verdict failed, attempts left)
 //!             |          |           +-> needs_you      (attempts exhausted, guard, census,
 //!             |          |           |                   a device copy not the run's build)
-//!             |          +-> parked -> running          (limit, pause, kill, daily cap)
+//!             |          +-> parked -> running          (limit, reserve, pause, kill,
+//!             |          |                               daily cap)
 //!             |          |           +-> parked -> verifying  (verdict not ready, #204)
 //!             |          +-> needs_you                  (question, auth, budget,
 //!             |                                          uncounted-park cap, config changed)
@@ -100,6 +101,10 @@ pub enum Hold {
     /// The provider's window limit of the repository's account (identity and provider) is
     /// reached; nothing new starts until its reset.
     Limit,
+    /// The account's reserve (#10): runs of the repository's account (identity and provider)
+    /// have spent their share of the account's window; nothing new starts until the share is
+    /// free again. Interactive work goes on: bosun never limits it.
+    Reserve,
 }
 
 /// Why an item is parked. None of these counts as a failed attempt.
@@ -127,7 +132,9 @@ impl From<Hold> for ParkReason {
             Hold::Pause => Self::Paused,
             Hold::Kill => Self::Killed,
             Hold::DailyCap => Self::DailyCap,
-            Hold::Limit => Self::Limit,
+            // The reserve is a budget of the account's window, and a park reason of its own
+            // would rebuild `item` for its `CHECK`.
+            Hold::Limit | Hold::Reserve => Self::Limit,
         }
     }
 }
@@ -2789,6 +2796,7 @@ mod tests {
             1 => Some(Hold::Kill),
             2 => Some(Hold::DailyCap),
             3 => Some(Hold::Limit),
+            4 => Some(Hold::Reserve),
             _ => None,
         }
     }

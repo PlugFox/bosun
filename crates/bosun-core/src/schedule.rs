@@ -3,7 +3,8 @@
 //! Board order within Ready, skipping cards with an open `blocked-by`. A dependency cycle
 //! sends every Ready card in it to Needs you (a card merely blocked by a cycle waits).
 //! Concurrency is one item per repository. A pause (global or per repository), the kill
-//! switch, the window limit of the repository's account and the daily cap hold new claims back.
+//! switch, the window limit of the repository's account, the account's spent reserve and the
+//! daily cap hold new claims back.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,12 +37,16 @@ pub struct Gates {
     /// The provider's window limit of the repository's account (identity and provider) holds
     /// the queue until this time (ms since the Unix epoch; the window's reset).
     pub limit_until_ms: Option<i64>,
+    /// The reserve of the repository's account (identity and provider) is spent (#10): runs
+    /// have consumed their share of the account's window.
+    pub reserve: bool,
     /// Repositories with an item in flight (claimed, running, parked, verifying, landing).
     pub busy_repos: BTreeSet<String>,
 }
 
 impl Gates {
-    /// The hold active for `repo` at `now_ms`, strongest first: kill, pause, limit, daily cap.
+    /// The hold active for `repo` at `now_ms`, strongest first: kill, pause, limit, reserve,
+    /// daily cap.
     #[must_use]
     pub fn hold(&self, repo: &str, now_ms: i64) -> Option<Hold> {
         if self.killed {
@@ -54,6 +59,11 @@ impl Gates {
             .is_some_and(|t| now_ms < t && !cfg!(mutant = "mutant_core_limit_hold_ignored"))
         {
             Some(Hold::Limit)
+        } else if self.reserve
+            // Mutant (`mutant_core_reserve_hold_ignored`): a spent reserve holds nothing.
+            && !cfg!(mutant = "mutant_core_reserve_hold_ignored")
+        {
+            Some(Hold::Reserve)
         } else if self.daily_cap_until_ms.is_some_and(|t| now_ms < t) {
             Some(Hold::DailyCap)
         } else {
@@ -291,6 +301,44 @@ mod tests {
             ..limited
         };
         assert_eq!(paused.hold("demo", 99), Some(Hold::Pause));
+    }
+
+    #[test]
+    fn a_spent_reserve_holds_claims_back_while_it_is_spent() {
+        let mut other = card(2, &[]);
+        other.repo = "other".to_owned();
+        let cards = [card(1, &[]), other];
+        let none = BTreeSet::new();
+
+        let spent = Gates {
+            reserve: true,
+            ..Gates::default()
+        };
+        let p = plan(&cards, &none, &spent, 0);
+        assert_eq!((p.claim, p.held), (ids(&[]), ids(&[1, 2])));
+        assert_eq!(spent.hold("demo", 0), Some(Hold::Reserve));
+
+        let limited = Gates {
+            limit_until_ms: Some(100),
+            ..spent.clone()
+        };
+        assert_eq!(limited.hold("demo", 99), Some(Hold::Limit));
+        let paused = Gates {
+            paused: true,
+            ..spent.clone()
+        };
+        assert_eq!(paused.hold("demo", 0), Some(Hold::Pause));
+        let capped = Gates {
+            daily_cap_until_ms: Some(100),
+            ..spent.clone()
+        };
+        assert_eq!(capped.hold("demo", 0), Some(Hold::Reserve));
+
+        let free = Gates {
+            reserve: false,
+            ..spent
+        };
+        assert_eq!(plan(&cards, &none, &free, 0).claim, ids(&[1, 2]));
     }
 
     #[test]

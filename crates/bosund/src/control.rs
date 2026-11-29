@@ -1,5 +1,5 @@
 //! Control (#7, #67): pauses, the kill switch, the daily cap's hold, the window limit's hold, the
-//! fast-death breaker's trips and the operator token.
+//! reserve's hold, the fast-death breaker's trips and the operator token.
 //!
 //! All of it is in memory: a pause by hand and a trip of the breaker (a repository paused
 //! because its sessions keep dying at once, `executor::breaker`) do not survive a daemon
@@ -12,7 +12,9 @@
 //! The loops write back what they observe: the automatic pause of a repository with an
 //! interactive session in its checkout, the daily cap of an identity, and the window limit of an
 //! account (identity and provider): the loops set it from a session's exit and restore it at
-//! start from the stored windows (#10), so it is the one hold here a restart does not lift.
+//! start from the stored windows (#10), so it is the one hold here a restart does not lift; and
+//! the reserve of an account ([`Reserve`], #10), the figure a loop writes at every usage read,
+//! which holds the account's repositories while runs have spent their share of its window.
 //!
 //! # The kill switch and board writes
 //!
@@ -67,6 +69,21 @@ fn limit_of(limits: &BTreeMap<(String, String), i64>, identity: &str) -> Option<
         .copied()
 }
 
+/// Whether the reserve of `identity`'s account holds its repositories: the entry of
+/// (`identity`, [`PROVIDER`]), as [`limit_of`]; never looked up by provider alone.
+fn reserve_held(reserves: &BTreeMap<(String, String), Reserve>, identity: &str) -> bool {
+    if cfg!(mutant = "mutant_control_reserve_of_any_identity") {
+        // Mutant (`mutant_control_reserve_of_any_identity`): any identity's held reserve of the
+        // provider holds.
+        return reserves
+            .iter()
+            .any(|((_, provider), reserve)| provider == PROVIDER && reserve.held);
+    }
+    reserves
+        .get(&(identity.to_owned(), PROVIDER.to_owned()))
+        .is_some_and(|reserve| reserve.held)
+}
+
 /// The hold names of the API.
 pub(crate) fn hold_name(hold: Hold) -> &'static str {
     match hold {
@@ -74,7 +91,26 @@ pub(crate) fn hold_name(hold: Hold) -> &'static str {
         Hold::Pause => "pause",
         Hold::DailyCap => "daily_cap",
         Hold::Limit => "limit",
+        Hold::Reserve => "reserve",
     }
+}
+
+/// The reserve of an account (identity and provider, #10): the figure the loop writes at every
+/// usage read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reserve {
+    /// The share of the window, in percent, that runs may not consume, as configured.
+    pub(crate) share_pct: u8,
+    /// The kind of the window the figure is of; `None` while no window's size is learned.
+    pub(crate) kind: Option<String>,
+    /// The learned size of the window, in eqv; `None`: unknown.
+    pub(crate) size_eqv: Option<u64>,
+    /// The eqv of every session of the account (run and interactive) in the current window.
+    pub(crate) used_eqv: u64,
+    /// What runs may reach: the size less the share.
+    pub(crate) limit_eqv: u64,
+    /// The reserve holds the account's repositories.
+    pub(crate) held: bool,
 }
 
 #[derive(Debug, Default)]
@@ -94,6 +130,8 @@ struct Flags {
     /// Accounts (identity, provider) whose provider's window limit holds every repository of the
     /// identity, until the window's reset.
     limits: BTreeMap<(String, String), i64>,
+    /// Accounts (identity, provider) with a reserve, to its figure (#10).
+    reserves: BTreeMap<(String, String), Reserve>,
     /// Repositories paused by the fast-death breaker, until `bosun resume`.
     tripped: BTreeMap<String, Trip>,
 }
@@ -347,6 +385,53 @@ impl Control {
         changed
     }
 
+    /// Stores the reserve figure of the account (`identity`, `provider`); `None` removes it
+    /// (#10). Bumps and returns `true` only when whether it holds changed: a figure that moves
+    /// without changing that is stored quietly, since the loop writes it at every usage read.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the loop writes the reserve from the next card (#10)"
+        )
+    )]
+    pub(crate) fn set_reserve(
+        &self,
+        identity: &str,
+        provider: &str,
+        reserve: Option<Reserve>,
+    ) -> bool {
+        let changed = {
+            let mut flags = self.flags();
+            let key = (identity.to_owned(), provider.to_owned());
+            let held = reserve.as_ref().is_some_and(|r| r.held);
+            let before = match reserve {
+                Some(reserve) => flags.reserves.insert(key, reserve),
+                None => flags.reserves.remove(&key),
+            };
+            before.is_some_and(|r| r.held) != held
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
+    /// The reserve figure of the account (`identity`, `provider`), if one is stored.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the status and the loop read it from the next card (#10)"
+        )
+    )]
+    pub(crate) fn reserve_of(&self, identity: &str, provider: &str) -> Option<Reserve> {
+        self.flags()
+            .reserves
+            .get(&(identity.to_owned(), provider.to_owned()))
+            .cloned()
+    }
+
     /// The stored reset of the account (`identity`, `provider`) while `now_ms` is before it,
     /// else `None`. Never looked up by provider alone (#2 rule 3).
     pub(crate) fn limit_until(&self, identity: &str, provider: &str, now_ms: i64) -> Option<i64> {
@@ -394,6 +479,7 @@ impl Control {
             paused_repos,
             daily_cap_until_ms: flags.daily.get(identity).copied(),
             limit_until_ms: limit_of(&flags.limits, identity),
+            reserve: reserve_held(&flags.reserves, identity),
             busy_repos: BTreeSet::new(),
         }
     }
@@ -688,6 +774,66 @@ mod tests {
             None,
             "the repositories of `other` run claude, not codex"
         );
+    }
+
+    #[test]
+    fn a_spent_reserve_holds_every_repository_of_its_identity_and_no_other() {
+        let control = Control::default();
+        let held = Reserve {
+            share_pct: 20,
+            kind: Some("five_hour".to_owned()),
+            size_eqv: Some(1000),
+            used_eqv: 850,
+            limit_eqv: 800,
+            held: true,
+        };
+        assert!(control.set_reserve("me", "claude", Some(held.clone())));
+        assert_eq!(control.hold("me", "a", 0), Some(Hold::Reserve));
+        assert_eq!(control.hold("me", "b", 0), Some(Hold::Reserve));
+        assert_eq!(
+            control.hold("other", "a", 0),
+            None,
+            "another identity's account is not the spent one, even on the same repository name"
+        );
+
+        let moved = Reserve {
+            used_eqv: 900,
+            ..held.clone()
+        };
+        assert!(
+            !control.set_reserve("me", "claude", Some(moved)),
+            "a figure that still holds is stored quietly"
+        );
+        assert_eq!(
+            control.reserve_of("me", "claude").map(|r| r.used_eqv),
+            Some(900)
+        );
+        let free = Reserve {
+            used_eqv: 100,
+            held: false,
+            ..held.clone()
+        };
+        assert!(control.set_reserve("me", "claude", Some(free)));
+        assert_eq!(control.hold("me", "a", 0), None);
+
+        assert!(control.set_reserve("me", "claude", Some(held.clone())));
+        assert!(control.set_limit("me", "claude", 100));
+        assert_eq!(
+            control.hold("me", "a", 99),
+            Some(Hold::Limit),
+            "the limit ranks before the reserve"
+        );
+
+        assert!(control.set_reserve("other", "codex", Some(held)));
+        assert_eq!(
+            control.hold("other", "a", 0),
+            None,
+            "the repositories of `other` run claude, not codex"
+        );
+
+        assert!(control.set_reserve("me", "claude", None));
+        assert_eq!(control.reserve_of("me", "claude"), None);
+        assert_eq!(control.hold("me", "a", 100), None);
     }
 
     #[test]

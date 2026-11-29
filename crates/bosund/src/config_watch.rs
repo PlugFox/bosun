@@ -9,7 +9,8 @@
 //!
 //! A loop reads its repository's configuration live from the channel (`executor::lookup`), so
 //! a repository's policy, model, verdict, worktree, landing, sweep and the rest (and
-//! `[budget]`) take effect at the next item or the next check. Some of it is built once at
+//! `[budget]`, and an identity's `budget.reserve`, read at the loop's next usage read, #10) take
+//! effect at the next item or the next check. Some of it is built once at
 //! start instead, from the configuration as read then, and never again:
 //!
 //! - `state::open` builds one store and one ingest per identity (`bosun_ingest::plans`: its
@@ -264,6 +265,12 @@ fn identity_changes(before: &Identity, after: &Identity) -> Vec<&'static str> {
         (
             "preset",
             !cfg!(mutant = "mutant_reload_preset_unnamed") && before.presets != after.presets,
+        ),
+        // Mutant (`mutant_reload_reserve_named`): the reserve, which the loop reads live, is
+        // named as waiting for a restart.
+        (
+            "budget",
+            cfg!(mutant = "mutant_reload_reserve_named") && before.reserve_pct != after.reserve_pct,
         ),
     ]
     .into_iter()
@@ -559,6 +566,19 @@ mod tests {
             restart_only(&start, &of(&high("opus"))),
             Vec::<String>::new()
         );
+    }
+
+    /// #10: the loop reads the reserve live, so a change of it waits for nothing.
+    #[test]
+    fn a_reserve_change_takes_effect_without_a_restart() {
+        let dir = scene();
+        let d = dir.path();
+        let of = |more: &str| parse(&text_of(d, "repo", "board.toml", "'a'", more));
+        let without = of("");
+        let with = of("[identity.test.budget]\nreserve = '20%'\n");
+        assert_eq!(with.identities["test"].reserve_pct, Some(20));
+        assert_eq!(restart_only(&without, &with), Vec::<String>::new());
+        assert_eq!(restart_only(&with, &without), Vec::<String>::new());
     }
 
     /// #186: a pending change is logged at the reload that makes it, not at every reload

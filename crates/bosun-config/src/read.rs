@@ -72,6 +72,7 @@ pub(crate) struct DraftIdentity {
     pub(crate) author_allowlist: BTreeSet<String>,
     pub(crate) presets: BTreeMap<String, Preset>,
     pub(crate) sessions: u32,
+    pub(crate) reserve_pct: Option<u8>,
 }
 
 #[derive(Debug)]
@@ -359,6 +360,7 @@ impl Reader<'_> {
             author_allowlist: BTreeSet::new(),
             presets: BTreeMap::new(),
             sessions: 1,
+            reserve_pct: None,
         };
         let Some(table) = item.as_table_like() else {
             return identity;
@@ -391,6 +393,11 @@ impl Reader<'_> {
                         if let Some(preset) = self.preset(&format!("{section}.{label}"), item, at) {
                             identity.presets.insert(label.to_owned(), preset);
                         }
+                    }
+                }
+                "budget" => {
+                    if let Some(table) = self.table(item, &what, key_at) {
+                        identity.reserve_pct = self.identity_budget(&what, table);
                     }
                 }
                 "sessions" => {
@@ -1090,6 +1097,63 @@ impl Reader<'_> {
         }
         resource.kind = kind?;
         Some(resource)
+    }
+
+    /// Reads `[identity.<name>.budget]` (#10); returns its `reserve`. An unknown key is
+    /// refused: a misspelt `reserve` must not leave runs unbounded.
+    fn identity_budget(&mut self, path: &str, table: &dyn TableLike) -> Option<u8> {
+        let mut reserve = None;
+        for (key, item) in table.iter() {
+            let key_at = self.key_at(table, key, item);
+            if key == "reserve" {
+                reserve = self.reserve(item, &format!("{path}.reserve"));
+            } else {
+                self.problem(
+                    key_at,
+                    format!("unknown key `{path}.{key}`; it has `reserve`"),
+                );
+            }
+        }
+        reserve
+    }
+
+    /// A reserve: `"<N>%"`, `N` a whole number from 1 to 99, nothing around it.
+    fn reserve(&mut self, item: &Item, what: &str) -> Option<u8> {
+        let at = self.at(item.span());
+        let text = match item.as_str() {
+            Some(text) => text.to_owned(),
+            None => item
+                .span()
+                .and_then(|span| self.text.get(span))
+                .unwrap_or_default()
+                .trim()
+                .to_owned(),
+        };
+        let share = item.as_str().and_then(|text| {
+            let digits = text.strip_suffix('%')?;
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let share = digits.parse::<u32>().ok()?;
+            // Mutant (`mutant_config_reserve_any_share`): any whole number before `%` is taken,
+            // 0 and 100 and above included.
+            if cfg!(mutant = "mutant_config_reserve_any_share") {
+                return Some(u8::try_from(share).unwrap_or(u8::MAX));
+            }
+            u8::try_from(share)
+                .ok()
+                .filter(|share| (1..=99).contains(share))
+        });
+        if share.is_none() {
+            self.problem(
+                at,
+                format!(
+                    "`{what}` is {text:?}; expected a whole percent from 1% to 99% of the \
+                     account's window, such as \"20%\""
+                ),
+            );
+        }
+        share
     }
 
     /// Reads `[identity.<name>.preset.<label>]` (#9). An unknown key is refused: a misspelt

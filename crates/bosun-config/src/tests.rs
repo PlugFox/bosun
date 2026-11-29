@@ -1827,6 +1827,46 @@ fn a_preset_is_read_per_identity_and_checked() {
 }
 
 #[test]
+fn a_reserve_is_a_whole_percent_of_the_window() {
+    let budget = |body: &str| with_preset(&format!("[identity.personal.budget]\n{body}\n"));
+    let reserve =
+        |body: &str| parse(&budget(body), &Local).unwrap().identities["personal"].reserve_pct;
+    assert_eq!(reserve("reserve = '20%'"), Some(20));
+    assert_eq!(reserve("reserve = '1%'"), Some(1));
+    assert_eq!(reserve("reserve = '99%'"), Some(99));
+    let none = parse(&with_repo(""), &Local).unwrap();
+    assert_eq!(none.identities["personal"].reserve_pct, None);
+
+    // `[identity.personal.budget]` is line 7, `reserve` line 8.
+    for (value, text) in [
+        ("'0%'", "0%"),
+        ("'100%'", "100%"),
+        ("'20'", "20"),
+        ("'2.5%'", "2.5%"),
+        ("' 20%'", " 20%"),
+        ("20", "20"),
+        ("'-5%'", "-5%"),
+        ("'%'", "%"),
+        ("'20 %'", "20 %"),
+    ] {
+        let found = problems(&budget(&format!("reserve = {value}")));
+        let expected = format!(
+            "line 8, column 11: `identity.personal.budget.reserve` is {text:?}; expected a whole \
+             percent from 1% to 99% of the account's window, such as \"20%\""
+        );
+        assert_eq!(found, [expected], "{value}");
+    }
+    let daily = problems(&budget("daily = 5"));
+    assert_eq!(
+        daily,
+        ["line 8, column 1: unknown key `identity.personal.budget.daily`; it has `reserve`"]
+    );
+
+    let hash = |text: &str| parse(text, &Local).unwrap().repo_hash("bosun").unwrap();
+    assert_eq!(hash(&budget("reserve = '20%'")), hash(&with_repo("")));
+}
+
+#[test]
 fn the_presets_change_the_hash_only_when_set() {
     let hash = |text: &str| parse(text, &Local).unwrap().repo_hash("bosun").unwrap();
     let plain = hash(&with_repo(""));

@@ -4726,7 +4726,7 @@
           ]
         },
         "hold": {
-          "description": "The hold in force now, strongest first: `kill`, `pause`, `limit`, `daily_cap`; absent when\nnone.",
+          "description": "The hold in force now, strongest first: `kill`, `pause`, `limit`, `reserve`,\n`daily_cap`; absent when none.",
           "type": [
             "string",
             "null"
@@ -4769,7 +4769,7 @@
           "description": "The item in flight (claimed, running, parked, verifying or landing), if any."
         },
         "hold": {
-          "description": "The hold in force on the repository, strongest first: `kill`, `pause`, `limit`,\n`daily_cap`; absent when none.",
+          "description": "The hold in force on the repository, strongest first: `kill`, `pause`, `limit`,\n`reserve`, `daily_cap`; absent when none.",
           "type": [
             "string",
             "null"

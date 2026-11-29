@@ -2,13 +2,29 @@
 //! provider seen at its limit, keyed by provider, kind and reset. In a database the account is
 //! its provider (#2: one database per identity, at most one account per provider).
 //! [`crate::Write::LimitWindow`] stores a window, keeping its first sighting when the same one
-//! is seen again; [`Reader::limit_windows`] reads the windows that reset after a time. Nothing
-//! acts on them yet (#269 holds the account's other repositories until a reset).
+//! is seen again; [`Reader::limit_windows`] reads the windows that reset after a time, and #269
+//! holds the account's repositories until a window's reset. [`Reader::spend`] is the eqv one
+//! provider spent in a span, split into run and interactive sessions: what the account's reserve
+//! reads (#10).
 
+use bosun_core::{Cost, Eqv, Tokens};
 use sqlx::sqlite::SqliteConnection;
 
-use crate::error::Error;
-use crate::read::Reader;
+use crate::error::{Error, from_db};
+use crate::read::{Reader, load_price_table};
+
+/// The eqv of a span's messages of one provider, split by the kind of their session's root (a
+/// sub-agent window counts as the session that spawned it), each message priced by the row
+/// valid at its time. An unpriced message adds nothing to either figure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spend {
+    /// The eqv of the messages of run sessions (sessions bosun spawned).
+    pub run: Eqv,
+    /// The eqv of the messages of every other session.
+    pub interactive: Eqv,
+    /// The messages in the span, priced or not.
+    pub messages: u64,
+}
 
 /// The longest stored kind, in characters.
 pub const KIND_CAP: usize = 64;
@@ -146,6 +162,63 @@ impl Reader {
                 })
             })
             .collect()
+    }
+
+    /// The spend of `provider`'s messages with `from_ms <= ts < to_ms`, split into run and
+    /// interactive sessions by the kind of each message's root session (#10), each message
+    /// priced by the row valid at its time, in one read transaction.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn spend(&self, provider: &str, from_ms: i64, to_ms: i64) -> Result<Spend, Error> {
+        let mut conn = self.pool.acquire().await?;
+        // One read transaction, so the prices and the messages are one snapshot.
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+        let table = load_price_table(&mut tx).await?;
+        let rows = sqlx::query!(
+            r#"SELECT md.name AS model, m.ts_ms,
+                      coalesce(root.kind, s.kind) AS "kind!: String",
+                      m.input_tokens, m.cache_write_5m_tokens, m.cache_write_1h_tokens,
+                      m.cache_read_tokens, m.output_tokens
+               FROM message m
+               JOIN model md ON md.id = m.model_id
+               JOIN session s ON s.id = m.session_id
+               LEFT JOIN session root ON root.provider = s.provider
+                    AND root.session_key = s.session_key AND root.agent_key IS NULL
+               WHERE m.provider = ? AND m.ts_ms >= ? AND m.ts_ms < ?"#,
+            provider,
+            from_ms,
+            to_ms,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let (mut run, mut interactive) = (Cost::ZERO, Cost::ZERO);
+        for row in &rows {
+            let tokens = Tokens {
+                input: from_db(row.input_tokens, "input tokens")?,
+                cache_write_5m: from_db(row.cache_write_5m_tokens, "cache write tokens")?,
+                cache_write_1h: from_db(row.cache_write_1h_tokens, "cache write tokens")?,
+                cache_read: from_db(row.cache_read_tokens, "cache read tokens")?,
+                output: from_db(row.output_tokens, "output tokens")?,
+            };
+            let Ok(cost) = table.cost(&row.model, row.ts_ms, &tokens) else {
+                continue;
+            };
+            // Mutant (`mutant_store_spend_kind_ignored`): every message counts as interactive.
+            if row.kind == "run" && !cfg!(mutant = "mutant_store_spend_kind_ignored") {
+                run = run + cost;
+            } else {
+                interactive = interactive + cost;
+            }
+        }
+        Ok(Spend {
+            run: table.eqv(run),
+            interactive: table.eqv(interactive),
+            messages: rows.len() as u64,
+        })
     }
 }
 

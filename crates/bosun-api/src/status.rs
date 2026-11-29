@@ -99,7 +99,7 @@ pub struct RepoOverview {
     /// `working` while an item of the repository is in flight, else `idle`.
     pub state: String,
     /// The hold in force on the repository, strongest first: `kill`, `pause`, `limit`,
-    /// `daily_cap`; absent when none.
+    /// `reserve`, `daily_cap`; absent when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
     /// Paused by the fast-death breaker (#7): why, until `bosun resume`. Absent when not

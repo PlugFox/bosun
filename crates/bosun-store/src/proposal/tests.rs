@@ -429,6 +429,59 @@ async fn merged_repository_rows_keep_one_active_proposal_per_subject() {
     store.close().await.unwrap();
 }
 
+/// #275: the follow-up of a proposal is acknowledged only once it is measured, and once: a
+/// second acknowledgement is refused and keeps the first time.
+#[tokio::test]
+async fn a_follow_up_is_acknowledged_once_and_only_when_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let reader = store.reader();
+    let posted = |at_ms: i64| {
+        store.writer().write(vec![Write::ProposalFollowupPosted {
+            key: "p1".to_owned(),
+            at_ms,
+        }])
+    };
+    opened(&store, finding("p1", ALPHA, "docs/guide.md", T0))
+        .await
+        .unwrap();
+    stepped(&store, "p1", landed(T0 + 1), T0 + 1).await.unwrap();
+    let early = posted(T0 + 2).await;
+    assert!(refused(&early).contains("landed"), "{early:?}");
+    assert_eq!(
+        reader.proposal("p1").await.unwrap().unwrap().followup_posted_ms,
+        None
+    );
+
+    stepped(&store, "p1", measured(FollowupOutcome::Moved), T0 + 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.proposal("p1").await.unwrap().unwrap().followup_posted_ms,
+        None
+    );
+    posted(T0 + 4).await.unwrap();
+    let p1 = reader.proposal("p1").await.unwrap().unwrap();
+    assert_eq!(p1.followup_posted_ms, Some(T0 + 4));
+    assert_eq!(p1.state, ProposalState::Measured);
+
+    let again = posted(T0 + 5).await;
+    assert!(refused(&again).contains("already"), "{again:?}");
+    assert_eq!(
+        reader.proposal("p1").await.unwrap().unwrap().followup_posted_ms,
+        Some(T0 + 4)
+    );
+    let unknown = store
+        .writer()
+        .write(vec![Write::ProposalFollowupPosted {
+            key: "nope".to_owned(),
+            at_ms: T0,
+        }])
+        .await;
+    assert!(matches!(unknown, Err(Error::UnknownRow(_))), "{unknown:?}");
+    store.close().await.unwrap();
+}
+
 /// #11 D: "After dismissed or `not_moved`: a 90-day cooldown" (`mutant_proposal_no_cooldown`
 /// stores a repeat right after a dismissal).
 #[tokio::test]

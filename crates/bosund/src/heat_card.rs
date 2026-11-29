@@ -166,6 +166,7 @@ mod tests {
             outcome: None,
             dismissed_ms: None,
             dismiss_reason: None,
+            followup_posted_ms: None,
         }
     }
 

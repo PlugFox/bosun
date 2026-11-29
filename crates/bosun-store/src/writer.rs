@@ -305,6 +305,10 @@ pub enum Write {
         step: ProposalStep,
         at_ms: i64,
     },
+    /// The follow-up comment of measured proposal `key` was posted at `at_ms` (#11 D, #275). Not
+    /// a lifecycle step: `measured` stays the state. Refused when the proposal is not `measured`
+    /// or its follow-up was posted already.
+    ProposalFollowupPosted { key: String, at_ms: i64 },
     /// An annotation of the repository at path key `repo` at `ts_ms` (#11 D: a landed heat
     /// proposal). Refused when no repository has that path.
     Annotation {
@@ -674,6 +678,9 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::ProposalOpened(new) => proposal::open(conn, &new).await,
         Write::ProposalSeen { key, at_ms } => proposal::seen(conn, &key, at_ms).await,
         Write::ProposalStep { key, step, at_ms } => proposal::step(conn, &key, &step, at_ms).await,
+        Write::ProposalFollowupPosted { key, at_ms } => {
+            proposal::followup_posted(conn, &key, at_ms).await
+        }
         Write::Annotation { ts_ms, repo, text } => annotation::add(conn, ts_ms, &repo, &text).await,
         Write::HeatEvaluated {
             repo,

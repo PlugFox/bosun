@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT p.id AS \"id!: i64\", p.proposal_key, p.dedup_key, r.path AS \"repo!: String\",\n                      p.provider, p.detector, p.detector_version, p.remedy, p.subject_kind,\n                      p.subject, p.metric, p.unit, p.exactness, p.baseline_value, p.threshold,\n                      p.target_value, p.window_from_ms, p.window_to_ms, p.sample, p.guard_metric,\n                      p.guard_baseline, p.guard_after, p.impact_eqv_estimate, p.params_json,\n                      p.evidence_json, p.state, p.created_ms, p.last_seen_ms, p.seen_count,\n                      p.card_key, p.issue_number, p.published_ms,\n                      i.item_key AS \"item_key?: String\", p.landed_sha, p.landed_ms,\n                      p.landed_how, p.followup_due_ms, p.after_value, p.after_sample,\n                      p.measured_ms, p.outcome, p.dismissed_ms, p.dismiss_reason\n               FROM proposal p JOIN repo r ON r.id = p.repo_id\n               LEFT JOIN item i ON i.id = p.item_id\n               WHERE (?1 IS NULL OR p.repo_id = ?1) AND (?2 IS NULL OR p.proposal_key = ?2)\n               ORDER BY p.id",
+  "query": "SELECT p.id AS \"id!: i64\", p.proposal_key, p.dedup_key, r.path AS \"repo!: String\",\n                      p.provider, p.detector, p.detector_version, p.remedy, p.subject_kind,\n                      p.subject, p.metric, p.unit, p.exactness, p.baseline_value, p.threshold,\n                      p.target_value, p.window_from_ms, p.window_to_ms, p.sample, p.guard_metric,\n                      p.guard_baseline, p.guard_after, p.impact_eqv_estimate, p.params_json,\n                      p.evidence_json, p.state, p.created_ms, p.last_seen_ms, p.seen_count,\n                      p.card_key, p.issue_number, p.published_ms,\n                      i.item_key AS \"item_key?: String\", p.landed_sha, p.landed_ms,\n                      p.landed_how, p.followup_due_ms, p.after_value, p.after_sample,\n                      p.measured_ms, p.outcome, p.dismissed_ms, p.dismiss_reason,\n                      p.followup_posted_ms\n               FROM proposal p JOIN repo r ON r.id = p.repo_id\n               LEFT JOIN item i ON i.id = p.item_id\n               WHERE (?1 IS NULL OR p.repo_id = ?1) AND (?2 IS NULL OR p.proposal_key = ?2)\n               ORDER BY p.id",
   "describe": {
     "columns": [
       {
@@ -475,6 +475,17 @@
             "name": "dismiss_reason"
           }
         }
+      },
+      {
+        "name": "followup_posted_ms",
+        "ordinal": 43,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposal",
+            "name": "followup_posted_ms"
+          }
+        }
       }
     ],
     "parameters": {
@@ -523,8 +534,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "c4d0f394a3b57fabaa1b37059f35a408502cee5a1e58e6ccba2a80b7f64062b6"
+  "hash": "e657765c9fb212c3908f7fd2c9669872b55219f0a87eb9d3878eb7fc1008627e"
 }

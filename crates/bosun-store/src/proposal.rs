@@ -12,10 +12,13 @@
 //! metric. The schema refuses an incomplete row too. [`Write::ProposalSeen`] counts the
 //! evaluations that found it again; [`Write::ProposalStep`] takes one arrow of the machine. A
 //! sighting (seen by one evaluation only) is not a proposal yet and cannot be published (#252).
+//! [`Write::ProposalFollowupPosted`] acknowledges a measured proposal's follow-up comment, once
+//! (#275); it is no step of the machine.
 //!
 //! [`Write::ProposalOpened`]: crate::Write::ProposalOpened
 //! [`Write::ProposalSeen`]: crate::Write::ProposalSeen
 //! [`Write::ProposalStep`]: crate::Write::ProposalStep
+//! [`Write::ProposalFollowupPosted`]: crate::Write::ProposalFollowupPosted
 
 use bosun_core::proposal::{
     self, COOLDOWN_MS, FollowupOutcome, LandedHow, ProposalEvent, ProposalState, SubjectKind,
@@ -178,6 +181,8 @@ pub struct ProposalRow {
     pub outcome: Option<FollowupOutcome>,
     pub dismissed_ms: Option<i64>,
     pub dismiss_reason: Option<String>,
+    /// When the follow-up's comment reached the board ([`crate::Write::ProposalFollowupPosted`]).
+    pub followup_posted_ms: Option<i64>,
 }
 
 /// The completeness of `new`: what is missing or wrong, by name.
@@ -539,6 +544,36 @@ pub(crate) async fn step(
     Ok(())
 }
 
+/// Acknowledges the follow-up comment of measured proposal `key`, posted at `at_ms`; refused
+/// when the proposal is not `measured` or its follow-up was acknowledged already.
+pub(crate) async fn followup_posted(
+    conn: &mut SqliteConnection,
+    key: &str,
+    at_ms: i64,
+) -> Result<(), Error> {
+    let state = state_of(conn, key).await?;
+    if state != ProposalState::Measured {
+        return Err(Error::Refused(format!(
+            "proposal {key} is {}: only a measured proposal has a follow-up",
+            state.as_str()
+        )));
+    }
+    let done = sqlx::query!(
+        "UPDATE proposal SET followup_posted_ms = ?
+         WHERE proposal_key = ? AND followup_posted_ms IS NULL",
+        at_ms,
+        key,
+    )
+    .execute(conn)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(Error::Refused(format!(
+            "proposal {key}: its follow-up was posted already"
+        )));
+    }
+    Ok(())
+}
+
 fn parse_state(key: &str, name: &str) -> Result<ProposalState, Error> {
     ProposalState::parse(name)
         .ok_or_else(|| Error::Corrupt(format!("the state of proposal {key}: {name:?}")))
@@ -601,7 +636,8 @@ impl Reader {
                       p.card_key, p.issue_number, p.published_ms,
                       i.item_key AS "item_key?: String", p.landed_sha, p.landed_ms,
                       p.landed_how, p.followup_due_ms, p.after_value, p.after_sample,
-                      p.measured_ms, p.outcome, p.dismissed_ms, p.dismiss_reason
+                      p.measured_ms, p.outcome, p.dismissed_ms, p.dismiss_reason,
+                      p.followup_posted_ms
                FROM proposal p JOIN repo r ON r.id = p.repo_id
                LEFT JOIN item i ON i.id = p.item_id
                WHERE (?1 IS NULL OR p.repo_id = ?1) AND (?2 IS NULL OR p.proposal_key = ?2)
@@ -687,6 +723,7 @@ impl Reader {
                     measured_ms: row.measured_ms,
                     dismissed_ms: row.dismissed_ms,
                     dismiss_reason: row.dismiss_reason,
+                    followup_posted_ms: row.followup_posted_ms,
                     key,
                 })
             })

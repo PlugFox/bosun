@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE proposal SET followup_posted_ms = ?\n         WHERE proposal_key = ? AND followup_posted_ms IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "dd8c234696aabd7d221e66f40e362ee1cca877a06ad87e7dbf93fc52737d1ebc"
+}

@@ -18,6 +18,7 @@ example) is one commit, not an edit of every queued card.
 - After adding or changing any `sqlx::query!`/`query_as!`/`query_scalar!` or a migration: `mise exec -- cargo xtask sqlx-prepare`, and commit the cache (`--check` must pass). A change of a protocol type in `bosun-api` needs `cargo xtask gen-api` (`--check` must pass).
 - Run the tests you touch as the verdict does: `GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 cargo test ...` (git then has no identity; a test that needs one sets it in its own temporary repository).
 - The machine is low on memory: never run two cargo commands at once.
+- Run cargo only from the repository root and never set `CARGO_TARGET_DIR`: a build below the root (a crate directory, a relative target dir) leaves a `target/` there, and the daemon refuses the attempt for new ignored files (#257's first attempt).
 - Commit with a message that says what changed and why. One commit per numbered part is welcome.
 - Check that each mutant is registered before you finish: `git grep -q "<name>" -- xtask` must
   find it (a card's verdict checks it that way).

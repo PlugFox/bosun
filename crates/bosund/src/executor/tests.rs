@@ -1844,7 +1844,7 @@ async fn a_failing_resume_starts_a_fresh_session_from_the_last_commit() {
             "commit one.txt one".to_owned(),
         ],
     );
-    // The scene's one wait by its deadline (#255): 180 s, the longest scene deadline, where it
+    // The scene's one wait by its deadline (#255): 180 s, the longest after `seven_items`' 225 s, where it
     // had 60 s, too short for a claim, three sessions and a verdict among the other scenes.
     let deadline = SceneDeadline::new(Duration::from_secs(180));
     let (task, watcher) = scene.start(None);

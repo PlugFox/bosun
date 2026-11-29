@@ -136,6 +136,10 @@ jobs:
         env:
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/empty.gitconfig
           GIT_CONFIG_NOSYSTEM: "1"
+          # A shard builds and runs one mutant after another on a small runner: the baseline
+          # `seven_items` scene timed out at 1x on 36a1c3e. Waits scale, the sleeps that define
+          # a scene do not (#165).
+          BOSUN_TEST_SLOWDOWN: "3"
 
   mutants:
     name: mutants

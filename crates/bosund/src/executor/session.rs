@@ -352,7 +352,7 @@ fn hold_account(shared: &Shared, identity: &str, window: &LimitWindow, now_ms: i
         .control
         .set_limit(identity, &window.provider, window.reset_ms);
     crate::log::log!(
-        "bosund: identity {identity}: the {} window of {} is at its limit; every repository of          the identity waits until {}",
+        "bosund: identity {identity}: the {} window of {} is at its limit; every repository of the identity waits until {}",
         window.kind,
         window.provider,
         crate::log::timestamp(window.reset_ms)

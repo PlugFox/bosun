@@ -2,7 +2,7 @@
 //! server, an automation tool, a chat bridge).
 //!
 //! A channel has one parameter, `url`, and a secret, the key of the signature (any non-empty
-//! text, used as its UTF-8 bytes as given):
+//! text, used as its UTF-8 bytes; the CLI takes the first line of stdin, its line end trimmed):
 //!
 //! ```text
 //! bosun notify add hook --kind webhook --param url=https://hooks.example.com/bosun < secret.txt

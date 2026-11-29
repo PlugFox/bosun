@@ -1,0 +1,30 @@
+# #289 (#9, #10): the loop claims through its identity's session slots.
+[[mutant]]
+name = "mutant_loop_slot_ungated"
+breaks = "the loop claims without a session slot, and a lower repository runs beside a higher one"
+package = "bosund"
+test = "executor::tests::priority::a_higher_priority_repository_runs_its_ready_cards_before_a_lower_one"
+
+[[mutant]]
+name = "mutant_loop_slot_kept"
+breaks = "an item that left the loop keeps its session slot, and the identity's other loops never claim"
+package = "bosund"
+test = "executor::tests::priority::a_higher_priority_repository_runs_its_ready_cards_before_a_lower_one"
+
+[[mutant]]
+name = "mutant_loop_want_forgotten"
+breaks = "a poll the slots refused does not want a slot, and a lower loop takes the next free one first"
+package = "bosund"
+test = "executor::tests::priority::a_higher_repository_waiting_for_the_slot_takes_it_before_the_lower_ones_next_card"
+
+[[mutant]]
+name = "mutant_loop_slot_not_reseated"
+breaks = "an item in flight at a restart does not take its slot again, and another loop claims beside it"
+package = "bosund"
+test = "executor::tests::priority::an_item_in_flight_at_a_restart_keeps_its_slot"
+
+[[mutant]]
+name = "mutant_loop_limit_fixed_at_one"
+breaks = "the identity's `sessions` limit is ignored: one item at a time whatever it says"
+package = "bosund"
+test = "executor::tests::priority::two_slots_let_two_repositories_of_the_identity_run_at_once"

@@ -82,6 +82,34 @@
 //! configured resources only in worktree mode ([`lint_resources`]). Under a shared build every process started in a worktree gets the
 //! directory, and the worktree's tracked files are touched first ([`workspace::enter`]).
 //!
+//! # Session slots (#9, #10)
+//!
+//! The loops of one identity's repositories compete for its session slots
+//! ([`crate::slots`]): `identity.<name>.sessions` (default 1) items of the identity may be in
+//! flight at once, and `repo.<name>.priority` (default 0, higher first, ties by name ascending)
+//! orders the claims. It is an order of claims, not a share of a window: a loop claims only
+//! when a slot is free, every other loop of the identity has ended a poll since it joined or
+//! last gave its slot back, and no loop ordered before it wants a slot. **Behaviour change:**
+//! with the default `sessions = 1`, repositories of one identity that used to run side by side
+//! run one item at a time, the highest priority (then the first name) with a claimable card
+//! first; `sessions = 2` (or more) lets that many items of the identity be in flight at once.
+//!
+//! The gate is the last step of a poll before the claim's row is written ([`Loop::schedule`]):
+//! after the plan, the identity check and the probes. Refused, the card stays in Ready with
+//! nothing written, the wait is logged once, and the loop *wants* a slot: it polls at the active
+//! pace and keeps its claim on the next free slot over every loop ordered after it. Only that
+//! wants: a poll that ends anywhere else (a board error, a refusal, no claimable card: every
+//! card blocked, held, linted out or waiting on a failing probe) leaves the loop idle, holding
+//! no lower loop back.
+//!
+//! A slot is held from the claim until the item leaves the loop ([`Loop::finish`]): a parked
+//! item, a claim waiting for a lease and a deferred landing keep theirs; a `pr` item that is
+//! Done and waits for its merge has left the loop and holds none. After a restart an item in
+//! flight that recovery made current holds its slot again, even over the limit; a loop that
+//! recovered nothing is unknown until its first poll ends, so no loop of the identity claims
+//! before all of them have recovered and polled once (a recovery that keeps failing holds the
+//! identity's claims back meanwhile). Nothing of another identity is consulted (#2).
+//!
 //! # Guards and trailers (#59, #99)
 //!
 //! Git's own configuration is recorded at claim, the ignored files before each attempt's first
@@ -689,6 +717,13 @@ pub(crate) struct Loop {
     /// The repository is removed and nothing of it is in flight or waits to be sent
     /// ([`crate::loops::may_end`]): the loop stops.
     removed: bool,
+    /// The loop's seat in its identity's session slots (#9, #10); `None` when the repository
+    /// or its identity was not configured at start (the loop claims nothing then).
+    seat: Option<crate::slots::Seat>,
+    /// This poll reached the claim and only the session slots refused it.
+    slot_wanted: bool,
+    /// The current wait for a slot has been logged.
+    slot_said: bool,
 }
 
 /// Aborts its task when dropped: the drainer ends with its loop.
@@ -737,8 +772,21 @@ impl Loop {
             }),
             ..deps
         };
-        let presets = lookup(&config.borrow(), &options.repo)
-            .map_or_else(BTreeMap::new, |(_, identity)| identity.presets.clone());
+        let (presets, seat) = {
+            let config = config.borrow();
+            match lookup(&config, &options.repo) {
+                Some((repo, identity)) => (
+                    identity.presets.clone(),
+                    Some(deps.control.slot_join(
+                        &repo.identity,
+                        &options.repo,
+                        repo.priority,
+                        identity.sessions,
+                    )),
+                ),
+                None => (BTreeMap::new(), None),
+            }
+        };
         Self {
             shared: Arc::new(Shared {
                 options,
@@ -772,6 +820,9 @@ impl Loop {
             known: None,
             gone_since: None,
             removed: false,
+            seat,
+            slot_wanted: false,
+            slot_said: false,
         }
     }
 
@@ -1828,6 +1879,13 @@ impl Loop {
         let Some(mut cur) = self.current.take() else {
             return;
         };
+        // The item left the loop: its session slot is given back (#9, #10).
+        // Mutant (`mutant_loop_slot_kept`): the slot is never given back.
+        if let Some(seat) = &self.seat
+            && !cfg!(mutant = "mutant_loop_slot_kept")
+        {
+            seat.release();
+        }
         if let Some(mut task) = cur.task.take() {
             // A session that asked a blocking question may end on its own within its grace.
             let grace = if cur.item.state == State::NeedsYou(Reason::Question) {
@@ -2098,6 +2156,22 @@ impl Loop {
             if self.recovered {
                 // Recovery has ended; a session it re-attached took the guard already.
                 self.recovering = None;
+                // An item in flight at the restart keeps its session slot, even over the limit
+                // (#9, #10). A loop that recovered nothing stays unknown until its first poll
+                // ends, so no loop of the identity claims before every one has looked.
+                if self.current.is_some()
+                    && let Some(seat) = &self.seat
+                    && let Some((repo, identity)) =
+                        lookup(&self.config(), &self.shared.options.repo)
+                {
+                    // Mutant (`mutant_loop_slot_not_reseated`): the recovered item's seat is
+                    // left idle, and another loop of the identity claims beside it.
+                    if cfg!(mutant = "mutant_loop_slot_not_reseated") {
+                        seat.polled(repo.priority, identity.sessions, false);
+                    } else {
+                        seat.recovered(identity.sessions);
+                    }
+                }
             }
             return;
         }
@@ -2137,6 +2211,8 @@ impl Loop {
             return;
         }
         if self.waiting || self.backoff.is_some_and(|t| Instant::now() < t) {
+            // A loop that claims nothing meanwhile holds no other loop of its identity back.
+            self.end_poll(false);
             return;
         }
         let now = self.shared.deps.clock.mono();
@@ -2146,9 +2222,10 @@ impl Loop {
         let cursor = self.cursor.clone();
         self.schedule().await;
         let (rate, wall) = self.quota();
+        // A loop that wants a session slot looks again at the active pace.
         self.pace.polled(
             now,
-            self.current.is_some(),
+            self.current.is_some() || self.slot_wanted,
             self.cursor != cursor,
             rate.as_ref(),
             wall,
@@ -2243,9 +2320,75 @@ impl Loop {
         .await;
     }
 
+    /// One poll: [`Loop::plan_and_claim`], then its end told to the session slots (#9, #10):
+    /// every return of it ends the poll, and only a claim the slots alone refused leaves the
+    /// loop wanting one.
+    async fn schedule(&mut self) {
+        self.slot_wanted = false;
+        self.plan_and_claim().await;
+        // Mutant (`mutant_loop_want_forgotten`): a poll the slots refused does not want one,
+        // and a lower loop claims the next free slot first.
+        let wanted = self.slot_wanted && !cfg!(mutant = "mutant_loop_want_forgotten");
+        self.end_poll(wanted);
+    }
+
+    /// Tells the session slots a poll ended, wanting a slot or not; nothing when the
+    /// repository is no longer configured.
+    fn end_poll(&mut self, wanted: bool) {
+        if !wanted {
+            self.slot_said = false;
+        }
+        let Some(seat) = &self.seat else {
+            return;
+        };
+        if let Some((repo, identity)) = lookup(&self.config(), &self.shared.options.repo) {
+            seat.polled(repo.priority, identity.sessions, wanted);
+        }
+    }
+
+    /// Asks for a session slot for a claim (#9, #10): `false` when the slots refuse, logged
+    /// once per wait.
+    fn take_slot(&mut self, repo: &Repo, identity: &Identity) -> bool {
+        let Some(seat) = &self.seat else {
+            // A loop that started unconfigured has no seat: nothing of the identity to wait for.
+            return true;
+        };
+        // Mutant (`mutant_loop_slot_ungated`): the loop claims without a slot.
+        if cfg!(mutant = "mutant_loop_slot_ungated") {
+            return true;
+        }
+        // Mutant (`mutant_loop_limit_fixed_at_one`): the configured limit is ignored.
+        let limit = if cfg!(mutant = "mutant_loop_limit_fixed_at_one") {
+            1
+        } else {
+            identity.sessions
+        };
+        if seat.take(repo.priority, limit) {
+            self.slot_said = false;
+            return true;
+        }
+        self.slot_wanted = true;
+        if !self.slot_said {
+            self.slot_said = true;
+            let (held, limit) = self
+                .shared
+                .deps
+                .control
+                .slots_of(&repo.identity)
+                .map_or((0, limit), |v| (v.held, v.limit));
+            crate::log::log!(
+                "bosund: repository {}: waits for a session slot of identity {} ({held} of \
+                 {limit} in use)",
+                self.shared.options.repo,
+                repo.identity
+            );
+        }
+        false
+    }
+
     /// Polls the board and claims the next card, bouncing those that fail lint.
     #[allow(clippy::too_many_lines)]
-    async fn schedule(&mut self) {
+    async fn plan_and_claim(&mut self) {
         let config = self.config();
         let repo_name = self.shared.options.repo.clone();
         // A repository removed from the configuration claims nothing new (#186): its item in
@@ -2464,6 +2607,11 @@ impl Loop {
             .wait_on_probes(repo, &changes.cards, &stored, probing)
             .await
         {
+            return;
+        }
+        // The session slots of the identity (#9, #10): refused, the card stays in Ready with
+        // nothing written, and the loop wants the next free slot.
+        if !self.take_slot(repo, identity) {
             return;
         }
         let next = &next;

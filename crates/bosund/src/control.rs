@@ -185,7 +185,6 @@ impl Control {
 
     /// Seats repository `repo`'s loop in `identity`'s session slots, unknown until its first
     /// poll ends; a seat of `repo` already there is replaced.
-    #[cfg_attr(not(test), allow(dead_code))] // called by the loop's gate (the next card)
     pub(crate) fn slot_join(&self, identity: &str, repo: &str, priority: u32, limit: u32) -> Seat {
         Seat::join(self, identity, repo, priority, limit)
     }

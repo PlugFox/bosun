@@ -40,7 +40,6 @@ use crate::control::Control;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SlotState {
     /// Unknown: joined, or released, and no poll ended since.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the loop's gate (the next card)
     Starting,
     /// Its last poll did not want a slot.
     Idle,
@@ -101,7 +100,6 @@ fn before(priority: u32, name: &str, other_priority: u32, other: &str) -> bool {
     (std::cmp::Reverse(priority), name) < (std::cmp::Reverse(other_priority), other)
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // called through `Seat` by the loop's gate (next card)
 impl Slots {
     fn join(&mut self, identity: &str, repo: &str, priority: u32, limit: u32) -> u64 {
         self.counter += 1;
@@ -238,7 +236,6 @@ impl Slots {
 /// A repository loop's seat in its identity's slots. Dropping it removes the seat, while it is
 /// still its own: an aborted loop's late drop never removes its successor's.
 #[derive(Debug)]
-#[cfg_attr(not(test), allow(dead_code))] // held by the loop's gate (the next card)
 pub(crate) struct Seat {
     control: Control,
     identity: String,
@@ -246,7 +243,6 @@ pub(crate) struct Seat {
     number: u64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // called by the loop's gate (the next card)
 impl Seat {
     pub(crate) fn join(
         control: &Control,

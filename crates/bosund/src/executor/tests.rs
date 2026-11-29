@@ -50,6 +50,7 @@ mod lfs;
 mod moved;
 mod notify;
 mod presets;
+mod priority;
 mod probes;
 mod profile;
 mod quarantine;
@@ -413,6 +414,10 @@ struct Scene {
     worktree_more: String,
     /// More configuration after the repository's (`[resource.<name>]` sections).
     config_more: String,
+    /// More lines at the end of `[identity.test]` (`sessions = 2\n`).
+    identity_more: String,
+    /// More lines of `[repo.<name>]`, after `build_dirs` (`priority = 10\n`).
+    repo_more: String,
     /// The lease manager the loop gets; `None`: one of its own, built from the configuration.
     leases: Option<Arc<crate::leases::Leases>>,
     /// The loop's spawns through the session shim; `None`: [`Scene::spawner`].
@@ -459,7 +464,8 @@ impl Scene {
              gh_config_dir = '{gh}'\n\
              git_config = '{gitconfig}'\n\
              remote_allowlist = ['synthetic-owner']\n\
-             author_allowlist = [{authors}]\n\n\
+             author_allowlist = [{authors}]\n\
+             {identity_more}\n\
              [repo.{name}]\n\
              path = '{repo}'\n\
              identity = 'test'\n\
@@ -467,12 +473,14 @@ impl Scene {
              model = 'opus'\n\
              verdict = {{ timeout = '60s' }}\n\
              build_dirs = ['target']\n\
-             {worktree}\n\
+             {repo_more}{worktree}\n\
              [repo.{name}.policy]\n\
              protected = [{protected}]\n\
              {more}",
             name = self.name,
             more = self.config_more,
+            identity_more = self.identity_more,
+            repo_more = self.repo_more,
             claude = d.join("claude").display(),
             db = d.join("db").join("bosun.db").display(),
             gh = d.join("gh").display(),
@@ -631,6 +639,8 @@ impl Scene {
             name: "demo".to_owned(),
             worktree_more: String::new(),
             config_more: String::new(),
+            identity_more: String::new(),
+            repo_more: String::new(),
             leases: None,
             sessions: None,
             free_space: Arc::new(FakeSpace::default()),

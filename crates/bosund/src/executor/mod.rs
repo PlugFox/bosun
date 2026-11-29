@@ -663,6 +663,9 @@ pub(crate) struct Loop {
     /// The item the loop last claimed, and when (ms), when it has claimed one since it last
     /// queued the `ready_drained` notice (#9): the next poll with nothing claimable queues it.
     claimed_since_drained: Option<(ItemId, i64)>,
+    /// The repository and its identity as the last poll that resolved them saw them: a lease
+    /// released after the repository left the configuration (#186) is watched with them (#206).
+    known: Option<(Repo, Identity)>,
 }
 
 /// Aborts its task when dropped: the drainer ends with its loop.
@@ -740,6 +743,7 @@ impl Loop {
             pulls: pulls::Watch::default(),
             streak: breaker::Streak::default(),
             claimed_since_drained: None,
+            known: None,
         }
     }
 
@@ -1877,13 +1881,23 @@ impl Loop {
     /// Releases what `item` holds of the lease manager (#8); nothing happens when it holds
     /// nothing. With `watch`, each probed instance it held is watched by a spawned task until
     /// its probe passes again, and quarantined when it does not within its grace (#206); the
-    /// task is never awaited here.
+    /// task is never awaited here. The resources are the daemon's, not the repository's: a
+    /// repository removed from the configuration since the claim (#186) is probed as the last
+    /// poll that resolved it saw it.
     async fn release_leases(&self, item: &ItemId, watch: bool) {
         let holder = crate::leases::Holder::Item(item.clone());
         let leases = &self.shared.deps.leases;
         let config = self.config();
         let found = lookup(&config, &self.shared.options.repo);
-        let Some((repo, identity)) = found.filter(|_| watch) else {
+        let fallback = found.is_none();
+        // Mutant (`mutant_loop_removed_repo_release_unwatched`): the configuration last seen
+        // is not used.
+        let known = self
+            .known
+            .as_ref()
+            .filter(|_| !cfg!(mutant = "mutant_loop_removed_repo_release_unwatched"))
+            .map(|(repo, identity)| (repo, identity));
+        let Some((repo, identity)) = found.or(known).filter(|_| watch) else {
             leases.release(&holder).await;
             return;
         };
@@ -1892,6 +1906,14 @@ impl Loop {
             .release_watched(&holder, &repo.identity, since_ms)
             .await;
         for (probed, grace) in watched {
+            if fallback {
+                crate::log::log!(
+                    "bosund: repository {}: the repository is no longer configured; resource {} \
+                     is watched with its configuration as last seen",
+                    self.shared.options.repo,
+                    probed.instance
+                );
+            }
             crate::log::log!(
                 "bosund: repository {}: resource {} is watched after {item}'s lease ended: its \
                  probe has {}s to pass again",
@@ -2165,6 +2187,7 @@ impl Loop {
         let Some((repo, identity)) = lookup(&config, &repo_name) else {
             return;
         };
+        self.known = Some((repo.clone(), identity.clone()));
         let Some(commands::Synced { changes, stored }) = self.sync_board().await else {
             return;
         };

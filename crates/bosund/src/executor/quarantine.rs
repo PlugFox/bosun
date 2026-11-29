@@ -52,13 +52,27 @@ pub(super) async fn watch(
     let name = &shared.options.repo;
     let grace_ms = i64::try_from(grace.as_millis()).unwrap_or(i64::MAX);
     let mut control = shared.deps.control.subscribe();
+    // The watch this task ends or quarantines, and no other (a later lease's).
+    let watch = Watch {
+        item: item.clone(),
+        identity: repo.identity.clone(),
+        since_ms,
+    };
+    let stale = || {
+        crate::log::log!(
+            "bosund: repository {name}: the watch of resource {instance} ends: it is no longer \
+             this watch's"
+        );
+    };
     loop {
         if shared.deps.control.killed() {
             crate::log::log!(
                 "bosund: repository {name}: the watch of resource {instance} ends: the kill \
                  switch is thrown"
             );
-            leases.unwatch(instance);
+            if !leases.unwatch(instance, &watch) {
+                stale();
+            }
             return;
         }
         let result = tokio::select! {
@@ -71,7 +85,9 @@ pub(super) async fn watch(
                     "bosund: repository {name}: resource {instance} passes its probe after \
                      {item}'s lease ended"
                 );
-                leases.unwatch(instance);
+                if !leases.unwatch(instance, &watch) {
+                    stale();
+                }
                 return;
             }
             Err(detail) => detail,
@@ -88,38 +104,33 @@ pub(super) async fn watch(
             }
             continue;
         }
-        quarantine(&shared, &repo, &item, instance, grace, since_ms, &detail).await;
+        if !quarantine(&shared, &watch, instance, grace, &detail).await {
+            stale();
+        }
         return;
     }
 }
 
 /// Quarantines `instance`, whose probe did not pass within `grace` after `item`'s lease ended
-/// at `since_ms`; `detail` is its last failing probe's. Logged, and told once on the item's own
-/// store.
+/// at `since_ms` (`watch`); `detail` is its last failing probe's. Logged, and told once on the
+/// item's own store. False (nothing changes) when the instance is no longer watched by `watch`.
 async fn quarantine(
     shared: &Arc<Shared>,
-    repo: &Repo,
-    item: &ItemId,
+    watch: &Watch,
     instance: &str,
     grace: Duration,
-    since_ms: i64,
     detail: &str,
-) {
+) -> bool {
     let failure = failure_of(detail);
-    let watch = Watch {
-        item: item.clone(),
-        identity: repo.identity.clone(),
-        since_ms,
-    };
     let at_ms = shared.deps.clock.wall_ms();
     if !shared
         .deps
         .leases
-        .quarantine(instance, &watch, at_ms, detail, &failure)
+        .quarantine(instance, watch, at_ms, detail, &failure)
     {
-        // Cleared meanwhile: an operator has seen to it.
-        return;
+        return false;
     }
+    let (item, since_ms) = (&watch.item, watch.since_ms);
     let name = shared.options.repo.clone();
     crate::log::log!(
         "bosund: repository {name}: resource {instance} is quarantined: its probe did not pass \
@@ -149,4 +160,5 @@ async fn quarantine(
             "the notice of the quarantine of {instance} cannot be queued: {e}"
         ));
     }
+    true
 }

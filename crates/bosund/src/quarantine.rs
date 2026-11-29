@@ -23,9 +23,14 @@
 //!   "since_ms", "at_ms", "item"?, "identity"?, "detail", "failure" } ] }`, written on every
 //!   change with the journal's atomic replace. Watches are not stored: a daemon that stops
 //!   mid-watch quarantines nothing, and the next daemon's claim probe still guards the device.
-//! - A file that does not parse, or has another `version`, is moved to `<file>.corrupt` and
-//!   fails closed ([`read`]): the manager quarantines every probed instance as `unreadable`
-//!   until an operator clears it.
+//! - A file that cannot be read, does not parse, or has another `version`, is moved to
+//!   `<file>.corrupt` and fails closed ([`read`]): the manager quarantines every probed
+//!   instance as `unreadable` until an operator clears it. A file is never written over while
+//!   its bytes exist nowhere else: one that cannot be moved aside (on Windows, a file another
+//!   process holds open) is held, and nothing is written to its path until a later save can
+//!   rename it to `<file>.corrupt` (or it is gone). Meanwhile the quarantines live in memory
+//!   only (an operator's clear lasts until a restart, which reads the file again); the file's
+//!   records are never merged back, they stay in `<file>.corrupt` for the operator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -59,6 +64,18 @@ pub(crate) enum State {
     },
     /// Its probe did not pass within the grace: refused until an operator clears it.
     Quarantined(Record),
+}
+
+/// The watch of an instance after an item's lease on it ended: what a watch task ends or
+/// quarantines, and only its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Watch {
+    /// The item whose lease ended.
+    pub(crate) item: ItemId,
+    /// Its identity.
+    pub(crate) identity: String,
+    /// When the lease ended.
+    pub(crate) since_ms: i64,
 }
 
 /// A quarantine.
@@ -180,22 +197,43 @@ impl Quarantines {
         );
     }
 
-    /// Ends `instance`'s watch; whether it was watched.
-    pub(crate) fn unwatch(&mut self, instance: &str) -> bool {
-        if matches!(self.states.get(instance), Some(State::Watched { .. })) {
+    /// Ends `instance`'s watch `watch`; whether it was that watch. Another watch of it (a later
+    /// lease's), a quarantine, or no state is left as it is: a stale watch task ends nothing
+    /// but its own.
+    pub(crate) fn unwatch(&mut self, instance: &str, watch: &Watch) -> bool {
+        // Mutant (`mutant_quarantine_stale_watch_unwatches`): any watch is ended.
+        let own = match self.states.get(instance) {
+            Some(State::Watched { .. })
+                if cfg!(mutant = "mutant_quarantine_stale_watch_unwatches") =>
+            {
+                true
+            }
+            Some(state) => is_watch(state, &watch.item, &watch.identity, watch.since_ms),
+            None => false,
+        };
+        if own {
             self.states.remove(instance);
-            return true;
         }
-        false
+        own
     }
 
-    /// Quarantines the watched `instance` with `record`; false when it is not watched (its
-    /// watch was cleared meanwhile), and nothing changes.
+    /// Quarantines the watched `instance` with `record`, when its watch is the one `record`
+    /// comes from (its `item`, `identity` and `since_ms`); false otherwise (its watch ended or
+    /// another began meanwhile), and nothing changes.
     pub(crate) fn quarantine(&mut self, instance: &str, record: Record) -> bool {
         let Some(state) = self.states.get_mut(instance) else {
             return false;
         };
-        if !matches!(state, State::Watched { .. }) {
+        // Mutant (`mutant_quarantine_stale_watch_quarantines`): any watch is quarantined.
+        let own = if cfg!(mutant = "mutant_quarantine_stale_watch_quarantines") {
+            matches!(state, State::Watched { .. })
+        } else {
+            match (&record.item, &record.identity) {
+                (Some(item), Some(identity)) => is_watch(state, item, identity, record.since_ms),
+                _ => false,
+            }
+        };
+        if !own {
             return false;
         }
         *state = State::Quarantined(record);
@@ -309,6 +347,15 @@ impl Quarantines {
     }
 }
 
+/// Whether `state` is the watch of `item`'s lease of `identity` that ended at `since_ms`.
+fn is_watch(state: &State, item: &ItemId, identity: &str, since_ms: i64) -> bool {
+    matches!(
+        state,
+        State::Watched { item: i, identity: who, since_ms: since }
+            if i == item && who == identity && *since == since_ms
+    )
+}
+
 /// What `record` shows `identity`: its probe's detail to the identity that quarantined it, its
 /// word class to every other.
 fn shown<'a>(record: &'a Record, identity: &str) -> &'a str {
@@ -326,44 +373,71 @@ pub(crate) enum Loaded {
     Absent,
     /// The file's quarantines.
     Read(Vec<Stored>),
-    /// The file could not be read: it fails closed.
-    Unreadable,
+    /// The file could not be read: it fails closed. `kept`: its bytes are safe in
+    /// `<file>.corrupt` (moved or copied there), so the file may be written anew; otherwise it
+    /// is held, never written over until it can be moved aside.
+    Unreadable { kept: bool },
 }
 
-/// Reads the quarantine file at `path`. A file that does not parse, or has another
-/// `version`, is moved to `<file>.corrupt` (a rename, else a copy) and is [`Loaded::Unreadable`].
+/// Reads the quarantine file at `path`. A file that cannot be read, does not parse, or has
+/// another `version` is [`Loaded::Unreadable`]: it is moved to `<file>.corrupt` (a file that
+/// does not parse: a rename, else a copy of its bytes; one that cannot be read: a rename only,
+/// there are no bytes to copy), and `kept` says whether that succeeded.
 pub(crate) fn read(path: &Path) -> Loaded {
+    let aside = crate::leases::corrupt_path(path);
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Absent,
         Err(e) => {
-            crate::log::log!(
-                "bosund: the quarantine file {} cannot be read ({e}); every probed resource is \
-                 quarantined",
-                path.display()
-            );
-            return Loaded::Unreadable;
+            let kept = match std::fs::rename(path, &aside) {
+                Ok(()) => {
+                    crate::log::log!(
+                        "bosund: the quarantine file {} cannot be read ({e}), it is moved to {} \
+                         and every probed resource is quarantined",
+                        path.display(),
+                        aside.display()
+                    );
+                    true
+                }
+                Err(keep) => {
+                    crate::log::log!(
+                        "bosund: the quarantine file {} cannot be read ({e}) nor moved to {} \
+                         ({keep}); it is held: it is not written until it can be moved aside, \
+                         and every probed resource is quarantined",
+                        path.display(),
+                        aside.display()
+                    );
+                    false
+                }
+            };
+            return Loaded::Unreadable { kept };
         }
     };
     match parse(&bytes) {
         Ok(stored) => Loaded::Read(stored),
         Err(e) => {
-            let aside = crate::leases::corrupt_path(path);
-            match crate::leases::move_aside(path, &aside, &bytes) {
-                Ok(()) => crate::log::log!(
-                    "bosund: the quarantine file {} cannot be read, it is moved to {} and every \
-                     probed resource is quarantined: {e}",
-                    path.display(),
-                    aside.display()
-                ),
-                Err(keep) => crate::log::log!(
-                    "bosund: the quarantine file {} cannot be read ({e}) nor kept as {}: {keep}; \
-                     every probed resource is quarantined",
-                    path.display(),
-                    aside.display()
-                ),
-            }
-            Loaded::Unreadable
+            let kept = match crate::leases::move_aside(path, &aside, &bytes) {
+                Ok(()) => {
+                    crate::log::log!(
+                        "bosund: the quarantine file {} cannot be read, it is moved to {} and \
+                         every probed resource is quarantined: {e}",
+                        path.display(),
+                        aside.display()
+                    );
+                    true
+                }
+                Err(keep) => {
+                    crate::log::log!(
+                        "bosund: the quarantine file {} cannot be read ({e}) nor kept as {}: \
+                         {keep}; it is held: it is not written until it can be moved aside, and \
+                         every probed resource is quarantined",
+                        path.display(),
+                        aside.display()
+                    );
+                    false
+                }
+            };
+            Loaded::Unreadable { kept }
         }
     }
 }
@@ -399,5 +473,62 @@ mod tests {
             parse(br#"{"version": 1, "quarantines": []}"#),
             Ok(Vec::new())
         );
+    }
+
+    fn watch_of(item: &str, identity: &str, since_ms: i64) -> Watch {
+        Watch {
+            item: ItemId::new(item),
+            identity: identity.to_owned(),
+            since_ms,
+        }
+    }
+
+    fn record_of(watch: &Watch) -> Record {
+        Record {
+            since_ms: watch.since_ms,
+            at_ms: watch.since_ms + 60_000,
+            item: Some(watch.item.clone()),
+            identity: Some(watch.identity.clone()),
+            detail: "exit 1: no device".to_owned(),
+            failure: "exit 1".to_owned(),
+            told: BTreeSet::new(),
+        }
+    }
+
+    /// A watch task ends or quarantines its own watch only (#206): a stale task (another item,
+    /// identity or start) changes nothing. `mutant_quarantine_stale_watch_quarantines` and
+    /// `mutant_quarantine_stale_watch_unwatches` act on any watch.
+    #[test]
+    fn a_watch_is_ended_or_quarantined_only_by_its_own_watch() {
+        let mut quarantines = Quarantines::default();
+        let first = watch_of("demo#1", "test", 1_000);
+        quarantines.watch("rig", &first.item, &first.identity, first.since_ms);
+        let watched = quarantines.get("rig").cloned();
+        assert!(!quarantines.quarantine("rig", record_of(&watch_of("demo#1", "test", 500))));
+        assert_eq!(quarantines.get("rig").cloned(), watched);
+        assert!(!quarantines.unwatch("rig", &watch_of("demo#2", "test", 1_000)));
+        assert!(!quarantines.unwatch("rig", &watch_of("demo#1", "other", 1_000)));
+        assert_eq!(quarantines.get("rig").cloned(), watched);
+        assert!(quarantines.unwatch("rig", &first));
+        assert_eq!(quarantines.get("rig"), None);
+
+        let second = watch_of("demo#2", "test", 2_000);
+        quarantines.watch("rig", &second.item, &second.identity, second.since_ms);
+        assert!(!quarantines.quarantine("rig", record_of(&first)));
+        assert!(matches!(
+            quarantines.get("rig"),
+            Some(State::Watched { .. })
+        ));
+        assert!(quarantines.quarantine("rig", record_of(&second)));
+        assert!(matches!(
+            quarantines.get("rig"),
+            Some(State::Quarantined(_))
+        ));
+        assert!(!quarantines.unwatch("rig", &first));
+        assert!(!quarantines.unwatch("rig", &second));
+        assert!(matches!(
+            quarantines.get("rig"),
+            Some(State::Quarantined(_))
+        ));
     }
 }

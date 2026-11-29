@@ -78,6 +78,7 @@ use tokio::sync::oneshot;
 use crate::api::{call, failed};
 use crate::executor::now_ms;
 use crate::health::{Check, Health, Key, Recorded, Streak};
+pub(crate) use crate::quarantine::Watch;
 use crate::quarantine::{self, Gate, Loaded, Quarantines, Record};
 use crate::state::{Served, State};
 
@@ -179,6 +180,19 @@ struct Inner {
     health: Health,
     /// The watched and quarantined instances (#206), each blocked in `model`.
     quarantines: Quarantines,
+    /// The quarantine file could not be read and its bytes are nowhere else (#206): nothing is
+    /// written to it until it is moved aside ([`Leases::save_quarantines`]).
+    quarantine_held: Hold,
+}
+
+/// Whether the quarantine file is held, and whether that was logged.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// The file is written at each change.
+    #[default]
+    Free,
+    /// Held; `told`: its hold was logged.
+    Held { told: bool },
 }
 
 /// The lease manager of one daemon.
@@ -351,6 +365,7 @@ impl Leases {
                 waiting: Vec::new(),
                 health: Health::default(),
                 quarantines: Quarantines::default(),
+                quarantine_held: Hold::Free,
             }),
             scopes,
             instances: table,
@@ -374,6 +389,7 @@ impl Leases {
                 waiting: Vec::new(),
                 health: Health::default(),
                 quarantines: Quarantines::default(),
+                quarantine_held: Hold::Free,
             }),
             scopes: std::collections::BTreeMap::new(),
             instances: Vec::new(),
@@ -478,8 +494,10 @@ impl Leases {
 
     /// Loads the quarantine file (#206): each quarantine of an instance the configuration has
     /// is set and blocked again; one of an instance it no longer has is logged and kept in the
-    /// file. A file that cannot be read fails closed: every probed instance is quarantined, and
-    /// the file is written anew.
+    /// file. A file that cannot be read fails closed: every probed instance is quarantined.
+    /// When its bytes are kept in `<file>.corrupt` the file is written anew; otherwise it is
+    /// held, never written over, until a later save can move it aside
+    /// ([`Leases::save_quarantines`]).
     fn load_quarantines(&self) {
         let loaded = if cfg!(mutant = "mutant_leases_quarantine_in_lease_journal") {
             // Mutant (`mutant_leases_quarantine_in_lease_journal`): the quarantines are read
@@ -519,8 +537,9 @@ impl Leases {
                 }
             }
             // Mutant (`mutant_leases_corrupt_quarantine_dropped`): no quarantine.
-            Loaded::Unreadable if cfg!(mutant = "mutant_leases_corrupt_quarantine_dropped") => {}
-            Loaded::Unreadable => {
+            Loaded::Unreadable { .. }
+                if cfg!(mutant = "mutant_leases_corrupt_quarantine_dropped") => {}
+            Loaded::Unreadable { kept } => {
                 let now = now_ms();
                 for instance in self.instances.iter().filter(|i| i.probe.is_some()) {
                     crate::log::log!(
@@ -541,7 +560,12 @@ impl Leases {
                     inner.quarantines.insert(&instance.name, record);
                     set_blocked(&mut inner, &instance.name, true);
                 }
-                self.save_quarantines(&inner);
+                if kept {
+                    self.save_quarantines(&mut inner);
+                } else {
+                    // Its bytes are nowhere else: written over, its records would be lost.
+                    inner.quarantine_held = Hold::Held { told: false };
+                }
             }
         }
     }
@@ -657,14 +681,17 @@ impl Leases {
         self.lock().quarantines.tell(instance, identity)
     }
 
-    /// Ends `instance`'s watch (its probe passed, or the watch gave up): it is unblocked and
-    /// the waiters it can serve are granted.
-    pub(crate) fn unwatch(&self, instance: &str) {
+    /// Ends `instance`'s watch `watch` (its probe passed, or the watch gave up): it is
+    /// unblocked and the waiters it can serve are granted. False (nothing changes) when the
+    /// instance is not watched by `watch` ([`Quarantines::unwatch`]).
+    pub(crate) fn unwatch(&self, instance: &str, watch: &Watch) -> bool {
         let mut inner = self.lock();
-        if inner.quarantines.unwatch(instance) {
-            set_blocked(&mut inner, instance, false);
-            self.serve(&mut inner);
+        if !inner.quarantines.unwatch(instance, watch) {
+            return false;
         }
+        set_blocked(&mut inner, instance, false);
+        self.serve(&mut inner);
+        true
     }
 
     /// Quarantines the watched `instance` (#206): its probe did not pass within the grace after
@@ -692,7 +719,7 @@ impl Leases {
         if !inner.quarantines.quarantine(instance, record) {
             return false;
         }
-        self.save_quarantines(&inner);
+        self.save_quarantines(&mut inner);
         true
     }
 
@@ -707,7 +734,7 @@ impl Leases {
         set_blocked(&mut inner, instance, false);
         // Mutant (`mutant_api_lease_clear_not_saved`): the clear changes memory only.
         if !cfg!(mutant = "mutant_api_lease_clear_not_saved") {
-            self.save_quarantines(&inner);
+            self.save_quarantines(&mut inner);
         }
         self.serve(&mut inner);
         true
@@ -1187,11 +1214,43 @@ impl Leases {
         }
     }
 
-    /// Writes the quarantines to their file (#206), as the journal is written.
-    fn save_quarantines(&self, inner: &Inner) {
+    /// Writes the quarantines to their file (#206), as the journal is written. While the file
+    /// is held (it could not be read, and its bytes are nowhere else) it is first renamed to
+    /// `<file>.corrupt`; a file gone counts as moved. Until that rename succeeds nothing is
+    /// written: the quarantines are kept in memory, logged once per hold.
+    fn save_quarantines(&self, inner: &mut Inner) {
         if cfg!(mutant = "mutant_leases_quarantine_in_lease_journal") {
             self.save(inner);
             return;
+        }
+        // Mutant (`mutant_leases_unreadable_quarantine_overwritten`): the hold is ignored.
+        if let Hold::Held { told } = inner.quarantine_held
+            && !cfg!(mutant = "mutant_leases_unreadable_quarantine_overwritten")
+        {
+            let aside = corrupt_path(&self.quarantine_file);
+            match std::fs::rename(&self.quarantine_file, &aside) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    if !told {
+                        crate::log::log!(
+                            "bosund: the quarantine file {} is not written: it could not be read \
+                             and cannot be moved aside yet ({e}); the quarantines are kept in \
+                             memory",
+                            self.quarantine_file.display()
+                        );
+                        inner.quarantine_held = Hold::Held { told: true };
+                    }
+                    return;
+                }
+                _ => {
+                    crate::log::log!(
+                        "bosund: the quarantine file {} is moved to {}; the quarantines are \
+                         written again",
+                        self.quarantine_file.display(),
+                        aside.display()
+                    );
+                    inner.quarantine_held = Hold::Free;
+                }
+            }
         }
         if let Err(e) = write_journal(&self.quarantine_file, &inner.quarantines.file()) {
             crate::log::log!(
@@ -1206,17 +1265,6 @@ impl Leases {
     pub(crate) fn quarantine_file(&self) -> &Path {
         &self.quarantine_file
     }
-}
-
-/// The watch of an instance after an item's lease on it ended (#206).
-#[derive(Debug, Clone)]
-pub(crate) struct Watch {
-    /// The item whose lease ended.
-    pub(crate) item: ItemId,
-    /// Its identity.
-    pub(crate) identity: String,
-    /// When the lease ended.
-    pub(crate) since_ms: i64,
 }
 
 /// Why `identity` is refused `resources` (#206): the first quarantined one, since when, and
@@ -1977,6 +2025,70 @@ mod tests {
         std::fs::write(&file, br#"{"version": 2, "quarantines": []}"#).unwrap();
         let leases = Leases::new(&config, &path).unwrap();
         assert!(leases.gate("rig", "test").is_some());
+    }
+
+    /// A quarantine file that cannot be read and cannot be moved aside (#206) is held: it fails
+    /// closed in memory and is never written over, since its bytes exist nowhere else. The read
+    /// error and the refused rename are the same on every platform: the file's path is a
+    /// directory (reading it fails, not with `NotFound`), and `<file>.corrupt` a non-empty
+    /// directory (a rename onto it fails). An operator's clear changes memory only; once
+    /// `<file>.corrupt` is free the next save moves the original there and writes the file.
+    /// A file that can be moved aside at load is written at once.
+    /// `mutant_leases_unreadable_quarantine_overwritten` writes over the held file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quarantine_file_that_cannot_be_read_is_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path(), RIG);
+        let record = b"synthetic quarantine bytes";
+        let unreadable_at = |state: &Path| {
+            std::fs::create_dir_all(state).unwrap();
+            let path = journal_at(state);
+            let file = quarantine::quarantine_path(&path);
+            std::fs::create_dir_all(&file).unwrap();
+            std::fs::write(file.join("record"), record).unwrap();
+            (path, file)
+        };
+        let listed = |file: &Path| {
+            let written: quarantine::File =
+                serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            assert_eq!(written.version, 1);
+            written
+                .quarantines
+                .iter()
+                .map(|q| q.instance.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let (path, file) = unreadable_at(&dir.path().join("state"));
+        let aside = corrupt_path(&file);
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::write(aside.join("other"), b"in the way").unwrap();
+
+        let leases = Leases::new(&config, &path).unwrap();
+        let gate = leases.gate("rig", "test").expect("rig is quarantined");
+        assert_eq!(gate.detail, "quarantined: unreadable");
+        assert!(file.is_dir(), "the held file was written over");
+        assert!(leases.clear_quarantine("rig"));
+        assert_eq!(leases.gate("rig", "test"), None);
+        assert!(file.is_dir(), "the held file was written over");
+        assert_eq!(std::fs::read(file.join("record")).unwrap(), record);
+
+        std::fs::remove_dir_all(&aside).unwrap();
+        quarantine_rig(&leases).await;
+        assert_eq!(std::fs::read(aside.join("record")).unwrap(), record);
+        assert!(file.is_file());
+        assert_eq!(listed(&file), ["rig"]);
+        drop(leases);
+
+        let (path, file) = unreadable_at(&dir.path().join("fresh"));
+        let leases = Leases::new(&config, &path).unwrap();
+        assert!(leases.gate("rig", "test").is_some());
+        assert_eq!(
+            std::fs::read(corrupt_path(&file).join("record")).unwrap(),
+            record
+        );
+        assert!(file.is_file());
+        assert_eq!(listed(&file), ["rig"]);
     }
 
     /// An older daemon reads only the journal's leases and rewrites it without the keys it does

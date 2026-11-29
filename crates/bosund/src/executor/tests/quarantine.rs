@@ -199,3 +199,70 @@ async fn a_device_back_within_its_grace_is_not_quarantined() {
     let _ = task.await;
     let _ = watcher.await;
 }
+
+/// Card 1 needs `rig`; once its session runs the device goes off the bus and `[repo.demo]`
+/// leaves the configuration (renamed `alpha`; `[resource.rig]` stays). Card 1 ends Needs you
+/// (`config_changed`) and its lease's release still watches `rig`, probed as the repository was
+/// last seen: past the grace it is quarantined, with one notice of `demo#1`.
+/// `mutant_loop_removed_repo_release_unwatched` releases `rig` without a watch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_released_after_its_repository_left_the_configuration_is_still_watched() {
+    let (mut scene, leases) = rig_scene().await;
+    let (started, go) = (scene.path("started"), scene.path("go"));
+    scene.write_board(&[card_needing(1, "test -f one.txt", &["rig"])]);
+    scene.script(
+        1,
+        &[
+            format!("write {} x", started.display()),
+            format!("wait {}", go.display()),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+
+    wait_for("card 1's session to start", LIMIT, async || {
+        started.exists() || terminal(scene.state(1).await)
+    })
+    .await;
+    assert!(started.exists(), "{:?}", scene.state(1).await);
+
+    // The device is gone, and so is `[repo.demo]`.
+    std::fs::remove_file(scene.path("rig-up")).unwrap();
+    scene.name = "alpha".to_owned();
+    let without = scene.config_text("'docs/frozen'");
+    scene.name = "demo".to_owned();
+    std::fs::write(&scene.config_path, without).unwrap();
+
+    wait_for("card 1 to end", LIMIT, async || {
+        terminal(scene.state(1).await)
+    })
+    .await;
+    assert_eq!(
+        scene.state(1).await,
+        Some(State::NeedsYou(Reason::ConfigChanged))
+    );
+    wait_for("rig to be watched", LIMIT, async || {
+        leases
+            .gate("rig", "test")
+            .is_some_and(|g| g.kind == crate::quarantine::GateKind::Watched)
+    })
+    .await;
+
+    // Past the grace: the watch's next failing probe quarantines `rig`.
+    scene.clock.advance(Duration::from_mins(6));
+    wait_for("the quarantine of rig", LIMIT, async || {
+        quarantined(&leases) == ["rig"]
+    })
+    .await;
+    wait_for("the quarantine's notice", LIMIT, async || {
+        !quarantine_notices(&scene).await.is_empty()
+    })
+    .await;
+    let rows = quarantine_notices(&scene).await;
+    assert_eq!(rows.len(), 1, "{rows:#?}");
+    assert_eq!(rows[0].item.as_deref(), Some("demo#1"));
+
+    task.abort();
+    watcher.abort();
+    let _ = task.await;
+    let _ = watcher.await;
+}

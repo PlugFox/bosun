@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_leases_unreadable_quarantine_overwritten"
+breaks = "a quarantine file that cannot be read nor moved aside is written over, and its records are lost"
+package = "bosund"
+test = "leases::tests::a_quarantine_file_that_cannot_be_read_is_never_written_over"
+
+[[mutant]]
+name = "mutant_quarantine_stale_watch_quarantines"
+breaks = "a stale watch task quarantines a later watch of its instance"
+package = "bosund"
+test = "quarantine::tests::a_watch_is_ended_or_quarantined_only_by_its_own_watch"
+
+[[mutant]]
+name = "mutant_quarantine_stale_watch_unwatches"
+breaks = "a stale watch task ends a later watch of its instance"
+package = "bosund"
+test = "quarantine::tests::a_watch_is_ended_or_quarantined_only_by_its_own_watch"
+
+[[mutant]]
+name = "mutant_loop_removed_repo_release_unwatched"
+breaks = "a lease released after its repository left the configuration frees its device unwatched"
+package = "bosund"
+test = "executor::tests::quarantine::a_device_released_after_its_repository_left_the_configuration_is_still_watched"

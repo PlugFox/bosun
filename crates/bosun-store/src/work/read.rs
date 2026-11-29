@@ -56,6 +56,8 @@ pub struct AttemptRow {
     pub refusal: Vec<String>,
     /// The effort level its sessions asked for (`--effort`); `None` when none was passed.
     pub effort: Option<String>,
+    /// The preset its sessions ran with (#9); `None` when no preset applied.
+    pub preset: Option<String>,
 }
 
 /// One tool call refused during an attempt ([`crate::Write::RunDenials`]).
@@ -423,6 +425,7 @@ impl Reader {
         let rows = sqlx::query!(
             r#"SELECT a.number, a.spawn, a.run, a.state, a.first_run, a.crash_retries,
                       a.head_sha, a.started_ms, a.ended_ms, a.refusal, a.effort,
+                      a.preset,
                       s.hash AS "snapshot_hash?: String"
                FROM attempt a
                JOIN item i ON i.id = a.item_id
@@ -457,6 +460,7 @@ impl Reader {
                         None => Vec::new(),
                     },
                     effort: row.effort,
+                    preset: row.preset,
                 })
             })
             .collect()

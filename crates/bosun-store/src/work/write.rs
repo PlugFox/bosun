@@ -476,6 +476,17 @@ pub(crate) async fn insert_run(conn: &mut SqliteConnection, run: &RunStart) -> R
         .execute(&mut *conn)
         .await?;
     }
+    // The preset is resolved once at claim, so it is the same for every session of the attempt.
+    // Mutant (`mutant_store_attempt_preset_dropped`): the attempt's preset is never set.
+    if !cfg!(mutant = "mutant_store_attempt_preset_dropped") {
+        sqlx::query!(
+            "UPDATE attempt SET preset = ? WHERE id = ?",
+            run.preset,
+            attempt,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     // A transcript ingested before this row is a run session too.
     if !cfg!(mutant = "mutant_store_run_kind_order") {
         mark_run_session(conn, &run.provider, &run.session_key).await?;

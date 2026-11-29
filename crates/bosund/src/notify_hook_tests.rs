@@ -227,6 +227,7 @@ async fn a_run_sessions_hook_call_queues_nothing() {
                 started_ms: start,
                 start_sha: None,
                 effort: None,
+                preset: None,
             }),
         ])
         .await

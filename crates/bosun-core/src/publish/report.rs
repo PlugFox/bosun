@@ -102,6 +102,9 @@ pub struct AttemptFacts {
     pub number: u32,
     /// Its state.
     pub state: AttemptState,
+    /// The preset its sessions ran with (#9): the card's preset label, else `medium`; `None`
+    /// when no preset applied.
+    pub preset: Option<String>,
     /// The model its sessions ran.
     pub model: Option<String>,
     /// The effort level its sessions asked for (`--effort`); `None` when none was passed.
@@ -515,6 +518,9 @@ fn attempt_line(attempt: &AttemptFacts, refusals: bool) -> String {
     if out > 0 && !cfg!(mutant = "mutant_report_background_hidden") {
         let tasks = if out == 1 { "task" } else { "tasks" };
         let _ = write!(body, "; {out} background {tasks} still running at exit");
+    }
+    if let Some(preset) = &attempt.preset {
+        let _ = write!(body, "; preset {}", name(preset, ID_CAP));
     }
     if let Some(model) = &attempt.model {
         let _ = write!(body, "; model {}", name(model, ID_CAP));

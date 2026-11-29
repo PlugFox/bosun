@@ -223,6 +223,7 @@ impl Machine {
             started_ms: at(second),
             start_sha: None,
             effort: None,
+            preset: None,
         }));
     }
 

@@ -446,6 +446,7 @@ fn run_start(attempt: u32, spawn: u32, session_key: &str) -> Write {
         started_ms: T0,
         start_sha: None,
         effort: None,
+        preset: None,
     })
 }
 

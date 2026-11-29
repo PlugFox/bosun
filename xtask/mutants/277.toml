@@ -1,0 +1,32 @@
+# #277, the card of #9 that picks a card's preset by its label (else `medium`), lets the card's
+# `model` and `effort` keys win over it, stores it with the claim's snapshot row and records it
+# on each attempt.
+[[mutant]]
+name = "mutant_loop_preset_label_ignored"
+breaks = "the card's labels are never looked at: every card gets `medium` or no preset"
+package = "bosund"
+test = "executor::session::tests::the_preset_is_the_label_else_medium_else_the_repository_and_a_card_key_wins"
+
+[[mutant]]
+name = "mutant_loop_preset_no_medium"
+breaks = "a card without a preset label gets no preset even when `medium` exists"
+package = "bosund"
+test = "executor::session::tests::the_preset_is_the_label_else_medium_else_the_repository_and_a_card_key_wins"
+
+[[mutant]]
+name = "mutant_loop_preset_card_key_ignored"
+breaks = "under a preset, the preset's `model` wins over the card's"
+package = "bosund"
+test = "executor::tests::presets::a_labelled_card_runs_with_its_preset_and_a_card_key_wins"
+
+[[mutant]]
+name = "mutant_loop_preset_not_stored"
+breaks = "the snapshot row never gives back what the claim asked, so a recovered claim recomputes without its preset"
+package = "bosund"
+test = "executor::session::tests::the_asked_model_and_effort_survive_the_snapshot_row"
+
+[[mutant]]
+name = "mutant_store_attempt_preset_dropped"
+breaks = "the run-start write does not record the session's preset on its attempt"
+package = "bosund"
+test = "executor::tests::presets::a_labelled_card_runs_with_its_preset_and_a_card_key_wins"

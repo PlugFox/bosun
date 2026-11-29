@@ -137,6 +137,7 @@ fn attempt_ended(
         ended_ms: Some(T + DAY + 1),
         refusal: refusal.into_iter().map(str::to_owned).collect(),
         effort: None,
+        preset: None,
     });
 }
 

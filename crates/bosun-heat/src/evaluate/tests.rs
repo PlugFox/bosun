@@ -14,6 +14,7 @@ const T0: i64 = 951_868_800_000;
 /// keeps the stored watermark; the one at `t + SETTLE_MS` is fresh and stores `t`
 /// (`mutant_heat_fresh_unsettled`).
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn a_session_inside_the_settle_margin_is_not_fresh_yet() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("bosun.db"), Options::default())
@@ -36,6 +37,7 @@ async fn a_session_inside_the_settle_margin_is_not_fresh_yet() {
                 started_ms: ended_ms - 1000,
                 start_sha: None,
                 effort: None,
+                preset: None,
             }),
             Write::RunEnded(RunEnd {
                 item: item.clone(),

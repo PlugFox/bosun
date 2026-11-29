@@ -51,7 +51,7 @@
 //! [`Options::handshake`]: super::Options::handshake
 //! [`Deps::spawner`]: super::Deps::spawner
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -721,7 +721,7 @@ pub(crate) fn session_model(contract: &bosun_queue::Contract, repo: &Repo) -> Op
 
 /// The effort level a session of `repo` asks for (`--effort`, #7, #9): the card's `effort`,
 /// else the repository's `repo.<name>.effort`, else `None`, and then no `--effort` is passed.
-/// There is no default level: the runner presets (#9) will bring one.
+/// Without a preset there is no default level: [`session_asked`] brings the presets' (#9).
 pub(crate) fn session_effort(contract: &bosun_queue::Contract, repo: &Repo) -> Option<String> {
     if cfg!(mutant = "mutant_runner_card_effort_ignored") {
         // Mutant (`mutant_runner_card_effort_ignored`): the card's key is ignored.
@@ -736,6 +736,78 @@ pub(crate) fn session_effort(contract: &bosun_queue::Contract, repo: &Repo) -> O
             .or_else(|| Some("medium".to_owned()));
     }
     contract.effort.clone().or_else(|| repo.effort.clone())
+}
+
+/// What the sessions of a claim ask for (#9): resolved once at claim ([`session_asked`]) and
+/// stored with the claim's snapshot row, so every attempt and session of the claim, a resume
+/// after a daemon restart included, asks for the same model and effort.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Asked {
+    /// The preset the sessions run with; `None` when none applies.
+    pub(crate) preset: Option<String>,
+    /// The model (`--model`).
+    pub(crate) model: Option<String>,
+    /// The effort level (`--effort`); `None`: no flag is passed.
+    pub(crate) effort: Option<String>,
+}
+
+/// What the sessions of a card of `repo` ask for, by #9's rule: "a card's label picks one
+/// (`low`, `medium`, `high`, ...); a card without such a label gets `medium`", and "an
+/// explicit `bosun` block key overrides it".
+///
+/// The preset is the label naming one of `presets` (the repository's identity's), else
+/// `medium` when the identity defines it, else none. Under a preset, the model is the card's
+/// `model`, else the preset's; the effort is the card's `effort`, else the preset's, else the
+/// repository's `repo.<name>.effort`, else none. Without a preset the model and effort are
+/// [`session_model`] and [`session_effort`]. Two preset labels (lint refuses those before a
+/// claim) count as none.
+pub(crate) fn session_asked(
+    contract: &bosun_queue::Contract,
+    labels: &[String],
+    presets: &BTreeMap<String, bosun_config::Preset>,
+    repo: &Repo,
+) -> Asked {
+    let names: BTreeSet<String> = presets.keys().cloned().collect();
+    // Mutant (`mutant_loop_preset_label_ignored`): the card's labels are never looked at.
+    let label = if cfg!(mutant = "mutant_loop_preset_label_ignored") {
+        None
+    } else {
+        bosun_queue::preset_label(labels, &names).ok().flatten()
+    };
+    // Mutant (`mutant_loop_preset_no_medium`): a card without a preset label gets none.
+    let fallback = if cfg!(mutant = "mutant_loop_preset_no_medium") {
+        None
+    } else {
+        presets.get_key_value("medium")
+    };
+    let chosen = label
+        .and_then(|label| presets.get_key_value(label))
+        .or(fallback);
+    let Some((name, preset)) = chosen else {
+        return Asked {
+            preset: None,
+            model: session_model(contract, repo),
+            effort: session_effort(contract, repo),
+        };
+    };
+    // Mutant (`mutant_loop_preset_card_key_ignored`): the preset's model wins over the card's.
+    let model = if cfg!(mutant = "mutant_loop_preset_card_key_ignored") {
+        Some(preset.model.clone())
+    } else {
+        contract
+            .model
+            .clone()
+            .or_else(|| Some(preset.model.clone()))
+    };
+    Asked {
+        preset: Some(name.clone()),
+        model,
+        effort: contract
+            .effort
+            .clone()
+            .or_else(|| preset.effort.clone())
+            .or_else(|| repo.effort.clone()),
+    }
 }
 
 /// The paths a session may not edit (#7): the policy's protected entries less the card's
@@ -1058,8 +1130,8 @@ pub(crate) async fn session(
             protected,
             ..ToolPolicy::default()
         },
-        model: session_model(&claimed.snapshot.contract, repo),
-        effort: session_effort(&claimed.snapshot.contract, repo),
+        model: claimed.asked.model.clone(),
+        effort: claimed.asked.effort.clone(),
     };
     let command = match run.mode {
         SpawnMode::Resume => runner.resume_command(&session_id, &ctx),
@@ -1123,6 +1195,7 @@ pub(crate) async fn session(
         started_ms: now_ms(),
         start_sha: start_head.clone(),
         effort: ctx.effort.clone(),
+        preset: claimed.asked.preset.clone(),
     });
     if let Err(e) = shared.deps.writer.write(vec![start]).await {
         shared.trouble(format!("{}: the run cannot be recorded: {e}", run.item));
@@ -2134,6 +2207,115 @@ async fn end(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A configuration whose repository `demo` has `model = 'opus'` and `effort = 'low'`, and
+    /// whose identity `test` has the presets `presets` (TOML tables, appended).
+    fn preset_config(dir: &Path, presets: &str) -> Config {
+        for sub in ["claude", "db", "repo"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let text = format!(
+            "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\n\
+             [repo.demo]\npath = '{}'\nidentity = 'test'\n\
+             queue = {{ kind = 'local_file', file = '{}' }}\nmodel = 'opus'\neffort = 'low'\n\n\
+             {presets}",
+            dir.join("claude").display(),
+            dir.join("db").join("bosun.db").display(),
+            dir.join("repo").display(),
+            dir.join("board.toml").display(),
+        );
+        bosun_config::parse(&text, &bosun_config::SystemProbe::new()).unwrap()
+    }
+
+    fn asked(preset: Option<&str>, model: &str, effort: &str) -> Asked {
+        Asked {
+            preset: preset.map(str::to_owned),
+            model: Some(model.to_owned()),
+            effort: Some(effort.to_owned()),
+        }
+    }
+
+    /// #9: a card's preset label picks that preset; a card without one gets `medium`, and with
+    /// no `medium` the repository's keys as before. Under a preset the card's keys win, and a
+    /// preset without `effort` falls back to the repository's (`mutant_loop_preset_label_ignored`,
+    /// `mutant_loop_preset_no_medium`).
+    #[test]
+    fn the_preset_is_the_label_else_medium_else_the_repository_and_a_card_key_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let medium = "[identity.test.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\n\
+                      effort = 'medium'\n\n";
+        let high = "[identity.test.preset.high]\nprovider = 'claude'\nmodel = 'fable'\n\n";
+        let config = preset_config(dir.path(), &format!("{medium}{high}"));
+        let repo = &config.repos["demo"];
+        let presets = &config.identities["test"].presets;
+        let plain = bosun_queue::Contract::parse_block("verdict = 'true'\n").unwrap();
+        let keyed = bosun_queue::Contract::parse_block(
+            "verdict = 'true'\nmodel = 'haiku'\neffort = 'max'\n",
+        )
+        .unwrap();
+        let labels = |l: &[&str]| l.iter().map(|&l| l.to_owned()).collect::<Vec<_>>();
+
+        let medium_asked = asked(Some("medium"), "sonnet", "medium");
+        assert_eq!(session_asked(&plain, &[], presets, repo), medium_asked);
+        assert_eq!(
+            session_asked(&plain, &labels(&["bug"]), presets, repo),
+            medium_asked
+        );
+        assert_eq!(
+            session_asked(&plain, &labels(&["high"]), presets, repo),
+            asked(Some("high"), "fable", "low"),
+            "a preset without an effort takes the repository's"
+        );
+        assert_eq!(
+            session_asked(&keyed, &labels(&["bug", "high"]), presets, repo),
+            asked(Some("high"), "haiku", "max"),
+            "the card's keys win over its preset"
+        );
+
+        let config = preset_config(dir.path(), high);
+        let (repo, presets) = (&config.repos["demo"], &config.identities["test"].presets);
+        assert_eq!(
+            session_asked(&plain, &[], presets, repo),
+            asked(None, "opus", "low"),
+            "with no `medium`, no preset"
+        );
+
+        let config = preset_config(dir.path(), "");
+        let (repo, presets) = (&config.repos["demo"], &config.identities["test"].presets);
+        let effort =
+            bosun_queue::Contract::parse_block("verdict = 'true'\neffort = 'high'\n").unwrap();
+        assert_eq!(
+            session_asked(&effort, &labels(&["high"]), presets, repo),
+            asked(None, "opus", "high")
+        );
+    }
+
+    /// #9: what a claim's sessions ask for is stored with its snapshot row and read back after
+    /// a restart; a row written before the presets reads as none (`mutant_loop_preset_not_stored`).
+    #[test]
+    fn the_asked_model_and_effort_survive_the_snapshot_row() {
+        use super::super::claim::{asked_from_json, contract_json};
+        let contract = bosun_queue::Contract::parse_block("verdict = 'true'\n").unwrap();
+        let with = asked(Some("high"), "fable", "xhigh");
+        assert_eq!(
+            asked_from_json(&contract_json(&contract, &with)),
+            Some(with)
+        );
+        let without = Asked {
+            preset: None,
+            model: Some("opus".to_owned()),
+            effort: None,
+        };
+        assert_eq!(
+            asked_from_json(&contract_json(&contract, &without)),
+            Some(without)
+        );
+        assert_eq!(
+            asked_from_json(r#"{"verdict":"true","model":null,"session_model":"opus"}"#),
+            None,
+            "a row written before the presets"
+        );
+    }
 
     #[test]
     fn an_overload_or_a_short_rate_limit_parks_for_minutes_not_hours() {

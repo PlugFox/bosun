@@ -177,6 +177,7 @@ async fn seed(world: &World, index: usize, base: usize) {
             started_ms: start + i64::try_from(s).unwrap() * 60_000,
             start_sha: None,
             effort: None,
+            preset: None,
         }));
     }
     served.store.writer().write(writes).await.unwrap();
@@ -206,6 +207,7 @@ async fn end_session_at(world: &World, index: usize, ended_ms: i64) {
                 started_ms: ended_ms - 1000,
                 start_sha: None,
                 effort: None,
+                preset: None,
             }),
             Write::RunEnded(RunEnd {
                 item,

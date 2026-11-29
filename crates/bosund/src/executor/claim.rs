@@ -171,6 +171,10 @@ pub(crate) async fn claim(
     if !lint.claimable() {
         return ClaimOutcome::Lint(lint.findings.iter().map(ToString::to_string).collect());
     }
+    // What its sessions ask for (#9), from the card as the claim re-read it: lint has just
+    // refused two preset labels, so at most one names a preset.
+    let asked =
+        super::session::session_asked(&snapshot.contract, &card.labels, &shared.presets, repo);
 
     // Worktree mode (#8, E19): the item's leases, then its worktree off the daemon's clone;
     // else the checkout.
@@ -179,7 +183,7 @@ pub(crate) async fn claim(
             shared,
             config,
             repo,
-            snapshot,
+            (snapshot, asked),
             (item, attempt),
             key,
             &mut kill,
@@ -218,7 +222,7 @@ pub(crate) async fn claim(
         shared,
         config,
         repo,
-        snapshot,
+        (snapshot, asked),
         (item, attempt),
         key,
         &mut kill,
@@ -377,7 +381,7 @@ async fn confirm(
     shared: &Arc<Shared>,
     config: &Config,
     repo: &Repo,
-    snapshot: Snapshot,
+    (snapshot, asked): (Snapshot, super::session::Asked),
     (item, attempt): (&ItemId, u32),
     key: &str,
     kill: &mut watch::Receiver<Signal>,
@@ -469,16 +473,12 @@ async fn confirm(
         git_config,
         repo_hash,
         policy_hash,
+        asked,
     };
     if let Err(e) = shared
         .deps
         .writer
-        .write(vec![snapshot_row(
-            item,
-            key,
-            &claimed,
-            super::session::session_model(&claimed.snapshot.contract, repo).as_deref(),
-        )])
+        .write(vec![snapshot_row(item, key, &claimed)])
         .await
     {
         return ClaimOutcome::Failed(format!("the snapshot cannot be stored: {e}"));
@@ -486,9 +486,10 @@ async fn confirm(
     ClaimOutcome::Confirmed(Box::new(claimed))
 }
 
-/// The snapshot row of `claimed`, keyed by the claim effect's `key`; `model` is the model its
-/// sessions ask for, recorded for the item report and `bosun item` (#133).
-fn snapshot_row(item: &ItemId, key: &str, claimed: &Claimed, model: Option<&str>) -> Write {
+/// The snapshot row of `claimed`, keyed by the claim effect's `key`, with what its sessions ask
+/// for: the model, recorded for the item report and `bosun item` (#133), the effort and the
+/// preset (#9), read back after a daemon restart.
+fn snapshot_row(item: &ItemId, key: &str, claimed: &Claimed) -> Write {
     let snapshot = &claimed.snapshot;
     Write::Snapshot(bosun_store::Snapshot {
         item: item.clone(),
@@ -496,7 +497,7 @@ fn snapshot_row(item: &ItemId, key: &str, claimed: &Claimed, model: Option<&str>
         taken_ms: now_ms(),
         hash: snapshot.hash.clone(),
         body: snapshot.body.clone(),
-        contract_json: contract_json(&snapshot.contract, model),
+        contract_json: contract_json(&snapshot.contract, &claimed.asked),
         comments_json: serde_json::Value::from(
             snapshot
                 .comments
@@ -559,11 +560,14 @@ async fn base_verdict(
     }
 }
 
-/// The parsed contract as the snapshot row stores it, with `session_model`: the model its
-/// sessions ask for, the card's `model` or else the repository's default (#133). A change of
-/// the repository's default after the claim changes its configuration hash, so no session of
-/// the claim runs on another model.
-fn contract_json(contract: &bosun_queue::Contract, session_model: Option<&str>) -> String {
+/// The parsed contract as the snapshot row stores it, with what its sessions ask for
+/// ([`super::session::Asked`]): `session_model` (#133), `session_effort` and `preset` (#9). A
+/// change of the repository's keys after the claim changes its configuration hash, so no
+/// session of the claim runs on another model.
+pub(crate) fn contract_json(
+    contract: &bosun_queue::Contract,
+    asked: &super::session::Asked,
+) -> String {
     serde_json::json!({
         "verdict": contract.verdict,
         "verdict_timeout_s": contract.verdict_timeout.map(|d| d.as_secs()),
@@ -575,9 +579,30 @@ fn contract_json(contract: &bosun_queue::Contract, session_model: Option<&str>) 
         },
         "runner": contract.runner,
         "model": contract.model,
-        "session_model": session_model,
+        "session_model": asked.model,
+        "session_effort": asked.effort,
+        "preset": asked.preset,
         "allow_protected": contract.allow_protected,
         "allow_census": contract.allow_census,
     })
     .to_string()
+}
+
+/// What the sessions of a claim ask for, from its snapshot row's `contract_json`: `Some` for a
+/// row written with the key `preset` (null or a name), `None` for a row written before #9's
+/// presets, whose sessions then ask for what the live repository says, as they did.
+pub(crate) fn asked_from_json(contract_json: &str) -> Option<super::session::Asked> {
+    // Mutant (`mutant_loop_preset_not_stored`): a recovered claim never finds what it asked.
+    if cfg!(mutant = "mutant_loop_preset_not_stored") {
+        return None;
+    }
+    let json = serde_json::from_str::<serde_json::Value>(contract_json).ok()?;
+    let object = json.as_object()?;
+    let preset = object.get("preset")?;
+    let text = |key: &str| object.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    Some(super::session::Asked {
+        preset: preset.as_str().map(str::to_owned),
+        model: text("session_model"),
+        effort: text("session_effort"),
+    })
 }

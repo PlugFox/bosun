@@ -472,6 +472,8 @@ pub(crate) struct Claimed {
     pub(crate) repo_hash: String,
     /// The repository's policy hash at claim.
     pub(crate) policy_hash: String,
+    /// The preset, model and effort its sessions ask for (#9), resolved at claim.
+    pub(crate) asked: session::Asked,
 }
 
 /// An item's worktree off the daemon's clone (#8), with the user's checkout as captured at

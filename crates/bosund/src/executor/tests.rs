@@ -49,6 +49,7 @@ mod leases;
 mod lfs;
 mod moved;
 mod notify;
+mod presets;
 mod probes;
 mod profile;
 mod quarantine;

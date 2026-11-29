@@ -767,6 +767,20 @@ impl Loop {
             .ok_or("no snapshot is recorded")?;
         let contract = bosun_queue::Contract::parse(&row.body)
             .map_err(|_| "the snapshot's contract no longer parses".to_owned())?;
+        // What its sessions asked for (#9), as the claim stored it; a row written before the
+        // presets asks for what the live repository says, as it did.
+        let asked = if let Some(asked) = super::claim::asked_from_json(&row.contract_json) {
+            asked
+        } else {
+            let config = self.config();
+            let (repo, _) =
+                lookup(&config, &self.shared.options.repo).ok_or("the repository is gone")?;
+            session::Asked {
+                preset: None,
+                model: session::session_model(&contract, repo),
+                effort: session::session_effort(&contract, repo),
+            }
+        };
         let comments: Vec<serde_json::Value> =
             serde_json::from_str(&row.comments_json).map_err(|e| e.to_string())?;
         let comments = comments
@@ -809,6 +823,7 @@ impl Loop {
             git_config,
             repo_hash,
             policy_hash,
+            asked,
         }))
     }
 

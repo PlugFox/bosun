@@ -871,6 +871,7 @@ pub(crate) async fn report_facts(
             AttemptFacts {
                 number,
                 state: row.attempt.state,
+                preset: row.preset.clone(),
                 model: models_of(number),
                 effort: row.effort.clone(),
                 sessions,

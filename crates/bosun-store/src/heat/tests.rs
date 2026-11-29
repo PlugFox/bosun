@@ -201,6 +201,7 @@ async fn the_newest_finished_session_is_read_from_the_runs() {
             started_ms: T0,
             start_sha: None,
             effort: None,
+            preset: None,
         })
     };
     let ended = |spawn: u32, ended_ms: i64| {

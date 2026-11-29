@@ -9,6 +9,7 @@ fn attempt(number: u32, state: AttemptState, tail: &str) -> AttemptFacts {
     AttemptFacts {
         number,
         state,
+        preset: None,
         model: Some("model-a".into()),
         effort: None,
         sessions: vec![format!("session-{number}")],
@@ -127,6 +128,23 @@ fn the_body_starts_with_the_hidden_key() {
     assert!(body.contains("verdict fail, then fail in 12.3 s"), "{body}");
     assert!(
         code_blocks(&body).iter().any(|b| b.contains("error: two")),
+        "{body}"
+    );
+}
+
+#[test]
+fn the_attempt_line_names_its_preset_only_when_one_applied() {
+    let mut facts = facts();
+    let body = render_report(&facts, ReportOptions::for_repository(false));
+    assert!(!body.contains("preset"), "{body}");
+    facts.attempts = vec![AttemptFacts {
+        preset: Some("high".into()),
+        effort: Some("xhigh".into()),
+        ..attempt(1, AttemptState::Fail, "")
+    }];
+    let body = render_report(&facts, ReportOptions::for_repository(false));
+    assert!(
+        body.contains("; preset `high`; model `model-a`; effort `xhigh`; sessions `session-1`"),
         "{body}"
     );
 }
@@ -382,6 +400,7 @@ fn maximal_facts_stay_under_the_cap() {
             .map(|i| AttemptFacts {
                 number: i,
                 state: AttemptState::Fail,
+                preset: Some(big.clone()),
                 model: Some(big.clone()),
                 effort: Some(big.clone()),
                 sessions: many(&long),

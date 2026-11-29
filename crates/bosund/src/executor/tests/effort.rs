@@ -4,25 +4,31 @@
 
 use super::*;
 
-fn id(n: u64) -> ItemId {
+pub(super) fn id(n: u64) -> ItemId {
     ItemId::new(format!("demo#{n}"))
 }
 
 /// The argument after `--effort` in the argv the fake agent of item `n` wrote.
 fn effort_of(scene: &Scene, n: u64) -> Option<String> {
+    flag_of(scene, n, "--effort")
+}
+
+/// The argument after `flag` in the argv the fake agent of item `n` wrote; the flag is passed
+/// once at most.
+pub(super) fn flag_of(scene: &Scene, n: u64, flag: &str) -> Option<String> {
     let argv = std::fs::read_to_string(scene.path(&format!("argv{n}"))).unwrap();
     let argv: Vec<&str> = argv.lines().collect();
     assert!(
-        argv.iter().filter(|a| **a == "--effort").count() <= 1,
-        "one `--effort` at most: {argv:?}"
+        argv.iter().filter(|a| **a == flag).count() <= 1,
+        "one `{flag}` at most: {argv:?}"
     );
     argv.iter()
-        .position(|a| *a == "--effort")
+        .position(|a| *a == flag)
         .map(|i| argv[i + 1].to_owned())
 }
 
 /// The sticky report of item `n`.
-fn report_of(scene: &Scene, n: u64) -> String {
+pub(super) fn report_of(scene: &Scene, n: u64) -> String {
     let cards = scene.cards();
     let card = cards.iter().find(|c| c.id.0 == n).unwrap();
     card.comments
@@ -33,7 +39,7 @@ fn report_of(scene: &Scene, n: u64) -> String {
 }
 
 /// Runs the scene's cards `numbers` to their end, each script writing its argv and committing.
-async fn run_to_done(scene: &Scene, numbers: &[u64]) {
+pub(super) async fn run_to_done(scene: &Scene, numbers: &[u64]) {
     let p = |name: &str| scene.path(name).display().to_string();
     for &n in numbers {
         scene.script(

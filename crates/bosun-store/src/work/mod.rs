@@ -91,6 +91,9 @@ pub struct RunStart {
     /// The effort level the session asked for (`--effort`); `None` when none was passed. Set on
     /// the attempt: every session of an attempt asks for the same one.
     pub effort: Option<String>,
+    /// The preset the session ran with (#9): the card's preset label, else `medium`; `None` when
+    /// no preset applied. Set on the attempt: every session of an attempt runs with the same one.
+    pub preset: Option<String>,
 }
 
 /// A verdict run that started. Keyed by (attempt, run).

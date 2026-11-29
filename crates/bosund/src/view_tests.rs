@@ -189,6 +189,7 @@ impl World {
                     started_ms: T0 + 10,
                     start_sha: None,
                     effort: None,
+                    preset: None,
                 }),
             ])
             .await

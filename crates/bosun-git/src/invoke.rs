@@ -38,13 +38,28 @@ impl Git {
     /// Every command built here is counted by the [`crate::SpawnWatch`]es of its directory.
     #[must_use]
     pub fn command(&self) -> Command {
+        self.build(true)
+    }
+
+    /// [`Git::command`] without its `core.hooksPath`, so that the repository's own setting
+    /// shows (`rev-parse --git-path hooks`, [`crate::Hooks::locate`]): only for commands that
+    /// never run a hook. Fsmonitor stays off.
+    pub(crate) fn command_seeing_hooks_path(&self) -> Command {
+        self.build(false)
+    }
+
+    fn build(&self, hooks_off: bool) -> Command {
         crate::spawns::note(&self.repo);
         let mut command = crate::child::command("git");
         command.arg("-C").arg(&self.repo);
         #[cfg(not(mutant = "mutant_git_repo_hooks"))]
-        command
-            .args(["-c", &format!("core.hooksPath={NO_HOOKS}")])
-            .args(["-c", "core.fsmonitor=false"]);
+        if hooks_off {
+            command.args(["-c", &format!("core.hooksPath={NO_HOOKS}")]);
+        }
+        #[cfg(not(mutant = "mutant_git_repo_hooks"))]
+        command.args(["-c", "core.fsmonitor=false"]);
+        #[cfg(mutant = "mutant_git_repo_hooks")]
+        let _ = hooks_off;
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")

@@ -121,6 +121,6 @@ pub use refusal::{KNOWN_BUILD_NAMES, Refusal};
 pub use snapshot::{GitConfig, Ignored, config, ignored};
 pub use spawns::{SpawnWatch, UNKNOWN as UNKNOWN_SUBCOMMAND, watch_spawns};
 pub use trailer::{
-    CHECKOUT_VAR, HOOK_NAMES, Hooks, ITEM_VAR, Ident, MARKER_VAR, Missing, RUN_VAR, SESSION_VAR,
-    Trailers, missing,
+    CHECKOUT_VAR, HOOK_NAMES, Hooks, ITEM_VAR, Ident, Located, MARKER_VAR, Missing, OWN_HOOKS_VAR,
+    RUN_VAR, SESSION_VAR, Trailers, missing,
 };

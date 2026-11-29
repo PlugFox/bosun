@@ -1,0 +1,6 @@
+# #270: the injected hooks' lookup of the repository's own hooks leaves the common path.
+[[mutant]]
+name = "mutant_git_hook_looks_up_own_hooks"
+breaks = "every injected hook looks up the repository's own hook, starting git, awk and subshells, also in the item's checkout with no own hook"
+package = "bosun-git"
+test = "tests::an_injected_hook_without_an_own_hook_starts_no_process_in_the_items_checkout"

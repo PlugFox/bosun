@@ -1,5 +1,58 @@
 //! The profile of an attempt (#255): every step of an attempt is timed, the breakdown of N
 //! attempts is printed, and the git processes of one attempt are counted.
+//!
+//! # Parallelism
+//!
+//! #270 measured why the scenes slow down when several run at once. The machine has 24 logical
+//! CPUs, Windows 11 build 26200, Git 2.50.0.windows.1. The four scenes were
+//! `n_attempts_print_the_sum_of_each_step` (P), `seven_items_end_done_or_needs_you_and_board_edits_take_effect`
+//! (S), `a_failing_resume_starts_a_fresh_session_from_the_last_commit` (R) and
+//! `a_limit_parks_and_resumes_without_counting` (L), run with `cargo nextest run -p bosund
+//! --success-output final -E '<the four>' --test-threads N`. Do not use `--no-capture`: nextest
+//! then runs the tests one at a time whatever N is (the first runs did that; their summary was
+//! the sum of the four). The measuring session's own daemon and agent were the only other load.
+//! The scenes' wall times are in seconds, and "session" is the mean of `Step::Session` per
+//! attempt over P's six attempts:
+//!
+//! | hooks                     | N | P    | S    | R    | L    | session |
+//! |---------------------------|---|------|------|------|------|---------|
+//! | before (full lookup)      | 1 | 43.6 | 80.8 | 11.5 |  8.8 | 4.31    |
+//! | before                    | 2 | 58.3 | 93.0 | 14.7 | 10.5 | 5.90    |
+//! | before                    | 4 | 55.7 | 74.0 | 23.2 | 17.9 | 5.48    |
+//! | reduced to `exit 0`       | 1 | 23.1 | 39.7 |  6.2 |  6.3 | 0.71    |
+//! | reduced to `exit 0`       | 4 | 27.7 | 36.3 |  9.2 |  9.2 | 0.85    |
+//! | reduced to `exit 0`, again| 4 | 27.3 | 35.4 | 10.4 |  9.8 | 0.92    |
+//! | after (the fast path)     | 1 | 17.6 | 26.4 |  5.4 |  4.9 | 0.66    |
+//! | after                     | 2 | 29.2 | 38.1 |  8.3 |  7.6 | 1.29    |
+//! | after                     | 4 | 34.3 | 41.8 | 18.9 | 17.5 | 1.31    |
+//! | after, again              | 4 | 48.4 | 62.5 | 20.7 | 17.9 | 2.06    |
+//!
+//! Before the change, the per-step table at N = 4 summed to 32.9 s of `session` over 52.4 s of
+//! the six attempts. Every other step stayed within its N = 1 range: the claim 0.6-1.1 s per
+//! attempt, the preconditions 0.7-0.9 s and the verdict 0.5 s, with the same 227 daemon git. After
+//! the change, at N = 1, the session is 4.0 s of 15.9 s.
+//!
+//! The cause was the trailer hooks' lookup of the repository's own hook (`bosun-git`'s
+//! `trailer.rs`, "The fast path"). Each of the 9 hooks of one agent commit started about 8
+//! processes through MSYS `sh` (forks for `$(...)`, two git, awk, dirname) to find no own hook.
+//! With the hooks reduced to `exit 0`, the session fell from 4.3-5.9 s to 0.7-0.9 s per attempt,
+//! and the whole scenes took half as long. The fast path gets the session to 0.66 s alone.
+//! Under 4 at once it is 1.3-2.1 s, against 0.9 s with no hook work at all. What is left is
+//! `prepare-commit-msg`'s own `rev-parse --show-toplevel` and three `interpret-trailers` per
+//! commit, plus the spread between runs.
+//!
+//! Ruled out, with figures:
+//! - The daemon's own git: 227 processes for the six attempts at every N and every hook
+//!   variant. Its steps did not grow with N.
+//! - A process start that serializes in the OS (a hidden console per child, the `.cmd` wrapper,
+//!   Defender's scan on start): 20 `git rev-parse HEAD` took 2.84 s alone and 3.50 s for 4×20 at
+//!   once, and 20 `sh -c true` took 0.78 s alone and 1.36 s for 4×20. Native starts run in
+//!   parallel; the forks inside one MSYS `sh` were the expensive part.
+//! - A global lock in the daemon or the harness (the store's writer, the spawn watch): the
+//!   steps that take them (`store write`, 34 spans, 0.03 s in total) did not grow with N.
+//!
+//! The group size of `.config/nextest.toml` is unchanged: these four scenes are not the suite,
+//! and no other size was measured.
 
 use super::*;
 use crate::executor::timing::{AttemptTime, Step, StepTime};

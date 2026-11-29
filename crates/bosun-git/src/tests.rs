@@ -406,7 +406,8 @@ fn planted_hooks_never_run_under_the_invoker() {
 
 /// The environment of an agent session's git as `bosun-identity` builds it, reduced to what
 /// the trailers need: its `credential.helper` reset at entry 0, the injected hooks after it,
-/// and the trailer variables, with `checkout` as the item's checkout, when `trailers` is given.
+/// and the trailer variables, with `checkout` as the item's checkout and its own hooks directory
+/// ([`Hooks::locate`] in the agent's configuration locations), when `trailers` is given.
 fn session(hooks: &Hooks, checkout: &Path, trailers: Option<&Trailers>) -> Vec<(String, String)> {
     let mut entries = vec![("credential.helper".to_owned(), String::new())];
     entries.extend(hooks.git_config());
@@ -416,7 +417,13 @@ fn session(hooks: &Hooks, checkout: &Path, trailers: Option<&Trailers>) -> Vec<(
         env.push((format!("GIT_CONFIG_VALUE_{i}"), value));
     }
     if let Some(trailers) = trailers {
-        env.extend(Hooks::env(trailers, &toplevel(checkout)));
+        let agent = [
+            ("GIT_CONFIG_GLOBAL", NO_HOOKS),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ];
+        let located = hooks.locate(&Git::new(checkout), agent).unwrap();
+        assert_eq!(located.checkout, toplevel(checkout));
+        env.extend(located.env(trailers));
     }
     env
 }
@@ -785,6 +792,67 @@ fn an_agent_commit_carries_the_three_trailers_once_also_after_amend() {
     let expected = expected(&values);
     assert_eq!(messages(&git, &base, &expected).unwrap(), []);
     assert_eq!(missing(&git, &base, &expected).unwrap(), []);
+}
+
+/// The lines of a `GIT_TRACE` log that are the hooks' lookup of the repository's own hooks:
+/// `git config ... core.hooksPath` and `git rev-parse --git-common-dir`.
+fn lookups(trace: &str) -> Vec<&str> {
+    trace
+        .lines()
+        .filter(|l| {
+            l.contains("trace: built-in: git config") && l.contains("core.hooksPath")
+                || l.contains("trace: built-in: git rev-parse --git-common-dir")
+        })
+        .collect()
+}
+
+/// The hooks' own git commands are counted with `GIT_TRACE`, which every git a hook starts
+/// inherits. A `git` stand-in first on `PATH` would see none of them: git puts its exec path
+/// before `PATH` for the hooks it runs (Git for Windows 2.50: `/mingw64/libexec/git-core`
+/// first). `mutant_git_hook_looks_up_own_hooks` does the lookup in every hook.
+#[test]
+fn an_injected_hook_without_an_own_hook_starts_no_process_in_the_items_checkout() {
+    let repo = repository();
+    let dir = repo.path();
+    let outside = tempfile::tempdir().unwrap();
+    let hooks = Hooks::install(outside.path().join("bosun-hooks")).unwrap();
+    let env = session(&hooks, dir, Some(&trailers("session-1")));
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == OWN_HOOKS_VAR && v.ends_with("/.git/hooks")),
+        "{env:?}"
+    );
+    let log = outside.path().join("trace.log");
+    let traced = |message: &str| {
+        let mut env = env.clone();
+        env.push(("GIT_TRACE".to_owned(), sh(&log)));
+        agent_with(
+            dir,
+            &env,
+            &["commit", "--quiet", "--allow-empty", "-m", message],
+        );
+        let trace = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        trace
+    };
+
+    // No own hook: the injected ones run (the trailers show it), and none looks one up.
+    let trace = traced("Without own hooks");
+    assert_eq!(trailer_counts(dir), [1, 1, 1]);
+    assert!(trace.contains("bosun-hooks/pre-commit"), "{trace}");
+    assert_eq!(lookups(&trace), Vec::<&str>::new(), "{trace}");
+
+    // An own `commit-msg` hook (with the `pre-commit` and `prepare-commit-msg` ones) still runs.
+    let mut own = with_own_hooks(dir, outside.path(), false).to_vec();
+    own.push(outside.path().join("commit-msg.ran"));
+    plant(&dir.join(".git").join("hooks").join("commit-msg"), &own[2]);
+    let trace = traced("With own hooks");
+    assert_eq!(trailer_counts(dir), [1, 1, 1]);
+    assert_eq!(
+        markers(&own.iter().collect::<Vec<_>>()),
+        ["pre-commit.ran", "prepare-commit-msg.ran", "commit-msg.ran"]
+    );
+    assert!(!lookups(&trace).is_empty(), "{trace}");
 }
 
 #[test]

@@ -23,6 +23,31 @@
 //!   command scope the injection itself is in), or from `.git/hooks`: the user's hooks keep
 //!   working in agent sessions.
 //!
+//! # The fast path
+//!
+//! The lookup of the repository's own hook costs about 8 process starts per hook (two git, awk,
+//! subshells), and one `git commit` runs 9 hooks. On Windows a process start through MSYS `sh`
+//! is slow and does not get faster with parallel sessions, so the lookup was most of a scene's
+//! session (#270, measured in `bosund`'s `executor/tests/profile.rs`). So the daemon resolves
+//! the item's checkout's own hooks directory once per session ([`Hooks::locate`], in the same
+//! `rev-parse` that reads the top level, so no extra git) and passes it in [`OWN_HOOKS_VAR`]. A
+//! hook that runs in the item's checkout and finds no file of its name there exits without
+//! starting a process. "Runs in the item's checkout" is `[ . -ef "$BOSUN_CHECKOUT" ]`: git runs a
+//! hook in the work tree's root, and `-ef` compares the directory itself, so MSYS's `/d/...`
+//! or `/tmp/...` spelling of the working directory does not have to match git's `D:/...`.
+//! Everything else takes the full lookup: an own hook exists, another repository, the variable
+//! is unset. The full lookup also keeps the check that the own directory is not the injected
+//! one.
+//!
+//! The directory is resolved when the session starts. An edit of `core.hooksPath` during the
+//! session would leave it stale, but each place that could set it is covered. The guards'
+//! configuration snapshot ([`GitConfig`](crate::GitConfig), #59) covers the local and worktree
+//! scopes (`.git/config`, `config.worktree`, their include targets) and refuses the attempt
+//! before its verdict. It refuses a hook planted in the resolved directory too, and the fast
+//! path still chains to that hook because it tests for the file on every run. The global scope
+//! is the identity bundle's own file (`GIT_CONFIG_GLOBAL`), and the system scope is off
+//! (`GIT_CONFIG_NOSYSTEM`).
+//!
 //! The entries go after the ones the identity's environment already sets (its
 //! `credential.helper` reset is entry 0): [`Hooks::git_config`] is data, and `bosun-identity`'s
 //! `Env::add_git_config` appends it and raises the count.
@@ -34,6 +59,7 @@
 //! with the [`Expected`] values); a missing trailer is only a line in the item report
 //! ([`missing`]), since the database still links the commit by its range.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -51,6 +77,21 @@ pub const SESSION_VAR: &str = "BOSUN_SESSION";
 /// The variable holding the item's checkout as `git rev-parse --show-toplevel` spells it
 /// ([`Hooks::checkout`]): only a commit there gets the trailers.
 pub const CHECKOUT_VAR: &str = "BOSUN_CHECKOUT";
+/// The variable holding the item's checkout's own hooks directory as [`Hooks::locate`]
+/// resolves it (git's spelling, as [`CHECKOUT_VAR`]). A hook that runs in the item's checkout
+/// and finds no own hook of its name there exits without starting a process. When it is unset,
+/// every hook does the full lookup.
+pub const OWN_HOOKS_VAR: &str = "BOSUN_OWN_HOOKS";
+
+/// The variables of the agent's environment that decide which configuration files its git
+/// reads, besides the command scope: [`Hooks::locate`] uses them to resolve the own hooks.
+const CONFIG_LOCATION: [&str; 5] = [
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+    "HOME",
+    "XDG_CONFIG_HOME",
+];
 
 /// Every hook name git runs from `core.hooksPath`; each one is installed, so each chains.
 pub const HOOK_NAMES: &[&str] = &[
@@ -185,6 +226,65 @@ impl Hooks {
         Ok(top.to_owned())
     }
 
+    /// The item's checkout as the injected hooks see it, from one git command in `git`'s
+    /// repository. That gives its top level (as [`Hooks::checkout`]) and its own hooks
+    /// directory: where the agent's git finds the repository's own hooks, absolute, in git's
+    /// spelling. That is the `core.hooksPath` of every scope but the command scope, or the
+    /// common directory's `hooks`. `agent_env` is the agent's environment, so git reads the
+    /// configuration files it names (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `HOME`, ...).
+    /// The own directory is `None` when it is this injected directory itself.
+    ///
+    /// # Errors
+    ///
+    /// The git command fails or prints something unexpected.
+    pub fn locate<K, V>(
+        &self,
+        git: &Git,
+        agent_env: impl IntoIterator<Item = (K, V)>,
+    ) -> Result<Located, Error>
+    where
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+    {
+        let mut command = git.command_seeing_hooks_path();
+        // The command scope is the injection (this process's own too, when it runs in a
+        // session), never the repository's.
+        command
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS");
+        for (name, value) in agent_env {
+            let known = CONFIG_LOCATION
+                .iter()
+                .any(|n| name.as_ref().eq_ignore_ascii_case(n));
+            if known {
+                command.env(name, value);
+            }
+        }
+        let args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-path",
+            "hooks",
+        ];
+        let out = git.run_in(command, &args, None)?;
+        let mut lines = out.lines().map(|l| l.trim_end_matches('\r'));
+        let (Some(top), Some(own)) = (lines.next(), lines.next()) else {
+            return Err(git.unexpected(format!("the top level and the hooks {out:?}")));
+        };
+        if top.is_empty() || own.is_empty() {
+            return Err(git.unexpected(format!("the top level and the hooks {out:?}")));
+        }
+        let injected = match (std::fs::canonicalize(own), std::fs::canonicalize(&self.dir)) {
+            (Ok(own), Ok(dir)) => own == dir,
+            _ => false,
+        };
+        Ok(Located {
+            checkout: top.to_owned(),
+            own_hooks: (!injected).then(|| own.to_owned()),
+        })
+    }
+
     /// The variables the hook reads: the marker, the three values and the item's `checkout`
     /// (as [`Hooks::checkout`] returns it).
     #[must_use]
@@ -199,8 +299,43 @@ impl Hooks {
     }
 }
 
+/// The item's checkout as the injected hooks see it ([`Hooks::locate`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    /// The top level, as [`Hooks::checkout`] returns it.
+    pub checkout: String,
+    /// The repository's own hooks directory ([`OWN_HOOKS_VAR`]), unless it is the injected one.
+    pub own_hooks: Option<String>,
+}
+
+impl Located {
+    /// [`Hooks::env`] for this checkout, and [`OWN_HOOKS_VAR`] when the own directory is known.
+    #[must_use]
+    pub fn env(&self, trailers: &Trailers) -> Vec<(String, String)> {
+        let mut env = Hooks::env(trailers, &self.checkout);
+        if let Some(own) = &self.own_hooks {
+            env.push((OWN_HOOKS_VAR.to_owned(), own.clone()));
+        }
+        env
+    }
+}
+
 /// The script of hook `name`: POSIX `sh`, which Git for Windows runs hooks with too.
 fn script(name: &str) -> String {
+    let fast = if cfg!(mutant = "mutant_git_hook_looks_up_own_hooks") {
+        // Mutant (`mutant_git_hook_looks_up_own_hooks`): every hook takes the full lookup.
+        String::new()
+    } else {
+        format!(
+            r#"
+# In the item's checkout its own hooks directory is known (#270): without an own hook of this
+# name there is nothing to chain to, and no process is started to find that out.
+if [ -n "${{{OWN_HOOKS_VAR}:-}}" ] && [ -n "${{{CHECKOUT_VAR}:-}}" ] &&
+    [ . -ef "${CHECKOUT_VAR}" ] && [ ! -e "${OWN_HOOKS_VAR}/$hook" ]; then
+    exit 0
+fi"#
+        )
+    };
     let marker = if cfg!(mutant = "mutant_git_trailer_all_commits") {
         // Mutant: the trailers go on every commit through these hooks, marker or not.
         "true".to_owned()
@@ -244,14 +379,18 @@ fi
 hook={name}
 {trailers}
 # Chain to the repository's own hook of this name: the core.hooksPath its configuration sets
-# (the command scope is this injection), or the hooks directory of the repository.
+# (the command scope is this injection), or the hooks directory of the repository.{fast}
 own=$(git config --show-scope --get-all core.hooksPath 2>/dev/null |
     awk -F '\t' '$1 != "command" {{ v = substr($0, length($1) + 2) }} END {{ print v }}')
 case $own in
     '') own=$(git rev-parse --git-common-dir)/hooks ;;
     '~/'*) own=$HOME/${{own#'~/'}} ;;
 esac
-here=$(cd "$(dirname "$0")" && pwd -P)
+case $0 in
+    */*) here=${{0%/*}} ;;
+    *) here=. ;;
+esac
+here=$(cd "$here" && pwd -P)
 there=$(cd "$own" 2>/dev/null && pwd -P)
 if [ -n "$there" ] && [ "$here" != "$there" ] && [ -f "$own/$hook" ] && [ -x "$own/$hook" ]; then
     exec "$own/$hook" "$@"

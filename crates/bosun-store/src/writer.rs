@@ -21,6 +21,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::annotation;
 use crate::error::{Error, from_db, to_db};
 use crate::heat;
+use crate::limit::{self, LimitWindow};
 use crate::notify::{self, NewChannel, NewNotice};
 use crate::proposal::{self, NewProposal, ProposalStep};
 use crate::read;
@@ -329,6 +330,10 @@ pub enum Write {
         at_ms: i64,
         error: String,
     },
+    /// A limit window of the account seen at its limit (#10): the same provider, kind and
+    /// reset again keeps one row with the earlier start, and `reported` wins over `inferred`.
+    /// The kind is cut to [`crate::LIMIT_KIND_CAP`] characters; an empty one is `other`.
+    LimitWindow(LimitWindow),
     /// Mutant `mutant_ingest_reingest_truncates` (#21): deletes every ingested row, as a
     /// reingest that truncates before it rebuilds would.
     #[cfg(mutant = "mutant_ingest_reingest_truncates")]
@@ -679,6 +684,7 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::HeatEvaluationFailed { repo, at_ms, error } => {
             heat::failed(conn, &repo, at_ms, &error).await
         }
+        Write::LimitWindow(window) => limit::store(conn, &window).await,
         #[cfg(mutant = "mutant_ingest_reingest_truncates")]
         Write::Truncate => {
             conn.execute(

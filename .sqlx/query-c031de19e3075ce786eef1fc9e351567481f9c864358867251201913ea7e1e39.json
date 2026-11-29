@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO limit_window (provider, kind, start_ms, reset_ms, source)\n             VALUES (?1, ?2, ?3, ?4, ?5)\n             ON CONFLICT (provider, kind, reset_ms) DO UPDATE SET\n                 start_ms = min(limit_window.start_ms, excluded.start_ms),\n                 source = CASE WHEN 'reported' IN (limit_window.source, excluded.source)\n                               THEN 'reported' ELSE 'inferred' END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "c031de19e3075ce786eef1fc9e351567481f9c864358867251201913ea7e1e39"
+}

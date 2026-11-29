@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider, kind, start_ms, reset_ms, source FROM limit_window\n             WHERE reset_ms > ?\n             ORDER BY provider, reset_ms, kind",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "limit_window",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "limit_window",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "start_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "limit_window",
+            "name": "start_ms"
+          }
+        }
+      },
+      {
+        "name": "reset_ms",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "limit_window",
+            "name": "reset_ms"
+          }
+        }
+      },
+      {
+        "name": "source",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "limit_window",
+            "name": "source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "976534b2f20dbb81a697bc8e4ff02a4e6a02f703f2eec860e06952ec1643444f"
+}

@@ -285,7 +285,10 @@ async fn n_attempts_print_the_sum_of_each_step() {
 
 /// The git processes of one item with one passing attempt, its claim included, counted under
 /// the scene's repository: at most [`ONE_ATTEMPT_GIT`]
-/// (`mutant_git_preconditions_duplicate_spawns` reads HEAD and the log twice again).
+/// (`mutant_git_preconditions_duplicate_spawns` reads HEAD and the log twice again). The count
+/// includes the outbox's three renderings, which run in the drainer's own task: the test waits
+/// for the outbox to drain before it counts, else a count taken before the drainer sent them is
+/// short of them and a duplicated spawn can stay under the bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_attempt_spawns_at_most_the_counted_git_processes() {
     let scene = Scene::new().await;
@@ -295,6 +298,7 @@ async fn one_attempt_spawns_at_most_the_counted_git_processes() {
     let (task, watcher) = scene.start(None);
     let state = ended(&scene, 1, Duration::from_secs(60)).await;
     attempt_line(&scene, 1, 1).await;
+    drained(&scene).await;
     task.abort();
     watcher.abort();
     assert_eq!(state, State::Done(Outcome::Pass));
@@ -329,7 +333,9 @@ async fn one_attempt_spawns_at_most_the_counted_git_processes() {
 const PRECONDITIONS_GIT: usize = 13;
 
 /// The git processes of one claim and one passing attempt, measured on Windows after #255
-/// removed the second `rev-parse HEAD` and `log` of the preconditions (44 before):
+/// removed the second `rev-parse HEAD` and `log` of the preconditions (44 before), and again
+/// after #272 made the count wait for the outbox to drain (the 42 of #255 had counted three of
+/// the four renderings):
 ///
 /// - before the claim, 5: the clean checkout (`status`) and the identity check (`config` twice,
 ///   `remote`, `var`);
@@ -341,5 +347,7 @@ const PRECONDITIONS_GIT: usize = 13;
 /// - the preconditions, 11: the guards (`log`, `status`, `rev-parse`, `config`), then HEAD and
 ///   the log once, `status`, `merge-base`, `symbolic-ref`, `for-each-ref`, `stash`;
 /// - the verdict, 2: the identity bundle (`config` twice);
-/// - the outbox's reports, 6: a `rev-list` and a `diff` for each of three renderings.
-const ONE_ATTEMPT_GIT: usize = 42;
+/// - the outbox's reports, 8: a `rev-list` and a `diff --shortstat` for each of the four
+///   renderings sent once the session had moved the head (one during the preconditions, one
+///   during the verdict, two after it). A rendering before that runs no git.
+const ONE_ATTEMPT_GIT: usize = 44;

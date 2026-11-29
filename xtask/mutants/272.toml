@@ -1,0 +1,25 @@
+# #272: four fixes found in review (#240): the mutant runner's stderr and full disk (#264), the
+# git count of one attempt (#255), the Claude hook's exit code (#208).
+[[mutant]]
+name = "mutant_xtask_stderr_awaited"
+breaks = "the runner waits for every holder of cargo's stderr, so a helper a test left running holds it"
+package = "xtask"
+test = "mutants::tests::a_helper_left_running_does_not_hold_the_runner"
+
+[[mutant]]
+name = "mutant_xtask_baseline_disk_full_unnamed"
+breaks = "a baseline build that failed for a full disk is reported as a broken tree"
+package = "xtask"
+test = "mutants::tests::a_full_disk_is_named_when_the_baseline_does_not_build"
+
+[[mutant]]
+name = "mutant_outbox_report_duplicate_spawns"
+breaks = "each outbox rendering runs diff --shortstat twice"
+package = "bosund"
+test = "executor::tests::profile::one_attempt_spawns_at_most_the_counted_git_processes"
+
+[[mutant]]
+name = "mutant_cli_hook_parse_error_exits_usage"
+breaks = "a Claude hook with arguments clap refuses exits 2 and blocks the prompt"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--test", "cli", "--", "a_claude_hook_with_bad_arguments_exits_zero_silently", "--exact"]

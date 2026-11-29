@@ -950,6 +950,11 @@ pub(crate) async fn report_facts(
             blocking(move || {
                 let git = bosun_git::Git::new(path);
                 let commits = super::git::range(&git, &base, &head).unwrap_or_default();
+                if cfg!(mutant = "mutant_outbox_report_duplicate_spawns") {
+                    // Mutant (`mutant_outbox_report_duplicate_spawns`): the diff stat is run a
+                    // second time and its output is unused.
+                    let _ = git.run(&["diff", "--shortstat", &base, &head], None);
+                }
                 let diff = git
                     .run(&["diff", "--shortstat", &base, &head], None)
                     .ok()

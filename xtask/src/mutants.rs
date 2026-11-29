@@ -306,7 +306,10 @@ enum Step {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    BaselineBuildFailed,
+    /// The baseline build failed; `disk_full` when the disk was full rather than the tree broken.
+    BaselineBuildFailed {
+        disk_full: bool,
+    },
     BaselineRed,
     /// The mutated build failed; `disk_full` when the disk was full rather than the mutant broken.
     BuildFailed {
@@ -319,7 +322,12 @@ enum Outcome {
 impl Outcome {
     fn describe(self) -> &'static str {
         match self {
-            Self::BaselineBuildFailed => "the tests do not build without the mutant",
+            Self::BaselineBuildFailed { disk_full: true } => {
+                "the tests do not build without the mutant: no space left on device"
+            }
+            Self::BaselineBuildFailed { disk_full: false } => {
+                "the tests do not build without the mutant"
+            }
             Self::BaselineRed => "the check is red without the mutant",
             Self::BuildFailed { disk_full: true } => {
                 "build failed with the mutant: no space left on device"
@@ -335,7 +343,12 @@ impl Outcome {
 
 fn judge(baseline: Step, mutated: Step) -> Outcome {
     match (baseline, mutated) {
-        (Step::Unbuilt { .. }, _) => Outcome::BaselineBuildFailed,
+        (Step::Unbuilt { .. }, _) if cfg!(mutant = "mutant_xtask_baseline_disk_full_unnamed") => {
+            // Mutant (`mutant_xtask_baseline_disk_full_unnamed`): an unbuilt baseline never
+            // names a full disk.
+            Outcome::BaselineBuildFailed { disk_full: false }
+        }
+        (Step::Unbuilt { disk_full }, _) => Outcome::BaselineBuildFailed { disk_full },
         (Step::Red, _) => Outcome::BaselineRed,
         (Step::Green, Step::Green) => Outcome::StaysGreen,
         (Step::Green, Step::Unbuilt { disk_full })
@@ -359,7 +372,7 @@ fn disk_full_line(output: &str) -> Option<&str> {
     output.lines().rev().find(|line| line.contains(DISK_FULL))
 }
 
-/// How much of cargo's stderr [`cargo`] keeps: the end, where a build's error is.
+/// How much of a child's stderr [`tee`] keeps: the end, where a build's error is.
 const STDERR_TAIL: usize = 64 * 1024;
 
 /// What one `cargo` run gave: whether it succeeded, and the last [`STDERR_TAIL`] bytes of its
@@ -369,38 +382,82 @@ struct Ran {
     stderr: String,
 }
 
-/// Runs `cargo` with the mutant's cfg when `mutated`. Its stderr still reaches the terminal as
-/// it comes; the end of it is kept for [`disk_full_line`].
+/// How long [`tee`] waits for the rest of the child's stderr once the child has exited: long
+/// enough for what it wrote before it exited, which is already in the pipe.
+const STDERR_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `cargo` with the mutant's cfg when `mutated`, through [`tee`].
 fn cargo(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<Ran, String> {
+    tee(command(mutant, mutated, args)?)
+}
+
+/// Runs `command` with its stderr piped: the stderr still reaches the terminal as it comes, and
+/// the last [`STDERR_TAIL`] bytes are kept for [`disk_full_line`].
+///
+/// The child's exit ends the run; the pipe does not. Every process the child starts inherits
+/// the pipe's write end (each test binary of `cargo test`, and each helper a test starts), and
+/// some tests leave a helper running on purpose, which may outlive cargo. So a thread reads the
+/// pipe while this one waits on the child; after the exit it waits for the reader at most
+/// [`STDERR_GRACE`] and takes what was read. A reader still blocked on a pipe that a grandchild
+/// holds open is left behind: it ends when the pipe closes, or when xtask exits.
+fn tee(mut command: Command) -> Result<Ran, String> {
     use std::io::{Read as _, Write as _};
-    let mut child = command(mutant, mutated, args)?
+    use std::sync::{Arc, Mutex};
+    let mut child = command
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run cargo: {e}"))?;
-    let mut pipe = child.stderr.take().ok_or("cargo has no stderr")?;
-    let mut tail = Vec::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        match pipe.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(n) => {
-                let chunk = &buffer[..n];
-                let mut terminal = std::io::stderr().lock();
-                let _ = terminal.write_all(chunk);
-                let _ = terminal.flush();
-                tail.extend_from_slice(chunk);
-                if tail.len() > STDERR_TAIL {
-                    tail.drain(..tail.len() - STDERR_TAIL);
+        .map_err(|e| format!("cannot run {}: {e}", command.get_program().display()))?;
+    let mut pipe = child.stderr.take().ok_or("the child has no stderr")?;
+    let tail = Arc::new(Mutex::new(Vec::new()));
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let reader = {
+        let tail = Arc::clone(&tail);
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let chunk = &buffer[..n];
+                        let mut terminal = std::io::stderr().lock();
+                        let _ = terminal.write_all(chunk);
+                        let _ = terminal.flush();
+                        let mut tail = tail
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        tail.extend_from_slice(chunk);
+                        if tail.len() > STDERR_TAIL {
+                            let excess = tail.len() - STDERR_TAIL;
+                            tail.drain(..excess);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break,
-        }
+            let _ = done.send(());
+        })
+    };
+    let status = child
+        .wait()
+        .map_err(|e| format!("cannot run {}: {e}", command.get_program().display()))?;
+    if cfg!(mutant = "mutant_xtask_stderr_awaited") {
+        // Mutant (`mutant_xtask_stderr_awaited`): the runner waits for the pipe to close, which
+        // a helper the child left running holds open.
+        let _ = reader.join();
+    } else {
+        let _ = finished.recv_timeout(STDERR_GRACE);
+        drop(reader);
     }
-    let status = child.wait().map_err(|e| format!("cannot run cargo: {e}"))?;
+    let stderr = String::from_utf8_lossy(
+        &tail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
     Ok(Ran {
         success: status.success(),
-        stderr: String::from_utf8_lossy(&tail).into_owned(),
+        stderr,
     })
 }
 
@@ -716,8 +773,56 @@ mod tests {
         assert_eq!(judge(Step::Red, Step::Red), Outcome::BaselineRed);
         assert_eq!(
             judge(Step::Unbuilt { disk_full: false }, Step::Red),
-            Outcome::BaselineBuildFailed
+            Outcome::BaselineBuildFailed { disk_full: false }
         );
+        assert_eq!(
+            judge(Step::Unbuilt { disk_full: true }, Step::Red),
+            Outcome::BaselineBuildFailed { disk_full: true }
+        );
+    }
+
+    #[test]
+    fn a_full_disk_is_named_when_the_baseline_does_not_build() {
+        let full = judge(Step::Unbuilt { disk_full: true }, Step::Green);
+        assert_eq!(full, Outcome::BaselineBuildFailed { disk_full: true });
+        assert!(
+            full.describe().contains("no space left on device"),
+            "{}",
+            full.describe()
+        );
+        let broken = judge(Step::Unbuilt { disk_full: false }, Step::Green);
+        assert_eq!(broken, Outcome::BaselineBuildFailed { disk_full: false });
+        assert!(
+            !broken.describe().contains("no space left on device"),
+            "{}",
+            broken.describe()
+        );
+    }
+
+    #[test]
+    fn a_helper_left_running_does_not_hold_the_runner() {
+        // A child that writes to stderr, leaves a grandchild holding the pipe for 30 s, and
+        // exits 0. The grandchild is not killed: its pid is not known to the test (the shell
+        // starts it), so it ends by itself after 30 s.
+        let mut child = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/c", "echo early 1>&2 & start /b ping -n 31 127.0.0.1 >nul"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "echo early >&2; sleep 30 & exit 0"]);
+            command
+        };
+        child.stdout(std::process::Stdio::null());
+        let started = std::time::Instant::now();
+        let ran = tee(child).unwrap();
+        let took = started.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "tee took {took:?}"
+        );
+        assert!(ran.success);
+        assert!(ran.stderr.contains("early"), "{:?}", ran.stderr);
     }
 
     fn mutant(name: &str, platform: Option<Platform>) -> Mutant {

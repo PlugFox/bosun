@@ -819,3 +819,34 @@ impl Drop for Reaper {
             .status();
     }
 }
+
+/// A Claude hook whose command line clap refuses (an unknown flag, a bad value, a missing one)
+/// exits 0 and prints nothing: exit 2 would block the user's prompt. Every other command keeps
+/// its usage error.
+#[test]
+fn a_claude_hook_with_bad_arguments_exits_zero_silently() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = unique_endpoint(dir.path());
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bosun"))
+            .args(args)
+            .env("BOSUN_CONFIG", dir.path().join("config.toml"))
+            .env("BOSUN_ENDPOINT", endpoint.path())
+            .env_remove("BOSUN_ITEM")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["hook", "claude", "--bogus"][..],
+        &["--format", "bogus", "hook", "claude"],
+        &["hook", "claude", "--identity"],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        assert!(out.stderr.is_empty(), "{args:?}: {out:?}");
+    }
+    let out = run(&["report", "--bogus"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+}

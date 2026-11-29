@@ -968,9 +968,43 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Whether `args` (the arguments after the program name) run `hook claude`, judged without
+/// clap: options are skipped (`--name=value` is one argument; the value-taking globals
+/// `--format`, `--identity`, `--config` and `--endpoint` also take the next one; any other
+/// argument starting with `-` is one argument), and the first two words left are `hook claude`.
+fn is_claude_hook(args: &[std::ffi::OsString]) -> bool {
+    const VALUED: [&str; 4] = ["--format", "--identity", "--config", "--endpoint"];
+    let mut words = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        if text.starts_with('-') {
+            if VALUED.contains(&text.as_ref()) {
+                args.next();
+            }
+            continue;
+        }
+        words.push(text);
+        if words.len() == 2 {
+            break;
+        }
+    }
+    words.len() == 2 && words[0] == "hook" && words[1] == "claude"
+}
+
 fn main() -> ExitCode {
+    // A Claude hook always exits 0 (`hook.rs`: "It always exits 0"): exit 2 would block the
+    // user's prompt or the end of the turn. A hook installed by another version of bosun may
+    // pass flags this one does not know, so a command line clap refuses, help and version
+    // included, and a runtime that cannot be built end the hook with 0 and nothing printed.
+    let claude_hook = is_claude_hook(&std::env::args_os().skip(1).collect::<Vec<_>>());
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
+        // Mutant (`mutant_cli_hook_parse_error_exits_usage`): the hook's parse error is not
+        // swallowed, so it exits 2 as any other command's.
+        Err(_) if claude_hook && !cfg!(mutant = "mutant_cli_hook_parse_error_exits_usage") => {
+            return ExitCode::SUCCESS;
+        }
         Err(e) => {
             // Help and version go to stdout with 0; a usage error to stderr with 2.
             let _ = e.print();
@@ -986,6 +1020,7 @@ fn main() -> ExitCode {
         .build()
     {
         Ok(runtime) => runtime,
+        Err(_) if claude_hook => return ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("bosun: cannot start the runtime: {e}");
             return ExitCode::from(exit::FAILED);
@@ -1043,6 +1078,27 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("bosun").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn a_claude_hook_is_recognised_before_parsing() {
+        let hook = |args: &str| {
+            let args: Vec<std::ffi::OsString> = args.split_whitespace().map(Into::into).collect();
+            is_claude_hook(&args)
+        };
+        for yes in [
+            "hook claude",
+            "hook claude --bogus",
+            "--identity x hook claude",
+            "--identity=x --format json hook claude --endpoint e",
+            "hook claude extra",
+        ] {
+            assert!(hook(yes), "{yes}");
+        }
+        // In the last one, `hook` is the value of `--identity`.
+        for no in ["hook install", "report", "", "--identity hook claude-x"] {
+            assert!(!hook(no), "{no}");
+        }
     }
 
     #[test]

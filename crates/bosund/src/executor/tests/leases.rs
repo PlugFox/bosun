@@ -366,6 +366,251 @@ async fn a_lease_call_without_the_operator_token_is_refused() {
     crate::state::shut_down(api.identities).await;
 }
 
+/// `[resource.rig]` with a probe (#206): a run's end watches it, and a watch that does not
+/// pass quarantines it.
+const PROBED_RIG: &str =
+    "[resource.rig]\nkind = \"device\"\ncapacity = 1\nscope = \"machine\"\nprobe = \"true\"\n";
+
+/// The probe's detail of the quarantines below: only the identity that set one reads it.
+const NO_DEVICE: &str = "exit 1: the rig is gone from the bus";
+
+/// A scene whose `[resource.rig]` is probed, with a second identity `other` (no repository),
+/// its lease manager on the scene's journal and the API over both.
+async fn probed_rig_api(scene: &mut Scene) -> (Arc<Leases>, crate::state::State) {
+    let other = scene.path("other");
+    std::fs::create_dir_all(other.join("claude").join("projects")).unwrap();
+    scene.config_more = format!(
+        "{PROBED_RIG}\n[identity.other]\nclaude_config_dir = '{}'\ndatabase = '{}'\n",
+        other.join("claude").display(),
+        other.join("bosun.db").display(),
+    );
+    configure(scene);
+    let leases = Arc::new(Leases::new(&scene.config(), &rig_journal(scene)).unwrap());
+    let api = lease_api(scene, &leases).await;
+    (leases, api)
+}
+
+/// The scene's lease journal.
+fn rig_journal(scene: &Scene) -> PathBuf {
+    crate::leases::journal_path(&scene.path("state").join("bosun.token"))
+}
+
+/// Watches `rig` as the end of a run does: item `demo#9` of identity `test` takes it and its
+/// lease ends.
+async fn watch_rig(leases: &Leases) {
+    let item = Holder::Item(ItemId::new("demo#9"));
+    let request = Request {
+        holder: item.clone(),
+        names: vec!["rig".to_owned()],
+        repo: "demo".to_owned(),
+        identity: "test".to_owned(),
+        writer: None,
+    };
+    tokio::time::timeout(Duration::from_secs(5), leases.acquire(request))
+        .await
+        .expect("rig is free")
+        .unwrap();
+    let watched = leases.release_watched(&item, "test", 1_000).await;
+    assert_eq!(watched.len(), 1, "{watched:?}");
+}
+
+/// Quarantines the watched `rig` as a watch whose probe did not pass does, with [`NO_DEVICE`].
+fn quarantine_watched_rig(leases: &Leases) {
+    let watch = crate::leases::Watch {
+        item: ItemId::new("demo#9"),
+        identity: "test".to_owned(),
+        since_ms: 1_000,
+    };
+    assert!(leases.quarantine("rig", &watch, 70_000, NO_DEVICE, "exit 1"));
+}
+
+/// Quarantines `rig`: watched, then its probe did not pass within the grace.
+async fn quarantine_rig(leases: &Leases) {
+    watch_rig(leases).await;
+    quarantine_watched_rig(leases);
+}
+
+/// `lease.clear` params for `rig` with `operator`.
+fn clear_rig(operator: Option<&str>) -> serde_json::Value {
+    let mut params = serde_json::json!({"identity": "test", "resource": "rig"});
+    if let Some(operator) = operator {
+        params["operator"] = operator.into();
+    }
+    params
+}
+
+/// #206: `lease.clear` without the operator token, with an empty one or a forged one is
+/// refused as unauthorized, and `rig` stays quarantined; an instance the identity cannot lease
+/// is refused as invalid. With the token the clear answers `cleared: true` and `rig` is free; a
+/// second clear answers `cleared: false`. `mutant_api_lease_clear_without_operator` clears
+/// without the token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quarantine_clear_without_the_operator_token_is_refused() {
+    use bosun_api::rpc::code;
+
+    let mut scene = Scene::new().await;
+    let (leases, api) = probed_rig_api(&mut scene).await;
+    let mut conn = crate::api::Connection::default();
+    quarantine_rig(&leases).await;
+
+    for operator in [None, Some(""), Some("bosun-operator-forged")] {
+        let refused = rpc(&api, &mut conn, "lease.clear", clear_rig(operator)).await;
+        assert_eq!(
+            error_code(&refused),
+            Some(code::UNAUTHORIZED.into()),
+            "{operator:?}: {refused}"
+        );
+        assert!(
+            leases.gate("rig", "test").is_some(),
+            "{operator:?}: rig was cleared"
+        );
+    }
+    let mut unknown = clear_rig(Some(control::TOKEN));
+    unknown["resource"] = "rig/other".into();
+    let refused = rpc(&api, &mut conn, "lease.clear", unknown).await;
+    assert_eq!(
+        error_code(&refused),
+        Some(code::INVALID_PARAMS.into()),
+        "{refused}"
+    );
+
+    let cleared = rpc(
+        &api,
+        &mut conn,
+        "lease.clear",
+        clear_rig(Some(control::TOKEN)),
+    )
+    .await;
+    assert_eq!(cleared["result"]["cleared"], true, "{cleared}");
+    assert_eq!(leases.gate("rig", "test"), None);
+    let again = rpc(
+        &api,
+        &mut conn,
+        "lease.clear",
+        clear_rig(Some(control::TOKEN)),
+    )
+    .await;
+    assert_eq!(again["result"]["cleared"], false, "{again}");
+    crate::state::shut_down(api.identities).await;
+}
+
+/// #206: a quarantine cleared through `lease.clear` is cleared on disk too: a new manager on
+/// the same journal does not quarantine `rig`. A watched instance is not cleared
+/// (`cleared: false`): its watch ends by itself. `mutant_api_lease_clear_not_saved` clears it
+/// in memory only, so the next manager reads it quarantined again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cleared_quarantine_stays_cleared_after_a_restart() {
+    let mut scene = Scene::new().await;
+    let (leases, api) = probed_rig_api(&mut scene).await;
+    let mut conn = crate::api::Connection::default();
+    watch_rig(&leases).await;
+    let watched = rpc(
+        &api,
+        &mut conn,
+        "lease.clear",
+        clear_rig(Some(control::TOKEN)),
+    )
+    .await;
+    assert_eq!(watched["result"]["cleared"], false, "{watched}");
+    quarantine_watched_rig(&leases);
+    let restarted = Leases::new(&scene.config(), &rig_journal(&scene)).unwrap();
+    assert!(
+        restarted.gate("rig", "test").is_some(),
+        "the quarantine is not on disk"
+    );
+    drop(restarted);
+
+    let cleared = rpc(
+        &api,
+        &mut conn,
+        "lease.clear",
+        clear_rig(Some(control::TOKEN)),
+    )
+    .await;
+    assert_eq!(cleared["result"]["cleared"], true, "{cleared}");
+    let restarted = Leases::new(&scene.config(), &rig_journal(&scene)).unwrap();
+    assert_eq!(restarted.gate("rig", "test"), None);
+    assert_eq!(restarted.gate("rig", "other"), None);
+    crate::state::shut_down(api.identities).await;
+}
+
+/// #206: `lease.acquire` of a quarantined `rig` is refused (`FAILED`), and nothing is filed.
+/// The message names `rig` and says it is quarantined; to the identity that quarantined it,
+/// with the probe's detail, to `other` with the word class `exit 1` only. A command that waits
+/// for a watched `rig` is filed; when the watch quarantines it, its next poll is refused and
+/// its request is withdrawn. After `lease.clear` the same call is granted.
+/// `mutant_api_lease_acquire_ignores_quarantine` files the request, which waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_asking_for_a_quarantined_device_is_refused() {
+    use bosun_api::rpc::code;
+
+    let mut scene = Scene::new().await;
+    let (leases, api) = probed_rig_api(&mut scene).await;
+    let mut conn = crate::api::Connection::default();
+    let me = this_process();
+    let acquire = |identity: &str| {
+        serde_json::json!({
+            "operator": control::TOKEN,
+            "identity": identity,
+            "resources": ["rig"],
+            "pid": std::process::id(),
+        })
+    };
+
+    // Watched: the request is filed and waits.
+    watch_rig(&leases).await;
+    let waits = rpc(&api, &mut conn, "lease.acquire", acquire("test")).await;
+    assert_eq!(waits["result"]["granted"], false, "{waits}");
+    assert!(leases.is_waiting(&me));
+
+    // Quarantined while it waits: the next poll is refused and the request withdrawn.
+    quarantine_watched_rig(&leases);
+    for identity in ["test", "other"] {
+        let refused = rpc(&api, &mut conn, "lease.acquire", acquire(identity)).await;
+        assert_eq!(
+            error_code(&refused),
+            Some(code::FAILED.into()),
+            "{identity}: {refused}"
+        );
+        let message = refused["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("rig"), "{identity}: {message}");
+        assert!(message.contains("quarantined"), "{identity}: {message}");
+        assert!(
+            message.contains("bosun lease clear rig"),
+            "{identity}: {message}"
+        );
+        assert!(message.contains("exit 1"), "{identity}: {message}");
+        assert_eq!(
+            message.contains("gone from the bus"),
+            identity == "test",
+            "{identity}: {message}"
+        );
+        assert!(!leases.is_waiting(&me), "{identity}: the request was filed");
+        assert_eq!(leases.holds(&me), Vec::<String>::new(), "{identity}");
+    }
+
+    let cleared = rpc(
+        &api,
+        &mut conn,
+        "lease.clear",
+        clear_rig(Some(control::TOKEN)),
+    )
+    .await;
+    assert_eq!(cleared["result"]["cleared"], true, "{cleared}");
+    let granted = rpc(&api, &mut conn, "lease.acquire", acquire("test")).await;
+    assert_eq!(granted["result"]["granted"], true, "{granted}");
+    assert_eq!(leases.holds(&me), ["rig"]);
+    let released = rpc(
+        &api,
+        &mut conn,
+        "lease.release",
+        serde_json::json!({"operator": control::TOKEN, "pid": std::process::id()}),
+    )
+    .await;
+    assert_eq!(released["result"]["released"], true, "{released}");
+    crate::state::shut_down(api.identities).await;
+}
+
 /// One repository with `[resource.target]` as its shared build directory under the variable
 /// `BUILD_DIR_FOR_TEST`; its setup sleeps a second, stamps the directory and sleeps another
 /// second. The session commits `a.txt`; the verdict passes only when the directory is in its

@@ -17,15 +17,34 @@
 //! names) and a repository-scope resource without [`AcquireParams::repo`]. The wait is written
 //! to the store of [`AcquireParams::identity`], with no item.
 //!
+//! A request for a quarantined instance (#206: a probed device that did not answer within its
+//! grace after a run) is refused with [`crate::rpc::code::FAILED`], and nothing is filed: the
+//! message names the instance, since when it is quarantined, and why, as the identity may see
+//! it (the probe's detail to the identity that quarantined it, the word class to every other),
+//! and says that an operator clears it with `bosun lease clear <instance>`. A request that
+//! already waits when its instance is quarantined is withdrawn and refused at its next poll. A
+//! **watched** instance (a lease on it just ended, its probe has not passed yet) is not refused:
+//! the request waits, and is granted when the watch ends with a pass.
+//!
 //! # What a caller learns
 //!
 //! Machine-scope resources are shared across identities: the reply says only whether the
 //! caller's own request is granted, never who holds a resource.
 //!
+//! # `lease.clear`
+//!
+//! Lifts the quarantine of an instance ([`ClearParams::resource`]), the only way one ends: a
+//! device that answers again stays quarantined until an operator clears it. The instance must
+//! be one the identity can lease, as `lease.list` lists it; any other is refused with
+//! [`crate::rpc::code::INVALID_PARAMS`]. An instance that is only watched, or not quarantined
+//! at all, is not cleared ([`ClearResult::cleared`] is `false`): a watch ends by itself within
+//! the grace.
+//!
 //! # The operator token
 //!
-//! Both methods take the operator token, as `control.pause` does ([`crate::control`]): an
-//! agent session, which does not have it, cannot take a lease this way. Without the current
+//! `lease.acquire`, `lease.release` and `lease.clear` take the operator token, as
+//! `control.pause` does ([`crate::control`]): an agent session, which does not have it, cannot
+//! take a lease or clear a quarantine this way. Without the current
 //! token a call is refused with [`crate::rpc::code::UNAUTHORIZED`].
 //!
 //! # `lease.list`
@@ -40,6 +59,13 @@
 //! word [`BUSY`] and nothing else (machine-scope resources are shared across identities, and
 //! "busy" is all one identity learns of another through them). The same holds for
 //! [`WaitingFor::holders`] in `status.overview` and `item.get`.
+//!
+//! An instance that is watched or quarantined (#206) carries [`ResourceView::quarantine`]. Its
+//! state, since when, and the failure's word class (`exit <code>`, `timeout`, `cannot start`,
+//! `unreadable`) are shown to every identity; the probe's detail and the item whose lease
+//! ended only to the identity that quarantined it: another identity learns the word class,
+//! never the detail or the item. In `status.overview` and `item.get` such an instance counts as
+//! full, and [`WaitingFor::quarantine`] says why the item waits for it.
 
 /// What another identity's holder is shown as.
 pub const BUSY: &str = "busy";
@@ -116,6 +142,49 @@ pub struct ResourceView {
     pub holders: Vec<String>,
     /// The requests waiting for it.
     pub waiting: u64,
+    /// Its watch or quarantine (#206); absent when it is neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine: Option<QuarantineView>,
+}
+
+/// A watched or quarantined resource instance (#206), as one identity may see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QuarantineView {
+    /// `watched` (a lease on it ended and its probe has not passed since) or `quarantined`
+    /// (its probe did not pass within the grace; refused until an operator clears it).
+    pub state: String,
+    /// When its watch began: the end of the lease.
+    pub since_ms: i64,
+    /// The failure's word class: `exit <code>`, `timeout`, `cannot start` or `unreadable`.
+    /// Absent while it is watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// The last failing probe's detail; only for the identity that quarantined it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// The item whose lease ended; only for the identity that quarantined it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+}
+
+/// Params of `lease.clear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClearParams {
+    /// The operator token the daemon wrote at start. Missing, it is refused like a wrong one.
+    #[serde(default)]
+    pub operator: String,
+    /// The identity that clears it: the instance must be one it can lease.
+    pub identity: String,
+    /// The instance, as `lease.list` names it: `<name>`, `<name>/<identity>` or `<name>/<repo>`.
+    pub resource: String,
+}
+
+/// Result of `lease.clear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClearResult {
+    /// The instance was quarantined and is now free; `false`: it was not quarantined (free, or
+    /// only watched).
+    pub cleared: bool,
 }
 
 /// A worktree on disk, or quarantined.
@@ -142,4 +211,7 @@ pub struct WaitingFor {
     pub resource: String,
     /// Its holders, as in [`ResourceView::holders`].
     pub holders: Vec<String>,
+    /// `watched` or `quarantined` when the instance is (#206): it counts as full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine: Option<String>,
 }

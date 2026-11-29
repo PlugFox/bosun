@@ -25,6 +25,7 @@
 //! bosun tui [--identity <name>]
 //! bosun with [--repo <name>] [--identity <name>] [--wait <dur>] [--timeout <dur>]
 //!            <resource>... -- <command> [args...]
+//! bosun lease clear <instance> [--identity <name>]
 //! bosun notify add <name> --kind <kind> [--param key=value]... [--events <e>,...]
 //!                         [--min-gap <seconds>] --identity <name>   < secret
 //! bosun notify list [--identity <name>]
@@ -144,7 +145,13 @@
 //!   ready" code (sysexits' `EX_TEMPFAIL`) a repository can declare as its verdict's not-ready
 //!   exit (`repo.<name>.verdict.unready_exit`, #204), so a verdict whose `bosun with --wait`
 //!   runs out is retried uncounted instead of failing; 124 is a failure like any other
-//!   non-zero exit. It ignores `--format`.
+//!   non-zero exit. It ignores `--format`. A resource instance that is quarantined (#206) is
+//!   refused: exit 1, and the command is not run.
+//! - `lease clear <instance>`: lifts the quarantine of a resource instance (`lease.clear`, with
+//!   the operator token; `lease.rs`), the only way one ends: a probed device that did not
+//!   answer within its `quarantine_grace` after a run stays quarantined until then. The
+//!   identity is `--identity`, else the only one; the instance must be one it can lease. It
+//!   exits 1 when the instance was not quarantined.
 //! - `notify`: the identity's notification channels (`notify.channel.*`, `notify.rs`): `add`
 //!   one (its secret read from standard input, one line, never from an argument), `list` them
 //!   with whether each one's secret is in the OS credential store, `remove` one, `test` one by
@@ -223,6 +230,7 @@ mod control;
 mod doctor;
 mod heat;
 mod install;
+mod lease;
 mod markdown;
 mod notify;
 mod render;
@@ -394,6 +402,10 @@ enum Command {
     /// already ended; on Unix SIGKILL to the command alone), releases the leases and exits 124.
     #[command(after_help = EXIT_CODES)]
     With(with::WithArgs),
+    /// The leases of resources: `lease clear <instance>` lifts the quarantine of an instance
+    /// a run took off the bus, the only way one ends.
+    #[command(subcommand, after_help = EXIT_CODES)]
+    Lease(lease::LeaseCommand),
     /// The identity's notification channels: add (the secret from standard input), list,
     /// remove, test.
     #[command(subcommand, after_help = EXIT_CODES)]
@@ -764,6 +776,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Session(work::SessionCommand::Tail(args)) => work::tail(global, args).await,
         Command::Tui => tui(global).await,
         Command::Notify(command) => notify::run(global, command).await,
+        Command::Lease(command) => lease::run(global, command).await,
         Command::Heat(heat::HeatArgs {
             command: Some(heat::HeatCommand::Dismiss(args)),
             ..

@@ -6,8 +6,9 @@
 //! - The state is per instance, not per identity: a device off the bus is off for every
 //!   identity of the daemon. An instance is [`State::Watched`] from the end of an item's lease
 //!   on it until its probe passes again, and [`State::Quarantined`] when it did not pass within
-//!   the resource's `quarantine_grace`. Only an operator lifts a quarantine (a device that
-//!   answers again stays quarantined); a watch ends at its probe's pass. The lease model blocks
+//!   the resource's `quarantine_grace`. Only an operator lifts a quarantine (`lease.clear`,
+//!   `bosun lease clear <instance>`; a device that answers again stays quarantined); a watch
+//!   ends at its probe's pass, and is never cleared. The lease model blocks
 //!   a watched or quarantined instance, so no waiting item or command is granted it.
 //! - What an identity may see ([`Quarantines::gate`]): the identity that quarantined it sees
 //!   its last failing probe's detail (scrubbed and cut, as the probe returned it); every other
@@ -212,9 +213,52 @@ impl Quarantines {
         self.orphans.push(stored);
     }
 
-    /// Clears `instance`'s watch or quarantine; whether there was one.
+    /// Clears `instance`'s quarantine; whether there was one. A watch is not cleared: it ends
+    /// by itself within the grace.
     pub(crate) fn clear(&mut self, instance: &str) -> bool {
-        self.states.remove(instance).is_some()
+        if matches!(self.states.get(instance), Some(State::Quarantined(_))) {
+            self.states.remove(instance);
+            return true;
+        }
+        false
+    }
+
+    /// `instance`'s quarantine as `identity` may see it: when it began and what it shows that
+    /// identity (the probe's detail, or the word class). `None` when it is not quarantined.
+    pub(crate) fn quarantined(&self, instance: &str, identity: &str) -> Option<(i64, String)> {
+        match self.states.get(instance)? {
+            State::Quarantined(record) => {
+                Some((record.since_ms, shown(record, identity).to_owned()))
+            }
+            State::Watched { .. } => None,
+        }
+    }
+
+    /// `instance`'s watch or quarantine as `identity` may see it in `lease.list`: the detail
+    /// and the item only to the identity that quarantined it.
+    pub(crate) fn view(&self, instance: &str, identity: &str) -> Option<bosun_api::QuarantineView> {
+        Some(match self.states.get(instance)? {
+            State::Watched { since_ms, .. } => bosun_api::QuarantineView {
+                state: "watched".to_owned(),
+                since_ms: *since_ms,
+                failure: None,
+                detail: None,
+                item: None,
+            },
+            State::Quarantined(record) => {
+                // Mutant (`mutant_api_quarantine_detail_across_identities`): the detail and the
+                // item go to every identity.
+                let own = cfg!(mutant = "mutant_api_quarantine_detail_across_identities")
+                    || record.identity.as_deref() == Some(identity);
+                bosun_api::QuarantineView {
+                    state: "quarantined".to_owned(),
+                    since_ms: record.since_ms,
+                    failure: Some(record.failure.clone()),
+                    detail: own.then(|| record.detail.clone()),
+                    item: record.item.as_ref().filter(|_| own).map(|i| i.0.clone()),
+                }
+            }
+        })
     }
 
     /// What keeps `identity`'s cards off `instance`, as `identity` may see it.
@@ -225,20 +269,13 @@ impl Quarantines {
                 since_ms: *since_ms,
                 detail: WATCHED_DETAIL.to_owned(),
             }),
-            State::Quarantined(record) => {
-                // Mutant (`mutant_leases_quarantine_detail_across_identities`): every identity
-                // is shown the probe's detail.
-                let own = cfg!(mutant = "mutant_leases_quarantine_detail_across_identities")
-                    || record.identity.as_deref() == Some(identity);
-                let shown = if own { &record.detail } else { &record.failure };
-                Some(Gate {
-                    kind: GateKind::Quarantined {
-                        failure: record.failure.clone(),
-                    },
-                    since_ms: record.since_ms,
-                    detail: format!("quarantined: {shown}"),
-                })
-            }
+            State::Quarantined(record) => Some(Gate {
+                kind: GateKind::Quarantined {
+                    failure: record.failure.clone(),
+                },
+                since_ms: record.since_ms,
+                detail: format!("quarantined: {}", shown(record, identity)),
+            }),
         }
     }
 
@@ -270,6 +307,16 @@ impl Quarantines {
             quarantines: self.stored(),
         }
     }
+}
+
+/// What `record` shows `identity`: its probe's detail to the identity that quarantined it, its
+/// word class to every other.
+fn shown<'a>(record: &'a Record, identity: &str) -> &'a str {
+    // Mutant (`mutant_leases_quarantine_detail_across_identities`): every identity is shown the
+    // probe's detail.
+    let own = cfg!(mutant = "mutant_leases_quarantine_detail_across_identities")
+        || record.identity.as_deref() == Some(identity);
+    if own { &record.detail } else { &record.failure }
 }
 
 /// What [`read`] found.

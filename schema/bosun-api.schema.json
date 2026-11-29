@@ -824,6 +824,42 @@
       ],
       "type": "object"
     },
+    "ClearParams": {
+      "description": "Params of `lease.clear`.",
+      "properties": {
+        "identity": {
+          "description": "The identity that clears it: the instance must be one it can lease.",
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "description": "The operator token the daemon wrote at start. Missing, it is refused like a wrong one.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "The instance, as `lease.list` names it: `<name>`, `<name>/<identity>` or `<name>/<repo>`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "resource"
+      ],
+      "type": "object"
+    },
+    "ClearResult": {
+      "description": "Result of `lease.clear`.",
+      "properties": {
+        "cleared": {
+          "description": "The instance was quarantined and is now free; `false`: it was not quarantined (free, or\nonly watched).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cleared"
+      ],
+      "type": "object"
+    },
     "ColumnView": {
       "description": "One column of a board.",
       "properties": {
@@ -4268,6 +4304,46 @@
       ],
       "type": "object"
     },
+    "QuarantineView": {
+      "description": "A watched or quarantined resource instance (#206), as one identity may see it.",
+      "properties": {
+        "detail": {
+          "description": "The last failing probe's detail; only for the identity that quarantined it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failure": {
+          "description": "The failure's word class: `exit <code>`, `timeout`, `cannot start` or `unreadable`.\nAbsent while it is watched.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "item": {
+          "description": "The item whose lease ended; only for the identity that quarantined it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since_ms": {
+          "description": "When its watch began: the end of the lease.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "state": {
+          "description": "`watched` (a lease on it ended and its probe has not passed since) or `quarantined`\n(its probe did not pass within the grace; refused until an operator clears it).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "since_ms"
+      ],
+      "type": "object"
+    },
     "QueueParams": {
       "description": "Params of `queue.get`.",
       "properties": {
@@ -4828,6 +4904,17 @@
         "name": {
           "description": "The instance: `<name>` for the machine scope, `<name>/<identity>`, `<name>/<repo>`.",
           "type": "string"
+        },
+        "quarantine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuarantineView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its watch or quarantine (#206); absent when it is neither."
         },
         "scope": {
           "description": "`machine`, `identity` or `repository`.",
@@ -6197,6 +6284,13 @@
           },
           "type": "array"
         },
+        "quarantine": {
+          "description": "`watched` or `quarantined` when the instance is (#206): it counts as full.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "resource": {
           "description": "The instance, as in [`ResourceView::name`].",
           "type": "string"
@@ -6537,6 +6631,15 @@
       },
       "result": {
         "$ref": "#/$defs/AcquireResult"
+      }
+    },
+    "lease.clear": {
+      "description": "Lifts the quarantine of a resource instance the identity can lease; the only way one ends. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/ClearParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ClearResult"
       }
     },
     "lease.list": {

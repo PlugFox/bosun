@@ -57,10 +57,11 @@ impl Notice {
             "resource_unhealthy" => match self.facts.get("quarantine").map(String::as_str) {
                 Some("set") => format!(
                     "resource {} is quarantined: its probe did not pass within {} s after \
-                     {item}'s lease ended ({}); an operator clears it",
+                     {item}'s lease ended ({}); clear it with bosun lease clear {}",
                     self.fact("resource"),
                     self.fact("grace_s"),
                     self.fact("failure"),
+                    self.fact("resource"),
                 ),
                 Some("holds") => format!(
                     "resource {} is quarantined ({}); {item} waits until an operator clears it",
@@ -235,7 +236,7 @@ mod tests {
         assert_eq!(
             set,
             "bosun a: resource rig is quarantined: its probe did not pass within 60 s after \
-             demo#1's lease ended (exit 1); an operator clears it"
+             demo#1's lease ended (exit 1); clear it with bosun lease clear rig"
         );
         let holds = render("b", &[notice("holds", "other#3")], 3_500);
         assert_eq!(

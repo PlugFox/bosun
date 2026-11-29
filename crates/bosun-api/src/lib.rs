@@ -57,6 +57,7 @@
 //! | `lease.acquire` | [`AcquireParams`] | [`AcquireResult`] |
 //! | `lease.release` | [`ReleaseParams`] | [`ReleaseResult`] |
 //! | `lease.list` | [`IdentityParams`] | [`Resources`] |
+//! | `lease.clear` | [`ClearParams`] | [`ClearResult`] |
 //! | `doctor.probe` | [`IdentityParams`] | [`ProbeResult`] |
 //! | `notify.channel.add` | [`ChannelAddParams`] | [`ChannelAdded`] |
 //! | `notify.channel.list` | [`IdentityParams`] | [`Channels`] |
@@ -66,8 +67,9 @@
 //! The `agent.*` methods name no identity: their credential does ([`agent`]). `control.kill`
 //! names none either: the kill switch is daemon-wide. The `control.*` methods that change
 //! anything take the operator token ([`control`]), and so do `item.restart`, `heat.dismiss`, `heat.land`, the `lease.*`
-//! methods ([`lease`]) and the `notify.channel.*` methods that change or send anything
-//! ([`notify`]); `lease.release` names no identity: its holder is a process.
+//! methods but `lease.list` (`lease.acquire`, `lease.release`, `lease.clear`; [`lease`]) and the
+//! `notify.channel.*` methods that change or send anything ([`notify`]); `lease.release` names
+//! no identity: its holder is a process.
 
 pub mod agent;
 pub mod control;
@@ -121,8 +123,8 @@ pub use items::{
     RunSession, TrailerMissing, Trailers, WorktreeUse,
 };
 pub use lease::{
-    AcquireParams, AcquireResult, BUSY, ReleaseParams, ReleaseResult, ResourceView, Resources,
-    WaitingFor, WorktreeView,
+    AcquireParams, AcquireResult, BUSY, ClearParams, ClearResult, QuarantineView, ReleaseParams,
+    ReleaseResult, ResourceView, Resources, WaitingFor, WorktreeView,
 };
 pub use notify::{
     ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelTested, ChannelView,
@@ -459,6 +461,14 @@ pub mod method {
      and its worktrees on disk or quarantined. Another identity's holder is shown only as `busy`."
     );
     method!(
+        LeaseClear,
+        "lease.clear",
+        crate::ClearParams,
+        crate::ClearResult,
+        "Lifts the quarantine of a resource instance the identity can lease; the only way one \
+     ends. Takes the operator token."
+    );
+    method!(
         DoctorProbe,
         "doctor.probe",
         crate::IdentityParams,
@@ -539,6 +549,7 @@ pub const METHODS: &[&str] = &[
     method::LeaseAcquire::NAME,
     method::LeaseRelease::NAME,
     method::LeaseList::NAME,
+    method::LeaseClear::NAME,
     method::DoctorProbe::NAME,
     method::NotifyChannelAdd::NAME,
     method::NotifyChannelList::NAME,
@@ -859,6 +870,7 @@ pub fn schema() -> Value {
     add_method::<method::LeaseAcquire>(&mut generator, &mut methods);
     add_method::<method::LeaseRelease>(&mut generator, &mut methods);
     add_method::<method::LeaseList>(&mut generator, &mut methods);
+    add_method::<method::LeaseClear>(&mut generator, &mut methods);
     add_method::<method::DoctorProbe>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelAdd>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelList>(&mut generator, &mut methods);

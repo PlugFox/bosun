@@ -424,7 +424,8 @@ fn queue(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 /// The Resources tab (#8): per identity, its resource instances (name, kind, held out of the
-/// capacity, waiting requests, holders) and its worktrees on disk or quarantined (item, state,
+/// capacity, waiting requests, holders, and `[quarantined: <failure>]` or `[watched]` for an
+/// instance a run may have taken off the bus, #206) and its worktrees on disk or quarantined (item, state,
 /// size, path). Read-only: no key acts on a row.
 fn resources(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let mut lines = Vec::new();
@@ -461,8 +462,16 @@ fn resources(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 r.holders.join(", ")
             };
             let held = format!("{}/{}", r.holders.len(), r.capacity);
+            // A watched or quarantined instance (#206) is marked after its holders.
+            // Mutant (`mutant_tui_quarantine_unmarked`): it is not.
+            let mark = match &r.quarantine {
+                _ if cfg!(mutant = "mutant_tui_quarantine_unmarked") => String::new(),
+                Some(q) if q.state == "watched" => " [watched]".to_owned(),
+                Some(q) => format!(" [quarantined: {}]", q.failure.as_deref().unwrap_or("?")),
+                None => String::new(),
+            };
             let text = format!(
-                "  {} {} {held:>5} {:>7}  {holders}",
+                "  {} {} {held:>5} {:>7}  {holders}{mark}",
                 cell(&r.name, 18),
                 cell(&r.kind, 10),
                 r.waiting,
@@ -726,6 +735,7 @@ pub(crate) mod tests {
                     scope: "machine".to_owned(),
                     holders: Vec::new(),
                     waiting: 0,
+                    quarantine: None,
                 },
                 bosun_api::ResourceView {
                     name: "rig".to_owned(),
@@ -734,6 +744,7 @@ pub(crate) mod tests {
                     scope: "machine".to_owned(),
                     holders: vec!["item alpha#3".to_owned()],
                     waiting: 1,
+                    quarantine: None,
                 },
             ],
             worktrees: vec![bosun_api::WorktreeView {
@@ -775,6 +786,43 @@ pub(crate) mod tests {
         assert!(worktree.contains("quarantined"), "{worktree}");
         assert!(worktree.contains("5.3 MiB"), "{worktree}");
         snapshot("resources", &text);
+    }
+
+    /// #206: a quarantined instance is marked with its word class after its holders, a
+    /// watched one as watched; a free one is not marked. `mutant_tui_quarantine_unmarked` marks
+    /// neither.
+    #[test]
+    fn the_resources_tab_marks_a_quarantined_instance() {
+        let mut app = app();
+        let mut list = resources("personal");
+        list.resources[1].holders.clear();
+        list.resources[1].quarantine = Some(bosun_api::QuarantineView {
+            state: "quarantined".to_owned(),
+            since_ms: NOW - 60_000,
+            failure: Some("exit 1".to_owned()),
+            detail: None,
+            item: None,
+        });
+        list.resources[0].quarantine = Some(bosun_api::QuarantineView {
+            state: "watched".to_owned(),
+            since_ms: NOW - 5_000,
+            failure: None,
+            detail: None,
+            item: None,
+        });
+        app.identities[0].1.resources = Some(list);
+        assert_eq!(app.on_key(Key::Char('5')), None);
+        let text = screen(&app, NOW);
+        let row = |name: &str| {
+            text.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no row of {name}:\n{text}"))
+                .to_owned()
+        };
+        let rig = row("rig");
+        assert!(rig.trim_end().ends_with("- [quarantined: exit 1]"), "{rig}");
+        let cache = row("cache");
+        assert!(cache.trim_end().ends_with("- [watched]"), "{cache}");
     }
 
     #[test]

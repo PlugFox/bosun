@@ -27,7 +27,10 @@
 //!   releases the lease (`lease.release`) and exits with the command's exit code; a command
 //!   killed by a signal is 128 + the signal, as a shell reports it.
 //! - A daemon that cannot be reached, or that refuses, is an error of its usual exit code, and
-//!   the command is not run. Ctrl-C while waiting withdraws the request and exits 130: one
+//!   the command is not run. A request for a quarantined resource instance (#206: a probed
+//!   device that did not answer within its grace after a run) is such a refusal: exit 1, the
+//!   daemon's message on stderr (the instance, since when, why, and `bosun lease clear
+//!   <instance>`), also when the instance is quarantined while the request waits. Ctrl-C while waiting withdraws the request and exits 130: one
 //!   `lease.release` on a connection of its own (the one in use may hold the unread reply of
 //!   the call the Ctrl-C cut short), for at most [`WITHDRAW_TIMEOUT`] and without reconnecting;
 //!   it says "withdrawn" only when the daemon answered, and a second Ctrl-C stops it. While the
@@ -114,7 +117,18 @@ pub(crate) struct WithArgs {
 
 /// The one identity the lease is asked of.
 fn identity(global: &Global, args: &WithArgs) -> Result<String, Failure> {
-    let mut names = identities(global, args.repo.as_deref())?;
+    one_identity(global, args.repo.as_deref(), "pass --identity or --repo")
+}
+
+/// The one identity a command acts as: `--identity`, else the owner of `repo`, else the
+/// configuration's only identity; with several, a usage error that ends with `hint` (`bosun
+/// lease clear` shares it).
+pub(crate) fn one_identity(
+    global: &Global,
+    repo: Option<&str>,
+    hint: &str,
+) -> Result<String, Failure> {
+    let mut names = identities(global, repo)?;
     match names.len() {
         1 => Ok(names.remove(0)),
         0 => Err(Failure::new(
@@ -123,7 +137,7 @@ fn identity(global: &Global, args: &WithArgs) -> Result<String, Failure> {
         )),
         _ => Err(Failure::new(
             exit::USAGE,
-            "the configuration names several identities: pass --identity or --repo",
+            format!("the configuration names several identities: {hint}"),
         )),
     }
 }

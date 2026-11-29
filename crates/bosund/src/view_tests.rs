@@ -817,6 +817,77 @@ async fn the_resource_list_shows_another_identitys_holder_only_as_busy() {
     world.close().await;
 }
 
+/// A probed machine-scope device (#206): a run's end watches it.
+const PROBED_RIG: &str = "[resource.rig]\nkind = 'device'\nprobe = 'true'\n";
+
+/// #206: `lease.list` shows `rig`, quarantined by identity `a` after alpha#3's lease ended,
+/// with its state, word class, detail and item to `a`; `b` sees the state and the word class
+/// only, and `b`'s whole answer holds neither the item nor the detail. While alpha#3 waits for
+/// it, `status.overview` and `item.get` say it waits for a quarantined `rig`.
+/// `mutant_api_quarantine_detail_across_identities` shows the detail and the item to `b`.
+#[tokio::test]
+async fn lease_list_shows_a_quarantine_and_its_detail_to_its_own_identity_only() {
+    let world = World::with_resources(PROBED_RIG).await;
+    world.claim_three().await;
+    let leases = world.state.leases.clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        leases.acquire(rig_for_three()),
+    )
+    .await
+    .expect("rig is free")
+    .unwrap();
+    let three = rig_for_three().holder;
+    assert_eq!(leases.release_watched(&three, "a", T0).await.len(), 1);
+    let mine = world.ok("lease.list", json!({"identity": "a"})).await;
+    assert_eq!(
+        mine["resources"][0]["quarantine"],
+        json!({"state": "watched", "since_ms": T0}),
+        "{mine}"
+    );
+    let watch = crate::leases::Watch {
+        item: ItemId::new("alpha#3"),
+        identity: "a".to_owned(),
+        since_ms: T0,
+    };
+    assert!(leases.quarantine("rig", &watch, T0 + 60_000, "exit 1: no device", "exit 1"));
+
+    let mine = world.ok("lease.list", json!({"identity": "a"})).await;
+    assert_eq!(
+        mine["resources"][0]["quarantine"],
+        json!({
+            "state": "quarantined",
+            "since_ms": T0,
+            "failure": "exit 1",
+            "detail": "exit 1: no device",
+            "item": "alpha#3",
+        }),
+        "{mine}"
+    );
+    let theirs = world.ok("lease.list", json!({"identity": "b"})).await;
+    assert_eq!(
+        theirs["resources"][0]["quarantine"],
+        json!({"state": "quarantined", "since_ms": T0, "failure": "exit 1"}),
+        "{theirs}"
+    );
+    let text = theirs.to_string();
+    assert!(!text.contains("alpha"), "{text}");
+    assert!(!text.contains("no device"), "{text}");
+
+    // alpha#3 asks again: it waits for a quarantined rig, which counts as full.
+    let asked = tokio::spawn({
+        let leases = leases.clone();
+        async move { leases.acquire(rig_for_three()).await }
+    });
+    let (overview, item) = waiting_of_three(&world).await;
+    let want = json!([{"resource": "rig", "holders": [], "quarantine": "quarantined"}]);
+    assert_eq!(overview, want, "overview");
+    assert_eq!(item, want, "item");
+    asked.abort();
+    let _ = asked.await;
+    world.close().await;
+}
+
 /// The `waiting` of alpha#3 in `status.overview` and `item.get` for identity `a`, once its
 /// request waits (within 5 s).
 async fn waiting_of_three(world: &World) -> (Value, Value) {

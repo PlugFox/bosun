@@ -33,7 +33,7 @@
 //!   `lease_wait` row per resource: filed, granted, and released with the holder (E15: the
 //!   per-identity databases keep only the wait history).
 //! - A `bosun with` command leases through the API ([`dispatch`], `lease.acquire` and
-//!   `lease.release` under the operator token): it polls its request
+//!   `lease.release` under the operator token; `lease.clear` too): it polls its request
 //!   ([`Leases::acquire_command`]) instead of awaiting it, its wait goes to the store of the
 //!   identity it names with no item, and its lease and request end with its process.
 //! - A resource with a `probe` is probed before each claim of a card that needs it (#8): the
@@ -43,9 +43,15 @@
 //! - After an item's lease on a probed instance ends, the instance is watched until its probe
 //!   passes again, and quarantined when it does not within the resource's `quarantine_grace`
 //!   (#206, [`crate::quarantine`]): a watched or quarantined instance is blocked in the model,
-//!   so no waiting item or command is granted it, and only an operator clears a quarantine
-//!   ([`Leases::clear_quarantine`]). The quarantines are journalled, with the same atomic
-//!   replace, to a file of their own beside the journal ([`crate::quarantine::quarantine_path`]),
+//!   so no waiting item or command is granted it. A quarantine ends only by `lease.clear`
+//!   (`bosun lease clear <instance>`, under the operator token, for an instance the identity
+//!   can lease; [`Leases::clear_quarantine`]); a watch is never cleared, it ends by itself.
+//!   `lease.acquire` refuses a quarantined instance with its word class (the probe's detail to
+//!   the identity that set it) and files nothing; a command already waiting for it is withdrawn
+//!   and refused at its next poll. A watched instance is not refused: the request waits.
+//!   `lease.list` shows each watch and quarantine, and `status.overview` and `item.get` count a
+//!   watched or quarantined instance as full ([`Leases::seen_by`]). The quarantines are
+//!   journalled, with the same atomic replace, to a file of their own beside the journal ([`crate::quarantine::quarantine_path`]),
 //!   never into the journal: an older daemon reads only the journal's leases and rewrites it
 //!   without the keys it does not know, so a quarantine kept there would be dropped silently by
 //!   a downgrade and an upgrade. The file is loaded after the journal's leases are held again
@@ -60,7 +66,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bosun_api::rpc::{ErrorObject, code};
-use bosun_api::{AcquireResult, Method, ReleaseResult, WaitingFor, method};
+use bosun_api::{AcquireResult, ClearResult, Method, ReleaseResult, WaitingFor, method};
 use bosun_config::Config;
 use bosun_core::{ItemId, Scope};
 use bosun_proc::{ProcessKey, StartTime};
@@ -690,16 +696,19 @@ impl Leases {
         true
     }
 
-    /// Clears `instance`'s quarantine or watch (#206, the operator's command): it is unblocked,
-    /// the file is written and the waiters it can serve are granted. Whether there was one.
+    /// Clears `instance`'s quarantine (#206, `lease.clear`): it is unblocked, the file is
+    /// written and the waiters it can serve are granted. Whether it was quarantined; a watched
+    /// instance is not cleared (its watch ends by itself within the grace).
     pub(crate) fn clear_quarantine(&self, instance: &str) -> bool {
         let mut inner = self.lock();
         if !inner.quarantines.clear(instance) {
             return false;
         }
-        crate::log::log!("bosund: the quarantine of resource {instance} is cleared");
         set_blocked(&mut inner, instance, false);
-        self.save_quarantines(&inner);
+        // Mutant (`mutant_api_lease_clear_not_saved`): the clear changes memory only.
+        if !cfg!(mutant = "mutant_api_lease_clear_not_saved") {
+            self.save_quarantines(&inner);
+        }
         self.serve(&mut inner);
         true
     }
@@ -796,27 +805,38 @@ impl Leases {
         let resources = self.instances(&request)?;
         let holder = request.holder.clone();
         {
-            let inner = self.lock();
+            let mut inner = self.lock();
             let held = inner
                 .granted
                 .iter()
                 .find(|e| e.holder == holder)
-                .map(|e| (true, &e.resources));
+                .map(|e| (true, e.resources.clone()));
             let waits = inner
                 .waiting
                 .iter()
                 .find(|w| w.holder == holder)
-                .map(|w| (false, &w.resources));
+                .map(|w| (false, w.resources.clone()));
             if let Some((granted, asked)) = held.or(waits) {
-                if *asked == resources {
-                    return Ok(granted);
+                if asked != resources {
+                    return Err(format!(
+                        "{holder} {} {} and asks for {}",
+                        if granted { "holds" } else { "waits for" },
+                        asked.join(", "),
+                        resources.join(", ")
+                    ));
                 }
-                return Err(format!(
-                    "{holder} {} {} and asks for {}",
-                    if granted { "holds" } else { "waits for" },
-                    asked.join(", "),
-                    resources.join(", ")
-                ));
+                if granted {
+                    return Ok(true);
+                }
+            }
+            // A quarantined instance is refused (#206), and a request that waits for one is
+            // withdrawn first, so it does not stay queued. A watched one is not: it waits.
+            if let Some(refusal) = refusal(&inner, &resources, &request.identity) {
+                self.release_locked(&mut inner, &holder);
+                return Err(refusal);
+            }
+            if inner.waiting.iter().any(|w| w.holder == holder) {
+                return Ok(false);
             }
         }
         let Some(filed) = self.file(&request)? else {
@@ -1067,8 +1087,15 @@ impl Leases {
                 scope: scope_name(i.scope).to_owned(),
                 holders: holders(&i.name),
                 waiting: inner.model.queue(&i.name).count() as u64,
+                quarantine: inner.quarantines.view(&i.name, identity),
             })
             .collect();
+        let gated = |instance: &str| -> Option<String> {
+            match inner.quarantines.get(instance)? {
+                quarantine::State::Watched { .. } => Some("watched".to_owned()),
+                quarantine::State::Quarantined(_) => Some("quarantined".to_owned()),
+            }
+        };
         let waiting = inner
             .waiting
             .iter()
@@ -1083,13 +1110,15 @@ impl Leases {
                     .map(|r| bosun_api::WaitingFor {
                         resource: r.clone(),
                         holders: holders(r),
+                        quarantine: gated(r),
                     })
                     .collect();
+                // A watched or quarantined instance (#206) is full: no one is granted it.
                 let full: Vec<bosun_api::WaitingFor> = asked
                     .iter()
                     .filter(|r| {
                         let capacity = inner.model.resource(&r.resource).map_or(1, |x| x.capacity);
-                        r.holders.len() >= capacity
+                        r.quarantine.is_some() || r.holders.len() >= capacity
                     })
                     .cloned()
                     .collect();
@@ -1188,6 +1217,24 @@ pub(crate) struct Watch {
     pub(crate) identity: String,
     /// When the lease ended.
     pub(crate) since_ms: i64,
+}
+
+/// Why `identity` is refused `resources` (#206): the first quarantined one, since when, and
+/// why, as `identity` may see it ([`Quarantines::quarantined`]). `None` when none is (a watched
+/// one is not refused: its request waits).
+fn refusal(inner: &Inner, resources: &[String], identity: &str) -> Option<String> {
+    if cfg!(mutant = "mutant_api_lease_acquire_ignores_quarantine") {
+        // Mutant (`mutant_api_lease_acquire_ignores_quarantine`): the check is skipped.
+        return None;
+    }
+    resources.iter().find_map(|instance| {
+        let (since_ms, shown) = inner.quarantines.quarantined(instance, identity)?;
+        Some(format!(
+            "resource {instance} is quarantined since {} ({shown}); an operator clears it with \
+             `bosun lease clear {instance}`",
+            crate::log::timestamp(since_ms)
+        ))
+    })
 }
 
 /// Blocks `instance` in `inner`'s model (#206: watched or quarantined) or unblocks it.
@@ -1364,6 +1411,38 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                     Err(_) => false,
                 };
                 Ok(ReleaseResult { released })
+            })
+            .await
+        }
+        method::LeaseClear::NAME => {
+            call::<method::LeaseClear, _, _>(p, |p| async move {
+                // Mutant (`mutant_api_lease_clear_without_operator`): the token is not checked.
+                if !cfg!(mutant = "mutant_api_lease_clear_without_operator") {
+                    state.control.authorize(&p.operator)?;
+                }
+                let served = state.identity(&p.identity)?;
+                // An identity cannot clear what it cannot lease.
+                let repos: Vec<String> = served.repos.iter().map(|(n, _)| n.clone()).collect();
+                let seen = leases.seen_by(&served.name, &repos);
+                if !seen.resources.iter().any(|r| r.name == p.resource) {
+                    return Err(ErrorObject::new(
+                        code::INVALID_PARAMS,
+                        format!(
+                            "no resource instance named {:?} for identity {}",
+                            p.resource, served.name
+                        ),
+                    ));
+                }
+                let cleared = leases.clear_quarantine(&p.resource);
+                if cleared {
+                    crate::log::log!(
+                        "bosund: resource {}: its quarantine is cleared by the operator \
+                         (identity {})",
+                        p.resource,
+                        served.name
+                    );
+                }
+                Ok(ClearResult { cleared })
             })
             .await
         }

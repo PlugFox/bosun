@@ -232,7 +232,8 @@
 //!     pass again. Meanwhile the instance is watched: no card is claimed on it and no waiting
 //!     request is granted it. A probe that does not pass within the grace quarantines the
 //!     instance: it stays quarantined, for every identity of the daemon and across restarts,
-//!     even when the device answers again, and is cleared only by an operator. A retry on a
+//!     even when the device answers again, and is cleared only by an operator, with `bosun lease
+//!     clear <instance>` (`lease.clear`). A retry on a
 //!     device that vanished after a run is usually another hang.
 //! - `notify`, and every other key of #4 that a later stage reads (`repo.<name>.report`,
 //!   `daemon.http_port`, ...), is accepted and ignored with a [`Notice`]. Any other section is
@@ -477,7 +478,8 @@ pub struct Resource {
     pub probe_timeout: Duration,
     /// `quarantine_grace` (#206): how long after an item's lease on the resource ends its
     /// probe has to pass again before the instance is quarantined. Default
-    /// [`QUARANTINE_GRACE`], at most [`QUARANTINE_GRACE_MAX`]; zero: no watch.
+    /// [`QUARANTINE_GRACE`], at most [`QUARANTINE_GRACE_MAX`]; zero: no watch. A quarantine
+    /// ends only by `bosun lease clear <instance>`.
     pub quarantine_grace: Duration,
 }
 

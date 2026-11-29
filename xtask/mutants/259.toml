@@ -1,0 +1,35 @@
+[[mutant]]
+name = "mutant_api_lease_clear_without_operator"
+breaks = "`lease.clear` does not check the operator token"
+package = "bosund"
+test = "executor::tests::leases::a_quarantine_clear_without_the_operator_token_is_refused"
+
+[[mutant]]
+name = "mutant_api_lease_clear_not_saved"
+breaks = "a clear changes memory only and the quarantine file is not written"
+package = "bosund"
+test = "executor::tests::leases::a_cleared_quarantine_stays_cleared_after_a_restart"
+
+[[mutant]]
+name = "mutant_api_lease_acquire_ignores_quarantine"
+breaks = "`lease.acquire` files a request for a quarantined instance, which waits"
+package = "bosund"
+test = "executor::tests::leases::a_command_asking_for_a_quarantined_device_is_refused"
+
+[[mutant]]
+name = "mutant_api_quarantine_detail_across_identities"
+breaks = "`lease.list` shows a quarantine's detail and item to every identity"
+package = "bosund"
+test = "view_tests::lease_list_shows_a_quarantine_and_its_detail_to_its_own_identity_only"
+
+[[mutant]]
+name = "mutant_cli_lease_clear_nothing_succeeds"
+breaks = "`bosun lease clear` of nothing quarantined exits 0"
+package = "bosun-cli"
+test = "lease::tests::lease_clear_of_nothing_quarantined_exits_one"
+
+[[mutant]]
+name = "mutant_tui_quarantine_unmarked"
+breaks = "the Resources tab does not mark a watched or quarantined instance"
+package = "bosun-tui"
+test = "view::tests::the_resources_tab_marks_a_quarantined_instance"

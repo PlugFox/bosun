@@ -572,7 +572,8 @@ async fn a_due_followup_is_measured_by_an_evaluation_and_listed() {
     assert_eq!(
         list["detectors"],
         json!([{"detector": "file_read_across_runs", "measured": 0, "improved": 0,
-                "dismissed": 0, "flagged": null}]),
+                "dismissed": 0, "accepted": 1, "ignored": 0, "pending": 0,
+                "acceptance_pct": 100, "flagged": null}]),
         "{list}"
     );
     world.close().await;

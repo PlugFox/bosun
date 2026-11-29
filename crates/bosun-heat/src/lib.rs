@@ -63,7 +63,10 @@ pub use detect::{
 pub use estimate::{BYTES_PER_TOKEN, estimates};
 pub use evaluate::{Evaluation, SETTLE_MS, WINDOW_MS, evaluate, newest_session};
 pub use exact::{Scope, exact};
-pub use followup::{DIR_READ_BYTES_PER_CLOSED_ITEM, DetectorStanding, measure, scaled, standings};
+pub use followup::{
+    DIR_READ_BYTES_PER_CLOSED_ITEM, Decision, DetectorStanding, decision, measure, scaled,
+    standings,
+};
 pub use items::item_row;
 pub use landing::{LinkItem, landed, link, plan};
 pub use metrics::{Exactness, Inputs, Metric, heat_metrics, metrics};

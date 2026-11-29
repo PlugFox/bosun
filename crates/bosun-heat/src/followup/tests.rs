@@ -2,17 +2,19 @@
 //! `metrics::tests`), in `/fixture/demo` unless said otherwise, provider `claude`, a 14-day
 //! baseline window `[day 0, day 14)`, without a store.
 
-use bosun_core::proposal::{FollowupOutcome, ProposalState};
+use bosun_core::proposal::{FollowupOutcome, LandedHow, ProposalState};
 use bosun_core::{Outcome, TouchKind};
 use bosun_store::{Guard, ItemHistory, ProposalRow, ProposalStep, ToolRow, UsageRow, Write};
 use serde_json::Value;
 
-use super::{DIR_READ_BYTES_PER_CLOSED_ITEM, DetectorStanding, measure, standings};
+use super::{
+    DIR_READ_BYTES_PER_CLOSED_ITEM, Decision, DetectorStanding, decision, measure, standings,
+};
 use crate::detect::{FILE_READ_ACROSS_RUNS, FILE_REREAD_IN_SESSION, Finding, Thresholds, detect};
 use crate::exact::Scope;
 use crate::metrics::Inputs;
 use crate::metrics::tests::{T, call, closed, inputs, message, tokens};
-use crate::reconcile::tests::row;
+use crate::reconcile::tests::{WINDOW, row};
 
 const DAY: i64 = 86_400_000;
 const REPO: &str = "/fixture/demo";
@@ -468,26 +470,140 @@ fn a_detector_with_one_moved_in_six_is_flagged() {
     "d1".clone_into(&mut sighting.detector);
     rows.push(sighting);
 
-    let standing = |detector: &str, measured, improved, dismissed, flagged| DetectorStanding {
+    // The decisions: every measured row is accepted, every expired one ignored.
+    let standing = |detector: &str,
+                    (measured, improved, dismissed),
+                    (accepted, ignored, acceptance_pct),
+                    flagged| DetectorStanding {
         detector: detector.to_owned(),
         measured,
         improved,
         dismissed,
+        accepted,
+        ignored,
+        pending: 0,
+        acceptance_pct: Some(acceptance_pct),
         flagged,
     };
     assert_eq!(
-        standings(&rows),
+        standings(&rows, T),
         vec![
-            // 1 * 100 = 100 < 30 * 6 = 180.
-            standing("d1", 6, 1, 0, Some("rarely_moves")),
+            // 1 * 100 = 100 < 30 * 6 = 180. 8 * 100 / 11 = 72.
+            standing("d1", (6, 1, 0), (8, 3, 72), Some("rarely_moves")),
             // 2 * 100 = 200 >= 30 * 5 = 150.
-            standing("d2", 5, 2, 0, None),
+            standing("d2", (5, 2, 0), (5, 0, 100), None),
             // Fewer than 5 measured.
-            standing("d3", 4, 0, 0, None),
+            standing("d3", (4, 0, 0), (4, 0, 100), None),
             // 7 * 100 = 700 >= 70 * (7 + 3) = 700.
-            standing("dismissed", 3, 2, 7, Some("mostly_dismissed")),
+            standing("dismissed", (3, 2, 7), (3, 0, 30), Some("mostly_dismissed")),
             // 6 * 100 = 600 < 70 * (6 + 4) = 700.
-            standing("half", 4, 4, 6, None),
+            standing("half", (4, 4, 6), (4, 0, 40), None),
+        ]
+    );
+}
+
+#[test]
+fn a_proposal_is_accepted_ignored_rejected_or_pending_by_what_was_done_with_it() {
+    use Decision::{Accepted, Ignored, Pending, Rejected};
+    use FollowupOutcome::{Insufficient, NotMoved};
+    use ProposalState::{Dismissed, Expired, Landed, Measured, Open, Published};
+    let f = crate::reconcile::tests::finding("docs/big.md", None);
+
+    let sighting = row(&f, T, Open, 1);
+    for now in [T, T + WINDOW, T + 10 * WINDOW] {
+        assert_eq!(decision(&sighting, now), None, "a sighting at {now}");
+    }
+
+    let open = row(&f, T, Open, 2);
+    assert_eq!(decision(&open, T + WINDOW - 1), Some(Pending));
+    assert_eq!(decision(&open, T + WINDOW), Some(Ignored));
+
+    let mut published = row(&f, T, Published, 2);
+    published.published_ms = Some(T + 10 * DAY);
+    // Offered 4 days ago, though created one window ago.
+    assert_eq!(decision(&published, T + WINDOW), Some(Pending));
+    assert_eq!(
+        decision(&published, T + 10 * DAY + WINDOW - 1),
+        Some(Pending)
+    );
+    assert_eq!(decision(&published, T + 10 * DAY + WINDOW), Some(Ignored));
+
+    let mut landed = row(&f, T, Landed, 2);
+    landed.landed_how = Some(LandedHow::Manual);
+    let mut not_moved = row(&f, T, Measured, 2);
+    not_moved.outcome = Some(NotMoved);
+    let mut insufficient = row(&f, T, Measured, 2);
+    insufficient.outcome = Some(Insufficient);
+    for taken in [&landed, &not_moved, &insufficient] {
+        assert_eq!(decision(taken, T), Some(Accepted), "{:?}", taken.state);
+        assert_eq!(
+            decision(taken, T + 3 * WINDOW),
+            Some(Accepted),
+            "{:?}",
+            taken.state
+        );
+    }
+
+    assert_eq!(decision(&row(&f, T, Dismissed, 2), T), Some(Rejected));
+    assert_eq!(decision(&row(&f, T, Expired, 2), T), Some(Ignored));
+    assert_eq!(Pending.as_str(), "pending");
+    assert_eq!(Accepted.as_str(), "accepted");
+    assert_eq!(Ignored.as_str(), "ignored");
+    assert_eq!(Rejected.as_str(), "rejected");
+}
+
+#[test]
+fn the_acceptance_rate_leaves_pending_proposals_out() {
+    use FollowupOutcome::Moved;
+    use ProposalState::{Dismissed, Expired, Landed, Measured, Open, Published};
+    let f = crate::reconcile::tests::finding("docs/big.md", None);
+    let mut rows = Vec::new();
+    let mut add = |detector: &str, state: ProposalState, seen_count, n| {
+        for _ in 0..n {
+            let mut r = row(&f, T, state, seen_count);
+            detector.clone_into(&mut r.detector);
+            match state {
+                Landed => r.landed_how = Some(LandedHow::Manual),
+                Measured => r.outcome = Some(Moved),
+                Published => r.published_ms = Some(T + 10 * DAY),
+                _ => {}
+            }
+            rows.push(r);
+        }
+    };
+    add("d1", Landed, 2, 1);
+    add("d1", Measured, 2, 1);
+    add("d1", Dismissed, 2, 1);
+    add("d1", Open, 2, 1);
+    add("d1", Published, 2, 3);
+    add("d2", Published, 2, 2);
+    add("d3", Landed, 2, 1);
+    add("d3", Expired, 2, 2);
+    add("d1", Open, 1, 1);
+    add("sighted", Open, 1, 1);
+
+    let all = standings(&rows, T + 10 * DAY + WINDOW - 1);
+    let decided: Vec<_> = all
+        .iter()
+        .map(|s| {
+            (
+                s.detector.as_str(),
+                s.accepted,
+                s.ignored,
+                s.dismissed,
+                s.pending,
+                s.acceptance_pct,
+            )
+        })
+        .collect();
+    assert_eq!(
+        decided,
+        vec![
+            // 2 * 100 / 4; with the pending in the denominator it would be 28.
+            ("d1", 2, 1, 1, 3, Some(50)),
+            ("d2", 0, 0, 0, 2, None),
+            // 1 * 100 / 3, rounded down.
+            ("d3", 1, 2, 0, 0, Some(33)),
         ]
     );
 }

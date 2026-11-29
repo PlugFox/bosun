@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_heat_ignored_never"
+breaks = "a promoted open or a published proposal stays pending whatever its age"
+package = "bosun-heat"
+test = "followup::tests::a_proposal_is_accepted_ignored_rejected_or_pending_by_what_was_done_with_it"
+
+[[mutant]]
+name = "mutant_heat_ignored_from_creation"
+breaks = "a published proposal is offered at its creation, not at its publication"
+package = "bosun-heat"
+test = "followup::tests::a_proposal_is_accepted_ignored_rejected_or_pending_by_what_was_done_with_it"
+
+[[mutant]]
+name = "mutant_heat_rate_counts_pending"
+breaks = "the pending proposals are in the acceptance rate's denominator"
+package = "bosun-heat"
+test = "followup::tests::the_acceptance_rate_leaves_pending_proposals_out"
+
+[[mutant]]
+name = "mutant_heat_list_drops_acceptance"
+breaks = "bosun heat prints no acceptance line"
+package = "bosun-cli"
+test = "markdown::tests::bosun_heat_prints_the_acceptance_of_each_detector"

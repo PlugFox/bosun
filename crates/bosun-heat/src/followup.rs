@@ -24,6 +24,21 @@
 //!   For a directory subject (N1) the directory is the subject itself.
 //!   The separator is that of the repository's path style.
 //! - **Confounder.** The models of the provider's run sessions in each window, when they differ.
+//!
+//! **Decision.** What the planner did with a proposal ([`decision`]), derived anew from its
+//! stored row at each query and never stored: a proposal ignored today and landed tomorrow is
+//! accepted tomorrow. A sighting (`open`, seen once) is no proposal and has none. A `landed` or
+//! `measured` proposal is `accepted` (whether its metric moved is the follow-up's measure, not
+//! this one); a `dismissed` one is `rejected`; an `expired` one is `ignored` (it was offered for
+//! at least two windows and nobody acted on it). A promoted `open` or a `published` proposal is
+//! `ignored` once one window length `L` (its own `window_to_ms - window_from_ms`) has passed
+//! since it was offered, else `pending`: a draft is offered when it reaches the board
+//! (`published_ms`), an unpublished proposal when `bosun heat` first lists it, which is its
+//! creation give or take one evaluation. #11 C's "edited" is not derived for heat: every heat
+//! draft must be specified by the planner before Ready, so every accepted one is edited by
+//! construction. A draft deleted from the board stays `published` and counts as ignored after
+//! its window (nothing reads the board for it yet). Each detector's standing counts the
+//! decisions and gives the acceptance rate over the decided (non-pending) proposals.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -262,7 +277,59 @@ pub fn measure(
     })
 }
 
-/// How one detector's proposals fared, computed at query time.
+/// What the planner did with one proposal (see the module documentation, "Decision").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    /// Offered less than one window ago and still open or published.
+    Pending,
+    /// Landed (or measured after landing).
+    Accepted,
+    /// Expired, or offered at least one window ago and still open or published.
+    Ignored,
+    /// Dismissed.
+    Rejected,
+}
+
+impl Decision {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Accepted => "accepted",
+            Self::Ignored => "ignored",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// The decision on `row` at `now_ms`; `None` for a sighting (see the module documentation).
+#[must_use]
+pub fn decision(row: &ProposalRow, now_ms: i64) -> Option<Decision> {
+    match row.state {
+        ProposalState::Open if row.seen_count < 2 => None,
+        ProposalState::Landed | ProposalState::Measured => Some(Decision::Accepted),
+        ProposalState::Dismissed => Some(Decision::Rejected),
+        ProposalState::Expired => Some(Decision::Ignored),
+        ProposalState::Open | ProposalState::Published => {
+            // Mutant (`mutant_heat_ignored_from_creation`): a draft is offered at its creation.
+            let offered_ms = if cfg!(mutant = "mutant_heat_ignored_from_creation") {
+                row.created_ms
+            } else {
+                row.published_ms.unwrap_or(row.created_ms)
+            };
+            let length = row.window_to_ms - row.window_from_ms;
+            // Mutant (`mutant_heat_ignored_never`): an offered proposal stays pending forever.
+            if !cfg!(mutant = "mutant_heat_ignored_never") && now_ms >= offered_ms + length {
+                Some(Decision::Ignored)
+            } else {
+                Some(Decision::Pending)
+            }
+        }
+    }
+}
+
+/// How one detector's proposals fared, and what the planner did with them, computed at query
+/// time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectorStanding {
     pub detector: String,
@@ -270,8 +337,17 @@ pub struct DetectorStanding {
     pub measured: u64,
     /// Of those, the ones `reached` or `moved`.
     pub improved: u64,
-    /// Proposals the user dismissed.
+    /// Proposals the user dismissed: the rejected ones.
     pub dismissed: u64,
+    /// Proposals landed or measured: the planner took them.
+    pub accepted: u64,
+    /// Proposals expired, or offered one window ago and still open or published.
+    pub ignored: u64,
+    /// Proposals offered less than one window ago and still open or published.
+    pub pending: u64,
+    /// `accepted * 100 / (accepted + ignored + dismissed)`, rounded down; `None` when nothing
+    /// was decided. Pending proposals are in no denominator.
+    pub acceptance_pct: Option<u64>,
     /// `rarely_moves` or `mostly_dismissed`: a candidate for removal. Nothing is disabled.
     pub flagged: Option<&'static str>,
 }
@@ -294,37 +370,62 @@ fn flag(measured: u64, improved: u64, dismissed: u64) -> Option<&'static str> {
     }
 }
 
-/// The standing of each detector over `proposals`, by detector name. Sightings (`open`, seen
-/// once) are left out; `expired` rows and `insufficient` follow-ups are counted nowhere.
+/// The standing of each detector over `proposals` at `now_ms`, by detector name. Sightings
+/// (`open`, seen once) are left out; `expired` rows and `insufficient` follow-ups count in no
+/// follow-up figure, but every proposal has a decision ([`decision`]).
 #[must_use]
-pub fn standings(proposals: &[ProposalRow]) -> Vec<DetectorStanding> {
-    let mut counts: BTreeMap<&str, (u64, u64, u64)> = BTreeMap::new();
+pub fn standings(proposals: &[ProposalRow], now_ms: i64) -> Vec<DetectorStanding> {
+    #[derive(Default)]
+    struct Counts {
+        measured: u64,
+        improved: u64,
+        dismissed: u64,
+        accepted: u64,
+        ignored: u64,
+        pending: u64,
+    }
+    let mut counts: BTreeMap<&str, Counts> = BTreeMap::new();
     for row in proposals {
-        if row.state == ProposalState::Open && row.seen_count < 2 {
+        let Some(decided) = decision(row, now_ms) else {
             continue;
-        }
+        };
         let entry = counts.entry(&row.detector).or_default();
+        match decided {
+            Decision::Accepted => entry.accepted += 1,
+            Decision::Ignored => entry.ignored += 1,
+            Decision::Pending => entry.pending += 1,
+            Decision::Rejected => {}
+        }
         match (row.state, row.outcome) {
             (ProposalState::Measured, Some(FollowupOutcome::Reached | FollowupOutcome::Moved)) => {
-                entry.0 += 1;
-                entry.1 += 1;
+                entry.measured += 1;
+                entry.improved += 1;
             }
-            (ProposalState::Measured, Some(FollowupOutcome::NotMoved)) => entry.0 += 1,
-            (ProposalState::Dismissed, _) => entry.2 += 1,
+            (ProposalState::Measured, Some(FollowupOutcome::NotMoved)) => entry.measured += 1,
+            (ProposalState::Dismissed, _) => entry.dismissed += 1,
             _ => {}
         }
     }
     counts
         .into_iter()
-        .map(
-            |(detector, (measured, improved, dismissed))| DetectorStanding {
+        .map(|(detector, c)| {
+            let mut decided = c.accepted + c.ignored + c.dismissed;
+            // Mutant (`mutant_heat_rate_counts_pending`): pending proposals count as decided.
+            if cfg!(mutant = "mutant_heat_rate_counts_pending") {
+                decided += c.pending;
+            }
+            DetectorStanding {
                 detector: detector.to_owned(),
-                measured,
-                improved,
-                dismissed,
-                flagged: flag(measured, improved, dismissed),
-            },
-        )
+                measured: c.measured,
+                improved: c.improved,
+                dismissed: c.dismissed,
+                accepted: c.accepted,
+                ignored: c.ignored,
+                pending: c.pending,
+                acceptance_pct: (decided > 0).then(|| c.accepted * 100 / decided),
+                flagged: flag(c.measured, c.improved, c.dismissed),
+            }
+        })
         .collect()
 }
 

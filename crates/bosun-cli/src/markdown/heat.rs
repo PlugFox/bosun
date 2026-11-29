@@ -13,7 +13,9 @@
 //! for a measured one the follow-up: the after value (the figure compared at the baseline's
 //! sample when the metric was scaled, marked so; the value column is the before), the outcome,
 //! the guard's before and after, the definition drift and a confounder when there is one. Below
-//! the table, one line per detector flagged as a candidate for removal, then the first
+//! the table, one line per detector with what the planner did with its proposals and the
+//! acceptance rate (`n/a` when none was decided yet; pending proposals are in no rate), then one
+//! line per detector flagged as a candidate for removal, then the first
 //! [`EVIDENCE_LINES`] evidence lines of each proposal, as stored (redacted). A sighting (listed
 //! with `--sightings`) is a row of state `sighting`. Under the table, or under "No proposal.",
 //! one line per repository asked: when it was last evaluated (or that it never was) and, when
@@ -130,6 +132,32 @@ fn optional(value: Option<i64>) -> String {
     value.map_or_else(String::new, |v| v.to_string())
 }
 
+/// The detectors' lines: their acceptance, then their flags.
+fn detectors(list: &HeatProposals, out: &mut String) {
+    acceptance(list, out);
+    flags(list, out);
+}
+
+/// One line per detector, in the order given: the acceptance rate of its proposals and their
+/// decisions, then a blank line; nothing without a detector.
+fn acceptance(list: &HeatProposals, out: &mut String) {
+    // Mutant (`mutant_heat_list_drops_acceptance`): no acceptance line is printed.
+    if list.detectors.is_empty() || cfg!(mutant = "mutant_heat_list_drops_acceptance") {
+        return;
+    }
+    for d in &list.detectors {
+        let rate = d
+            .acceptance_pct
+            .map_or_else(|| "n/a".to_owned(), |pct| format!("{pct}%"));
+        let _ = writeln!(
+            out,
+            "acceptance: {} {rate} ({} accepted, {} ignored, {} rejected, {} pending)",
+            d.detector, d.accepted, d.ignored, d.dismissed, d.pending
+        );
+    }
+    out.push('\n');
+}
+
 /// One line per detector flagged as a candidate for removal, then a blank line; nothing when
 /// none is.
 fn flags(list: &HeatProposals, out: &mut String) {
@@ -192,7 +220,7 @@ pub(crate) fn heat_proposals(list: &HeatProposals, sightings: bool, out: &mut St
     let _ = writeln!(out, "# bosun heat: {}\n", list.identity);
     if list.proposals.is_empty() {
         out.push_str("No proposal.\n\n");
-        flags(list, out);
+        detectors(list, out);
         evaluations(list, sightings, out);
         return;
     }
@@ -276,7 +304,7 @@ pub(crate) fn heat_proposals(list: &HeatProposals, sightings: bool, out: &mut St
         table.row(cells);
     }
     table.render(out);
-    flags(list, out);
+    detectors(list, out);
     evaluations(list, sightings, out);
     for p in &list.proposals {
         if p.evidence.is_empty() {

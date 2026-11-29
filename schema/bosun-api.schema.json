@@ -1217,13 +1217,30 @@
       "type": "object"
     },
     "DetectorStanding": {
-      "description": "How one detector's proposals fared at their follow-ups. A flagged detector is a candidate for\nremoval; nothing is disabled.",
+      "description": "How one detector's proposals fared at their follow-ups, and what the planner did with them. A\nflagged detector is a candidate for removal; nothing is disabled.",
       "properties": {
+        "acceptance_pct": {
+          "default": null,
+          "description": "`accepted * 100 / (accepted + ignored + dismissed)`, rounded down; pending proposals are\nin no denominator. `null` when nothing was decided.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "accepted": {
+          "default": 0,
+          "description": "Proposals landed or measured: the planner took them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "detector": {
           "type": "string"
         },
         "dismissed": {
-          "description": "Proposals the user dismissed.",
+          "description": "Proposals the user dismissed: the rejected ones.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1236,6 +1253,13 @@
             "null"
           ]
         },
+        "ignored": {
+          "default": 0,
+          "description": "Proposals expired, or offered one window ago (from their publication when they were\npublished) and still open or published.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "improved": {
           "description": "Of those, the ones `reached` or `moved`.",
           "format": "uint64",
@@ -1244,6 +1268,13 @@
         },
         "measured": {
           "description": "Proposals measured with an outcome other than `insufficient`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "default": 0,
+          "description": "Proposals offered less than one window ago and still open or published.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

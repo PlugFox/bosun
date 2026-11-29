@@ -4,7 +4,8 @@
 //! dismisses one and `heat.land` records by hand that one's remedy landed (both with the
 //! operator token). An evaluation also measures each landed proposal whose follow-up is due
 //! ([`bosun_heat::measure`]); `heat.list` shows the before, the after and the outcome, and the
-//! standing of each detector ([`bosun_heat::standings`]).
+//! standing of each detector: its follow-ups and what the planner did with its proposals
+//! ([`bosun_heat::standings`]).
 //!
 //! Before each repository's evaluation, its tracked files are listed once, read-only, at `HEAD`
 //! of its configured root ([`bosun_git::tracked::all`]): its documents (U1) are derived from that
@@ -561,7 +562,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         }
         method::HeatList::NAME => {
             call::<method::HeatList, _, _>(p, |p| async move {
-                list(state.identity(&p.identity)?, &p).await
+                list(state.identity(&p.identity)?, &p, now_ms()).await
             })
             .await
         }
@@ -629,8 +630,12 @@ fn is_sighting(row: &ProposalRow) -> bool {
 
 /// The identity's proposals: rows seen in two evaluations at least, active unless `p.all`, and
 /// the open sightings with `p.sightings`; the count of the open sightings either way, and the
-/// last evaluation of each repository asked. Reads only.
-async fn list(served: &Served, p: &HeatListParams) -> Result<HeatProposals, ErrorObject> {
+/// last evaluation of each repository asked; the detectors' standings at `now_ms`. Reads only.
+async fn list(
+    served: &Served,
+    p: &HeatListParams,
+    now_ms: i64,
+) -> Result<HeatProposals, ErrorObject> {
     let asked: Vec<&(String, Repo)> = match &p.repo {
         None => served.repos.iter().collect(),
         Some(name) => vec![
@@ -649,13 +654,17 @@ async fn list(served: &Served, p: &HeatListParams) -> Result<HeatProposals, Erro
     let repo = p.repo.as_ref().map(|_| asked[0].1.key.as_str());
     let reader = served.store.reader();
     let every = reader.proposals(None).await.map_err(failed)?;
-    let detectors = bosun_heat::standings(&every)
+    let detectors = bosun_heat::standings(&every, now_ms)
         .into_iter()
         .map(|s| DetectorStanding {
             detector: s.detector,
             measured: s.measured,
             improved: s.improved,
             dismissed: s.dismissed,
+            accepted: s.accepted,
+            ignored: s.ignored,
+            pending: s.pending,
+            acceptance_pct: s.acceptance_pct,
             flagged: s.flagged.map(str::to_owned),
         })
         .collect();

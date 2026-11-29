@@ -212,8 +212,8 @@ pub struct HeatLastEvaluation {
     pub error: Option<String>,
 }
 
-/// How one detector's proposals fared at their follow-ups. A flagged detector is a candidate for
-/// removal; nothing is disabled.
+/// How one detector's proposals fared at their follow-ups, and what the planner did with them. A
+/// flagged detector is a candidate for removal; nothing is disabled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DetectorStanding {
     pub detector: String,
@@ -221,8 +221,22 @@ pub struct DetectorStanding {
     pub measured: u64,
     /// Of those, the ones `reached` or `moved`.
     pub improved: u64,
-    /// Proposals the user dismissed.
+    /// Proposals the user dismissed: the rejected ones.
     pub dismissed: u64,
+    /// Proposals landed or measured: the planner took them.
+    #[serde(default)]
+    pub accepted: u64,
+    /// Proposals expired, or offered one window ago (from their publication when they were
+    /// published) and still open or published.
+    #[serde(default)]
+    pub ignored: u64,
+    /// Proposals offered less than one window ago and still open or published.
+    #[serde(default)]
+    pub pending: u64,
+    /// `accepted * 100 / (accepted + ignored + dismissed)`, rounded down; pending proposals are
+    /// in no denominator. `null` when nothing was decided.
+    #[serde(default)]
+    pub acceptance_pct: Option<u64>,
     /// `rarely_moves` (at least 5 measured, fewer than 30% improved) or `mostly_dismissed` (at
     /// least 70% of at least 5 dismissed or measured were dismissed); `null` when not flagged.
     #[serde(default)]

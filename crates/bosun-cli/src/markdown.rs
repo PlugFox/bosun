@@ -1179,6 +1179,10 @@ mod tests {
             measured: 6,
             improved: 1,
             dismissed: 2,
+            accepted: 3,
+            ignored: 1,
+            pending: 0,
+            acceptance_pct: Some(50),
             flagged: flagged.map(str::to_owned),
         };
         let mut list = bosun_api::HeatProposals {
@@ -1237,6 +1241,65 @@ mod tests {
         let mut text = String::new();
         heat::heat_proposals(&list, false, &mut text);
         assert!(!text.contains("candidate for removal:"), "{text}");
+    }
+
+    /// #265: one `acceptance:` line per detector, in the daemon's order, with its decisions and
+    /// its rate (`n/a` when nothing was decided), under the table and under "No proposal.";
+    /// none without a detector (`mutant_heat_list_drops_acceptance` prints none).
+    #[test]
+    fn bosun_heat_prints_the_acceptance_of_each_detector() {
+        let standing = |detector: &str, (accepted, ignored, dismissed, pending), acceptance_pct| {
+            bosun_api::DetectorStanding {
+                detector: detector.to_owned(),
+                measured: 0,
+                improved: 0,
+                dismissed,
+                accepted,
+                ignored,
+                pending,
+                acceptance_pct,
+                flagged: None,
+            }
+        };
+        let mut list = bosun_api::HeatProposals {
+            identity: "work".to_owned(),
+            proposals: vec![proposal(
+                "0123456789abcdef",
+                "file_read_across_runs",
+                "src/big.rs",
+            )],
+            detectors: vec![
+                standing("file_read_across_runs", (2, 1, 1, 3), Some(50)),
+                standing("file_reread_in_session", (0, 0, 0, 2), None),
+            ],
+            waiting: 0,
+            evaluations: Vec::new(),
+        };
+        let expected = [
+            "acceptance: file_read_across_runs 50% (2 accepted, 1 ignored, 1 rejected, 3 pending)",
+            "acceptance: file_reread_in_session n/a (0 accepted, 0 ignored, 0 rejected, 2 pending)",
+        ];
+        let lines = |list: &bosun_api::HeatProposals| {
+            let mut text = String::new();
+            heat::heat_proposals(list, false, &mut text);
+            let lines: Vec<String> = text
+                .lines()
+                .filter(|l| l.starts_with("acceptance:"))
+                .map(str::to_owned)
+                .collect();
+            (lines, text)
+        };
+        let (got, text) = lines(&list);
+        assert_eq!(got, expected, "{text}");
+
+        list.proposals.clear();
+        let (got, text) = lines(&list);
+        assert!(text.contains("No proposal."), "{text}");
+        assert_eq!(got, expected, "{text}");
+
+        list.detectors.clear();
+        let (got, text) = lines(&list);
+        assert!(got.is_empty(), "{text}");
     }
 
     /// A repository's stored last evaluation, at `at_ms` and failed with `error`.

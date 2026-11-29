@@ -36,8 +36,10 @@
 //! # At least once
 //!
 //! A row is marked sent only after its channel accepted the message. A daemon that stops
-//! between the two sends that message again at its next start: the services take no
-//! idempotency key, so delivery is at least once. That is the decision, not a bug.
+//! between the two sends that message again at its next start, so delivery is at least once.
+//! That is the decision, not a bug. A webhook carries `X-Bosun-Delivery`, the same id at every
+//! retry of a notice, so its receiver can drop the repeat; the other services take no
+//! idempotency key.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -45,7 +47,7 @@ use std::time::Duration;
 
 use bosun_notify::policy::{self, Pending};
 use bosun_notify::secret::Secrets;
-use bosun_notify::{Kinds, Notice, SendError};
+use bosun_notify::{Batch, Kinds, Notice, Queued, SendError};
 use bosun_store::{ChannelRow, NoticeRow, Reader, Write, Writer};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -330,18 +332,23 @@ impl Drainer {
         if send.is_empty() {
             return;
         }
-        let notices: Vec<Notice> = send
+        let queued: Vec<Queued> = send
             .iter()
-            .map(|r| Notice {
-                event: r.event.clone(),
-                repo: r.repo.clone(),
-                item: r.item.clone(),
-                facts: r.facts.clone(),
+            .map(|r| Queued {
+                id: r.id,
+                at_ms: r.created_ms,
+                notice: Notice {
+                    event: r.event.clone(),
+                    repo: r.repo.clone(),
+                    item: r.item.clone(),
+                    facts: r.facts.clone(),
+                },
             })
             .collect();
+        let notices: Vec<Notice> = queued.iter().map(|q| q.notice.clone()).collect();
         let text = bosun_notify::render(&self.identity, &notices, CAP);
         let ids: Vec<i64> = send.iter().map(|r| r.id).collect();
-        match self.deliver(channel, &text).await {
+        match self.deliver(channel, &text, &queued).await {
             Ok(()) => {
                 let mark = Write::NoticesSent {
                     ids,
@@ -380,8 +387,13 @@ impl Drainer {
         }
     }
 
-    /// Sends `text` on `channel`; its result is the channel's.
-    async fn deliver(&self, channel: &ChannelRow, text: &str) -> Result<(), SendError> {
+    /// Sends `text`, the coalesced text of `notices`, on `channel`; its result is the channel's.
+    async fn deliver(
+        &self,
+        channel: &ChannelRow,
+        text: &str,
+        notices: &[Queued],
+    ) -> Result<(), SendError> {
         let mut others = Vec::new();
         // Mutant (`mutant_notify_shared_channel`): the message also goes out on the live
         // channels of every identity the daemon serves, as a shared channel would.
@@ -398,15 +410,22 @@ impl Drainer {
             }
         }
         for other in others {
-            let _ = self.send(&other, text.to_owned()).await;
+            let _ = self.send(&other, text.to_owned(), notices.to_vec()).await;
         }
-        self.send(channel, text.to_owned()).await
+        self.send(channel, text.to_owned(), notices.to_vec()).await
     }
 
-    /// Sends `text` on `channel`, with its secret from the identity's credential store.
-    async fn send(&self, channel: &ChannelRow, text: String) -> Result<(), SendError> {
+    /// Sends `text` and `notices` on `channel`, with its secret from the identity's credential
+    /// store.
+    async fn send(
+        &self,
+        channel: &ChannelRow,
+        text: String,
+        notices: Vec<Queued>,
+    ) -> Result<(), SendError> {
         let secrets = self.secrets.clone();
         let channel = channel.clone();
+        let identity = self.identity.clone();
         blocking(move || {
             let secret = secrets
                 .get(&channel.secret_entry)
@@ -422,7 +441,15 @@ impl Drainer {
             )
             .map_err(SendError::Permanent)?;
             drop(secret);
-            notifier.send(&text)
+            // Mutant (`mutant_outbox_webhook_text_only`): the drainer calls `notifier.send(&text)`.
+            if cfg!(mutant = "mutant_outbox_webhook_text_only") {
+                return notifier.send(&text);
+            }
+            notifier.send_batch(&Batch {
+                identity: &identity,
+                text: &text,
+                notices: &notices,
+            })
         })
         .await
     }

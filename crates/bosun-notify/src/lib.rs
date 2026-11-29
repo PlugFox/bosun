@@ -5,8 +5,9 @@
 //! - [`build`]: the kind registry. It checks a channel's non-secret parameters (an unknown kind
 //!   or key is refused, with the known ones named) and builds its notifier. The kinds:
 //!   [`telegram`] (a chat, through the Bot API; how to get a bot token and a chat id is in its
-//!   docs), and [`fake`], for tests, which a running daemon refuses ([`Kinds::fake`]). The
-//!   signed webhook comes next.
+//!   docs), [`webhook`] (a signed JSON `POST` per notice to any HTTPS receiver; how a receiver
+//!   checks the signature is in its docs), and [`fake`], for tests, which a running daemon
+//!   refuses ([`Kinds::fake`]). [`shown_params`] is a channel's parameters as a view shows them.
 //! - [`secret`]: the OS credential store, where a channel's secret lives (Windows Credential
 //!   Manager, macOS Keychain, Secret Service). The channel row in the identity's database keeps
 //!   only the entry's name ([`entry`]), never the secret, so neither the database nor one of its
@@ -32,6 +33,7 @@ pub mod policy;
 pub mod render;
 pub mod secret;
 pub mod telegram;
+pub mod webhook;
 
 pub use render::{Notice, render};
 
@@ -132,6 +134,58 @@ pub trait Notifier: Send + Sync + fmt::Debug {
     ///
     /// [`SendError::Retry`] for a failure that may pass, [`SendError::Permanent`] otherwise.
     fn send(&self, text: &str) -> Result<(), SendError>;
+
+    /// Sends what one outbox pass has for this channel, now.
+    ///
+    /// A kind that sends the coalesced text (Telegram and `fake`) keeps this default, which
+    /// sends `batch.text`; the webhook overrides it with one request per notice.
+    ///
+    /// # Errors
+    ///
+    /// As [`Notifier::send`].
+    fn send_batch(&self, batch: &Batch<'_>) -> Result<(), SendError> {
+        self.send(batch.text)
+    }
+}
+
+/// One notice of an outbox pass as a channel gets it: its outbox row's id, when it was queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Queued {
+    /// The outbox row's id.
+    pub id: i64,
+    /// When the notice was queued, ms since the Unix epoch.
+    pub at_ms: i64,
+    /// The notice.
+    pub notice: Notice,
+}
+
+/// What one outbox pass sends on a channel: the coalesced text and the notices it carries
+/// (oldest first), of `identity`.
+#[derive(Debug, Clone, Copy)]
+pub struct Batch<'a> {
+    /// The identity the channel belongs to.
+    pub identity: &'a str,
+    /// The coalesced text of the notices ([`render`]).
+    pub text: &'a str,
+    /// The notices, oldest first.
+    pub notices: &'a [Queued],
+}
+
+/// The parameters of a channel of `kind` as a view shows them: a webhook's `url` with its query
+/// redacted ([`webhook::redacted_url`]); every other kind's as they are.
+#[must_use]
+pub fn shown_params(kind: &str, params: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    params
+        .iter()
+        .map(|(key, value)| {
+            let value = if kind == webhook::KIND && key == "url" {
+                webhook::redacted_url(value)
+            } else {
+                value.clone()
+            };
+            (key.clone(), value)
+        })
+        .collect()
 }
 
 /// The kinds a caller admits besides the real ones.
@@ -144,7 +198,7 @@ pub struct Kinds {
 /// The kinds this version knows, under `kinds`.
 #[must_use]
 pub fn known_kinds(kinds: Kinds) -> Vec<&'static str> {
-    let mut known = vec![telegram::KIND];
+    let mut known = vec![telegram::KIND, webhook::KIND];
     if kinds.fake {
         known.push(fake::KIND);
     }
@@ -174,6 +228,7 @@ pub fn build(
     match kind {
         fake::KIND if kinds.fake => Ok(Box::new(fake::Fake::new(params)?)),
         telegram::KIND => Ok(Box::new(telegram::Telegram::new(params, secret)?)),
+        webhook::KIND => Ok(Box::new(webhook::Webhook::new(params, secret)?)),
         _ => Err(format!(
             "unknown channel kind {kind:?}; the known kinds: {}",
             known_kinds(kinds).join(", ")

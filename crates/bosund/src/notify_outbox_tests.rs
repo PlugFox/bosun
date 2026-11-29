@@ -467,3 +467,122 @@ async fn a_burst_within_the_gap_is_sent_as_one_message_after_it() {
     assert!(sent[1].starts_with("bosun a: 2 notices"), "{sent:#?}");
     world.close().await;
 }
+
+/// One request a [`receiver`] got: its headers, lowercased by name, and its raw body.
+struct Received {
+    headers: std::collections::BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+/// A webhook receiver on a local port that answers 204 to `count` requests, the first only
+/// once `go` says so; each request goes to the returned receiver.
+fn receiver(
+    count: usize,
+    go: std::sync::mpsc::Receiver<()>,
+) -> (u16, std::sync::mpsc::Receiver<Received>) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for n in 0..count {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut headers = std::collections::BTreeMap::new();
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                let header = header.trim_end();
+                if header.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':') {
+                    headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_owned());
+                }
+            }
+            let length = headers
+                .get("content-length")
+                .map_or(0, |l: &String| l.parse().unwrap());
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            if n == 0 {
+                let _ = go.recv_timeout(Duration::from_secs(10));
+            }
+            let mut stream = stream;
+            let _ = stream.write_all(
+                b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+            let _ = tx.send(Received { headers, body });
+        }
+    });
+    (port, rx)
+}
+
+/// #9: a `webhook` channel gets each notice of the outbox as its own signed request, under the
+/// delivery id of its row (`mutant_outbox_webhook_text_only`: the drainer sends the coalesced
+/// text, one request of kind `test`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_webhook_channel_gets_one_signed_post_per_notice() {
+    const SECRET: &str = "synthetic-webhook-secret-7d2e";
+    let world = World::new().await;
+    let (go, wait) = std::sync::mpsc::channel();
+    let (port, rx) = receiver(2, wait);
+    world
+        .ok(
+            "notify.channel.add",
+            json!({
+                "operator": TOKEN,
+                "identity": "a",
+                "name": "ops",
+                "kind": "webhook",
+                "params": {"url": format!("http://127.0.0.1:{port}/hook")},
+                "events": ["needs_you"],
+                "min_gap_s": 0,
+                "secret": SECRET,
+            }),
+        )
+        .await;
+    queue(&world, "a", "alpha", "needs_you:alpha#2/t1").await;
+    queue(&world, "a", "alpha", "needs_you:alpha#2/t2").await;
+    // The first request waits for its answer, so neither row is marked yet.
+    let mut ids: Vec<String> = pending(&world, "a")
+        .await
+        .iter()
+        .map(|r| format!("a-{}", r.id))
+        .collect();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    go.send(()).unwrap();
+
+    let mut got = Vec::new();
+    wait_for("two requests", Duration::from_secs(10), async || {
+        got.extend(rx.try_iter());
+        got.len() >= 2
+    })
+    .await;
+    let mut deliveries = Vec::new();
+    for request in &got {
+        assert_eq!(request.headers["x-bosun-event"], "needs_you");
+        assert_eq!(
+            request.headers["x-bosun-signature-256"],
+            bosun_notify::webhook::sign(SECRET.as_bytes(), &request.body)
+        );
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["identity"], "a", "{body}");
+        assert_eq!(body["repository"], "alpha", "{body}");
+        deliveries.push(request.headers["x-bosun-delivery"].clone());
+    }
+    assert_ne!(deliveries[0], deliveries[1]);
+    deliveries.sort();
+    ids.sort();
+    assert_eq!(deliveries, ids);
+    wait_for("the outbox to drain", Duration::from_secs(10), async || {
+        pending(&world, "a").await.is_empty()
+    })
+    .await;
+    world.close().await;
+}

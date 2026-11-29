@@ -19,6 +19,9 @@ rustls.workspace = true
 ureq.workspace = true
 # The request and the answer of the Bot API.
 serde_json.workspace = true
+# The signature of the webhook kind.
+hmac.workspace = true
+sha2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store.workspace = true

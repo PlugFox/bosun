@@ -444,3 +444,41 @@ async fn a_telegram_channel_is_added_with_its_token_in_the_credential_store() {
     );
     world.close().await;
 }
+
+/// #9: a `webhook` channel keeps its full URL in its row, for the drainer, but its views show
+/// the URL's query redacted and never the secret, which goes to the credential store; an `http`
+/// URL to another host than a loopback address is refused (`mutant_notify_view_unredacted`:
+/// the query is listed).
+#[tokio::test]
+async fn a_webhook_channel_is_listed_without_its_query_or_secret() {
+    const QUERY: &str = "synthetic-query-91ab";
+    let world = World::new().await;
+    let secret = "synthetic-webhook-secret-7d2e";
+    let mut params = add_params("a", "hook", "unused", secret);
+    params["kind"] = json!("webhook");
+    params["params"] = json!({"url": format!("https://hooks.example.com/bosun?token={QUERY}")});
+    let added = world.ok("notify.channel.add", params.clone()).await;
+    let list = world.list("a").await;
+    for shown in [&added, &list] {
+        assert!(!shown.to_string().contains(QUERY), "{shown}");
+        assert!(!shown.to_string().contains(secret), "{shown}");
+    }
+    assert_eq!(
+        added["channel"]["params"]["url"], "https://hooks.example.com/bosun?[redacted]",
+        "{added}"
+    );
+    assert_eq!(
+        list["channels"][0]["params"]["url"], "https://hooks.example.com/bosun?[redacted]",
+        "{list}"
+    );
+    let hook = world.entry("a", "hook").await;
+    assert_eq!(world.secret("a", &hook).as_deref(), Some(secret));
+
+    params["name"] = json!("plain");
+    params["params"] = json!({"url": "http://hooks.example.com/bosun"});
+    assert_eq!(
+        world.refused("notify.channel.add", params).await,
+        i64::from(code::INVALID_PARAMS)
+    );
+    world.close().await;
+}

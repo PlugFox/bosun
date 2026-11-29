@@ -494,8 +494,13 @@ fn authorize(state: &State, operator: &str) -> Result<(), ErrorObject> {
 fn view(row: ChannelRow, secret_present: bool) -> ChannelView {
     ChannelView {
         name: row.name,
+        // Mutant (`mutant_notify_view_unredacted`): the row's parameters are shown as they are.
+        params: if cfg!(mutant = "mutant_notify_view_unredacted") {
+            row.params
+        } else {
+            bosun_notify::shown_params(&row.kind, &row.params)
+        },
         kind: row.kind,
-        params: row.params,
         events: row.events,
         min_gap_s: row.min_gap_ms / 1_000,
         secret_entry: row.secret_entry,

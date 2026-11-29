@@ -1,0 +1,41 @@
+[[mutant]]
+name = "mutant_webhook_signs_other_bytes"
+breaks = "the webhook's signature is over other bytes than the body it sends"
+package = "bosun-notify"
+test = "webhook::tests::a_notice_is_posted_as_json_signed_over_its_raw_body"
+
+[[mutant]]
+name = "mutant_webhook_delivery_random"
+breaks = "a retried notice gets a new delivery id, so a receiver cannot drop the repeat"
+package = "bosun-notify"
+test = "webhook::tests::a_retried_notice_keeps_its_delivery_id"
+
+[[mutant]]
+name = "mutant_webhook_ignore_retry_after"
+breaks = "a 429's Retry-After is ignored"
+package = "bosun-notify"
+test = "webhook::tests::a_rate_limit_waits_as_told_and_a_client_error_is_permanent"
+
+[[mutant]]
+name = "mutant_webhook_http_anywhere"
+breaks = "a webhook URL of plain http to any host is accepted"
+package = "bosun-notify"
+test = "webhook::tests::only_https_or_loopback_http_urls_are_accepted"
+
+[[mutant]]
+name = "mutant_webhook_query_shown"
+breaks = "the webhook URL's query is shown in errors, Debug and views"
+package = "bosun-notify"
+test = "webhook::tests::no_error_or_view_names_the_secret_or_the_query"
+
+[[mutant]]
+name = "mutant_notify_view_unredacted"
+breaks = "a channel's view shows its parameters as they are, the webhook URL's query too"
+package = "bosund"
+test = "notify_tests::a_webhook_channel_is_listed_without_its_query_or_secret"
+
+[[mutant]]
+name = "mutant_outbox_webhook_text_only"
+breaks = "the drainer sends a webhook only the coalesced text, not the notices"
+package = "bosund"
+test = "notify_outbox_tests::a_webhook_channel_gets_one_signed_post_per_notice"

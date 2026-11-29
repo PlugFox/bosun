@@ -1735,21 +1735,20 @@ async fn a_limit_parks_and_resumes_without_counting() {
             "commit one.txt one".to_owned(),
         ],
     );
+    // Every wait of the scene by one deadline (#255): the park alone had 30 s, which a claim
+    // and a session missed in the full suite (32 s, twice) while it took 10 s alone.
+    let deadline = SceneDeadline::new(Duration::from_secs(150));
     let (task, watcher) = scene.start(None);
 
     // Parked for the default backoff: it stays parked while the clock does not move.
     let mut park = None;
-    wait_for(
-        "the limit to park the item",
-        Duration::from_secs(30),
-        async || {
-            park = match scene.state(1).await {
-                Some(State::Parked(park)) => Some(park),
-                _ => None,
-            };
-            park.is_some()
-        },
-    )
+    wait_by("the limit to park the item", &deadline, async || {
+        park = match scene.state(1).await {
+            Some(State::Parked(park)) => Some(park),
+            _ => None,
+        };
+        park.is_some()
+    })
     .await;
     let park = park.unwrap();
     assert_eq!(park.reason, ParkReason::Limit);
@@ -1767,7 +1766,7 @@ async fn a_limit_parks_and_resumes_without_counting() {
     );
 
     scene.clock.advance(Duration::from_mins(16));
-    let state = ended(&scene, 1, Duration::from_secs(60)).await;
+    let state = ended_by(&scene, 1, &deadline).await;
     task.abort();
     watcher.abort();
     assert_eq!(state, State::Done(Outcome::Pass));

@@ -15,9 +15,32 @@ fn workspace_root() -> PathBuf {
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
+/// `PATH` with the directory of mise's `cargo-sqlx` first, when mise knows one.
+///
+/// Outside `mise exec` only mise's shims are on `PATH`, and on Windows they are `.cmd` files,
+/// which cargo does not run as a subcommand: `cargo sqlx` then fails with "no such command"
+/// (a verdict runs without mise; #277's first attempt).
+fn sqlx_path() -> Option<std::ffi::OsString> {
+    let output = Command::new("mise")
+        .args(["which", "cargo-sqlx"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let exe = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let dir = exe.parent()?.to_path_buf();
+    let rest = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&rest))).ok()
+}
+
 fn cargo_sqlx(root: &Path, url: &str, args: &[&str]) -> Result<(), String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let status = Command::new(cargo)
+    let mut command = Command::new(cargo);
+    if let Some(path) = sqlx_path() {
+        command.env("PATH", path);
+    }
+    let status = command
         .arg("sqlx")
         .args(args)
         .current_dir(root)

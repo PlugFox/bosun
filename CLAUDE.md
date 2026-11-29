@@ -29,6 +29,13 @@ Ready (only the user moves cards here), In progress, Verify, Done, Needs you.
 - Finished work lands on master after the local checks pass; GitHub CI runs after the fact and is
   not waited for. Its result (the only Linux coverage) is read before the next run.
 
+## Editing on Windows
+The Bash tool reaches Git Bash through a Windows command line, and MSYS2 halves every run of
+backslashes on the way (measured 2026-11-29: `'a\\b'` arrives as `a\b`, a `<<'EOF'` heredoc
+too; croft's D-059). Files change through Edit or Write, which are byte-exact; Bash may read and
+verify. `.claude/hooks/no_heredoc.py` refuses a heredoc into a file or an interpreter; a heredoc
+into `git commit -F -` or `gh ... -F -` is allowed.
+
 ## Tests
 The runner is cargo-nextest, configured in `.config/nextest.toml`: the bosund scenario tests
 (`executor::tests::*`) share the bounded group `scenes`, and the helper binaries are built once

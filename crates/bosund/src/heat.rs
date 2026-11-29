@@ -85,11 +85,16 @@
 //! - **Only from the timer**, in [`Heat::tick`] right after the publish pass, with the same kill
 //!   switch, and like it gated by `publish_proposals` (the text is derived from transcripts) and
 //!   by the repository having a board. Its error is logged and retried at the next evaluation.
+//! - **Retried with the next due evaluation**, not at every [`TICK`]: a follow-up reports a
+//!   measurement days after the landing, so a delay of up to [`DAY_MS`] costs nothing, while a
+//!   retry at every tick would call the board every minute, for ever, for a target that is gone.
 //! - **Once.** The row is its own outbox again: `measured` with no `followup_posted_ms` is the
 //!   pending comment and [`Write::ProposalFollowupPosted`] its acknowledgement, which the store
 //!   refuses twice; the comment is keyed, and the lookup by key runs before every create, so a
 //!   crash between the comment and the acknowledgement finds the same comment. Oldest
-//!   `measured_ms` first; the first error ends the pass and the rest wait for the next.
+//!   `measured_ms` first. A row whose comment fails (its issue is gone) is logged once per text
+//!   and skipped, so it does not hold the newer ones; a store error ends the pass and the rest
+//!   wait for the next.
 //! - **Identity isolation (#2).** The pass reads only the rows of its own repository, holds the
 //!   identity's mutex, and writes to that repository's board under the identity's `gh`.
 
@@ -113,6 +118,7 @@ use tokio::task::JoinHandle;
 use crate::api::{call, failed};
 use crate::control::Control;
 use crate::executor::board::Shared;
+use crate::executor::said::Said;
 use crate::overview::now_ms;
 use crate::state::{Served, State};
 
@@ -198,6 +204,9 @@ pub(crate) struct Heat {
     /// Held for the whole of an evaluation, the timer's and `heat.evaluate`'s alike, and around
     /// the read and write of `heat.dismiss` and `heat.land`, and of each publish pass.
     running: Arc<tokio::sync::Mutex<()>>,
+    /// The last failure said of each proposal's follow-up, by proposal key: a target that keeps
+    /// failing is logged once per text, not at every evaluation.
+    followup_said: Arc<std::sync::Mutex<BTreeMap<String, Said>>>,
 }
 
 impl std::fmt::Debug for Heat {
@@ -225,7 +234,31 @@ impl Heat {
             boards: Arc::new(boards),
             control: Arc::default(),
             running: Arc::new(tokio::sync::Mutex::new(())),
+            followup_said: Arc::default(),
         }
+    }
+
+    /// Whether the failure `text` of the follow-up of proposal `key` is to be logged: its first
+    /// failure, or one whose text changed ([`Said::first`]).
+    pub(crate) fn followup_failed(&self, key: &str, text: &str) -> bool {
+        // Mutant (`mutant_heat_followup_failure_said_every_pass`): every failure is said.
+        if cfg!(mutant = "mutant_heat_followup_failure_said_every_pass") {
+            return true;
+        }
+        self.followup_said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key.to_owned())
+            .or_default()
+            .first(text)
+    }
+
+    /// The follow-up of proposal `key` is posted: its next failure is said again.
+    pub(crate) fn followup_posted(&self, key: &str) {
+        self.followup_said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(key);
     }
 
     /// Gives the timer the daemon's control: from now on its publish passes run, held while
@@ -424,10 +457,17 @@ impl Heat {
     /// have a [`crate::heat_card::followup_target`], oldest `measured_ms` first: each one's
     /// keyed comment, then its [`Write::ProposalFollowupPosted`]. The comments posted.
     ///
+    /// A row whose comment fails (its issue was deleted, the board is unreachable) is logged,
+    /// once per text ([`Heat::followup_failed`]), and skipped: it stays unposted and the newer
+    /// rows are still posted. It is retried at the next pass, which comes with the next due
+    /// evaluation ([`Heat::tick`]), not at every tick: a follow-up reports a measurement days
+    /// after the landing, so a delay of up to [`DAY_MS`] costs nothing, while a retry at every
+    /// tick would call the board every minute, for ever, for a target that is gone.
+    ///
     /// # Errors
     ///
-    /// `repo` names no repository of the identity, or the board's or the store's first error,
-    /// which ends the pass: the rows left wait for the next one.
+    /// `repo` names no repository of the identity, or the store's first error, which ends the
+    /// pass: the rows left wait for the next one. A board failure of one row does not end it.
     pub(crate) async fn post_followups(
         &self,
         repo: &str,
@@ -479,10 +519,31 @@ impl Heat {
         for (row, target) in due {
             let (key, body) = crate::heat_card::followup(row, &subject(row));
             let queue = board.clone();
-            tokio::task::spawn_blocking(move || queue.upsert_comment(target, &key, &body))
-                .await
-                .map_err(|e| format!("the follow-up of proposal {} stopped: {e}", row.key))?
-                .map_err(|e| format!("the follow-up of proposal {}: {e}", row.key))?;
+            let sent = match tokio::task::spawn_blocking(move || {
+                queue.upsert_comment(target, &key, &body)
+            })
+            .await
+            {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(e) => Err(format!("it stopped: {e}")),
+            };
+            if let Err(e) = sent {
+                // Mutant (`mutant_heat_followup_failure_ends_pass`): the first board failure
+                // ends the pass, as before #284, so a target that is gone holds the newer ones.
+                if cfg!(mutant = "mutant_heat_followup_failure_ends_pass") {
+                    return Err(format!("the follow-up of proposal {}: {e}", row.key));
+                }
+                if self.followup_failed(&row.key, &e) {
+                    crate::log::log!(
+                        "bosund: heat: the follow-up of proposal {} on {repo}#{} is not posted: \
+                         {e}; it is retried at the next evaluation",
+                        row.key,
+                        target.0
+                    );
+                }
+                continue;
+            }
             self.writer
                 .write(vec![Write::ProposalFollowupPosted {
                     key: row.key.clone(),
@@ -490,6 +551,7 @@ impl Heat {
                 }])
                 .await
                 .map_err(|e| e.to_string())?;
+            self.followup_posted(&row.key);
             crate::log::log!(
                 "bosund: heat: posted the follow-up of proposal {} on {repo}#{}",
                 row.key,

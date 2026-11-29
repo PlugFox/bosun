@@ -286,9 +286,12 @@ async fn n_attempts_print_the_sum_of_each_step() {
 /// The git processes of one item with one passing attempt, its claim included, counted under
 /// the scene's repository: at most [`ONE_ATTEMPT_GIT`]
 /// (`mutant_git_preconditions_duplicate_spawns` reads HEAD and the log twice again). The count
-/// includes the outbox's three renderings, which run in the drainer's own task: the test waits
-/// for the outbox to drain before it counts, else a count taken before the drainer sent them is
-/// short of them and a duplicated spawn can stay under the bound.
+/// includes the outbox's renderings (four in the measurement of [`ONE_ATTEMPT_GIT`]; fewer when
+/// pending reports coalesce or render before the head moved), which run in the drainer's own
+/// task: the test waits for the outbox to drain before it counts, else a count taken before the
+/// drainer sent them is short of them and a duplicated spawn can stay under the bound. One
+/// rendering's own git is checked exactly ([`RENDERING_GIT`]):
+/// `mutant_outbox_report_duplicate_spawns` runs the diff stat twice in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_attempt_spawns_at_most_the_counted_git_processes() {
     let scene = Scene::new().await;
@@ -310,7 +313,25 @@ async fn one_attempt_spawns_at_most_the_counted_git_processes() {
         .collect();
     // The total varies between runs and platforms by more than the mutant's two processes
     // (it stayed green on Linux at 8fe6520); the preconditions' own count does not, so it is
-    // checked first.
+    // checked first. The outbox's renderings vary in number for the same reason (pending
+    // reports coalesce, and a rendering before the head moved runs no git), so one rendering is
+    // counted on its own. Nothing else runs git in the repository now (the loop is aborted and
+    // the outbox drained), so its count is exact.
+    let rendering = bosun_git::watch_spawns(&scene.repo);
+    super::outbox::report_facts(
+        scene.store.reader(),
+        &ItemId::new("demo#1"),
+        "One".to_owned(),
+        "demo",
+        Some(scene.repo.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rendering.commands(),
+        RENDERING_GIT,
+        "the git commands of one rendering of demo#1's report"
+    );
     let preconditions: usize = split
         .iter()
         .filter(|(step, _)| *step == Step::Preconditions)
@@ -331,6 +352,11 @@ async fn one_attempt_spawns_at_most_the_counted_git_processes() {
 /// The git processes of the `preconditions` step itself, its guards' span apart, measured on
 /// Windows on 2026-11-30 (the same in three runs): the mutant's second HEAD and log make 15.
 const PRECONDITIONS_GIT: usize = 13;
+
+/// The git commands of one item-report rendering once the session moved the head
+/// (`report_facts`: the range, then the diff stat); with `mutant_outbox_report_duplicate_spawns`,
+/// three.
+const RENDERING_GIT: &[&str] = &["rev-list", "diff"];
 
 /// The git processes of one claim and one passing attempt, measured on Windows after #255
 /// removed the second `rev-parse HEAD` and `log` of the preconditions (44 before), and again

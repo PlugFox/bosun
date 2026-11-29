@@ -1216,8 +1216,9 @@ impl Leases {
 
     /// Writes the quarantines to their file (#206), as the journal is written. While the file
     /// is held (it could not be read, and its bytes are nowhere else) it is first renamed to
-    /// `<file>.corrupt`; a file gone counts as moved. Until that rename succeeds nothing is
-    /// written: the quarantines are kept in memory, logged once per hold.
+    /// `<file>.corrupt`; a file gone ends the hold too, though it is not said moved
+    /// ([`released`]). Until that rename succeeds nothing is written: the quarantines are kept
+    /// in memory, logged once per hold.
     fn save_quarantines(&self, inner: &mut Inner) {
         if cfg!(mutant = "mutant_leases_quarantine_in_lease_journal") {
             self.save(inner);
@@ -1228,8 +1229,9 @@ impl Leases {
             && !cfg!(mutant = "mutant_leases_unreadable_quarantine_overwritten")
         {
             let aside = corrupt_path(&self.quarantine_file);
-            match std::fs::rename(&self.quarantine_file, &aside) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            let renamed = std::fs::rename(&self.quarantine_file, &aside);
+            match renamed {
+                Err(ref e) if e.kind() != std::io::ErrorKind::NotFound => {
                     if !told {
                         crate::log::log!(
                             "bosund: the quarantine file {} is not written: it could not be read \
@@ -1242,12 +1244,7 @@ impl Leases {
                     return;
                 }
                 _ => {
-                    crate::log::log!(
-                        "bosund: the quarantine file {} is moved to {}; the quarantines are \
-                         written again",
-                        self.quarantine_file.display(),
-                        aside.display()
-                    );
+                    crate::log::log!("{}", released(&self.quarantine_file, &aside, &renamed));
                     inner.quarantine_held = Hold::Free;
                 }
             }
@@ -1382,6 +1379,26 @@ pub(crate) fn corrupt_path(journal: &Path) -> PathBuf {
     let mut name = journal.as_os_str().to_owned();
     name.push(".corrupt");
     PathBuf::from(name)
+}
+
+/// The line said when the hold of the quarantine file `file` ends, by how its rename to
+/// `aside` went: moved, or gone (`NotFound`: there was nothing to move).
+fn released(file: &Path, aside: &Path, renamed: &std::io::Result<()>) -> String {
+    let gone = matches!(renamed, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    // Mutant (`mutant_leases_quarantine_gone_said_moved`): a file gone is said moved.
+    if gone && !cfg!(mutant = "mutant_leases_quarantine_gone_said_moved") {
+        format!(
+            "bosund: the quarantine file {} is gone, there is nothing to move aside; the \
+             quarantines are written again",
+            file.display()
+        )
+    } else {
+        format!(
+            "bosund: the quarantine file {} is moved to {}; the quarantines are written again",
+            file.display(),
+            aside.display()
+        )
+    }
 }
 
 /// The holder of the running process `pid`; refused when it is not running.
@@ -1567,6 +1584,21 @@ mod tests {
     use super::*;
 
     const NONE: [&str; 0] = [];
+
+    /// #284: the end of a quarantine file's hold says "moved" only when the rename moved it,
+    /// and "gone" when there was no file (`mutant_leases_quarantine_gone_said_moved` says a gone
+    /// file moved).
+    #[test]
+    fn a_quarantine_file_gone_is_not_said_moved() {
+        let file = Path::new("state").join("quarantines.json");
+        let aside = corrupt_path(&file);
+        let moved = released(&file, &aside, &Ok(()));
+        assert!(moved.contains("is moved to"), "{moved}");
+        assert!(moved.contains(&aside.display().to_string()), "{moved}");
+        let gone = released(&file, &aside, &Err(std::io::ErrorKind::NotFound.into()));
+        assert!(gone.contains("is gone"), "{gone}");
+        assert!(!gone.contains("moved to"), "{gone}");
+    }
 
     /// A configuration of one identity and one repository with `resources` (TOML).
     fn config(dir: &Path, resources: &str) -> Config {

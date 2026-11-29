@@ -149,7 +149,7 @@ mod park;
 mod pulls;
 mod quarantine;
 mod recover;
-mod said;
+pub(crate) mod said;
 mod session;
 mod sweep;
 #[cfg(test)]
@@ -2543,7 +2543,10 @@ impl Loop {
     async fn lint(&mut self, card: &Card, repo: &Repo, on_board: &BTreeSet<u64>) -> Linted {
         if let Some(cached) = self.lints.get(&card.id.0)
             && cached.body == card.body
-            && cached.labels == card.labels
+            // Mutant (`mutant_loop_lint_cache_ignores_labels`): the cache compares the body
+            // only, so a label edit alone keeps a stale lint.
+            && (cached.labels == card.labels
+                || cfg!(mutant = "mutant_loop_lint_cache_ignores_labels"))
         {
             return cached.clone();
         }

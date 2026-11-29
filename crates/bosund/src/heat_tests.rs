@@ -1377,3 +1377,53 @@ async fn a_follow_up_goes_only_to_its_own_repositorys_board() {
     assert_eq!(comments(&world, "alpha", 1), []);
     world.close().await;
 }
+
+/// #284: a follow-up whose target fails (item `beta#9` has no card: its issue was deleted) is
+/// skipped and stays unposted, while the newer one is posted; a second pass retries it, still
+/// unposted (`mutant_heat_followup_failure_ends_pass` ends the pass at the first failure, so the
+/// older row holds the newer one for ever).
+#[tokio::test]
+async fn a_follow_up_whose_issue_is_gone_does_not_hold_the_newer_ones() {
+    let world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let now = crate::overview::now_ms();
+    assert_eq!(add_card(&world, "beta", "A card"), 1);
+    let key1 = seed_proposal(&world, "b", 0, 1, Some(100), true, now - 4 * DAY).await;
+    let key2 = seed_proposal(&world, "b", 0, 2, Some(100), true, now - 3 * DAY).await;
+    land_and_measure(&world, "b", 0, 9, &key1, now - DAY).await;
+    land_and_measure(&world, "b", 0, 1, &key2, now).await;
+    let heat = &world.state.identities["b"].heat;
+
+    assert_eq!(heat.post_followups("beta", now, false).await, Ok(1));
+    let on_card = comments(&world, "beta", 1);
+    assert_eq!(on_card.len(), 1, "{}", world.board("beta"));
+    assert_eq!(
+        on_card[0].0.as_deref(),
+        Some(format!("followup:{key2}").as_str())
+    );
+    assert_eq!(row(&world, "b", &key1).await.followup_posted_ms, None);
+    assert_eq!(row(&world, "b", &key2).await.followup_posted_ms, Some(now));
+
+    assert_eq!(
+        heat.post_followups("beta", now + 60_000, false).await,
+        Ok(0)
+    );
+    assert_eq!(row(&world, "b", &key1).await.followup_posted_ms, None);
+    world.close().await;
+}
+
+/// #284: a follow-up's failure is said once per text and proposal, and again after its row was
+/// posted (`mutant_heat_followup_failure_said_every_pass` says it at every pass).
+#[tokio::test]
+async fn a_follow_up_failure_is_said_once_per_text() {
+    let world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let heat = &world.state.identities["b"].heat;
+    assert!(heat.followup_failed("k", "a"));
+    assert!(!heat.followup_failed("k", "a"));
+    assert!(heat.followup_failed("k", "b"));
+    assert!(heat.followup_failed("other", "b"));
+    assert!(!heat.followup_failed("other", "b"));
+    heat.followup_posted("k");
+    assert!(heat.followup_failed("k", "b"));
+    assert!(!heat.followup_failed("other", "b"));
+    world.close().await;
+}

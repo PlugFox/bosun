@@ -1,0 +1,27 @@
+# #284: four fixes found in review (#240): a follow-up whose target fails no longer holds the
+# newer ones (#275), a label edit is linted again (#276), the quarantine line says "gone" when
+# nothing moved (#271). #272's `mutant_outbox_report_duplicate_spawns` stays registered there;
+# its test now checks one rendering's git exactly.
+[[mutant]]
+name = "mutant_heat_followup_failure_ends_pass"
+breaks = "a follow-up whose target fails ends the pass, so it holds the newer ones for ever"
+package = "bosund"
+test = "heat_tests::a_follow_up_whose_issue_is_gone_does_not_hold_the_newer_ones"
+
+[[mutant]]
+name = "mutant_heat_followup_failure_said_every_pass"
+breaks = "a follow-up's failure is logged at every pass, not once per text"
+package = "bosund"
+test = "heat_tests::a_follow_up_failure_is_said_once_per_text"
+
+[[mutant]]
+name = "mutant_loop_lint_cache_ignores_labels"
+breaks = "the lint cache compares the body only, so a label edit keeps a stale lint"
+package = "bosund"
+test = "executor::tests::presets::a_label_edit_is_linted_again"
+
+[[mutant]]
+name = "mutant_leases_quarantine_gone_said_moved"
+breaks = "a quarantine file that was gone is said moved"
+package = "bosund"
+test = "leases::tests::a_quarantine_file_gone_is_not_said_moved"

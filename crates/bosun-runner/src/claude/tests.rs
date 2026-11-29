@@ -407,6 +407,30 @@ fn the_command_waits_for_background_work_without_a_ceiling() {
     }
 }
 
+#[test]
+fn the_command_names_bosun_as_the_client() {
+    let ctx = ctx();
+    for spawn in [
+        ClaudeRunner::new("claude").command(&ctx),
+        ClaudeRunner::new("claude").resume_command(&ctx.session_id, &ctx),
+    ] {
+        let env: Vec<(String, String)> = spawn
+            .env
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert!(
+            env.contains(&("CLAUDE_CODE_ENTRYPOINT".to_owned(), "bosun".to_owned())),
+            "the client is named bosun, not sdk-cli: {env:?}"
+        );
+    }
+}
+
 /// The background tasks out at the end of `lines`, as the runner reads them.
 fn background_out<'a>(lines: impl IntoIterator<Item = &'a str>) -> u32 {
     let runner = ClaudeRunner::new("claude");

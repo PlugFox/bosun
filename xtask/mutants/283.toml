@@ -1,0 +1,6 @@
+# #283: the Claude sessions name their client (anthropics/claude-code#97074).
+[[mutant]]
+name = "mutant_runner_entrypoint_unnamed"
+breaks = "the session carries no client name: the CLI labels it sdk-cli"
+package = "bosun-runner"
+test = "claude::tests::the_command_names_bosun_as_the_client"

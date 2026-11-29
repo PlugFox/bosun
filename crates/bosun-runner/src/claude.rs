@@ -18,7 +18,8 @@
 //! ```
 //!
 //! with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` ([`AUTO_MEMORY_OFF`]) and
-//! `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` ([`BG_WAIT_UNBOUNDED`]) added to the environment.
+//! `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` ([`BG_WAIT_UNBOUNDED`]) and
+//! `CLAUDE_CODE_ENTRYPOINT=bosun` ([`ENTRYPOINT`]) added to the environment.
 //!
 //! - `--strict-mcp-config` makes the CLI load the servers of `--mcp-config` only, so neither
 //!   the user's nor the repository's own MCP configuration (`.mcp.json`) reaches the session.
@@ -226,6 +227,16 @@ pub const AUTO_MEMORY_OFF: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1
 /// (10 minutes in a `-p` run whose prompt is text, as bosun's is).
 pub const BG_WAIT_UNBOUNDED: (&str, &str) = ("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "0");
 
+/// The environment variable that names the client to Claude Code, and bosun's own name as its
+/// value. Unset, a `-p` run labels itself `sdk-cli`; the label goes into every request
+/// (`cc_entrypoint` of the billing header) and into the transcript's `entrypoint`.
+/// anthropics/claude-code#97074 (#283) measured `sdk-cli` and `sdk-ts` drawing a subscription's limits
+/// 1.8-3x faster than `cli` or `claude-vscode` for the same tokens; other front ends on `-p`
+/// (T3 Code and another desktop app) answered with a label of their own. bosun names itself honestly rather
+/// than posing as an interactive client. Whether its own label is weighted as `sdk-cli` is not
+/// documented; the transcripts' `entrypoint` lets a reading of the window per label tell.
+pub const ENTRYPOINT: (&str, &str) = ("CLAUDE_CODE_ENTRYPOINT", "bosun");
+
 /// The prompt a resumed session receives.
 pub const RESUME_PROMPT: &str = "The session was interrupted (a usage limit, a sleep or a \
 restart). Continue the task where you left off, and end as the exit protocol says.";
@@ -290,6 +301,10 @@ impl ClaudeRunner {
         // Mutant (`mutant_runner_bg_wait_ceiling_kept`): the CLI's ceiling is left in place.
         if !cfg!(mutant = "mutant_runner_bg_wait_ceiling_kept") {
             env.push((BG_WAIT_UNBOUNDED.0.into(), BG_WAIT_UNBOUNDED.1.into()));
+        }
+        // Mutant (`mutant_runner_entrypoint_unnamed`): the CLI labels the run `sdk-cli`.
+        if !cfg!(mutant = "mutant_runner_entrypoint_unnamed") {
+            env.push((ENTRYPOINT.0.into(), ENTRYPOINT.1.into()));
         }
         Spawn {
             program: self.program.clone(),

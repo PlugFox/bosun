@@ -44,6 +44,7 @@ async fn a_session_inside_the_settle_margin_is_not_fresh_yet() {
                 exit: Exit::Ok,
                 head_sha: None,
                 ended_ms,
+                background_out: None,
             }),
         ]
     };

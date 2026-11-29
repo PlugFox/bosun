@@ -214,6 +214,7 @@ async fn end_session_at(world: &World, index: usize, ended_ms: i64) {
                 exit: Exit::Ok,
                 head_sha: None,
                 ended_ms,
+                background_out: None,
             }),
         ])
         .await

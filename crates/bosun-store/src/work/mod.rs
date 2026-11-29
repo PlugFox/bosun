@@ -163,6 +163,9 @@ pub struct RunEnd {
     /// HEAD when the session ended: the end of the attempt's commit range so far.
     pub head_sha: Option<String>,
     pub ended_ms: i64,
+    /// The background tasks (commands, subagents) the session left running at its exit
+    /// (#201), as its runner counted them; `None` when not read.
+    pub background_out: Option<u32>,
 }
 
 /// The commit range of a session that ended (#72): HEAD when it started and when it ended, and

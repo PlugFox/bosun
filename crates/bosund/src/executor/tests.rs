@@ -36,6 +36,7 @@ use crate::events::{Events, Options as EventOptions};
 
 mod artifacts;
 mod auto_pause;
+mod background;
 mod blocked;
 mod census;
 mod compaction;

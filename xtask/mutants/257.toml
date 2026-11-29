@@ -1,0 +1,25 @@
+# #257: the background tasks a session left running at exit (#201), on its run row, in the item
+# report and in the next attempt's prompt.
+[[mutant]]
+name = "mutant_loop_background_not_written"
+breaks = "a session's end writes no background count: the run, the report and the next prompt lose it"
+package = "bosund"
+test = "executor::tests::background::background_work_left_at_exit_reaches_the_run_the_report_and_the_next_prompt"
+
+[[mutant]]
+name = "mutant_loop_background_lost_on_reattach"
+breaks = "a re-attached session counts its background tasks from zero, losing those read before the restart"
+package = "bosund"
+test = "executor::tests::background::a_reattached_session_keeps_the_background_count_it_read_before_the_restart"
+
+[[mutant]]
+name = "mutant_report_background_hidden"
+breaks = "the item report does not show the background tasks an attempt left running at exit"
+package = "bosun-core"
+test = "publish::report::tests::an_attempt_with_background_work_out_at_exit_counts_it"
+
+[[mutant]]
+name = "mutant_runner_prompt_without_background"
+breaks = "the next attempt's prompt does not name the background tasks the previous one left running"
+package = "bosun-runner"
+test = "prompt::tests::the_next_prompt_names_the_background_work_left_running"

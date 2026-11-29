@@ -23,6 +23,7 @@ fn attempt(number: u32, state: AttemptState, tail: &str) -> AttemptFacts {
         unready: 0,
         refusal: Vec::new(),
         denials: Vec::new(),
+        background_out: 0,
     }
 }
 
@@ -207,6 +208,28 @@ fn denied_calls_name_their_targets_only_off_a_public_repository() {
     assert!(body.contains(" more; model `model-a`"), "{body}");
 }
 
+/// #201: the background tasks an attempt's sessions left running at exit are counted on its
+/// line, before its model; none says nothing.
+#[test]
+fn an_attempt_with_background_work_out_at_exit_counts_it() {
+    let mut facts = facts();
+    facts.attempts[0].background_out = 1;
+    let body = render_report(&facts, ReportOptions::for_repository(true));
+    assert!(
+        body.contains("; 1 background task still running at exit; model `model-a`"),
+        "{body}"
+    );
+    facts.attempts[0].background_out = 3;
+    let body = render_report(&facts, ReportOptions::for_repository(false));
+    assert!(
+        body.contains("; 3 background tasks still running at exit; model `model-a`"),
+        "{body}"
+    );
+    facts.attempts[0].background_out = 0;
+    let body = render_report(&facts, ReportOptions::for_repository(false));
+    assert!(!body.contains("background"), "{body}");
+}
+
 #[test]
 fn an_attempt_refused_before_its_verdict_lists_the_reasons() {
     let mut facts = facts();
@@ -379,6 +402,7 @@ fn maximal_facts_stay_under_the_cap() {
                         target: Some(target),
                     })
                     .collect(),
+                background_out: 0,
             })
             .collect(),
         flaky_tests: many(&long),

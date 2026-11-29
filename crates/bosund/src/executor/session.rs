@@ -68,8 +68,8 @@ use bosun_proc::ChildSpec;
 use bosun_proc::shim::{Record, ShimSpawner, session_record};
 use bosun_runner::claude::{ClaudeRunner, mcp_config, session_settings};
 use bosun_runner::{
-    Denial, LiveEntry, McpServer, ProcessExit, Runner, SessionContext, SessionId, Tail, ToolPolicy,
-    prompt,
+    BackgroundTasks, Denial, LiveEntry, McpServer, ProcessExit, Runner, SessionContext, SessionId,
+    Tail, ToolPolicy, prompt,
 };
 use bosun_store::{
     DenialSource, DeniedCall, NewProcess, ProcessRow, RunCommits, RunDenials, RunEnd, RunRow,
@@ -328,6 +328,15 @@ async fn prompt_of(
         .into_iter()
         .find(|a| a.attempt.number + 1 == run.attempt)
         .map_or_default(|a| a.refusal);
+    // The background tasks the previous attempt's sessions left running at exit (#201).
+    let background_out = reader
+        .runs(&run.item)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.attempt + 1 == run.attempt)
+        .map(|r| r.background_out.unwrap_or(0))
+        .fold(0, u32::saturating_add);
     let daemon: BTreeSet<String> = reader
         .board_comments(&run.item)
         .await
@@ -343,6 +352,7 @@ async fn prompt_of(
         previous_verdict: previous,
         verdict_tail_bytes: prompt::VERDICT_TAIL_BYTES,
         previous_refusal: refusal,
+        previous_background_out: background_out,
         standing_instructions: String::new(),
         comments: claimed
             .snapshot
@@ -1068,6 +1078,7 @@ pub(crate) async fn session(
                 start_head.as_deref(),
                 &git_repo,
                 &[],
+                Some(0),
             )
             .await;
             return crash;
@@ -1102,6 +1113,7 @@ pub(crate) async fn session(
                 start_head.as_deref(),
                 &git_repo,
                 &[],
+                Some(0),
             )
             .await;
             return Some((run.exited(Exit::Crash), unspawned.session_end()));
@@ -1132,6 +1144,7 @@ pub(crate) async fn session(
         shim_run,
         tail_file,
         tail: Tail::default(),
+        background: BackgroundTasks::default(),
         up: false,
         start_head,
         git_repo,
@@ -1171,6 +1184,8 @@ struct Following {
     tail_file: TailFile,
     /// The session's output read so far, for the exit's classification.
     tail: Tail,
+    /// The session's background tasks (#201), counted from every line of its stdout so far.
+    background: BackgroundTasks,
     /// The session came up (the CLI's `init` was read).
     up: bool,
     /// HEAD when the session started: the start of its commit range.
@@ -1206,6 +1221,7 @@ async fn follow(
         mut shim_run,
         tail_file,
         mut tail,
+        mut background,
         up,
         start_head,
         git_repo,
@@ -1237,53 +1253,55 @@ async fn follow(
     let mismatch = std::sync::atomic::AtomicBool::new(false);
     // The session came up (the CLI's `init`): a crash after it is not a failed resume.
     let up = std::sync::atomic::AtomicBool::new(up);
-    let on_line = |stream: OutputStream, bytes: &[u8], tail: &mut Tail| {
-        let line = String::from_utf8_lossy(bytes).trim_end().to_owned();
-        let texts: Vec<(String, Option<String>)> = match stream {
-            OutputStream::Stdout => {
-                let entries = runner.live_entries(&line);
-                if entries
-                    .iter()
-                    .any(|e| matches!(e, LiveEntry::Started { .. }))
-                {
-                    up.store(true, Ordering::Relaxed);
+    let on_line =
+        |stream: OutputStream, bytes: &[u8], tail: &mut Tail, background: &mut BackgroundTasks| {
+            let line = String::from_utf8_lossy(bytes).trim_end().to_owned();
+            let texts: Vec<(String, Option<String>)> = match stream {
+                OutputStream::Stdout => {
+                    let entries = runner.live_entries(&line);
+                    if entries
+                        .iter()
+                        .any(|e| matches!(e, LiveEntry::Started { .. }))
+                    {
+                        up.store(true, Ordering::Relaxed);
+                    }
+                    let texts = entries
+                        .iter()
+                        .map(|e| {
+                            let tool = match e {
+                                LiveEntry::Tool { name } => Some(name.clone()),
+                                _ => None,
+                            };
+                            (entry_text(e), tool)
+                        })
+                        .collect();
+                    if let Some(reported) = runner.session_id(&line)
+                        && reported != session_id
+                        && !mismatch.swap(true, Ordering::Relaxed)
+                    {
+                        crate::log::log!(
+                            "bosund: {}: the session reports id {reported}, not {session_id}",
+                            run.item
+                        );
+                    }
+                    background.observe(runner.background(&line));
+                    tail_file.push(&line);
+                    tail.push(line);
+                    texts
                 }
-                let texts = entries
-                    .iter()
-                    .map(|e| {
-                        let tool = match e {
-                            LiveEntry::Tool { name } => Some(name.clone()),
-                            _ => None,
-                        };
-                        (entry_text(e), tool)
-                    })
-                    .collect();
-                if let Some(reported) = runner.session_id(&line)
-                    && reported != session_id
-                    && !mismatch.swap(true, Ordering::Relaxed)
-                {
-                    crate::log::log!(
-                        "bosund: {}: the session reports id {reported}, not {session_id}",
-                        run.item
-                    );
-                }
-                tail_file.push(&line);
-                tail.push(line);
-                texts
+                OutputStream::Stderr => vec![(line, None)],
+            };
+            for (text, tool) in texts {
+                shared.publish(EventBody::SessionOutput {
+                    item: run.item.to_string(),
+                    attempt: run.attempt,
+                    spawn: run.spawn,
+                    stream,
+                    line: text,
+                    tool,
+                });
             }
-            OutputStream::Stderr => vec![(line, None)],
         };
-        for (text, tool) in texts {
-            shared.publish(EventBody::SessionOutput {
-                item: run.item.to_string(),
-                attempt: run.attempt,
-                spawn: run.spawn,
-                stream,
-                line: text,
-                tool,
-            });
-        }
-    };
     // The handshake (#64): `bosun-mcp` says hello within the timeout, or the session is killed.
     let handshake = tokio::time::sleep(shared.options.handshake);
     tokio::pin!(handshake);
@@ -1311,7 +1329,7 @@ async fn follow(
                     }
                     if !out_line.is_empty() {
                         consumed.0 += whole_line(&out_line);
-                        on_line(OutputStream::Stdout, &out_line, &mut tail);
+                        on_line(OutputStream::Stdout, &out_line, &mut tail, &mut background);
                         out_line.clear();
                     }
                 }
@@ -1321,7 +1339,7 @@ async fn follow(
                     }
                     if !err_line.is_empty() {
                         consumed.1 += whole_line(&err_line);
-                        on_line(OutputStream::Stderr, &err_line, &mut tail);
+                        on_line(OutputStream::Stderr, &err_line, &mut tail, &mut background);
                         err_line.clear();
                     }
                 }
@@ -1394,7 +1412,7 @@ async fn follow(
                 }
                 if !out_line.is_empty() {
                     consumed.0 += whole_line(&out_line);
-                    on_line(OutputStream::Stdout, &out_line, &mut tail);
+                    on_line(OutputStream::Stdout, &out_line, &mut tail, &mut background);
                     out_line.clear();
                 }
             }
@@ -1404,7 +1422,7 @@ async fn follow(
                 }
                 if !err_line.is_empty() {
                     consumed.1 += whole_line(&err_line);
-                    on_line(OutputStream::Stderr, &err_line, &mut tail);
+                    on_line(OutputStream::Stderr, &err_line, &mut tail, &mut background);
                     err_line.clear();
                 }
             }
@@ -1438,6 +1456,7 @@ async fn follow(
             shared.options.handshake.as_secs()
         ));
         let denials = runner.denials(&tail);
+        let background_out = background_left(run, &background);
         end(
             shared,
             run,
@@ -1445,6 +1464,7 @@ async fn follow(
             start_head.as_deref(),
             &git_repo,
             &denials,
+            background_out,
         )
         .await;
         shared.publish(EventBody::SessionEnded {
@@ -1469,6 +1489,7 @@ async fn follow(
         None => (Exit::Crash, None),
     };
     let denials = runner.denials(&tail);
+    let background_out = background_left(run, &background);
     end(
         shared,
         run,
@@ -1476,6 +1497,7 @@ async fn follow(
         start_head.as_deref(),
         &git_repo,
         &denials,
+        background_out,
     )
     .await;
     shared.publish(EventBody::SessionEnded {
@@ -1618,6 +1640,14 @@ pub(crate) async fn attach(
             .iter()
             .any(|e| matches!(e, LiveEntry::Started { .. }))
     });
+    // The background tasks it started before the restart are still counted.
+    // Mutant (`mutant_loop_background_lost_on_reattach`): the count starts from zero.
+    let mut background = BackgroundTasks::default();
+    if !cfg!(mutant = "mutant_loop_background_lost_on_reattach") {
+        for line in kept.lines() {
+            background.observe(runner.background(line));
+        }
+    }
     let git_repo = Git::new(&claimed.workdir);
     // Mutant (`mutant_loop_attach_range_from_base`): the run row's start head is ignored.
     let recorded = run_row
@@ -1659,6 +1689,7 @@ pub(crate) async fn attach(
         shim_run: Some(shim_run),
         tail_file,
         tail: Tail::from_text(&kept),
+        background,
         up,
         start_head,
         git_repo,
@@ -1914,8 +1945,24 @@ fn mode_name(mode: SpawnMode) -> &'static str {
     }
 }
 
-/// Records the end of a session: the run row's exit and HEAD, its commit range (#72) and the
-/// tool calls its CLI denied (#7), read from its tail by the caller.
+/// The count of the background tasks a session left running at its exit (#201), for its run
+/// row, logged when it is not zero. A session the daemon killed counts the tasks live when it
+/// was killed: they were cut off.
+fn background_left(run: &Run, background: &BackgroundTasks) -> Option<u32> {
+    let out = background.out();
+    if out > 0 {
+        crate::log::log!(
+            "bosund: {}: the session ended with {out} background tasks still running",
+            run.item
+        );
+    }
+    // Mutant (`mutant_loop_background_not_written`): the count is not written.
+    (!cfg!(mutant = "mutant_loop_background_not_written")).then_some(out)
+}
+
+/// Records the end of a session: the run row's exit and HEAD, its commit range (#72), the tool
+/// calls its CLI denied (#7), read from its tail by the caller, and the background tasks it
+/// left running at exit (#201).
 async fn end(
     shared: &Shared,
     run: &Run,
@@ -1923,6 +1970,7 @@ async fn end(
     start_head: Option<&str>,
     git_repo: &Git,
     denials: &[Denial],
+    background_out: Option<u32>,
 ) {
     let _t = shared
         .deps
@@ -1948,6 +1996,7 @@ async fn end(
         exit,
         head_sha: head.clone(),
         ended_ms: now_ms(),
+        background_out,
     })];
     if let (Some(base), Some(head), Some(commits)) = (start_head, head, commits) {
         writes.push(Write::RunCommits(RunCommits {

@@ -5,8 +5,10 @@
 //!
 //! - [`Prompt::user`], the task: the snapshot's prose, the comments that are prompt input, the
 //!   verdict command (so the agent can run it itself), the attempt number, the previous
-//!   attempt's verdict output, truncated to its tail, and why the daemon refused the previous
-//!   attempt before its verdict, when it did (#137);
+//!   attempt's verdict output, truncated to its tail, why the daemon refused the previous
+//!   attempt before its verdict, when it did (#137), and how many background tasks (commands,
+//!   subagents) the previous attempt's sessions left running at exit, when any did, with the
+//!   advice to wait for them or run them in the foreground (#201);
 //! - [`Prompt::system`], appended to the CLI's system prompt (Claude:
 //!   `--append-system-prompt-file`): the repository's standing instructions for unattended work
 //!   and the exit protocol, whose last bullet says that the session cannot read GitHub: a
@@ -97,6 +99,9 @@ pub struct PromptInput {
     /// it was not refused. Never the agent's text, though a reason may quote the repository
     /// (a path, a commit message).
     pub previous_refusal: Vec<String>,
+    /// The background tasks the previous attempt's sessions left running at exit, from the
+    /// database (#201); 0 when none or on the first attempt.
+    pub previous_background_out: u32,
     /// The repository's standing instructions for unattended work.
     pub standing_instructions: String,
     /// The comments of the item's issue, oldest first, already limited to the author
@@ -370,6 +375,18 @@ pub fn build(input: &PromptInput) -> Prompt {
     if !input.previous_refusal.is_empty() {
         user.push_str(&refusal_section(&input.previous_refusal));
     }
+    // Mutant (`mutant_runner_prompt_without_background`): the sentence is left out.
+    let background = input.previous_background_out;
+    if background > 0 && !cfg!(mutant = "mutant_runner_prompt_without_background") {
+        let tasks = if background == 1 { "task" } else { "tasks" };
+        let _ = write!(
+            user,
+            "\nYour previous attempt's session ended with {background} background {tasks} (a \
+             command or a subagent started in the background) still running: their results \
+             never reached it. Wait for the background work you start before you end, or run it \
+             in the foreground.\n"
+        );
+    }
 
     let mut system = String::new();
     let standing = input.standing_instructions.trim();
@@ -502,6 +519,7 @@ mod tests {
             previous_verdict: Some("test demo::flag ... FAILED".to_owned()),
             verdict_tail_bytes: VERDICT_TAIL_BYTES,
             previous_refusal: Vec::new(),
+            previous_background_out: 0,
             standing_instructions: "Run cargo fmt before committing.".to_owned(),
             comments: vec![Comment {
                 author: "owner".to_owned(),
@@ -762,6 +780,36 @@ mod tests {
         assert!(user.contains("````text\n"), "{user}");
         assert!(!user.contains("\n# Task\""), "{user}");
         assert_eq!(user.matches("# Task").count(), 2, "{user}");
+    }
+
+    #[test]
+    fn the_next_prompt_names_the_background_work_left_running() {
+        assert!(!build(&input()).user.contains("background"));
+        let prompt = build(&PromptInput {
+            previous_background_out: 1,
+            ..input()
+        });
+        let user = &prompt.user;
+        assert!(
+            user.contains(
+                "\nYour previous attempt's session ended with 1 background task (a command or a \
+                 subagent started in the background) still running: their results never reached \
+                 it. Wait for the background work you start before you end, or run it in the \
+                 foreground.\n"
+            ),
+            "{user}"
+        );
+        let prompt = build(&PromptInput {
+            previous_background_out: 3,
+            ..input()
+        });
+        assert!(
+            prompt
+                .user
+                .contains("ended with 3 background tasks (a command"),
+            "{}",
+            prompt.user
+        );
     }
 
     #[test]

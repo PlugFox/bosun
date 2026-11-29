@@ -211,6 +211,7 @@ async fn the_newest_finished_session_is_read_from_the_runs() {
             exit: Exit::Crash,
             head_sha: None,
             ended_ms,
+            background_out: None,
         })
     };
     store

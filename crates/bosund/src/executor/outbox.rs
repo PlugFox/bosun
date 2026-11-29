@@ -886,6 +886,11 @@ pub(crate) async fn report_facts(
                         target: d.target.clone(),
                     })
                     .collect(),
+                background_out: runs
+                    .iter()
+                    .filter(|r| r.attempt == number)
+                    .map(|r| r.background_out.unwrap_or(0))
+                    .fold(0, u32::saturating_add),
             }
         })
         .collect();

@@ -122,6 +122,9 @@ pub struct AttemptFacts {
     pub refusal: Vec<String>,
     /// The tool calls the agent CLI refused during its sessions (#7), in order.
     pub denials: Vec<DeniedCall>,
+    /// The background tasks (commands, subagents) its sessions left running at exit (#201),
+    /// summed over its sessions.
+    pub background_out: u32,
 }
 
 /// A tool call the agent CLI refused under the permission lists.
@@ -506,6 +509,13 @@ fn attempt_line(attempt: &AttemptFacts, refusals: bool) -> String {
         }
     }
     denials(body, &attempt.denials, refusals);
+    // A count, not agent text: nothing to sanitise.
+    // Mutant (`mutant_report_background_hidden`): the count is not rendered.
+    let out = attempt.background_out;
+    if out > 0 && !cfg!(mutant = "mutant_report_background_hidden") {
+        let tasks = if out == 1 { "task" } else { "tasks" };
+        let _ = write!(body, "; {out} background {tasks} still running at exit");
+    }
     if let Some(model) = &attempt.model {
         let _ = write!(body, "; model {}", name(model, ID_CAP));
     }

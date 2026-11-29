@@ -237,6 +237,7 @@ impl Machine {
             exit,
             head_sha: Some(sha(range.1)),
             ended_ms: at(second),
+            background_out: None,
         }));
         self.writes.push(Write::RunCommits(RunCommits {
             item: id,

@@ -90,6 +90,10 @@ pub struct RunRow {
     /// HEAD when the session started, as its [`crate::RunStart`] recorded it; `None` for a run
     /// written before it was (#8).
     pub start_sha: Option<String>,
+    /// The background tasks (commands, subagents) the session left running at its exit
+    /// (#201); `None` while it runs, for a run ended before this was read, or by a runner
+    /// that does not read it.
+    pub background_out: Option<u32>,
 }
 
 /// One verdict run.
@@ -490,7 +494,8 @@ impl Reader {
     pub async fn runs(&self, item: &ItemId) -> Result<Vec<RunRow>, Error> {
         let rows = sqlx::query!(
             "SELECT a.number, r.spawn, r.mode, r.provider, r.session_key, r.started_ms,
-                    r.ended_ms, r.exit, r.limit_reset_ms, r.base_sha, r.head_sha, r.start_sha
+                    r.ended_ms, r.exit, r.limit_reset_ms, r.base_sha, r.head_sha, r.start_sha,
+                    r.background_out
              FROM run r JOIN attempt a ON a.id = r.attempt_id JOIN item i ON i.id = a.item_id
              WHERE i.item_key = ? ORDER BY r.spawn",
             item.0,
@@ -515,6 +520,10 @@ impl Reader {
                     base_sha: row.base_sha,
                     head_sha: row.head_sha,
                     start_sha: row.start_sha,
+                    background_out: row
+                        .background_out
+                        .map(|n| number(n, "background task count"))
+                        .transpose()?,
                 })
             })
             .collect()

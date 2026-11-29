@@ -579,6 +579,7 @@ async fn children_are_recorded_until_they_end() {
                 },
                 head_sha: Some("abc".to_owned()),
                 ended_ms: T0 + 2,
+                background_out: None,
             }),
             Write::VerdictStarted(VerdictStart {
                 item: id(),
@@ -984,6 +985,7 @@ async fn a_late_session_end_keeps_the_current_child_and_a_reaped_child_is_gone()
             exit: Exit::Crash,
             head_sha: None,
             ended_ms: T0,
+            background_out: None,
         })])
         .await
         .unwrap();
@@ -1688,6 +1690,40 @@ async fn a_run_keeps_its_start_head() {
     let runs = store.reader().runs(&id()).await.unwrap();
     let heads: Vec<Option<&str>> = runs.iter().map(|r| r.start_sha.as_deref()).collect();
     assert_eq!(heads, [Some("start-head"), None], "{runs:?}");
+}
+
+/// #201: a session's end keeps the count of the background tasks it left running at exit; an
+/// end that did not read it (`None`) reads back as not read, not as zero.
+#[tokio::test]
+async fn a_run_end_keeps_its_background_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let (attempt, spawn) = running(&store).await;
+    let end = |spawn, background_out| {
+        Write::RunEnded(RunEnd {
+            item: id(),
+            attempt,
+            spawn,
+            exit: Exit::Ok,
+            head_sha: None,
+            ended_ms: T0 + 1,
+            background_out,
+        })
+    };
+    store
+        .writer()
+        .write(vec![
+            run_start(attempt, spawn, "session-a"),
+            end(spawn, Some(2)),
+            run_start(attempt, spawn + 1, "session-b"),
+            end(spawn + 1, None),
+        ])
+        .await
+        .unwrap();
+    let runs = store.reader().runs(&id()).await.unwrap();
+    let counts: Vec<Option<u32>> = runs.iter().map(|r| r.background_out).collect();
+    assert_eq!(counts, [Some(2), None], "{runs:?}");
+    store.close().await.unwrap();
 }
 
 /// #8: a `process` row written before its shim's spawn (pid 0) gets the shim's pid and start

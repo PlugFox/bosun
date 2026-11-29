@@ -10,10 +10,10 @@ use super::worktrees::item;
 use super::*;
 
 /// How long one item of these scenes may take.
-const LIMIT: Duration = Duration::from_secs(120);
+pub(super) const LIMIT: Duration = Duration::from_secs(120);
 
 /// Every `process` row of `card`, gone or not.
-async fn processes(scene: &Scene, card: u64) -> Vec<ProcessRow> {
+pub(super) async fn processes(scene: &Scene, card: u64) -> Vec<ProcessRow> {
     scene
         .store
         .reader()
@@ -152,7 +152,7 @@ async fn a_session_outlives_the_loop_that_started_it() {
 }
 
 /// Reaps the agent of a record when dropped, so that nothing of a scene outlives it.
-struct Reap(bosun_proc::ProcessKey);
+pub(super) struct Reap(pub(super) bosun_proc::ProcessKey);
 
 impl Drop for Reap {
     fn drop(&mut self) {
@@ -161,7 +161,7 @@ impl Drop for Reap {
 }
 
 /// The causes of `card`'s transitions, in order.
-async fn causes(scene: &Scene, card: u64) -> Vec<String> {
+pub(super) async fn causes(scene: &Scene, card: u64) -> Vec<String> {
     scene
         .store
         .reader()

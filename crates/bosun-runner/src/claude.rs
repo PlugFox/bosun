@@ -95,11 +95,18 @@
 //! the tail still has the event. A refusal by a repository's `PreToolUse` hook is not read: it
 //! shows only as an error `tool_result`, which the bounded tail does not keep.
 //!
-//! **Inferred, not observed** (a limit cannot be produced on demand): a usage limit is a
-//! `rate_limit_event` whose `status` is `rejected`, with the reset in `resetsAt`, and an API
-//! error with `"error":"rate_limit"` and status 429; older CLIs wrote the error text as
-//! `Claude AI usage limit reached|<epoch s>`. Expired OAuth credentials are assumed to take the
-//! observed shape of a rejected API key: `authentication_failed`, status 401.
+//! **Inferred, not observed** (a limit cannot be produced on demand): a window limit is a
+//! `rate_limit_event` whose `status` is `rejected`, with the reset in `resetsAt` and the window
+//! in `rateLimitType` (`five_hour`, `seven_day`), and an API error with `"error":"rate_limit"`
+//! and status 429; older CLIs wrote the error text as `Claude AI usage limit reached|<epoch s>`.
+//! An overload is assumed to be the synthetic API error with `api_error_status` 529 and
+//! `api_error_type` `overloaded_error` (the text `API Error: Repeated 529 Overloaded errors`),
+//! and a `result` with status 529; a short rate limit is the same shape with `"error":
+//! "rate_limit"`, status 429 and `rate_limit_error`, with no rejected `rate_limit_event`.
+//! Neither the 529 nor the bare 429 can be produced on demand, so both shapes are inferred
+//! (fixtures `overloaded.jsonl` and `rate-limited.jsonl`). Expired OAuth credentials are
+//! assumed to take the observed shape of a rejected API key: `authentication_failed`, status
+//! 401.
 //!
 //! # Background tasks
 //!
@@ -129,12 +136,24 @@
 //!
 //! # Classification
 //!
-//! In order: exit code 0 with a `result` that is not an error is [`Exit::Ok`]; a rejected
-//! `rate_limit_event`, a `rate_limit` API error or a status 429 is [`Exit::Limit`], its reset
-//! from the rejected event's `resetsAt`, else from the legacy error text, else none (the
-//! daemon's default backoff); an `authentication_failed` API error or a status 401 is
-//! [`Exit::Auth`]; anything else is [`Exit::Crash`]. Only fields the CLI writes are read: the
-//! agent's own text, and the `result` text that repeats it, never change the class.
+//! In order:
+//!
+//! 1. Exit code 0 with a `result` that is not an error is [`Exit::Ok`].
+//! 2. A rejected `rate_limit_event` is a window limit, [`Exit::Limit`]: its reset from the
+//!    event's `resetsAt`, else from the legacy error text, else none (the daemon's default
+//!    backoff); its window the event's `rateLimitType`, verbatim. An `allowed` event changes
+//!    nothing.
+//! 3. The legacy text `Claude AI usage limit reached|<epoch s>` is [`Exit::Limit`] with that
+//!    reset and no window.
+//! 4. A status 529 (on the API error or on the `result`), or an API error of kind `overloaded`
+//!    or type `overloaded_error`, is [`Exit::Overloaded`]: retried soon, never a window limit.
+//! 5. A `rate_limit` API error or a status 429 without a rejected event is
+//!    [`Exit::RateLimited`]: a short rate limit, retried soon, never a window limit.
+//! 6. An `authentication_failed` API error or a status 401 is [`Exit::Auth`].
+//! 7. Anything else is [`Exit::Crash`].
+//!
+//! Only fields the CLI writes are read: the agent's own text, and the `result` text that
+//! repeats it, never change the class.
 //!
 //! # Spike: a tool outside the allow list, headless
 //!
@@ -716,6 +735,8 @@ fn is_api_error(event: &Value) -> bool {
 struct ApiError {
     /// The CLI's error kind (`rate_limit`, `authentication_failed`, ...).
     kind: Option<String>,
+    /// The API's error type (`api_error_type`: `overloaded_error`, `rate_limit_error`, ...).
+    error_type: Option<String>,
     status: Option<u64>,
     text: String,
 }
@@ -737,6 +758,8 @@ struct Seen {
     rejected: bool,
     /// The `resetsAt` of the last rejected `rate_limit_event`, if it had one.
     rejected_reset: Option<u64>,
+    /// The `rateLimitType` of the last rejected `rate_limit_event`, if it had one.
+    rejected_window: Option<String>,
     /// The agent's last text. Read only by a mutant.
     #[cfg_attr(not(mutant = "mutant_runner_question_from_text"), allow(dead_code))]
     last_text: Option<String>,
@@ -766,6 +789,10 @@ impl Seen {
                             .get("error")
                             .and_then(Value::as_str)
                             .map(str::to_owned),
+                        error_type: event
+                            .get("api_error_type")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         status: event.get("api_error_status").and_then(Value::as_u64),
                         text: message_text(&event),
                     });
@@ -783,6 +810,14 @@ impl Seen {
                         seen.rejected = true;
                         seen.rejected_reset =
                             info.and_then(|i| i.get("resetsAt")).and_then(Value::as_u64);
+                        // Mutant (`mutant_runner_window_unread`): the window is never read.
+                        seen.rejected_window = if cfg!(mutant = "mutant_runner_window_unread") {
+                            None
+                        } else {
+                            info.and_then(|i| i.get("rateLimitType"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        };
                     }
                 }
                 _ => {}
@@ -799,6 +834,13 @@ impl Seen {
     fn kind_is(&self, kind: &str) -> bool {
         self.api_error.as_ref().and_then(|e| e.kind.as_deref()) == Some(kind)
     }
+
+    fn type_is(&self, error_type: &str) -> bool {
+        self.api_error
+            .as_ref()
+            .and_then(|e| e.error_type.as_deref())
+            == Some(error_type)
+    }
 }
 
 fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
@@ -812,13 +854,46 @@ fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
         return Exit::Ok;
     }
 
-    let limited = seen.rejected || seen.kind_is("rate_limit") || seen.status_is(429);
-    if limited && !cfg!(mutant = "mutant_runner_limit_is_crash") {
-        let reset = seen
-            .rejected_reset
-            .or_else(|| seen.api_error.as_ref().and_then(|e| legacy_reset(&e.text)))
-            .map(epoch);
-        return Exit::Limit { reset };
+    let legacy = seen.api_error.as_ref().and_then(|e| legacy_reset(&e.text));
+    if !cfg!(mutant = "mutant_runner_limit_is_crash") {
+        // (a) A rejected window.
+        if seen.rejected {
+            return Exit::Limit {
+                reset: seen.rejected_reset.or(legacy).map(epoch),
+                window: seen.rejected_window.clone(),
+            };
+        }
+        // (b) The legacy text with its reset, no window named.
+        if let Some(reset) = legacy {
+            return Exit::Limit {
+                reset: Some(epoch(reset)),
+                window: None,
+            };
+        }
+    }
+
+    // (c) An overload.
+    if seen.status_is(529) || seen.kind_is("overloaded") || seen.type_is("overloaded_error") {
+        // Mutant (`mutant_runner_overload_is_window_limit`): an overload parks as a window limit.
+        if cfg!(mutant = "mutant_runner_overload_is_window_limit") {
+            return Exit::Limit {
+                reset: None,
+                window: None,
+            };
+        }
+        return Exit::Overloaded;
+    }
+
+    // (d) A short rate limit: no window was rejected.
+    if seen.kind_is("rate_limit") || seen.status_is(429) {
+        // Mutant (`mutant_runner_rate_limit_is_window_limit`): it parks as a window limit.
+        if cfg!(mutant = "mutant_runner_rate_limit_is_window_limit") {
+            return Exit::Limit {
+                reset: None,
+                window: None,
+            };
+        }
+        return Exit::RateLimited;
     }
 
     if seen.kind_is("authentication_failed") || seen.status_is(401) {

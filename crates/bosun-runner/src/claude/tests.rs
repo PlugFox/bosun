@@ -71,16 +71,23 @@ fn each_fixture_classifies_as_expected() {
         ("limit-reset", Some(1), |e| {
             *e == Exit::Limit {
                 reset: Some(at(RESET)),
+                window: Some("five_hour".to_owned()),
             }
         }),
         ("limit-legacy-reset", Some(1), |e| {
             *e == Exit::Limit {
                 reset: Some(at(RESET)),
+                window: None,
             }
         }),
         ("limit-no-reset", Some(1), |e| {
-            *e == Exit::Limit { reset: None }
+            *e == Exit::Limit {
+                reset: None,
+                window: Some("five_hour".to_owned()),
+            }
         }),
+        ("overloaded", Some(1), |e| *e == Exit::Overloaded),
+        ("rate-limited", Some(1), |e| *e == Exit::RateLimited),
         ("auth-expired", Some(1), |e| *e == Exit::Auth),
         ("crash-torn", Some(1), is_crash),
         ("crash-torn", None, is_crash),
@@ -95,23 +102,79 @@ fn each_fixture_classifies_as_expected() {
     }
 }
 
+/// Whether `exit` is a window limit with `reset`, whatever its window.
+fn is_limit_with(exit: &Exit, reset: Option<SystemTime>) -> bool {
+    matches!(exit, Exit::Limit { reset: r, .. } if *r == reset)
+}
+
 #[test]
 fn a_limit_yields_its_reset_or_none() {
+    for (name, reset) in [
+        ("limit-reset", Some(at(RESET))),
+        ("limit-legacy-reset", Some(at(RESET))),
+        ("limit-no-reset", None),
+    ] {
+        let exit = classify_fixture(name, Some(1));
+        assert!(is_limit_with(&exit, reset), "{name}: {exit:?}");
+    }
+}
+
+#[test]
+fn an_overload_is_retried_soon_not_a_window_limit() {
+    assert_eq!(classify_fixture("overloaded", Some(1)), Exit::Overloaded);
+    let result = r#"{"type":"result","subtype":"success","is_error":true,"session_id":"00000000-0000-4000-8000-053100000000","result":"API Error: Repeated 529 Overloaded errors","api_error_status":529,"terminal_reason":"api_error","uuid":"00000000-0000-4000-8000-153100000009"}"#;
+    let exit = ClaudeRunner::new("claude")
+        .classify_exit(ProcessExit { code: Some(1) }, &Tail::from_text(result));
+    assert_eq!(exit, Exit::Overloaded);
+}
+
+#[test]
+fn a_rate_limit_without_a_rejected_window_is_a_short_rate_limit() {
+    assert_eq!(classify_fixture("rate-limited", Some(1)), Exit::RateLimited);
+    // A rejected event wins over the 429 next to it.
+    assert!(matches!(
+        classify_fixture("limit-reset", Some(1)),
+        Exit::Limit { .. }
+    ));
+}
+
+#[test]
+fn a_window_limit_names_its_window_as_reported() {
+    let five_hour = Some("five_hour".to_owned());
     assert_eq!(
         classify_fixture("limit-reset", Some(1)),
         Exit::Limit {
-            reset: Some(at(RESET))
+            reset: Some(at(RESET)),
+            window: five_hour.clone(),
+        }
+    );
+    assert_eq!(
+        classify_fixture("limit-no-reset", Some(1)),
+        Exit::Limit {
+            reset: None,
+            window: five_hour,
         }
     );
     assert_eq!(
         classify_fixture("limit-legacy-reset", Some(1)),
         Exit::Limit {
-            reset: Some(at(RESET))
+            reset: Some(at(RESET)),
+            window: None,
         }
     );
+    let weekly = fixture("limit-reset").replace(
+        r#""status":"rejected","rateLimitType":"five_hour""#,
+        r#""status":"rejected","rateLimitType":"seven_day""#,
+    );
+    assert!(weekly.contains("seven_day"));
+    let exit = ClaudeRunner::new("claude")
+        .classify_exit(ProcessExit { code: Some(1) }, &Tail::from_text(&weekly));
     assert_eq!(
-        classify_fixture("limit-no-reset", Some(1)),
-        Exit::Limit { reset: None }
+        exit,
+        Exit::Limit {
+            reset: Some(at(RESET)),
+            window: Some("seven_day".to_owned()),
+        }
     );
 }
 
@@ -554,6 +617,19 @@ fn a_reset_in_milliseconds_is_read_as_milliseconds() {
         Some(RESET)
     );
     assert_eq!(legacy_reset("usage limit reached"), None);
+    let rejected = format!(
+        r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":{}}},"uuid":"00000000-0000-4000-8000-152200000009","session_id":"00000000-0000-4000-8000-052200000000"}}"#,
+        RESET * 1000
+    );
+    let exit = ClaudeRunner::new("claude")
+        .classify_exit(ProcessExit { code: Some(1) }, &Tail::from_text(&rejected));
+    assert_eq!(
+        exit,
+        Exit::Limit {
+            reset: Some(at(RESET)),
+            window: Some("five_hour".to_owned()),
+        }
+    );
 }
 
 #[test]

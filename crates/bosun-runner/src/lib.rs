@@ -12,8 +12,9 @@
 //!
 //! # What the classification trusts
 //!
-//! The exit classes are those of #7: [`Exit::Ok`], [`Exit::Question`], [`Exit::Limit`],
-//! [`Exit::Auth`], [`Exit::Crash`]. A runner never reads [`Exit::Question`] from output:
+//! The exit classes are those of #7 and #10: [`Exit::Ok`], [`Exit::Question`], [`Exit::Limit`]
+//! (a window limit), [`Exit::Overloaded`] and [`Exit::RateLimited`] (short, retried soon, never
+//! a window limit), [`Exit::Auth`], [`Exit::Crash`]. A runner never reads [`Exit::Question`] from output:
 //! a question is the transition a blocking `ask_question` call of `bosun-mcp` records, and
 //! nothing the agent writes in its messages ("I am done", "QUESTION: ...") changes the class
 //! (invariant 2 of #1). Usage is never read from the stream either: the transcript ingested by
@@ -223,11 +224,21 @@ pub enum Exit {
     /// The agent asked a blocking question. Never returned by [`Runner::classify_exit`]: it is
     /// the transition `ask_question` records, never something read from output.
     Question,
-    /// A usage limit: park until `reset` (or a default backoff when `None`), then resume.
+    /// A window limit: the account's usage window is spent; park until `reset` (or a default
+    /// backoff when `None`), then resume.
     Limit {
         /// When the limit resets, if the output said.
         reset: Option<SystemTime>,
+        /// The window the provider named, verbatim (`five_hour`, `seven_day`, or whatever else
+        /// it writes); `None` when it named none (the legacy text).
+        window: Option<String>,
     },
+    /// The provider is overloaded (status 529): retried after a short backoff, never a window
+    /// limit.
+    Overloaded,
+    /// A short, 429-class rate limit with no window named: retried after a short backoff,
+    /// never a window limit.
+    RateLimited,
     /// Authentication failed or expired: Needs you, retrying cannot help.
     Auth,
     /// Anything else.

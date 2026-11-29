@@ -1,0 +1,24 @@
+# #267: an overload and a short rate limit are not window limits; a window limit names its window.
+[[mutant]]
+name = "mutant_runner_overload_is_window_limit"
+breaks = "an overload (529) classifies as a window limit without a reset"
+package = "bosun-runner"
+test = "claude::tests::an_overload_is_retried_soon_not_a_window_limit"
+
+[[mutant]]
+name = "mutant_runner_rate_limit_is_window_limit"
+breaks = "a 429 without a rejected window classifies as a window limit without a reset"
+package = "bosun-runner"
+test = "claude::tests::a_rate_limit_without_a_rejected_window_is_a_short_rate_limit"
+
+[[mutant]]
+name = "mutant_runner_window_unread"
+breaks = "a window limit never names its window"
+package = "bosun-runner"
+test = "claude::tests::a_window_limit_names_its_window_as_reported"
+
+[[mutant]]
+name = "mutant_loop_busy_parks_default_backoff"
+breaks = "an overload or a short rate limit parks for the default backoff, not for minutes"
+package = "bosund"
+test = "executor::session::tests::an_overload_or_a_short_rate_limit_parks_for_minutes_not_hours"

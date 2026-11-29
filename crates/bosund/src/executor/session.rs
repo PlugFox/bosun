@@ -94,6 +94,11 @@ const PROVIDER: &str = "claude";
 /// How long the output is still read after the session's process ended.
 const DRAIN: Duration = Duration::from_secs(2);
 
+/// How long an overload or a short rate limit parks the item before its session is resumed
+/// (#10): the CLI has already retried the request itself before it gave up, so minutes, not the
+/// default backoff of a window limit.
+pub(crate) const BUSY_BACKOFF: Duration = Duration::from_mins(2);
+
 /// The shim's cap when no wall-clock budget is configured (E9: the shim is a deadman).
 pub(crate) const SHIM_CAP_UNBUDGETED: Duration = Duration::from_hours(24);
 
@@ -261,14 +266,28 @@ fn new_session_id(run: &Run) -> SessionId {
     SessionId::from_random_bytes(bytes)
 }
 
-pub(crate) fn exit_of(exit: &bosun_runner::Exit) -> Exit {
+/// The machine's exit for the runner's `exit`, at `now_ms` (the loop's clock): an overload or a
+/// short rate limit parks as a limit (uncounted, resumed by id) until `now_ms` plus
+/// [`BUSY_BACKOFF`].
+pub(crate) fn exit_of(exit: &bosun_runner::Exit, now_ms: i64) -> Exit {
     match *exit {
         bosun_runner::Exit::Ok => Exit::Ok,
         // Mutant: the loop reports a limit as a crash, which counts once retried (#7).
         bosun_runner::Exit::Limit { .. } if cfg!(mutant = "mutant_loop_limit_counts") => {
             Exit::Crash
         }
-        bosun_runner::Exit::Limit { reset } => Exit::Limit {
+        // Mutant (`mutant_loop_busy_parks_default_backoff`): they park for the default backoff.
+        bosun_runner::Exit::Overloaded | bosun_runner::Exit::RateLimited
+            if cfg!(mutant = "mutant_loop_busy_parks_default_backoff") =>
+        {
+            Exit::Limit { reset_ms: None }
+        }
+        bosun_runner::Exit::Overloaded | bosun_runner::Exit::RateLimited => Exit::Limit {
+            reset_ms: Some(
+                now_ms.saturating_add(i64::try_from(BUSY_BACKOFF.as_millis()).unwrap_or(i64::MAX)),
+            ),
+        },
+        bosun_runner::Exit::Limit { reset, .. } => Exit::Limit {
             reset_ms: reset.and_then(|t| {
                 t.duration_since(UNIX_EPOCH)
                     .ok()
@@ -1482,7 +1501,10 @@ async fn follow(
     let (exit, published) = match status {
         Some(status) => {
             let code = status.ok().and_then(|s| s.code());
-            let exit = exit_of(&runner.classify_exit(ProcessExit { code }, &tail));
+            let exit = exit_of(
+                &runner.classify_exit(ProcessExit { code }, &tail),
+                shared.deps.clock.wall_ms(),
+            );
             (exit, Some(exit))
         }
         // Killed by the daemon: recorded as a crash; the machine has moved on already.
@@ -2033,6 +2055,29 @@ async fn end(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overload_or_a_short_rate_limit_parks_for_minutes_not_hours() {
+        const T: i64 = 946_684_800_000;
+        for busy in [
+            bosun_runner::Exit::Overloaded,
+            bosun_runner::Exit::RateLimited,
+        ] {
+            assert_eq!(
+                exit_of(&busy, T),
+                Exit::Limit {
+                    reset_ms: Some(T + 120_000)
+                },
+                "{busy:?}"
+            );
+        }
+        assert!(BUSY_BACKOFF <= Duration::from_mins(5));
+        let window = bosun_runner::Exit::Limit {
+            reset: None,
+            window: Some("five_hour".to_owned()),
+        };
+        assert_eq!(exit_of(&window, T), Exit::Limit { reset_ms: None });
+    }
 
     /// #7: what the daemon could not prepare for the spawn under the shim (the shim's copy, its
     /// directory) is not the agent's fast death, and the breaker does not observe it; a spawn

@@ -107,3 +107,7 @@ class of each file, with its exit code, is the table in `each_fixture_classifies
 | 8 | `permission-denied.jsonl` | a `git push` refused by the deny list (`permission_denied`, an error tool result), then a normal end | ok |
 | 9 | `question-text.jsonl` | a normal end whose final text asks a question and says "I am done" | ok: text is never a question |
 | 10 | `background-out.jsonl` (#0) | a background command that finishes, a background agent still live at the end, an ambient task | ok |
+| 11 | `overloaded.jsonl` | init, a Bash call and its result, an allowed rate-limit event, an API error with status 529 and `overloaded_error`, an error result with 529 | overloaded: retried soon, not a window limit |
+| 12 | `rate-limited.jsonl` | the same with a `rate_limit` API error (429, `rate_limit_error`) and an error result with 429; the only rate-limit event is allowed | rate limited: a short rate limit, not a window limit |
+
+Files 11 and 12 are case 53: their ids carry `053` (`53` in a message or tool-use id) where the others carry `052`, with sessions 1 and 2; their shapes are inferred, not observed.

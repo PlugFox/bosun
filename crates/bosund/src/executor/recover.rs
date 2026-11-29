@@ -97,11 +97,11 @@ fn bare_card(id: bosun_queue::ItemId) -> Card {
 /// The exit `text` (a session's output kept on disk) shows, read as the runner reads a
 /// session's tail: a successful `result` event the CLI printed before the daemon died is a
 /// session that ended (the CLI exits 0 after it); a limit or an expired login is that; anything
-/// else is a crash.
-pub(crate) fn classify_tail(text: &str) -> Exit {
+/// else is a crash. `now_ms` is the loop's clock, from which an overload's short backoff runs.
+pub(crate) fn classify_tail(text: &str, now_ms: i64) -> Exit {
     let runner = bosun_runner::claude::ClaudeRunner::new("claude");
     let exit = runner.classify_exit(ProcessExit { code: Some(0) }, &Tail::from_text(text));
-    session::exit_of(&exit)
+    session::exit_of(&exit, now_ms)
 }
 
 impl Loop {
@@ -691,7 +691,7 @@ impl Loop {
             text
         })
         .await?;
-        Some(classify_tail(&text))
+        Some(classify_tail(&text, self.shared.deps.clock.wall_ms()))
     }
 
     /// What the claim of `item` found, from the store (#68): the snapshot, the base with its
@@ -896,7 +896,7 @@ mod tests {
 
     #[test]
     fn a_tail_with_a_successful_result_is_an_ended_session() {
-        assert_eq!(classify_tail(&fixture("normal-end.jsonl")), Exit::Ok);
+        assert_eq!(classify_tail(&fixture("normal-end.jsonl"), 0), Exit::Ok);
     }
 
     #[test]
@@ -906,7 +906,7 @@ mod tests {
             .lines()
             .filter(|l| !l.contains("\"type\":\"result\""))
             .collect();
-        assert_eq!(classify_tail(&cut.join("\n")), Exit::Crash);
-        assert_eq!(classify_tail(""), Exit::Crash);
+        assert_eq!(classify_tail(&cut.join("\n"), 0), Exit::Crash);
+        assert_eq!(classify_tail("", 0), Exit::Crash);
     }
 }

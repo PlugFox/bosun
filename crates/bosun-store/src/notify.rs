@@ -30,7 +30,8 @@ use crate::read::Reader;
 pub struct NewNotice {
     /// The event's dedup key: a second notice with it queues nothing.
     pub key: String,
-    /// `needs_you`, `repo_paused`, `ready_drained` or `resource_unhealthy`.
+    /// `needs_you`, `repo_paused`, `ready_drained`, `resource_unhealthy`,
+    /// `session_needs_you` or `session_done`.
     pub event: String,
     /// The repository's configuration name; never its path, which names a local layout and a
     /// user in an external message.

@@ -187,6 +187,17 @@ async fn a_needs_you_item_of_one_identity_never_reaches_another_identitys_channe
 /// Adds the `fake` channel `ops` of `identity` for `needs_you` with no minimum gap, writing to
 /// `sink` with the further parameters `params`.
 async fn channel_with(world: &World, identity: &str, sink: &str, params: &[(&str, &str)]) {
+    channel_gap(world, identity, sink, params, 0).await;
+}
+
+/// [`channel_with`], with a minimum gap of `min_gap_s` seconds.
+async fn channel_gap(
+    world: &World,
+    identity: &str,
+    sink: &str,
+    params: &[(&str, &str)],
+    min_gap_s: u64,
+) {
     let mut all = serde_json::Map::new();
     all.insert("sink".to_owned(), json!(sink));
     for (key, value) in params {
@@ -202,7 +213,7 @@ async fn channel_with(world: &World, identity: &str, sink: &str, params: &[(&str
                 "kind": "fake",
                 "params": all,
                 "events": ["needs_you"],
-                "min_gap_s": 0,
+                "min_gap_s": min_gap_s,
             }),
         )
         .await;
@@ -424,5 +435,35 @@ async fn a_mark_refused_twice_is_logged_at_stop() {
         .position(|l| l.contains("is pending at the stop"));
     let lost_at = lines.iter().position(|l| l.contains("is lost at the stop"));
     assert!(pending_at < lost_at, "{lines:#?}");
+    world.close().await;
+}
+
+/// #9, #208: notices queued within a channel's minimum gap after a message go out as one
+/// message once the gap has passed, through the drainer (`mutant_outbox_gap_ignored`: the
+/// drainer passes no gap, and each goes out at its own pass).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_burst_within_the_gap_is_sent_as_one_message_after_it() {
+    const SINK: &str = "notify-outbox-tests-burst";
+    let world = World::new().await;
+    channel_gap(&world, "a", SINK, &[], 2).await;
+    // The channel never sent: the first notice goes out at once.
+    queue(&world, "a", "alpha", "needs_you:alpha#2/t1").await;
+    wait_for("the first message", Duration::from_secs(10), async || {
+        bosun_notify::fake::sent(SINK).len() == 1
+    })
+    .await;
+    queue(&world, "a", "alpha", "needs_you:alpha#2/t2").await;
+    // At least four polls of the drainer, still within the gap.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    queue(&world, "a", "alpha", "needs_you:alpha#2/t3").await;
+
+    wait_for("the second message", Duration::from_secs(10), async || {
+        bosun_notify::fake::sent(SINK).len() >= 2
+    })
+    .await;
+    tokio::time::sleep(SETTLE).await;
+    let sent = bosun_notify::fake::sent(SINK);
+    assert_eq!(sent.len(), 2, "{sent:#?}");
+    assert!(sent[1].starts_with("bosun a: 2 notices"), "{sent:#?}");
     world.close().await;
 }

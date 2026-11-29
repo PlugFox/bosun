@@ -41,6 +41,8 @@ pub const EVENTS: &[&str] = &[
     "repo_paused",
     "ready_drained",
     "resource_unhealthy",
+    "session_needs_you",
+    "session_done",
 ];
 
 /// Params of `notify.channel.add`.

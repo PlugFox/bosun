@@ -17,6 +17,8 @@
 //!   states, reasons and numbers only.
 //! - [`policy`]: when a channel's pending notices go out (the minimum gap, the coalescing, the
 //!   maximum age, the backoff), pure.
+//! - [`interactive`]: when a hook call of an interactive session (one a person runs, outside
+//!   any run) is a "needs you" or a "done" (#208), pure.
 //!
 //! Channels belong to an identity (#2): an entry name carries the identity, and there is no
 //! channel shared across identities.
@@ -25,6 +27,7 @@
 //! composes it with the store.
 
 pub mod fake;
+pub mod interactive;
 pub mod policy;
 pub mod render;
 pub mod secret;

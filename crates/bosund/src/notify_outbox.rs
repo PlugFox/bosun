@@ -60,7 +60,7 @@ const POLL: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
 
 /// The longest message, in characters.
-pub(crate) const CAP: usize = 3_500;
+pub(crate) const CAP: usize = bosun_notify::TEXT_CAP;
 
 /// How long a stop waits for the pass in flight: a send's own timeout and a few seconds for its
 /// mark.
@@ -298,7 +298,12 @@ impl Drainer {
                 return;
             }
         };
-        let gap = i64::try_from(channel.min_gap_ms).unwrap_or(i64::MAX);
+        // Mutant (`mutant_outbox_gap_ignored`): the drainer passes no gap to the policy.
+        let gap = if cfg!(mutant = "mutant_outbox_gap_ignored") {
+            0
+        } else {
+            i64::try_from(channel.min_gap_ms).unwrap_or(i64::MAX)
+        };
         let decision = policy::decide(
             &pending
                 .iter()

@@ -13,7 +13,8 @@ use std::fmt::Write as _;
 /// One queued notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    /// `needs_you`, `repo_paused`, `ready_drained` or `resource_unhealthy`.
+    /// `needs_you`, `repo_paused`, `ready_drained`, `resource_unhealthy`, `session_needs_you`
+    /// or `session_done`.
     pub event: String,
     /// The repository's configuration name.
     pub repo: String,
@@ -24,7 +25,9 @@ pub struct Notice {
     /// instance) and `failure` (`exit <code>`, `timeout` or `cannot start`, never the probe's
     /// output) of `resource_unhealthy`, and for a quarantine (#206) `quarantine` (`set` by the
     /// watch that quarantined the resource, with `grace_s`; `holds` when another identity's card
-    /// waits on it), whose `failure` is a word class too.
+    /// waits on it), whose `failure` is a word class too; `session` (the first 8 characters of
+    /// an interactive session's id) and `kind` of `session_needs_you`, `session` and
+    /// `elapsed_s` of `session_done`.
     pub facts: BTreeMap<String, String>,
 }
 
@@ -74,11 +77,37 @@ impl Notice {
                     self.fact("failure"),
                 ),
             },
+            "session_needs_you" => format!(
+                "session {} in {} needs you ({})",
+                self.fact("session"),
+                self.repo,
+                self.fact("kind"),
+            ),
+            "session_done" => format!(
+                "session {} in {} done after {}",
+                self.fact("session"),
+                self.repo,
+                self.facts
+                    .get("elapsed_s")
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .map_or_else(|| "?".to_owned(), elapsed),
+            ),
             other => match &self.item {
                 Some(item) => format!("repository {}: {other} ({item})", self.repo),
                 None => format!("repository {}: {other}", self.repo),
             },
         }
+    }
+}
+
+/// `secs` as a message says it: `42s`, `4m12s` or `1h05m`.
+fn elapsed(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3_600 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h{:02}m", secs / 3_600, secs % 3_600 / 60)
     }
 }
 
@@ -205,6 +234,30 @@ mod tests {
             render("a", &[unhealthy], 3_500),
             "bosun a: resource rig fails its probe (exit 1); demo#4 waits"
         );
+
+        let session = |event: &str, fact: (&str, &str)| Notice {
+            event: event.to_owned(),
+            repo: "demo".to_owned(),
+            item: None,
+            facts: BTreeMap::from([
+                ("session".to_owned(), "1a2b3c4d".to_owned()),
+                (fact.0.to_owned(), fact.1.to_owned()),
+            ]),
+        };
+        assert_eq!(
+            render(
+                "a",
+                &[session("session_needs_you", ("kind", "permission_prompt"))],
+                3_500
+            ),
+            "bosun a: session 1a2b3c4d in demo needs you (permission_prompt)"
+        );
+        for (secs, shown) in [("42", "42s"), ("252", "4m12s"), ("3900", "1h05m")] {
+            assert_eq!(
+                render("a", &[session("session_done", ("elapsed_s", secs))], 3_500),
+                format!("bosun a: session 1a2b3c4d in demo done after {shown}")
+            );
+        }
 
         let token = format!("ghp_{}", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
         let leaky = needs_you("demo#5", &token, 1);

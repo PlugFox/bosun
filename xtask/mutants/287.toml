@@ -1,0 +1,18 @@
+# #287 (#10): a repository removed on reload stops its loop and is no longer served.
+[[mutant]]
+name = "mutant_reload_removed_loop_runs_on"
+breaks = "a removed repository's loop never stops: it runs on until the next daemon start"
+package = "bosund"
+test = "loops::tests::a_removed_repository_s_loop_ends_once_nothing_of_it_is_in_flight_or_waits_to_be_sent"
+
+[[mutant]]
+name = "mutant_reload_removed_outbox_dropped"
+breaks = "a removed repository's loop stops with board writes pending: the Needs-you comment is lost with the drainer"
+package = "bosund"
+test = "loops::tests::a_removed_repository_s_loop_ends_once_nothing_of_it_is_in_flight_or_waits_to_be_sent"
+
+[[mutant]]
+name = "mutant_reload_removed_stays_listed"
+breaks = "a removed repository whose loop ended stays served, and a rename at its path waits for ever"
+package = "bosund"
+test = "loops::tests::a_removed_repository_leaves_the_served_set_once_its_loop_ended"

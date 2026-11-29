@@ -83,6 +83,14 @@ impl Commits {
         })
     }
 
+    /// Forgets the scans of the repository `name`, no longer served (#10).
+    pub(crate) fn forget(&self, name: &str) {
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
+    }
+
     /// The last scan of the repository named `name`.
     pub(crate) fn state(&self, name: &str) -> ScanState {
         self.states

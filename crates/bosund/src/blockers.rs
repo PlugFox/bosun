@@ -51,6 +51,18 @@ impl Blockers {
         probing.insert(repo.to_owned(), list);
     }
 
+    /// Forgets both lists of `repo`, no longer served (#10).
+    pub(crate) fn forget(&self, repo: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(repo);
+        self.probing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(repo);
+    }
+
     /// The cards of `repo` that wait on a failing probe, in board order.
     pub(crate) fn probing_of(&self, repo: &str) -> Vec<ProbeWait> {
         let probing = self.probing.lock().unwrap_or_else(PoisonError::into_inner);

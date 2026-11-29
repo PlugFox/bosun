@@ -20,6 +20,13 @@
 //! (a rename: its store row is the served one's, #132) waits until that one is gone. An
 //! identity added on reload waits for the next daemon start.
 //!
+//! A repository removed from the configuration claims nothing new, and its item in flight
+//! goes to Needs you; its loop then stops once nothing of it is in flight and its board writes
+//! are sent, or after [`REMOVED_GRACE_MS`] ([`may_end`]). Every loop's task reports its end to
+//! the registry, which then stops serving a repository no longer configured ([`Step::Drop`]):
+//! out of its identity's set, the commit scan, the blockers and the baseline. Its items and
+//! history stay in the store, and are its own again if it is configured again later.
+//!
 //! [`RepoSet`]: crate::repo_set::RepoSet
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,7 +37,7 @@ use std::time::Duration;
 use bosun_client::Endpoint;
 use bosun_config::{Config, Repo};
 use bosun_proc::{NativeSpawner, SystemPower};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::config_watch::Baseline;
@@ -39,6 +46,32 @@ use crate::state::{Served, State};
 
 /// How often a repository's loop polls its board and wakes a parked item.
 pub(crate) const LOOP_POLL: Duration = Duration::from_secs(2);
+
+/// How long (ms) a removed repository's loop waits for its board writes before it stops
+/// anyway (#10): the board may be down, or the kill switch holds the writes (#67). The rows
+/// left wait in the store and go out if the repository is configured again.
+pub(crate) const REMOVED_GRACE_MS: i64 = 600_000;
+
+/// Whether the loop of a repository missing from the configuration since `gone_since_ms`
+/// (`None`: still configured) may stop at `now_ms`: nothing of it is in flight, and no board
+/// write of it is pending (`pending_writes`) or [`REMOVED_GRACE_MS`] has passed since it went.
+pub(crate) fn may_end(
+    gone_since_ms: Option<i64>,
+    in_flight: bool,
+    pending_writes: usize,
+    now_ms: i64,
+) -> bool {
+    // Mutant (`mutant_reload_removed_loop_runs_on`): the loop never stops.
+    if cfg!(mutant = "mutant_reload_removed_loop_runs_on") {
+        return false;
+    }
+    let Some(since) = gone_since_ms else {
+        return false;
+    };
+    // Mutant (`mutant_reload_removed_outbox_dropped`): the pending writes are not looked at.
+    let sent = pending_writes == 0 || cfg!(mutant = "mutant_reload_removed_outbox_dropped");
+    !in_flight && (sent || now_ms.saturating_sub(since) >= REMOVED_GRACE_MS)
+}
 
 /// Builds the options and the dependencies of one repository's loop.
 pub(crate) trait Make: Send + Sync {
@@ -217,19 +250,34 @@ pub(crate) enum Step {
     Add(String),
     /// The repository `name` is at the path of `behind`, still served: it waits for it to go.
     Wait { name: String, behind: String },
+    /// Stop serving the repository of this name: it left the configuration and its loop
+    /// ended (or it never had one).
+    Drop(String),
 }
 
-/// The steps of a reload to `now`, by name, given the identities the daemon serves (`served`)
-/// and the repositories it lists (`listed`): a repository of `now` not listed, of a served
-/// identity, is added, unless a listed one of another name has its key (a rename at the same
-/// path), which it waits for. A listed repository gives no step: its changes wait for the next
-/// start (`config_watch::restart_only`); so does one of an identity not served.
+/// The steps of a reload to `now`, by name, given the identities the daemon serves (`served`),
+/// the repositories it lists (`listed`) and those whose loops run (`running`). First, a listed
+/// repository missing from `now` whose loop does not run is dropped. Then a repository of
+/// `now` not listed, of a served identity, is added, unless a listed one of another name, not
+/// dropped, has its key (a rename at the same path), which it waits for. A listed repository
+/// still configured gives no step: its changes wait for the next start
+/// (`config_watch::restart_only`); so does one of an identity not served.
 pub(crate) fn steps(
     now: &Config,
     served: &BTreeSet<String>,
     listed: &BTreeMap<String, Started>,
+    running: &BTreeSet<String>,
 ) -> Vec<Step> {
-    let mut steps = Vec::new();
+    // Mutant (`mutant_reload_removed_stays_listed`): nothing is dropped.
+    let dropped: BTreeSet<&String> = if cfg!(mutant = "mutant_reload_removed_stays_listed") {
+        BTreeSet::new()
+    } else {
+        listed
+            .keys()
+            .filter(|name| !now.repos.contains_key(*name) && !running.contains(*name))
+            .collect()
+    };
+    let mut steps: Vec<Step> = dropped.iter().map(|n| Step::Drop((*n).clone())).collect();
     for (name, repo) in &now.repos {
         if listed.contains_key(name) {
             continue;
@@ -241,7 +289,9 @@ pub(crate) fn steps(
         }
         let behind = listed
             .iter()
-            .find(|(other, started)| *other != name && started.key == repo.key)
+            .find(|(other, started)| {
+                *other != name && started.key == repo.key && !dropped.contains(other)
+            })
             .map(|(other, _)| other.clone());
         match behind {
             // Mutant (`mutant_reload_add_beside_running`): a rename runs beside the old loop.
@@ -288,6 +338,9 @@ pub(crate) struct Loops {
     /// The last refusal logged of each repository not served, so each is logged once until
     /// its text changes.
     said: BTreeMap<String, String>,
+    /// Each loop's task sends its repository's name here when its loop ends, for any reason.
+    ended_tx: mpsc::UnboundedSender<String>,
+    ended: mpsc::UnboundedReceiver<String>,
 }
 
 impl std::fmt::Debug for Loops {
@@ -316,6 +369,7 @@ impl Loops {
         config: watch::Receiver<Arc<Config>>,
         spawn: Spawn,
     ) -> Self {
+        let (ended_tx, ended) = mpsc::unbounded_channel();
         Self {
             make,
             config,
@@ -323,6 +377,8 @@ impl Loops {
             running: BTreeMap::new(),
             listed: BTreeMap::new(),
             said: BTreeMap::new(),
+            ended_tx,
+            ended,
         }
     }
 
@@ -347,7 +403,13 @@ impl Loops {
         };
         let (options, deps) = self.make.parts(name, served, &board);
         crate::log::log!("bosund: repository {name}: the loop runs");
-        let handle = (self.spawn)(options, deps, self.config.clone());
+        let inner = (self.spawn)(options, deps, self.config.clone());
+        let (ended, ended_name) = (self.ended_tx.clone(), name.to_owned());
+        let handle = tokio::spawn(async move {
+            // Ended, aborted or panicked: the loop runs no more.
+            let _ = inner.await;
+            let _ = ended.send(ended_name);
+        });
         self.running
             .insert(name.to_owned(), (Started::of(repo), handle));
         true
@@ -365,9 +427,10 @@ impl Loops {
     }
 
     /// Follows the configuration on `config` until its sender is gone, then waits for every
-    /// loop to end: at each change, serves each repository added under an identity of
-    /// `state` ([`steps`]). `baseline` is the configuration as served, which a repository
-    /// served here joins; `operator_file` is the operator token's file.
+    /// loop to end: at each change, and at each loop's end, serves each repository added under
+    /// an identity of `state` and stops serving each removed one whose loop ended ([`steps`]).
+    /// `baseline` is the configuration as served, which a repository served here joins and a
+    /// dropped one leaves; `operator_file` is the operator token's file.
     pub(crate) async fn run(
         mut self,
         state: Arc<State>,
@@ -376,10 +439,22 @@ impl Loops {
         operator_file: PathBuf,
     ) {
         let served: BTreeSet<String> = state.identities.keys().cloned().collect();
-        while config.changed().await.is_ok() {
+        loop {
+            tokio::select! {
+                changed = config.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                Some(name) = self.ended.recv() => {
+                    self.running.remove(&name);
+                }
+            }
             let now = config.borrow_and_update().clone();
-            for step in steps(&now, &served, &self.listed) {
+            let running: BTreeSet<String> = self.running.keys().cloned().collect();
+            for step in steps(&now, &served, &self.listed, &running) {
                 match step {
+                    Step::Drop(name) => self.drop_repo(&state, &name, &baseline),
                     Step::Wait { name, behind } => {
                         let line = format!(
                             "bosund: repository {name} is added at the path of {behind}, which \
@@ -396,6 +471,25 @@ impl Loops {
             }
         }
         self.join().await;
+    }
+
+    /// Stops serving the repository `name`, removed from the configuration, whose loop ended:
+    /// out of its identity's set (status, queue, lint, heat), its commit scan, the blockers,
+    /// the registry's lists and `baseline`. Its items and history stay in the store.
+    fn drop_repo(&mut self, state: &State, name: &str, baseline: &Baseline) {
+        if let Some(started) = self.listed.remove(name)
+            && let Some(served) = state.identities.get(&started.identity)
+        {
+            served.repos.remove(name);
+            served.commits.forget(name);
+        }
+        state.blockers.forget(name);
+        self.said.remove(name);
+        baseline.unserve(name);
+        crate::log::log!(
+            "bosund: repository {name} is no longer served; its items and history stay in the \
+             store"
+        );
     }
 
     /// Logs `line` of the repository `name` unless it is the last one logged of it.
@@ -758,6 +852,7 @@ mod tests {
         let before = configured(d, &[("demo", "repo", "test", "demo.toml")]);
         let listed = listed(&before, &["demo"]);
         let served: BTreeSet<String> = ["test".to_owned()].into();
+        let running: BTreeSet<String> = ["demo".to_owned()].into();
         let added = [Step::Add("beta".to_owned())];
         let now = configured(
             d,
@@ -767,7 +862,7 @@ mod tests {
                 ("gamma", "gamma", "other", "gamma.toml"),
             ],
         );
-        assert_eq!(steps(&now, &served, &listed), added);
+        assert_eq!(steps(&now, &served, &listed, &running), added);
         let changed = configured(
             d,
             &[
@@ -777,7 +872,7 @@ mod tests {
             ],
         );
         assert_ne!(changed.repos["demo"].queue, before.repos["demo"].queue);
-        assert_eq!(steps(&changed, &served, &listed), added);
+        assert_eq!(steps(&changed, &served, &listed, &running), added);
     }
 
     /// #10, #132: a repository added at the path of a listed one of another name (a rename)
@@ -789,9 +884,10 @@ mod tests {
         let before = configured(d, &[("demo", "repo", "test", "demo.toml")]);
         let listed = listed(&before, &["demo"]);
         let served: BTreeSet<String> = ["test".to_owned()].into();
+        let running: BTreeSet<String> = ["demo".to_owned()].into();
         let renamed = configured(d, &[("alpha", "repo", "test", "demo.toml")]);
         assert_eq!(
-            steps(&renamed, &served, &listed),
+            steps(&renamed, &served, &listed, &running),
             [Step::Wait {
                 name: "alpha".to_owned(),
                 behind: "demo".to_owned(),
@@ -799,8 +895,71 @@ mod tests {
         );
         let elsewhere = configured(d, &[("alpha", "alpha", "test", "demo.toml")]);
         assert_eq!(
-            steps(&elsewhere, &served, &listed),
+            steps(&elsewhere, &served, &listed, &running),
             [Step::Add("alpha".to_owned())]
+        );
+    }
+
+    /// #10: a removed repository's loop stops only when the repository is gone, nothing of it
+    /// is in flight, and its board writes are sent or the grace has passed.
+    #[test]
+    fn a_removed_repository_s_loop_ends_once_nothing_of_it_is_in_flight_or_waits_to_be_sent() {
+        let t = 1_700_000_000_000;
+        assert!(!may_end(None, false, 0, t), "still configured");
+        assert!(!may_end(Some(t), true, 0, t), "an item in flight");
+        assert!(
+            !may_end(Some(t), false, 2, t + REMOVED_GRACE_MS - 1),
+            "board writes wait to be sent"
+        );
+        assert!(
+            may_end(Some(t), false, 2, t + REMOVED_GRACE_MS),
+            "the grace passed"
+        );
+        assert!(
+            may_end(Some(t), false, 0, t),
+            "nothing in flight or pending"
+        );
+    }
+
+    /// #10: a listed repository missing from the configuration is dropped once its loop ended
+    /// (or it never had one); a rename at the same path waits for the old loop, then is a drop
+    /// and an addition.
+    #[test]
+    fn a_removed_repository_leaves_the_served_set_once_its_loop_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let served: BTreeSet<String> = ["test".to_owned()].into();
+        let before = configured(
+            d,
+            &[
+                ("demo", "repo", "test", "demo.toml"),
+                ("bare", "bare", "test", "bare.toml"),
+            ],
+        );
+        let both = listed(&before, &["demo", "bare"]);
+        let none = configured(d, &[]);
+        let demo: BTreeSet<String> = ["demo".to_owned()].into();
+        assert_eq!(
+            steps(&none, &served, &both, &demo),
+            [Step::Drop("bare".to_owned())]
+        );
+        assert_eq!(
+            steps(&none, &served, &both, &BTreeSet::new()),
+            [Step::Drop("bare".to_owned()), Step::Drop("demo".to_owned())]
+        );
+
+        let listed = listed(&before, &["demo"]);
+        let renamed = configured(d, &[("alpha", "repo", "test", "demo.toml")]);
+        assert_eq!(
+            steps(&renamed, &served, &listed, &demo),
+            [Step::Wait {
+                name: "alpha".to_owned(),
+                behind: "demo".to_owned(),
+            }],
+        );
+        assert_eq!(
+            steps(&renamed, &served, &listed, &BTreeSet::new()),
+            [Step::Drop("demo".to_owned()), Step::Add("alpha".to_owned())]
         );
     }
 

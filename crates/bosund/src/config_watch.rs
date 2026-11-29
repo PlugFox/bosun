@@ -32,16 +32,21 @@
 //! the one it started with, with each repository a reload served put in as it was served.
 //!
 //! So [`restart_only`] names, against that baseline: a repository added under an identity the
-//! daemon does not serve; a repository removed; a repository's `identity`, `queue` or `path` changed (the loop reads
+//! daemon does not serve; a repository's `identity`, `queue` or `path` changed (the loop reads
 //! `path` live, but its ingest, commit reader and board keep the old one, a mixed state that
 //! only a start ends); an identity added or removed, or any of its fields changed (each is
 //! read by one of the above); a resource added, removed or changed. Nothing else gives a line.
 //! Each line is logged once, after the reload line ([`Pending`]); an edit that puts a field
 //! back clears its line, and a line that comes back is logged again.
 //!
-//! A repository removed from the configuration keeps its loop until the next start, but the
-//! loop claims nothing new (its `lookup` fails), and its item in flight goes to Needs you
-//! (`config_changed`: the repository's hashes are gone, which counts as a change).
+//! A repository removed from the configuration gives no line either: its loop claims nothing
+//! new (its `lookup` fails), its item in flight goes to Needs you (`config_changed`: the
+//! repository's hashes are gone, which counts as a change), and the loop stops once nothing of
+//! it is in flight and its board writes are sent, or after `loops::REMOVED_GRACE_MS` with the
+//! rest kept in the store (`loops::may_end`). The registry then stops serving it
+//! (`loops::Step::Drop`: out of its identity's set, the commit scan, the blockers and the
+//! baseline); its items and history stay in the store. Configured again before its loop
+//! stopped, it goes on; after, it is added as any new repository.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -134,6 +139,14 @@ impl Baseline {
         next.repos.insert(name.to_owned(), repo.clone());
         *guard = Arc::new(next);
     }
+
+    /// Records that the repository `name` is no longer served.
+    pub(crate) fn unserve(&self, name: &str) {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = Config::clone(&guard);
+        next.repos.remove(name);
+        *guard = Arc::new(next);
+    }
 }
 
 /// Every difference between the configuration the daemon serves (`served`, its [`Baseline`])
@@ -157,10 +170,6 @@ pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
                     ));
                 }
             }
-            (Some(_), None) => lines.push(format!(
-                "repository {name} is removed: its loop claims nothing new and its item in \
-                 flight goes to Needs you; the rest {NEXT_START}"
-            )),
             (Some(before), Some(after)) => {
                 // Mutant (`mutant_reload_misses_queue_change`): the queue is not compared.
                 let queue = before.queue != after.queue
@@ -177,7 +186,9 @@ pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
                     }
                 }
             }
-            (None, None) => {}
+            // A repository removed: the reload stops its loop and stops serving it
+            // (`loops::Loops::run`).
+            (Some(_) | None, None) => {}
         }
     }
     for (name, before, after) in pairs(&served.identities, &now.identities) {
@@ -523,13 +534,7 @@ mod tests {
             d.join("claude").display(),
             d.join("db").join("bosun.db").display(),
         ));
-        assert_eq!(
-            restart_only(&start, &without),
-            [
-                "repository demo is removed: its loop claims nothing new and its item in \
-                 flight goes to Needs you; the rest takes effect at the next daemon start"
-            ],
-        );
+        assert_eq!(restart_only(&start, &without), Vec::<String>::new());
     }
 
     /// #9: the presets are read at start, so a change of one waits for the next start.

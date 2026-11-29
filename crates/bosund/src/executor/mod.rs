@@ -629,6 +629,10 @@ struct Linted {
 }
 
 /// The loop of one repository.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent conditions of one loop, not states of one machine"
+)]
 pub(crate) struct Loop {
     shared: Arc<Shared>,
     config: watch::Receiver<Arc<Config>>,
@@ -679,6 +683,12 @@ pub(crate) struct Loop {
     /// The repository and its identity as the last poll that resolved them saw them: a lease
     /// released after the repository left the configuration (#186) is watched with them (#206).
     known: Option<(Repo, Identity)>,
+    /// Since when (wall ms) the repository has been missing from the configuration (#10):
+    /// `None` while it is configured.
+    gone_since: Option<i64>,
+    /// The repository is removed and nothing of it is in flight or waits to be sent
+    /// ([`crate::loops::may_end`]): the loop stops.
+    removed: bool,
 }
 
 /// Aborts its task when dropped: the drainer ends with its loop.
@@ -760,12 +770,15 @@ impl Loop {
             streak: breaker::Streak::default(),
             claimed_since_drained: None,
             known: None,
+            gone_since: None,
+            removed: false,
         }
     }
 
     /// Runs until the store refuses a write other than a stale transition (the loop cannot
     /// record what it does any more; a stale transition costs its item only,
-    /// [`Loop::stale_refused`]) or
+    /// [`Loop::stale_refused`]), the repository is removed from the configuration and nothing
+    /// of it is in flight or waits to be sent ([`Loop::check_removed`], #10), or
     /// the configuration channel closes (the daemon stops). At a stop the task in flight is sent
     /// [`Signal::Detach`] and awaited: a session under its shim is left running for the next
     /// daemon (E22), anything else is killed. Aborting the task kills the child in flight: its
@@ -775,7 +788,7 @@ impl Loop {
         let mut drainer = None;
         let mut tick = tokio::time::interval(self.shared.options.poll);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        while !self.halted {
+        while !self.halted && !self.removed {
             if drainer.is_none() && self.recovered {
                 drainer = Some(AbortOnDrop(tokio::spawn(outbox::run(
                     self.shared.clone(),
@@ -1238,8 +1251,8 @@ impl Loop {
         match claim::hashes(&config, &self.shared.options.repo) {
             Some((repo, policy)) => repo != claimed.repo_hash || policy != claimed.policy_hash,
             // The repository was removed from the configuration (#186): its item in flight
-            // goes to Needs you (`config_changed`), and its loop claims nothing new
-            // (`schedule`).
+            // goes to Needs you (`config_changed`), its loop claims nothing new (`schedule`),
+            // and the loop stops once the item has left it (`check_removed`, #10).
             // Mutant (`mutant_loop_removed_repo_keeps_item`): a removed repository counts as
             // unchanged.
             None => !cfg!(mutant = "mutant_loop_removed_repo_keeps_item"),
@@ -2088,6 +2101,10 @@ impl Loop {
             }
             return;
         }
+        self.check_removed().await;
+        if self.removed {
+            return;
+        }
         let clock = &self.shared.deps.clock;
         let gap = self.gaps.observe(clock.wall_ms(), clock.mono());
         if let Some(gap) = gap
@@ -2136,6 +2153,40 @@ impl Loop {
             rate.as_ref(),
             wall,
         );
+    }
+
+    /// Whether the repository is still configured (#10): a removed one's loop stops
+    /// (`removed`) once nothing of it is in flight and its board writes are sent, or
+    /// after [`crate::loops::REMOVED_GRACE_MS`] with the rest kept in the store. Configured
+    /// again before that, it goes on.
+    async fn check_removed(&mut self) {
+        let now = self.shared.deps.clock.wall_ms();
+        let repo = &self.shared.options.repo;
+        if lookup(&self.config(), repo).is_some() {
+            self.gone_since = None;
+            return;
+        }
+        let since = *self.gone_since.get_or_insert(now);
+        let pending = match outbox::pending(&self.shared.deps.reader, repo).await {
+            Ok(rows) => rows.len(),
+            Err(e) => {
+                self.shared
+                    .trouble(format!("the outbox cannot be read: {e}"));
+                return;
+            }
+        };
+        if crate::loops::may_end(Some(since), self.current.is_some(), pending, now) {
+            self.removed = true;
+            let rest = if pending > 0 {
+                format!("; {pending} board writes wait until it is configured again")
+            } else {
+                String::new()
+            };
+            crate::log::log!(
+                "bosund: repository {repo} is removed from the configuration and nothing of it \
+                 is in flight: its loop stops{rest}"
+            );
+        }
     }
 
     /// The board's quota as last seen, and the Unix seconds now, for [`board::Pace`].
@@ -2197,9 +2248,9 @@ impl Loop {
     async fn schedule(&mut self) {
         let config = self.config();
         let repo_name = self.shared.options.repo.clone();
-        // A repository removed from the configuration claims nothing new (#186): its loop runs
-        // on until the next daemon start, and its item in flight went to Needs you
-        // (`hashes_changed`).
+        // A repository removed from the configuration claims nothing new (#186): its item in
+        // flight went to Needs you (`hashes_changed`), and its loop stops once that item has
+        // left it and its board writes are sent (`check_removed`, #10).
         let Some((repo, identity)) = lookup(&config, &repo_name) else {
             return;
         };

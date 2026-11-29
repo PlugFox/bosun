@@ -36,7 +36,14 @@ per run.
 - Iterate on the touched module's tests only. The fast layer is
   `cargo nextest run -p bosund -E 'not test(/^executor::tests::/)'` (or
   `cargo test -p bosund -- --skip executor::tests`).
-- The full bosund suite runs once, at the end: `cargo nextest run -p bosund`.
+- The full bosund suite (`cargo nextest run -p bosund`, about 20 minutes) never runs in a card
+  session (`docs/unattended.md`). It runs on master once per batch of landed cards, while no
+  card runs, in the background (`run_in_background`, then wait for the notification), and its
+  result is read before the next run, as CI's is. On red, rerun only the failed tests at each
+  commit of the batch.
+- `.claude/hooks/test_guard.py` (a PreToolUse hook) refuses an unfiltered `cargo test` over
+  bosund or the workspace, the full suite in the foreground, and sleep loops polling a
+  background command's output; `python .claude/hooks/test_guard.py --self-test` tests it.
 - A scenario test that fails on a timed-out wait is rerun alone first, not the whole suite.
 - Never run `crates/bosun-cli/tests/install.rs`: it registers a real scheduled task (#117).
   nextest's default filter leaves it out of `cargo nextest run --workspace`.

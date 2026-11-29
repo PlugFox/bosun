@@ -1,3 +1,7 @@
 CLAUDE.local.md
 target/
 node_modules/
+# Only the shared Claude settings and hooks are tracked; worktrees and local settings are not.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/

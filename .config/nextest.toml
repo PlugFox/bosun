@@ -36,6 +36,9 @@ default-filter = "not (package(bosun-cli) & binary(install))"
 # No retries: a flaky test must show.
 retries = 0
 fail-fast = false
+# Each run writes its per-test durations to `target/nextest/<profile>/junit.xml`: the input
+# for finding which scenes dominate the suite.
+junit = { path = "junit.xml" }
 # Report a test slower than 60 s; terminate one after 4 periods (240 s), past the longest
 # scene deadline of `executor/tests.rs` (180 s). Under `BOSUN_TEST_SLOWDOWN=N` the deadlines
 # are N times longer: run the profile `slowdown`.

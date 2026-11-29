@@ -141,8 +141,8 @@ pub use report::{
     ScanState, SessionAgreement, Trend, Undercount, VersionRow, WindowCurve,
 };
 pub use status::{
-    CurrentItem, LastVerdict, OpenBlocker, Overview, RepoOverview, StreamStatus, UnhealthyResource,
-    WaitingCard,
+    AccountLimit, CurrentItem, LastVerdict, LimitWindowView, OpenBlocker, Overview, RepoOverview,
+    StreamStatus, UnhealthyResource, WaitingCard,
 };
 pub use wire::{Picodollars, Wide};
 

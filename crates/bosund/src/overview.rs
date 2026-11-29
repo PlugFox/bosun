@@ -1,8 +1,13 @@
 //! `status.overview` (#4, #70): per repository of an identity, its state, the item in flight,
-//! the last verdict and the control state, read from the identity's own store.
+//! the last verdict and the control state, read from the identity's own store; and the
+//! identity's accounts with their limit windows ahead and the limit hold (#10), only its own
+//! (#2).
 
 use bosun_api::rpc::{ErrorObject, code};
-use bosun_api::{CurrentItem, LastVerdict, Method, Overview, RepoOverview, StreamStatus, method};
+use bosun_api::{
+    AccountLimit, CurrentItem, LastVerdict, LimitWindowView, Method, Overview, RepoOverview,
+    StreamStatus, method,
+};
 use bosun_config::Queue;
 use bosun_store::StoredItem;
 use serde_json::Value;
@@ -57,6 +62,7 @@ async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObjec
     let names: Vec<String> = served.repos.iter().map(|(name, _)| name.clone()).collect();
     let control = state.control.status(&served.name, &names, now);
     let items = served.store.reader().items(false).await.map_err(failed)?;
+    let accounts = accounts(state, served, now).await?;
     // The lease manager, read once for every repository of the identity.
     let waits = crate::leases::waits_of(state, served);
     let mut repos = Vec::new();
@@ -100,6 +106,7 @@ async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObjec
         killed: control.killed,
         paused: control.paused,
         daily_cap_until_ms: control.daily_cap_until_ms,
+        accounts,
         events: StreamStatus {
             epoch: served.events.epoch().to_owned(),
             head: served.events.head(),
@@ -107,6 +114,59 @@ async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObjec
         },
         repos,
     })
+}
+
+/// The accounts of `served`'s identity: its windows ahead of `now` from its own store, grouped
+/// by provider in the store's order, each with the identity's own hold of that provider; and a
+/// held provider with no window. Nothing of another identity is read (#2).
+async fn accounts(
+    state: &State,
+    served: &Served,
+    now: i64,
+) -> Result<Vec<AccountLimit>, ErrorObject> {
+    let rows = served
+        .store
+        .reader()
+        .limit_windows(now)
+        .await
+        .map_err(failed)?;
+    let mut accounts: Vec<AccountLimit> = Vec::new();
+    for row in rows {
+        let view = LimitWindowView {
+            kind: row.kind,
+            start_ms: row.start_ms,
+            reset_ms: row.reset_ms,
+            source: row.source.as_str().to_owned(),
+        };
+        // The store reads the rows by provider: a provider's rows are consecutive.
+        if accounts.last().is_none_or(|a| a.provider != row.provider) {
+            let held_until_ms = state.control.limit_until(&served.name, &row.provider, now);
+            accounts.push(AccountLimit {
+                provider: row.provider,
+                held_until_ms,
+                windows: Vec::new(),
+            });
+        }
+        let Some(account) = accounts.last_mut() else {
+            continue;
+        };
+        if cfg!(mutant = "mutant_overview_window_unread") {
+            // Mutant (`mutant_overview_window_unread`): every account's windows are left empty.
+            continue;
+        }
+        account.windows.push(view);
+    }
+    for (provider, until) in state.control.limits_of(&served.name, now) {
+        if !accounts.iter().any(|a| a.provider == provider) {
+            accounts.push(AccountLimit {
+                provider,
+                held_until_ms: Some(until),
+                windows: Vec::new(),
+            });
+        }
+    }
+    accounts.sort_by(|a, b| a.provider.cmp(&b.provider));
+    Ok(accounts)
 }
 
 /// The last verdict run of `item` that finished.

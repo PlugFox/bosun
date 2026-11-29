@@ -324,6 +324,39 @@ impl Control {
         changed
     }
 
+    /// The stored reset of the account (`identity`, `provider`) while `now_ms` is before it,
+    /// else `None`. Never looked up by provider alone (#2 rule 3).
+    pub(crate) fn limit_until(&self, identity: &str, provider: &str, now_ms: i64) -> Option<i64> {
+        let flags = self.flags();
+        if cfg!(mutant = "mutant_overview_limit_of_any_identity") {
+            // Mutant (`mutant_overview_limit_of_any_identity`): the latest reset of the provider
+            // of any identity.
+            return flags
+                .limits
+                .iter()
+                .filter(|((_, p), _)| p == provider)
+                .map(|(_, &until)| until)
+                .max()
+                .filter(|&until| now_ms < until);
+        }
+        flags
+            .limits
+            .get(&(identity.to_owned(), provider.to_owned()))
+            .copied()
+            .filter(|&until| now_ms < until)
+    }
+
+    /// The providers of `identity` whose window limit holds it at `now_ms`, with the reset, by
+    /// provider.
+    pub(crate) fn limits_of(&self, identity: &str, now_ms: i64) -> Vec<(String, i64)> {
+        self.flags()
+            .limits
+            .iter()
+            .filter(|((who, _), until)| who == identity && now_ms < **until)
+            .map(|((_, provider), until)| (provider.clone(), *until))
+            .collect()
+    }
+
     /// The scheduler's gates of `repo` of `identity` at `now_ms`.
     pub(crate) fn gates(&self, identity: &str, repo: &str, now_ms: i64) -> Gates {
         let flags = self.flags();
@@ -622,6 +655,26 @@ mod tests {
             None,
             "the repositories of `other` run claude, not codex"
         );
+    }
+
+    #[test]
+    fn an_accounts_limit_is_read_back_only_for_its_own_identity() {
+        let control = Control::default();
+        control.set_limit("me", "claude", 100);
+        assert_eq!(control.limit_until("me", "claude", 99), Some(100));
+        assert_eq!(
+            control.limit_until("me", "claude", 100),
+            None,
+            "the window reset"
+        );
+        assert_eq!(
+            control.limit_until("other", "claude", 99),
+            None,
+            "another identity's account is not this one"
+        );
+        assert_eq!(control.limit_until("me", "codex", 99), None);
+        assert_eq!(control.limits_of("me", 99), [("claude".to_owned(), 100)]);
+        assert_eq!(control.limits_of("other", 99), []);
     }
 
     #[test]

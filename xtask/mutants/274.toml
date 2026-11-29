@@ -1,0 +1,24 @@
+# #274: an account's limit windows and hold, shown in status.overview, bosun status and the TUI.
+[[mutant]]
+name = "mutant_overview_window_unread"
+breaks = "status.overview shows an account with no window"
+package = "bosund"
+test = "view_tests::the_overview_shows_an_accounts_windows_and_hold_to_its_own_identity_only"
+
+[[mutant]]
+name = "mutant_overview_limit_of_any_identity"
+breaks = "an identity's overview shows another identity's hold of the same provider"
+package = "bosund"
+test = "control::tests::an_accounts_limit_is_read_back_only_for_its_own_identity"
+
+[[mutant]]
+name = "mutant_cli_status_window_unshown"
+breaks = "bosun status prints no account's hold or window"
+package = "bosun-cli"
+cargo = ["test", "--package", "bosun-cli", "--locked", "--bin", "bosun", "--", "work::tests::the_status_names_an_accounts_window_its_source_and_its_reset", "--exact"]
+
+[[mutant]]
+name = "mutant_tui_window_unshown"
+breaks = "the TUI heading names no held account"
+package = "bosun-tui"
+test = "view::tests::the_heading_names_an_accounts_limit_and_its_reset"

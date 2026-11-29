@@ -19,6 +19,10 @@ pub struct Overview {
     /// The daily cap parks the identity's queue until this time (local midnight).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_cap_until_ms: Option<i64>,
+    /// The identity's accounts (one per provider) with a known limit window or a limit hold
+    /// in force (#10); absent when none. Only this identity's own accounts (#2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<AccountLimit>,
     /// The identity's event stream: a client that subscribes with this epoch and
     /// `from_seq = head + 1` misses nothing published after this answer.
     pub events: StreamStatus,
@@ -35,6 +39,33 @@ pub struct StreamStatus {
     pub head: u64,
     /// Subscribers connected now.
     pub subscribers: u64,
+}
+
+/// An account of the identity (one provider) with a known limit window or a limit hold (#10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AccountLimit {
+    /// The runner's provider: `claude`.
+    pub provider: String,
+    /// The window limit holds every repository of the identity that runs this provider until
+    /// this time; absent when it holds nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_until_ms: Option<i64>,
+    /// Its windows seen at their limit that reset after `now_ms`, by reset, then kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<LimitWindowView>,
+}
+
+/// A provider window seen at its limit (#10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LimitWindowView {
+    /// The window's kind as stored: `five_hour`, `seven_day`, `other`.
+    pub kind: String,
+    /// When bosun first saw the window at its limit (the provider reports only the reset).
+    pub start_ms: i64,
+    /// When the window resets.
+    pub reset_ms: i64,
+    /// `reported` (parsed from the provider's output) or `inferred`.
+    pub source: String,
 }
 
 /// One repository of the Overview.

@@ -187,6 +187,32 @@ fn control(o: &Overview) -> String {
             duration(until.saturating_sub(o.now_ms))
         ));
     }
+    for account in &o.accounts {
+        if cfg!(mutant = "mutant_tui_window_unshown") {
+            // Mutant (`mutant_tui_window_unshown`): the heading names no account.
+            break;
+        }
+        if let Some(until) = account.held_until_ms {
+            // The window whose reset is the hold's names its kind (#10).
+            let kind = account
+                .windows
+                .iter()
+                .find(|w| w.reset_ms == until)
+                .map_or_else(String::new, |w| format!(" {}", w.kind));
+            out.push(format!(
+                "{} limit{kind} for {}",
+                account.provider,
+                duration(until.saturating_sub(o.now_ms))
+            ));
+        } else if let Some(first) = account.windows.first() {
+            out.push(format!(
+                "{} window {} resets in {}",
+                account.provider,
+                first.kind,
+                duration(first.reset_ms.saturating_sub(o.now_ms))
+            ));
+        }
+    }
     if out.is_empty() {
         "running".to_owned()
     } else {
@@ -834,6 +860,33 @@ pub(crate) mod tests {
         assert_eq!(size(5 * 1024 * 1024 + 300 * 1024), "5.3 MiB");
         assert_eq!(size(3 * 1024 * 1024 * 1024), "3.0 GiB");
         assert_eq!(size(2048 * 1024 * 1024 * 1024), "2048.0 GiB");
+    }
+
+    /// #10: a held account names its window's kind and the time left until its reset.
+    #[test]
+    fn the_heading_names_an_accounts_limit_and_its_reset() {
+        let mut o = crate::app::tests::overview("personal", NOW);
+        o.accounts = vec![bosun_api::AccountLimit {
+            provider: "claude".to_owned(),
+            held_until_ms: Some(NOW + 3_600_000),
+            windows: vec![bosun_api::LimitWindowView {
+                kind: "five_hour".to_owned(),
+                start_ms: NOW - 600_000,
+                reset_ms: NOW + 3_600_000,
+                source: "reported".to_owned(),
+            }],
+        }];
+        assert_eq!(control(&o), "claude limit five_hour for 1h00m");
+        o.paused = true;
+        assert_eq!(control(&o), "paused, claude limit five_hour for 1h00m");
+        o.paused = false;
+        o.accounts[0].held_until_ms = None;
+        assert_eq!(control(&o), "claude window five_hour resets in 1h00m");
+        o.paused = true;
+        assert_eq!(
+            control(&o),
+            "paused, claude window five_hour resets in 1h00m"
+        );
     }
 
     #[test]

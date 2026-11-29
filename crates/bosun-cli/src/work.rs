@@ -140,6 +140,35 @@ fn render_status(o: &Overview, out: &mut String) {
             time::format(until)
         );
     }
+    for account in &o.accounts {
+        if cfg!(mutant = "mutant_cli_status_window_unshown") {
+            // Mutant (`mutant_cli_status_window_unshown`): no account line is printed.
+            break;
+        }
+        match account.held_until_ms {
+            Some(until) => {
+                let _ = writeln!(
+                    out,
+                    "account {}: the window limit holds every repository until {}",
+                    account.provider,
+                    time::format(until)
+                );
+            }
+            None => {
+                let _ = writeln!(out, "account {}: not held", account.provider);
+            }
+        }
+        for w in &account.windows {
+            let _ = writeln!(
+                out,
+                "  window {} ({}): at its limit since {}, resets {}",
+                w.kind,
+                w.source,
+                time::format(w.start_ms),
+                time::format(w.reset_ms)
+            );
+        }
+    }
     for repo in &o.repos {
         let hold = repo
             .hold
@@ -780,6 +809,73 @@ waits on demo#1 (needs_you)
             ),
             "{out}"
         );
+    }
+
+    /// #10: an account's hold says until when, and each window its kind, source, first
+    /// sighting and reset.
+    #[test]
+    fn the_status_names_an_accounts_window_its_source_and_its_reset() {
+        let mut value = serde_json::json!({
+            "identity": "personal",
+            "daemon_version": "0.0.0",
+            "started_ms": 0,
+            "now_ms": 0,
+            "killed": false,
+            "paused": false,
+            "accounts": [{
+                "provider": "claude",
+                "held_until_ms": 1_800_003_600_000_i64,
+                "windows": [{
+                    "kind": "five_hour",
+                    "start_ms": 1_800_000_000_000_i64,
+                    "reset_ms": 1_800_003_600_000_i64,
+                    "source": "reported",
+                }],
+            }],
+            "events": {"epoch": "1-1", "head": 0, "subscribers": 0},
+            "repos": [],
+        });
+        let render = |value: &serde_json::Value| {
+            let overview: Overview = serde_json::from_value(value.clone()).unwrap();
+            let mut out = String::new();
+            render_status(&overview, &mut out);
+            out
+        };
+        let out = render(&value);
+        assert!(
+            out.contains(&format!(
+                "account claude: the window limit holds every repository until {}
+",
+                time::format(1_800_003_600_000)
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "  window five_hour (reported): at its limit since {}, resets {}
+",
+                time::format(1_800_000_000_000),
+                time::format(1_800_003_600_000)
+            )),
+            "{out}"
+        );
+
+        value["accounts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("held_until_ms");
+        let out = render(&value);
+        assert!(
+            out.contains(
+                "account claude: not held
+"
+            ),
+            "{out}"
+        );
+
+        value.as_object_mut().unwrap().remove("accounts");
+        let out = render(&value);
+        assert!(!out.lines().any(|l| l.starts_with("account")), "{out}");
     }
 
     /// #7: a repository the fast-death breaker paused says why on its line.

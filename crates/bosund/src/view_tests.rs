@@ -9,7 +9,7 @@ use bosun_api::rpc::code;
 use bosun_config::SystemProbe;
 use bosun_core::{Ctx, Event, Item, ItemId, SpawnMode, Stepped, step};
 use bosun_queue::{Card, Column, LocalFile, Queue};
-use bosun_store::{NewItem, RunStart, Snapshot, Write};
+use bosun_store::{LimitWindow, NewItem, RunStart, Snapshot, WindowSource, Write};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -396,6 +396,56 @@ async fn the_read_methods_show_the_board_the_item_and_its_session() {
     assert_eq!(overview["repos"][0]["hold"], "pause");
     let beta = world.ok("status.overview", json!({"identity": "b"})).await;
     assert_eq!(beta["repos"][0]["state"], "idle");
+    world.close().await;
+}
+
+/// An account's windows ahead and its hold appear in its own identity's overview, in reset
+/// order, and nowhere in another identity's (#10, #2).
+#[tokio::test]
+async fn the_overview_shows_an_accounts_windows_and_hold_to_its_own_identity_only() {
+    let world = World::new().await;
+    let now = crate::overview::now_ms();
+    let window = |kind: &str, start_ms: i64, reset_ms: i64| {
+        Write::LimitWindow(LimitWindow {
+            provider: "claude".to_owned(),
+            kind: kind.to_owned(),
+            start_ms,
+            reset_ms,
+            source: WindowSource::Reported,
+        })
+    };
+    let five = now + 3_600_000;
+    let seven = now + 3 * 86_400_000;
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(vec![
+            window("seven_day", now - 600_000, seven),
+            window("five_hour", now - 600_000, five),
+            window("five_hour", now - 7_200_000, now - 1_000),
+        ])
+        .await
+        .unwrap();
+    world.state.control.set_limit("a", "claude", seven);
+
+    let overview = world.ok("status.overview", json!({"identity": "a"})).await;
+    assert_eq!(
+        overview["accounts"],
+        json!([{
+            "provider": "claude",
+            "held_until_ms": seven,
+            "windows": [
+                {"kind": "five_hour", "start_ms": now - 600_000, "reset_ms": five, "source": "reported"},
+                {"kind": "seven_day", "start_ms": now - 600_000, "reset_ms": seven, "source": "reported"},
+            ],
+        }]),
+        "{overview}"
+    );
+    assert_eq!(overview["repos"][0]["hold"], "limit");
+
+    let beta = world.ok("status.overview", json!({"identity": "b"})).await;
+    assert!(beta.get("accounts").is_none(), "{beta}");
+    assert!(beta["repos"][0].get("hold").is_none(), "{beta}");
     world.close().await;
 }
 

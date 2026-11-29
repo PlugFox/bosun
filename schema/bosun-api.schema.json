@@ -27,6 +27,34 @@
       ],
       "type": "object"
     },
+    "AccountLimit": {
+      "description": "An account of the identity (one provider) with a known limit window or a limit hold (#10).",
+      "properties": {
+        "held_until_ms": {
+          "description": "The window limit holds every repository of the identity that runs this provider until\nthis time; absent when it holds nothing.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "The runner's provider: `claude`.",
+          "type": "string"
+        },
+        "windows": {
+          "description": "Its windows seen at their limit that reset after `now_ms`, by reset, then kind.",
+          "items": {
+            "$ref": "#/$defs/LimitWindowView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
     "AcquireParams": {
       "description": "Params of `lease.acquire`.",
       "properties": {
@@ -3617,6 +3645,36 @@
       ],
       "type": "object"
     },
+    "LimitWindowView": {
+      "description": "A provider window seen at its limit (#10).",
+      "properties": {
+        "kind": {
+          "description": "The window's kind as stored: `five_hour`, `seven_day`, `other`.",
+          "type": "string"
+        },
+        "reset_ms": {
+          "description": "When the window resets.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "source": {
+          "description": "`reported` (parsed from the provider's output) or `inferred`.",
+          "type": "string"
+        },
+        "start_ms": {
+          "description": "When bosun first saw the window at its limit (the provider reports only the reset).",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "start_ms",
+        "reset_ms",
+        "source"
+      ],
+      "type": "object"
+    },
     "LintFinding": {
       "description": "One lint finding.",
       "properties": {
@@ -3803,6 +3861,13 @@
     "Overview": {
       "description": "Result of `status.overview`.",
       "properties": {
+        "accounts": {
+          "description": "The identity's accounts (one per provider) with a known limit window or a limit hold\nin force (#10); absent when none. Only this identity's own accounts (#2).",
+          "items": {
+            "$ref": "#/$defs/AccountLimit"
+          },
+          "type": "array"
+        },
         "daemon_version": {
           "type": "string"
         },

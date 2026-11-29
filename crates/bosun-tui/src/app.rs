@@ -400,6 +400,7 @@ pub(crate) mod tests {
             killed: false,
             paused: false,
             daily_cap_until_ms: None,
+            accounts: Vec::new(),
             events: StreamStatus {
                 epoch: "1-1".to_owned(),
                 head: 41,

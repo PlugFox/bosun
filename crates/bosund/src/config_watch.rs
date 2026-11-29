@@ -26,8 +26,13 @@
 //! - `loops::Loops::start_all` starts one loop per repository with a queue, as configured then.
 //! - `leases::Leases::new` reads `[resource.<name>]`.
 //!
-//! So [`restart_only`] names, against the configuration the daemon started with: a repository
-//! added or removed; a repository's `identity`, `queue` or `path` changed (the loop reads
+//! A repository added under an identity the daemon serves is served at the reload instead
+//! (`loops::Loops::run`, #10): registered in the identity's store, its board built, scanned,
+//! and its loop started, as at a start. The configuration the daemon serves ([`Baseline`]) is
+//! the one it started with, with each repository a reload served put in as it was served.
+//!
+//! So [`restart_only`] names, against that baseline: a repository added under an identity the
+//! daemon does not serve; a repository removed; a repository's `identity`, `queue` or `path` changed (the loop reads
 //! `path` live, but its ingest, commit reader and board keep the old one, a mixed state that
 //! only a start ends); an identity added or removed, or any of its fields changed (each is
 //! read by one of the above); a resource added, removed or changed. Nothing else gives a line.
@@ -103,16 +108,54 @@ pub(crate) fn reload(
     (reload.config, reload.error.map(|e| e.to_string()))
 }
 
-/// Every difference between the configuration the daemon started with (`start`) and `now`
-/// that takes effect only at the next daemon start (see the module docs): repositories by
-/// name, then identities by name, then resources by name. Each line ends in
+/// The configuration as the daemon serves it: the one it started with, with each repository a
+/// reload served put in as it was served (#10). Clones share one.
+#[derive(Debug, Clone)]
+pub(crate) struct Baseline(Arc<Mutex<Arc<Config>>>);
+
+impl Baseline {
+    /// The baseline of a daemon started with `config`.
+    pub(crate) fn new(config: Config) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(config))))
+    }
+
+    /// The configuration as served now.
+    pub(crate) fn get(&self) -> Arc<Config> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Records that the repository `name` is served as `repo`.
+    pub(crate) fn serve(&self, name: &str, repo: &bosun_config::Repo) {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = Config::clone(&guard);
+        next.repos.insert(name.to_owned(), repo.clone());
+        *guard = Arc::new(next);
+    }
+}
+
+/// Every difference between the configuration the daemon serves (`served`, its [`Baseline`])
+/// and `now` that takes effect only at the next daemon start (see the module docs):
+/// repositories by name, then identities by name, then resources by name. Each line ends in
 /// "takes effect at the next daemon start".
-pub(crate) fn restart_only(start: &Config, now: &Config) -> Vec<String> {
+pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
     let mut lines = Vec::new();
-    for (name, before, after) in pairs(&start.repos, &now.repos) {
+    for (name, before, after) in pairs(&served.repos, &now.repos) {
         match (before, after) {
-            (None, Some(_)) => {
-                lines.push(format!("repository {name} is added: its loop {NEXT_START}"));
+            (None, Some(after)) => {
+                // Mutant (`mutant_reload_add_still_restart_only`): a repository of a served
+                // identity waits for the next start as well.
+                if cfg!(mutant = "mutant_reload_add_still_restart_only") {
+                    lines.push(format!("repository {name} is added: its loop {NEXT_START}"));
+                } else if !served.identities.contains_key(&after.identity) {
+                    lines.push(format!(
+                        "repository {name} is added: its identity {} is not served; its loop \
+                         {NEXT_START}",
+                        after.identity
+                    ));
+                }
             }
             (Some(_), None) => lines.push(format!(
                 "repository {name} is removed: its loop claims nothing new and its item in \
@@ -137,7 +180,7 @@ pub(crate) fn restart_only(start: &Config, now: &Config) -> Vec<String> {
             (None, None) => {}
         }
     }
-    for (name, before, after) in pairs(&start.identities, &now.identities) {
+    for (name, before, after) in pairs(&served.identities, &now.identities) {
         match (before, after) {
             (None, Some(_)) => lines.push(format!(
                 "identity {name} is added: its store, ingest and loops take effect at the \
@@ -156,7 +199,7 @@ pub(crate) fn restart_only(start: &Config, now: &Config) -> Vec<String> {
             (None, None) => {}
         }
     }
-    for (name, before, after) in pairs(&start.resources, &now.resources) {
+    for (name, before, after) in pairs(&served.resources, &now.resources) {
         match (before, after) {
             (None, Some(_)) => lines.push(format!("resource {name} is added: {NEXT_START}")),
             (Some(_), None) => lines.push(format!("resource {name} is removed: {NEXT_START}")),
@@ -266,17 +309,17 @@ pub(crate) fn report(
 }
 
 /// Watches `path`, publishing each valid edit on `tx`, until the task is aborted. Each valid
-/// edit is compared with the configuration on `tx` now, the daemon's start configuration.
+/// edit is compared with `baseline`, the configuration the daemon serves.
 pub(crate) fn spawn(
     path: PathBuf,
     tx: watch::Sender<Arc<Config>>,
     probe: Arc<dyn DiskProbe + Send + Sync>,
     every: Duration,
     reported: Reported,
+    baseline: Baseline,
 ) -> JoinHandle<()> {
     // Read now, not in the task: an edit made right after this call is a change.
     let mut last = std::fs::read(&path).ok();
-    let start = tx.borrow().clone();
     tokio::spawn(async move {
         let mut pending = Pending::default();
         let mut waiting = 0;
@@ -295,7 +338,7 @@ pub(crate) fn spawn(
             let (config, error) = reload(&previous, &text, probe.as_ref());
             // An invalid edit leaves what is pending as it is.
             let new = if error.is_none() {
-                let lines = restart_only(&start, &config);
+                let lines = restart_only(&baseline.get(), &config);
                 waiting = lines.len();
                 pending.update(&lines)
             } else {
@@ -345,15 +388,37 @@ mod tests {
 
     /// `[repo.beta]` of identity `test`, at `<dir>/beta`.
     fn beta(dir: &std::path::Path) -> String {
+        beta_of(dir, "beta", "test")
+    }
+
+    /// `[repo.beta]` of `identity`, at `<dir>/<sub>`.
+    fn beta_of(dir: &std::path::Path, sub: &str, identity: &str) -> String {
         format!(
-            "[repo.beta]\npath = '{}'\nidentity = 'test'\n",
-            dir.join("beta").display()
+            "[repo.beta]\npath = '{}'\nidentity = '{identity}'\n",
+            dir.join(sub).display()
+        )
+    }
+
+    /// `[identity.gamma]`, of its own directories.
+    fn gamma(dir: &std::path::Path) -> String {
+        format!(
+            "[identity.gamma]\nclaude_config_dir = '{}'\ndatabase = '{}'\n",
+            dir.join("claude-gamma").display(),
+            dir.join("db-gamma").join("bosun.db").display(),
         )
     }
 
     fn scene() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        for sub in ["claude", "db", "repo", "beta", "moved"] {
+        for sub in [
+            "claude",
+            "db",
+            "repo",
+            "beta",
+            "moved",
+            "claude-gamma",
+            "db-gamma",
+        ] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
         dir
@@ -378,6 +443,7 @@ mod tests {
             probe,
             Duration::from_millis(20),
             reported.clone(),
+            Baseline::new(first.clone()),
         );
 
         std::fs::write(&path, "[identity.test\nbroken").unwrap();
@@ -399,8 +465,9 @@ mod tests {
         task.abort();
     }
 
-    /// #186: what a reload cannot apply is named, one line per difference; a field the loops
-    /// read live gives none.
+    /// #186, #10: what a reload cannot apply is named, one line per difference; a field the
+    /// loops read live gives none, and so does a repository added under a served identity (the
+    /// reload serves it); one added under an identity the daemon does not serve waits.
     #[test]
     fn a_reload_names_each_change_that_waits_for_the_next_daemon_start() {
         let dir = scene();
@@ -418,7 +485,6 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "repository beta is added: its loop takes effect at the next daemon start",
                 "repository demo: its queue changed: takes effect at the next daemon start",
                 "repository demo: its path changed: takes effect at the next daemon start",
                 "resource rig is added: takes effect at the next daemon start",
@@ -434,6 +500,23 @@ mod tests {
         let protected = parse(&text(d, "'a', 'b'"));
         assert_ne!(protected, start);
         assert_eq!(restart_only(&start, &protected), Vec::<String>::new());
+
+        let unserved = parse(&text_of(
+            d,
+            "repo",
+            "board.toml",
+            "'a'",
+            &format!("{}\n{}", gamma(d), beta_of(d, "beta", "gamma")),
+        ));
+        assert_eq!(
+            restart_only(&start, &unserved),
+            [
+                "repository beta is added: its identity gamma is not served; its loop takes \
+                 effect at the next daemon start",
+                "identity gamma is added: its store, ingest and loops take effect at the next \
+                 daemon start",
+            ],
+        );
 
         let without = parse(&format!(
             "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\n",
@@ -503,7 +586,7 @@ mod tests {
         let probe: Arc<dyn DiskProbe + Send + Sync> = Arc::new(bosun_config::SystemProbe::new());
         std::fs::write(&path, text(d, "'a'")).unwrap();
         let first = bosun_config::load(&path, probe.as_ref()).unwrap();
-        let (tx, mut rx) = watch::channel(Arc::new(first));
+        let (tx, mut rx) = watch::channel(Arc::new(first.clone()));
         let reported = Reported::default();
         let task = spawn(
             path.clone(),
@@ -511,31 +594,46 @@ mod tests {
             probe,
             Duration::from_millis(20),
             reported.clone(),
+            Baseline::new(first),
         );
         let shown = path.display().to_string();
+        let rig = "[resource.rig]\nkind = 'device'\n";
+        let one = format!(
+            "bosund: {shown}: configuration reloaded; 1 change takes effect at the next daemon \
+             start"
+        );
 
-        std::fs::write(&path, text_of(d, "repo", "board.toml", "'a'", &beta(d))).unwrap();
+        std::fs::write(&path, text_of(d, "repo", "board.toml", "'a'", rig)).unwrap();
         tokio::time::timeout(Duration::from_secs(10), rx.changed())
             .await
-            .expect("the edit adding beta is published")
+            .expect("the edit adding rig is published")
             .unwrap();
         assert_eq!(
             reported.logged(),
             [
+                one.clone(),
                 format!(
-                    "bosund: {shown}: configuration reloaded; 1 change takes effect at the \
-                     next daemon start"
-                ),
-                format!(
-                    "bosund: {shown}: repository beta is added: its loop takes effect at the \
-                     next daemon start"
+                    "bosund: {shown}: resource rig is added: takes effect at the next daemon start"
                 ),
             ],
         );
 
+        let with_beta = format!("{rig}\n{}", beta(d));
+        std::fs::write(&path, text_of(d, "repo", "board.toml", "'a'", &with_beta)).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), rx.changed())
+            .await
+            .expect("the edit adding beta is published")
+            .unwrap();
+        assert!(rx.borrow().repos.contains_key("beta"));
+        assert_eq!(
+            reported.logged(),
+            std::slice::from_ref(&one),
+            "beta of a served identity is served by the reload, not named",
+        );
+
         std::fs::write(
             &path,
-            text_of(d, "repo", "board.toml", "'a', 'b'", &beta(d)),
+            text_of(d, "repo", "board.toml", "'a', 'b'", &with_beta),
         )
         .unwrap();
         tokio::time::timeout(Duration::from_secs(10), rx.changed())
@@ -543,14 +641,31 @@ mod tests {
             .expect("the policy edit is published")
             .unwrap();
         assert!(rx.borrow().repos["demo"].policy.protects("b"));
-        assert_eq!(
-            reported.logged(),
-            [format!(
-                "bosund: {shown}: configuration reloaded; 1 change takes effect at the next \
-                 daemon start"
-            )],
-            "beta's line is not logged again",
-        );
+        assert_eq!(reported.logged(), [one], "rig's line is not logged again");
         task.abort();
+    }
+
+    /// #10: a repository a reload served is compared with what it was served as, so a later
+    /// change of its `path` waits for the next start, and no change gives no line.
+    #[test]
+    fn a_repository_served_by_a_reload_is_compared_with_what_it_was_served_as() {
+        let dir = scene();
+        let d = dir.path();
+        let start = parse(&text(d, "'a'"));
+        let added = parse(&text_of(d, "repo", "board.toml", "'a'", &beta(d)));
+        let baseline = Baseline::new(start);
+        baseline.serve("beta", &added.repos["beta"]);
+        let moved = parse(&text_of(
+            d,
+            "repo",
+            "board.toml",
+            "'a'",
+            &beta_of(d, "moved", "test"),
+        ));
+        assert_eq!(
+            restart_only(&baseline.get(), &moved),
+            ["repository beta: its path changed: takes effect at the next daemon start"],
+        );
+        assert_eq!(restart_only(&baseline.get(), &added), Vec::<String>::new());
     }
 }

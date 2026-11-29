@@ -1,0 +1,30 @@
+# #286 (#10): a repository added on reload under a served identity is served and its loop runs.
+[[mutant]]
+name = "mutant_reload_add_not_started"
+breaks = "a reload adds no repository: one added to the configuration waits for a restart"
+package = "bosund"
+test = "executor::tests::reload::a_repository_added_on_reload_runs_its_loop_without_a_restart"
+
+[[mutant]]
+name = "mutant_reload_add_unserved_identity"
+breaks = "a repository of an identity the daemon does not serve is added without its store"
+package = "bosund"
+test = "loops::tests::the_reload_adds_only_repositories_of_a_served_identity"
+
+[[mutant]]
+name = "mutant_reload_add_beside_running"
+breaks = "a repository renamed at the path of a served one runs beside the old loop in one checkout"
+package = "bosund"
+test = "loops::tests::a_repository_added_at_the_path_of_a_served_one_waits_for_it"
+
+[[mutant]]
+name = "mutant_reload_add_token_inside"
+breaks = "a repository whose checkout holds the operator token's file is served"
+package = "bosund"
+test = "loops::tests::an_added_repository_holding_the_operator_token_is_not_served"
+
+[[mutant]]
+name = "mutant_reload_add_still_restart_only"
+breaks = "a repository added under a served identity is still named as waiting for the next start"
+package = "bosund"
+test = "config_watch::tests::a_reload_names_each_change_that_waits_for_the_next_daemon_start"

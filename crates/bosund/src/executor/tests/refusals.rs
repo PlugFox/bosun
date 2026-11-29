@@ -54,6 +54,7 @@ async fn a_repeated_claim_refusal_is_logged_once_until_its_text_changes() {
         probe,
         Duration::from_millis(50),
         config_watch::Reported::default(),
+        config_watch::Baseline::new(scene.config()),
     );
     let (mut options, deps) = scene.options_and_deps(None, scene.queue());
     options.recheck = Duration::from_millis(100);

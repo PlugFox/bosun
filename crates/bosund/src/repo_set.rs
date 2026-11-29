@@ -46,10 +46,6 @@ impl RepoSet {
     }
 
     /// Adds the repository `name` with its board, replacing one of that name.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the reload starts and stops loops (#10)")
-    )]
     pub(crate) fn insert(&self, name: &str, repo: Repo, board: Result<Board, String>) {
         let mut guard = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = Snapshot::clone(&guard);
@@ -62,10 +58,7 @@ impl RepoSet {
     }
 
     /// Takes the repository `name` out of the set: whether it was in it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the reload starts and stops loops (#10)")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "the reload stops loops (#10)"))]
     pub(crate) fn remove(&self, name: &str) -> bool {
         let mut guard = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let Some(at) = guard.list.iter().position(|(n, _)| n == name) else {

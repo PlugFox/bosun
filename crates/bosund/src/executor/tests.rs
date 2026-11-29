@@ -55,6 +55,7 @@ mod profile;
 mod quarantine;
 mod recovery;
 mod refusals;
+mod reload;
 mod removal;
 mod restart;
 mod shim;
@@ -804,6 +805,7 @@ impl Scene {
             probe,
             Duration::from_millis(50),
             config_watch::Reported::default(),
+            config_watch::Baseline::new(self.config()),
         );
         let (options, deps) = self.options_and_deps(failpoint, queue);
         let task = tokio::spawn(Loop::new(options, deps, rx).run());

@@ -9,8 +9,20 @@
 //!
 //! The start at boot ([`Loops::start_all`]) and a later start of one repository go through the
 //! same [`Loops::start`], so a loop started later is built as one started at boot.
+//!
+//! # The reload (#10)
+//!
+//! [`Loops::run`] follows the configuration: a repository added under an identity the daemon
+//! serves is served at the reload as at a start ([`steps`]): admitted when the operator
+//! token's file is outside its checkout ([`admit`]), registered in the identity's store by
+//! name and for attribution, its board built and put in the identity's [`RepoSet`], scanned
+//! for commits once, and its loop started. A repository added at the path of one still served
+//! (a rename: its store row is the served one's, #132) waits until that one is gone. An
+//! identity added on reload waits for the next daemon start.
+//!
+//! [`RepoSet`]: crate::repo_set::RepoSet
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +33,7 @@ use bosun_proc::{NativeSpawner, SystemPower};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::config_watch::Baseline;
 use crate::executor;
 use crate::state::{Served, State};
 
@@ -181,6 +194,8 @@ pub(crate) struct Started {
     pub(crate) identity: String,
     pub(crate) queue: Option<bosun_config::Queue>,
     pub(crate) path: PathBuf,
+    /// The canonical key of `path`: what its store row is found by (#132).
+    pub(crate) key: String,
 }
 
 impl Started {
@@ -190,8 +205,68 @@ impl Started {
             identity: repo.identity.clone(),
             queue: repo.queue.clone(),
             path: repo.path.clone(),
+            key: repo.key.clone(),
         }
     }
+}
+
+/// What a reload does with one repository of the configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Serve the repository of this name.
+    Add(String),
+    /// The repository `name` is at the path of `behind`, still served: it waits for it to go.
+    Wait { name: String, behind: String },
+}
+
+/// The steps of a reload to `now`, by name, given the identities the daemon serves (`served`)
+/// and the repositories it lists (`listed`): a repository of `now` not listed, of a served
+/// identity, is added, unless a listed one of another name has its key (a rename at the same
+/// path), which it waits for. A listed repository gives no step: its changes wait for the next
+/// start (`config_watch::restart_only`); so does one of an identity not served.
+pub(crate) fn steps(
+    now: &Config,
+    served: &BTreeSet<String>,
+    listed: &BTreeMap<String, Started>,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    for (name, repo) in &now.repos {
+        if listed.contains_key(name) {
+            continue;
+        }
+        // Mutant (`mutant_reload_add_unserved_identity`): the identity is not looked at.
+        if !served.contains(&repo.identity) && !cfg!(mutant = "mutant_reload_add_unserved_identity")
+        {
+            continue;
+        }
+        let behind = listed
+            .iter()
+            .find(|(other, started)| *other != name && started.key == repo.key)
+            .map(|(other, _)| other.clone());
+        match behind {
+            // Mutant (`mutant_reload_add_beside_running`): a rename runs beside the old loop.
+            Some(behind) if !cfg!(mutant = "mutant_reload_add_beside_running") => {
+                steps.push(Step::Wait {
+                    name: name.clone(),
+                    behind,
+                });
+            }
+            // Mutant (`mutant_reload_add_not_started`): nothing is added.
+            _ if cfg!(mutant = "mutant_reload_add_not_started") => {}
+            _ => steps.push(Step::Add(name.clone())),
+        }
+    }
+    steps
+}
+
+/// Whether `repo` may be served while the operator token is at `operator_file`: the check the
+/// daemon's start makes of every checkout (`control::issue`), for this one.
+pub(crate) fn admit(operator_file: &Path, repo: &Repo) -> Result<(), String> {
+    // Mutant (`mutant_reload_add_token_inside`): every checkout is admitted.
+    if cfg!(mutant = "mutant_reload_add_token_inside") {
+        return Ok(());
+    }
+    crate::control::outside_checkouts(operator_file, &[repo.path.as_path()])
 }
 
 /// Starts a loop from its options, dependencies and the configuration in force.
@@ -208,6 +283,11 @@ pub(crate) struct Loops {
     config: watch::Receiver<Arc<Config>>,
     spawn: Spawn,
     running: BTreeMap<String, (Started, JoinHandle<()>)>,
+    /// Every repository in an identity's set, with a loop or not, as it was served.
+    listed: BTreeMap<String, Started>,
+    /// The last refusal logged of each repository not served, so each is logged once until
+    /// its text changes.
+    said: BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Loops {
@@ -241,6 +321,8 @@ impl Loops {
             config,
             spawn,
             running: BTreeMap::new(),
+            listed: BTreeMap::new(),
+            said: BTreeMap::new(),
         }
     }
 
@@ -276,9 +358,127 @@ impl Loops {
     pub(crate) fn start_all(&mut self, config: &Config, state: &State) {
         for (name, repo) in &config.repos {
             if let Some(served) = state.identities.get(&repo.identity) {
+                self.listed.insert(name.clone(), Started::of(repo));
                 self.start(name, repo, served);
             }
         }
+    }
+
+    /// Follows the configuration on `config` until its sender is gone, then waits for every
+    /// loop to end: at each change, serves each repository added under an identity of
+    /// `state` ([`steps`]). `baseline` is the configuration as served, which a repository
+    /// served here joins; `operator_file` is the operator token's file.
+    pub(crate) async fn run(
+        mut self,
+        state: Arc<State>,
+        mut config: watch::Receiver<Arc<Config>>,
+        baseline: Baseline,
+        operator_file: PathBuf,
+    ) {
+        let served: BTreeSet<String> = state.identities.keys().cloned().collect();
+        while config.changed().await.is_ok() {
+            let now = config.borrow_and_update().clone();
+            for step in steps(&now, &served, &self.listed) {
+                match step {
+                    Step::Wait { name, behind } => {
+                        let line = format!(
+                            "bosund: repository {name} is added at the path of {behind}, which \
+                             is still served: it is served once {behind} is gone"
+                        );
+                        self.say(&name, line);
+                    }
+                    Step::Add(name) => {
+                        let repo = &now.repos[&name];
+                        self.add(&state, &name, repo, &baseline, &operator_file)
+                            .await;
+                    }
+                }
+            }
+        }
+        self.join().await;
+    }
+
+    /// Logs `line` of the repository `name` unless it is the last one logged of it.
+    fn say(&mut self, name: &str, line: String) {
+        if self.said.get(name) != Some(&line) {
+            crate::log::log!("{line}");
+            self.said.insert(name.to_owned(), line);
+        }
+    }
+
+    /// Serves the repository `name`, configured now as `repo`, which a reload added under an
+    /// identity of `state`: as a start does, against the configuration as served
+    /// (`baseline`). A refusal is logged once and leaves it unlisted: the next reload tries
+    /// again.
+    async fn add(
+        &mut self,
+        state: &State,
+        name: &str,
+        repo: &Repo,
+        baseline: &Baseline,
+        operator_file: &Path,
+    ) {
+        let Some(served) = state.identities.get(&repo.identity) else {
+            return;
+        };
+        if let Err(e) = admit(operator_file, repo) {
+            self.say(
+                name,
+                format!(
+                    "bosund: repository {name}: {e}; it is not served (and the daemon would not \
+                     start with it)"
+                ),
+            );
+            return;
+        }
+        let mut that = Config::clone(&baseline.get());
+        that.repos.insert(name.to_owned(), repo.clone());
+        let registered = async {
+            let moves = crate::state::register_named(&served.store, &that, &repo.identity).await?;
+            // The row that attributes a session's working directory to the checkout, as
+            // `Ingest::register_repos` writes at start.
+            served
+                .store
+                .writer()
+                .write(vec![bosun_store::Write::Repo(bosun_store::Repo {
+                    name: None,
+                    path: repo.path.display().to_string(),
+                    remote: None,
+                    default_branch: None,
+                })])
+                .await?;
+            Ok::<_, bosun_store::Error>(moves)
+        };
+        match registered.await {
+            Ok(moves) => {
+                for line in moves {
+                    crate::log::log!("{line}");
+                }
+            }
+            Err(e) => {
+                self.say(
+                    name,
+                    format!(
+                        "bosund: repository {name}: the store refused it: {e}; it is not served"
+                    ),
+                );
+                return;
+            }
+        }
+        // The identities as served, not as edited: an identity's edit waits for a restart.
+        let board = executor::board::Board::of(&that, repo);
+        served.repos.insert(name, repo.clone(), board);
+        let commits = served.commits.clone();
+        let scanned = name.to_owned();
+        tokio::spawn(async move { commits.scan(&scanned).await });
+        self.said.remove(name);
+        crate::log::log!(
+            "bosund: repository {name} is added to identity {}",
+            repo.identity
+        );
+        self.start(name, repo, served);
+        self.listed.insert(name.to_owned(), Started::of(repo));
+        baseline.serve(name, repo);
     }
 
     /// The names of the repositories whose loops run.
@@ -507,5 +707,120 @@ mod tests {
         assert_eq!(alone.names(), ["demo"]);
         drop((at_boot, alone));
         world.close().await;
+    }
+
+    /// Identity `test` (and identity `other`, of its own directories) and `repos`: name,
+    /// directory under `dir`, identity, board file; each directory made.
+    fn configured(dir: &Path, repos: &[(&str, &str, &str, &str)]) -> Config {
+        let mut text = String::new();
+        for identity in ["test", "other"] {
+            let (claude, db) = (format!("claude-{identity}"), format!("db-{identity}"));
+            for sub in [&claude, &db] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            writeln!(
+                text,
+                "[identity.{identity}]\nclaude_config_dir = '{}'\ndatabase = '{}'\n",
+                dir.join(claude).display(),
+                dir.join(db).join("bosun.db").display(),
+            )
+            .unwrap();
+        }
+        for (name, sub, identity, board) in repos {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            writeln!(
+                text,
+                "[repo.{name}]\npath = '{}'\nidentity = '{identity}'\n\
+                 queue = {{ kind = 'local_file', file = '{}' }}\nmodel = 'opus'\n",
+                dir.join(sub).display(),
+                dir.join(board).display(),
+            )
+            .unwrap();
+        }
+        bosun_config::parse(&text, &SystemProbe::new()).unwrap()
+    }
+
+    /// The repositories of `config` named `names`, as listed.
+    fn listed(config: &Config, names: &[&str]) -> BTreeMap<String, Started> {
+        names
+            .iter()
+            .map(|n| ((*n).to_owned(), Started::of(&config.repos[*n])))
+            .collect()
+    }
+
+    /// #10: a reload adds a repository of an identity the daemon serves, and only that one: a
+    /// repository of an identity added since the start has no store to be served by, and a
+    /// listed one's change waits for the next start.
+    #[test]
+    fn the_reload_adds_only_repositories_of_a_served_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let before = configured(d, &[("demo", "repo", "test", "demo.toml")]);
+        let listed = listed(&before, &["demo"]);
+        let served: BTreeSet<String> = ["test".to_owned()].into();
+        let added = [Step::Add("beta".to_owned())];
+        let now = configured(
+            d,
+            &[
+                ("demo", "repo", "test", "demo.toml"),
+                ("beta", "beta", "test", "beta.toml"),
+                ("gamma", "gamma", "other", "gamma.toml"),
+            ],
+        );
+        assert_eq!(steps(&now, &served, &listed), added);
+        let changed = configured(
+            d,
+            &[
+                ("demo", "repo", "test", "other-board.toml"),
+                ("beta", "beta", "test", "beta.toml"),
+                ("gamma", "gamma", "other", "gamma.toml"),
+            ],
+        );
+        assert_ne!(changed.repos["demo"].queue, before.repos["demo"].queue);
+        assert_eq!(steps(&changed, &served, &listed), added);
+    }
+
+    /// #10, #132: a repository added at the path of a listed one of another name (a rename)
+    /// waits for it, since its store row is that one's; at another path it is added.
+    #[test]
+    fn a_repository_added_at_the_path_of_a_served_one_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let before = configured(d, &[("demo", "repo", "test", "demo.toml")]);
+        let listed = listed(&before, &["demo"]);
+        let served: BTreeSet<String> = ["test".to_owned()].into();
+        let renamed = configured(d, &[("alpha", "repo", "test", "demo.toml")]);
+        assert_eq!(
+            steps(&renamed, &served, &listed),
+            [Step::Wait {
+                name: "alpha".to_owned(),
+                behind: "demo".to_owned(),
+            }],
+        );
+        let elsewhere = configured(d, &[("alpha", "alpha", "test", "demo.toml")]);
+        assert_eq!(
+            steps(&elsewhere, &served, &listed),
+            [Step::Add("alpha".to_owned())]
+        );
+    }
+
+    /// #67, #10: a repository whose checkout holds the operator token's file is not admitted,
+    /// as the daemon would not start with it; one outside is.
+    #[test]
+    fn an_added_repository_holding_the_operator_token_is_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let config = configured(d, &[("demo", "checkout", "test", "demo.toml")]);
+        let repo = &config.repos["demo"];
+        let inside = d.join("checkout").join("sub").join("bosun.token");
+        let refused = admit(&inside, repo);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains("is inside the checkout")),
+            "{refused:?}"
+        );
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert_eq!(admit(&elsewhere.path().join("bosun.token"), repo), Ok(()));
     }
 }

@@ -206,6 +206,8 @@ pub(crate) async fn run(
         .parent()
         .map_or_else(|| PathBuf::from("."), std::path::Path::to_owned);
     let lease_journal = crate::leases::journal_path(&operator_file);
+    // What a repository added on reload is admitted against (#10).
+    let token_file = operator_file.clone();
     // A fresh operator token at every start, outside every checkout (#67).
     let operator = match operator_token(&config, operator_file) {
         Ok(operator) => operator,
@@ -265,22 +267,28 @@ pub(crate) async fn run(
     let progress = tokio::spawn(watch_ingest(state.clone()));
     // The configuration in force, replaced by each valid edit of the file (#55, #62).
     let (config_tx, config_rx) = watch::channel(Arc::new(config.clone()));
+    // The configuration as served: the watcher compares each edit with it, and the registry
+    // puts in each repository a reload serves (#10).
+    let baseline = config_watch::Baseline::new(config.clone());
     let watcher = config_watch::spawn(
         config_path,
         config_tx,
         Arc::new(SystemProbe::new()),
         config_watch::INTERVAL,
         config_watch::Reported::default(),
+        baseline.clone(),
     );
     let budget = tokio::spawn(follow_budget(state.clone(), config_rx.clone()));
     let kit = crate::loops::Kit::new(&state, &endpoint, &lease_dir);
-    let mut loops = crate::loops::Loops::new(Arc::new(kit), config_rx);
+    let mut loops = crate::loops::Loops::new(Arc::new(kit), config_rx.clone());
     loops.start_all(&config, &state);
+    let registry = tokio::spawn(loops.run(state.clone(), config_rx, baseline, token_file));
     serve(listener, &state, stop).await;
-    // The watcher holds the sender: without it every loop ends, killing its child first.
+    // The watcher holds the sender: without it the registry and every loop end, killing each
+    // loop's child first.
     watcher.abort();
     let _ = watcher.await;
-    loops.join().await;
+    let _ = registry.await;
     progress.abort();
     let _ = progress.await;
     budget.abort();
@@ -306,7 +314,7 @@ fn operator_token(config: &Config, file: PathBuf) -> Result<Control, String> {
 /// repository whose configured path differs from its stored one has moved, and its row (with
 /// its items and history) follows it. Returns a line for each move, to be said once the write
 /// succeeded: afterwards the stored path is the configured one.
-async fn register_named(
+pub(crate) async fn register_named(
     store: &Store,
     config: &Config,
     identity: &str,

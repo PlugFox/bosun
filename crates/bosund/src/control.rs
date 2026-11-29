@@ -541,18 +541,25 @@ fn rule_path(path: &Path) -> String {
     }
 }
 
-/// Writes a fresh operator token to `file` (user-only: mode 0600 on Unix, the profile's ACL on
-/// Windows) and returns it. Refuses a file inside a repository's checkout.
-pub(crate) fn issue(file: &Path, checkouts: &[&Path]) -> Result<String, String> {
-    if let Some(inside) = checkouts.iter().find(|c| file.starts_with(c)) {
-        return Err(format!(
+/// Refuses the operator token's `file` when it is inside one of `checkouts`: an agent works
+/// there and could read it.
+pub(crate) fn outside_checkouts(file: &Path, checkouts: &[&Path]) -> Result<(), String> {
+    match checkouts.iter().find(|c| file.starts_with(c)) {
+        Some(inside) => Err(format!(
             "the operator token's file {} is inside the checkout {}: an agent works there; set {} \
              to a file outside every repository",
             file.display(),
             inside.display(),
             bosun_client::operator::FILE_ENV
-        ));
+        )),
+        None => Ok(()),
     }
+}
+
+/// Writes a fresh operator token to `file` (user-only: mode 0600 on Unix, the profile's ACL on
+/// Windows) and returns it. Refuses a file inside a repository's checkout.
+pub(crate) fn issue(file: &Path, checkouts: &[&Path]) -> Result<String, String> {
+    outside_checkouts(file, checkouts)?;
     let token = fresh_token();
     let shown = |e: std::io::Error| format!("the operator token's file {}: {e}", file.display());
     if let Some(dir) = file.parent() {

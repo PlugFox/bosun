@@ -48,19 +48,28 @@ impl Commits {
     /// each outcome. A repository that fails does not stop the others.
     pub(crate) async fn refresh(&self) {
         let repos = self.repos.snapshot();
-        for (name, repo) in &repos.list {
-            let state =
-                match bosun_ingest::git::refresh(&self.reader, &self.writer, &repo.path).await {
-                    Ok(_) => ScanState::Done,
-                    Err(e) => ScanState::Failed {
-                        error: e.to_string(),
-                    },
-                };
-            self.states
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(name.clone(), state);
+        for (name, _) in &repos.list {
+            self.scan(name).await;
         }
+    }
+
+    /// Scans the repository `name` once, if the identity serves it now, and records the
+    /// outcome: the first scan of a repository a reload added (#10).
+    pub(crate) async fn scan(&self, name: &str) {
+        let repos = self.repos.snapshot();
+        let Some((_, repo)) = repos.list.iter().find(|(n, _)| n == name) else {
+            return;
+        };
+        let state = match bosun_ingest::git::refresh(&self.reader, &self.writer, &repo.path).await {
+            Ok(_) => ScanState::Done,
+            Err(e) => ScanState::Failed {
+                error: e.to_string(),
+            },
+        };
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), state);
     }
 
     /// Scans now and then every [`INTERVAL`] until the task is aborted.

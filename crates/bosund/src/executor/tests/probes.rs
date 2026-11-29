@@ -193,6 +193,7 @@ async fn a_failed_claim_check_clears_the_probe_wait() {
         probe,
         Duration::from_millis(50),
         config_watch::Reported::default(),
+        config_watch::Baseline::new(scene.config()),
     );
     let (mut options, deps) = scene.options_and_deps(None, scene.queue());
     options.recheck = Duration::from_millis(100);

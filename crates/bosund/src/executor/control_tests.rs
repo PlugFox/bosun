@@ -439,6 +439,76 @@ async fn the_daily_cap_parks_the_queue_until_local_midnight() {
     daily_cap_scene(12 * 60).await;
 }
 
+/// #10, #2 rule 3: a window limit with a reset that one repository's session hits is the
+/// account's (identity and provider): it holds every repository of the identity, and no other
+/// identity, until the reset; the item that hit it parks until then and resumes uncounted
+/// (`mutant_loop_limit_not_shared`: another repository of the identity is not held).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_limit_holds_every_repository_of_the_identity_until_its_reset() {
+    let scene = Scene::new().await;
+    let m = |name: &str| scene.path(name).display().to_string();
+    // The fixture's window resets in 2000; this one an hour after the scene's now.
+    let reset_s = scene.clock.wall_ms() / 1_000 + 3_600;
+    let text = std::fs::read_to_string(Scene::stream("limit-reset.jsonl")).unwrap();
+    assert!(text.contains("946706400"), "the fixture's reset");
+    let stream = scene.path("limit-ahead.jsonl");
+    std::fs::write(&stream, text.replace("946706400", &reset_s.to_string())).unwrap();
+    scene.write_board(&[card(1, "Limited", "test -f one.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            format!("once {} replay {}", m("m1"), stream.display()),
+            format!("once {} exit 1", m("m2")),
+            "commit one.txt one".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+
+    let mut park = None;
+    wait_for(
+        "the limit to park the item",
+        Duration::from_secs(30),
+        async || {
+            park = match scene.state(1).await {
+                Some(State::Parked(park)) => Some(park),
+                _ => None,
+            };
+            park.is_some()
+        },
+    )
+    .await;
+    let park = park.unwrap();
+    let now = scene.clock.wall_ms();
+    assert_eq!(park.reason, ParkReason::Limit);
+    assert_eq!(
+        park.until_ms,
+        Some(reset_s * 1_000),
+        "parked until the reset"
+    );
+    assert_eq!(
+        scene.control.hold("test", "elsewhere", now),
+        Some(bosun_core::Hold::Limit),
+        "another repository of the identity starts nothing"
+    );
+    assert_eq!(
+        scene.control.hold("other", "elsewhere", now),
+        None,
+        "another identity keeps running"
+    );
+
+    scene.clock.advance(Duration::from_mins(61));
+    let state = ended(&scene, 1, Duration::from_secs(60)).await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let item = scene.item(1).await.unwrap();
+    assert_eq!((item.attempts, item.failed), (1, 0), "no attempt counted");
+    assert_eq!(
+        scene.control.hold("test", "demo", scene.clock.wall_ms()),
+        None
+    );
+}
+
 /// The daily-cap scene, started at `start_minutes` past local midnight: 1.6 M eqv of
 /// interactive work parks the queue under the daily cap; a jump to one minute past the next
 /// local midnight releases it, and item 1 is Done.

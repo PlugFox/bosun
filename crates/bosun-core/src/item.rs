@@ -97,6 +97,9 @@ pub enum Hold {
     Kill,
     /// The daily eqv cap is reached; the queue parks until local midnight.
     DailyCap,
+    /// The provider's window limit of the repository's account (identity and provider) is
+    /// reached; nothing new starts until its reset.
+    Limit,
 }
 
 /// Why an item is parked. None of these counts as a failed attempt.
@@ -124,6 +127,7 @@ impl From<Hold> for ParkReason {
             Hold::Pause => Self::Paused,
             Hold::Kill => Self::Killed,
             Hold::DailyCap => Self::DailyCap,
+            Hold::Limit => Self::Limit,
         }
     }
 }
@@ -1311,7 +1315,8 @@ impl Draft {
     }
 
     /// The verdict of a rebased commit in [`State::Landing`] (#8): it runs at once, or the item
-    /// parks to verify when the kill switch holds. A pause and the daily cap hold sessions only.
+    /// parks to verify when the kill switch holds. A pause, a limit and the daily cap hold sessions
+    /// only.
     fn reverify(&mut self) {
         if self.ctx.hold == Some(Hold::Kill) {
             self.item.state = State::Parked(Park {
@@ -1333,7 +1338,7 @@ impl Draft {
         self.effects.push(EffectKind::RunVerdict { attempt, run });
     }
 
-    /// Starts `next`, or parks with it when a hold is active. A pause and the daily cap hold
+    /// Starts `next`, or parks with it when a hold is active. A pause, a limit and the daily cap hold
     /// sessions only: the current attempt still finishes its verdict.
     fn start(&mut self, next: Next) {
         let held = match (self.ctx.hold, next) {
@@ -2783,6 +2788,7 @@ mod tests {
             0 => Some(Hold::Pause),
             1 => Some(Hold::Kill),
             2 => Some(Hold::DailyCap),
+            3 => Some(Hold::Limit),
             _ => None,
         }
     }

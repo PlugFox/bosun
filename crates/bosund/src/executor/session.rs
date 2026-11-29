@@ -89,7 +89,7 @@ use crate::events;
 use crate::leases::Holder;
 
 /// The provider name of the Claude runner's sessions in the store.
-const PROVIDER: &str = "claude";
+pub(crate) const PROVIDER: &str = "claude";
 
 /// How long the output is still read after the session's process ended.
 const DRAIN: Duration = Duration::from_secs(2);
@@ -337,6 +337,26 @@ pub(crate) fn window_of(exit: &bosun_runner::Exit, now_ms: i64) -> Option<LimitW
         }
         _ => None,
     }
+}
+
+/// A window limit with a reset still ahead of `now_ms` is the account's, not the repository's
+/// (#10, #2 rule 3): it holds every repository of `identity` that runs the window's provider
+/// until the reset. Nothing is published; the item that hit it parks until the reset as before.
+fn hold_account(shared: &Shared, identity: &str, window: &LimitWindow, now_ms: i64) {
+    // Mutant (`mutant_loop_limit_not_shared`): only the item that hit the limit parks.
+    if window.reset_ms <= now_ms || cfg!(mutant = "mutant_loop_limit_not_shared") {
+        return;
+    }
+    shared
+        .deps
+        .control
+        .set_limit(identity, &window.provider, window.reset_ms);
+    crate::log::log!(
+        "bosund: identity {identity}: the {} window of {} is at its limit; every repository of          the identity waits until {}",
+        window.kind,
+        window.provider,
+        crate::log::timestamp(window.reset_ms)
+    );
 }
 
 fn entry_text(entry: &LiveEntry) -> String {
@@ -1210,6 +1230,7 @@ pub(crate) async fn session(
         consumed: (0, 0),
         spawned_at: Some(spawned_at),
         spawning,
+        identity: repo.identity.clone(),
     };
     follow(shared, run, following, spawned, kill).await
 }
@@ -1258,6 +1279,8 @@ struct Following {
     spawned_at: Option<Instant>,
     /// When the spawn began, the start of the session's span (#255).
     spawning: Instant,
+    /// The identity of the session's repository: a window limit holds its account (#10).
+    identity: String,
 }
 
 /// Follows a running session to its end: reads both streams (the live entries, the tail, the
@@ -1287,6 +1310,7 @@ async fn follow(
         mut consumed,
         spawned_at,
         spawning,
+        identity,
     } = following;
     let session_span = shared
         .deps
@@ -1544,7 +1568,11 @@ async fn follow(
             let classified = runner.classify_exit(ProcessExit { code }, &tail);
             let now = shared.deps.clock.wall_ms();
             let exit = exit_of(&classified, now);
-            (exit, Some(exit), window_of(&classified, now))
+            let window = window_of(&classified, now);
+            if let Some(window) = window.as_ref() {
+                hold_account(shared, &identity, window, now);
+            }
+            (exit, Some(exit), window)
         }
         // Killed by the daemon: recorded as a crash; the machine has moved on already.
         None => (Exit::Crash, None, None),
@@ -1759,6 +1787,7 @@ pub(crate) async fn attach(
         consumed: (process.stdout_offset, process.stderr_offset),
         spawned_at: None,
         spawning: Instant::now(),
+        identity: repo.identity.clone(),
     };
     follow(shared, run, following, spawned, kill).await
 }

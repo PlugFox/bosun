@@ -3,7 +3,7 @@
 //! Board order within Ready, skipping cards with an open `blocked-by`. A dependency cycle
 //! sends every Ready card in it to Needs you (a card merely blocked by a cycle waits).
 //! Concurrency is one item per repository. A pause (global or per repository), the kill
-//! switch and the daily cap hold new claims back.
+//! switch, the window limit of the repository's account and the daily cap hold new claims back.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,18 +33,27 @@ pub struct Gates {
     pub paused_repos: BTreeSet<String>,
     /// The daily cap holds the queue until this time (ms since the Unix epoch; local midnight).
     pub daily_cap_until_ms: Option<i64>,
+    /// The provider's window limit of the repository's account (identity and provider) holds
+    /// the queue until this time (ms since the Unix epoch; the window's reset).
+    pub limit_until_ms: Option<i64>,
     /// Repositories with an item in flight (claimed, running, parked, verifying, landing).
     pub busy_repos: BTreeSet<String>,
 }
 
 impl Gates {
-    /// The hold active for `repo` at `now_ms`, strongest first: kill, pause, daily cap.
+    /// The hold active for `repo` at `now_ms`, strongest first: kill, pause, limit, daily cap.
     #[must_use]
     pub fn hold(&self, repo: &str, now_ms: i64) -> Option<Hold> {
         if self.killed {
             Some(Hold::Kill)
         } else if self.paused || self.paused_repos.contains(repo) {
             Some(Hold::Pause)
+        } else if self
+            .limit_until_ms
+            // Mutant (`mutant_core_limit_hold_ignored`): the account's limit holds nothing.
+            .is_some_and(|t| now_ms < t && !cfg!(mutant = "mutant_core_limit_hold_ignored"))
+        {
+            Some(Hold::Limit)
         } else if self.daily_cap_until_ms.is_some_and(|t| now_ms < t) {
             Some(Hold::DailyCap)
         } else {
@@ -258,6 +267,30 @@ mod tests {
         };
         assert_eq!(plan(&cards, &none, &killed, 0), Plan::default());
         assert_eq!(killed.hold("demo", 0), Some(Hold::Kill));
+    }
+
+    #[test]
+    fn a_limit_holds_claims_back_until_its_reset() {
+        let mut other = card(2, &[]);
+        other.repo = "other".to_owned();
+        let cards = [card(1, &[]), other];
+        let none = BTreeSet::new();
+
+        let limited = Gates {
+            limit_until_ms: Some(100),
+            ..Gates::default()
+        };
+        let p = plan(&cards, &none, &limited, 99);
+        assert_eq!((p.claim, p.held), (ids(&[]), ids(&[1, 2])));
+        assert_eq!(limited.hold("demo", 99), Some(Hold::Limit));
+        assert_eq!(plan(&cards, &none, &limited, 100).claim, ids(&[1, 2]));
+        assert_eq!(limited.hold("demo", 100), None);
+
+        let paused = Gates {
+            paused: true,
+            ..limited
+        };
+        assert_eq!(paused.hold("demo", 99), Some(Hold::Pause));
     }
 
     #[test]

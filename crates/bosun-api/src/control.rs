@@ -85,7 +85,8 @@ pub struct RepoControl {
     /// the session goes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_paused_until_ms: Option<i64>,
-    /// The hold in force now, strongest first: `kill`, `pause`, `daily_cap`; absent when none.
+    /// The hold in force now, strongest first: `kill`, `pause`, `limit`, `daily_cap`; absent when
+    /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
     /// Paused by the fast-death breaker (#7): why, until `bosun resume`. Absent when not

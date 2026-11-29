@@ -158,6 +158,7 @@ pub(crate) mod timing;
 mod verdict;
 mod workspace;
 
+pub(crate) use session::PROVIDER;
 pub(crate) use workspace::Disk;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

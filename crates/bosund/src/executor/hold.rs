@@ -12,6 +12,10 @@
 //!   caps (the card's, else `[budget]`). An item over a cap is killed and goes to Needs you; the
 //!   figure is the `budget_exceeded` event, the daemon's log, and the item's note, which its
 //!   Needs-you comment and sticky report show (#111).
+//! - A window limit is the account's (identity and provider, #10, #2 rule 3): a session that
+//!   ends on one sets the hold of every repository of the identity until the reset, and at
+//!   start every loop restores it from the stored windows ([`Loop::restore_limit`]), so a
+//!   restart does not forget it.
 //! - The automatic pause applies where [`bosun_config::Repo::auto_pause`] says so:
 //!   `repo.<name>.auto_pause` when set, otherwise off for a repository with `worktree` (its
 //!   items work in the daemon's clone, not in the user's checkout, #8 E5) and
@@ -21,9 +25,9 @@ use std::time::Duration;
 
 use bosun_api::{EventBody, Wide};
 use bosun_core::{Event, Hold, ItemId, State};
-use bosun_store::{By, Group, Write};
+use bosun_store::{By, Group, LimitWindow, Write};
 
-use super::{Loop, Signal};
+use super::{Loop, PROVIDER, Signal};
 
 /// The loop's own state for holds and budgets.
 #[derive(Debug, Default)]
@@ -86,6 +90,20 @@ fn ms_u64(ms: i64) -> u64 {
     u64::try_from(ms).unwrap_or(0)
 }
 
+/// The latest reset after `now_ms` of `provider`'s stored `windows`: until when its account is
+/// held, if at all.
+fn hold_until(windows: &[LimitWindow], provider: &str, now_ms: i64) -> Option<i64> {
+    if cfg!(mutant = "mutant_loop_limit_not_restored") {
+        // Mutant (`mutant_loop_limit_not_restored`): a restart forgets every stored window.
+        return None;
+    }
+    windows
+        .iter()
+        .filter(|w| w.provider == provider && w.reset_ms > now_ms)
+        .map(|w| w.reset_ms)
+        .max()
+}
+
 impl Loop {
     /// The identity that owns this loop's repository.
     pub(super) fn identity_name(&self) -> Option<String> {
@@ -114,6 +132,29 @@ impl Loop {
             .deps
             .control
             .hold(&identity, &self.shared.options.repo, now_ms)
+    }
+
+    /// At start, before the items are recovered: the account's window limit from the stored
+    /// windows, so a restart keeps the hold a session set. Every loop of the identity reads the
+    /// same database and sets the same value. A read error holds nothing.
+    pub(super) async fn restore_limit(&self) {
+        let Some(identity) = self.identity_name() else {
+            return;
+        };
+        let now = self.shared.deps.clock.wall_ms();
+        match self.shared.deps.reader.limit_windows(now).await {
+            Ok(windows) => {
+                if let Some(until) = hold_until(&windows, PROVIDER, now) {
+                    self.shared
+                        .deps
+                        .control
+                        .set_limit(&identity, PROVIDER, until);
+                }
+            }
+            Err(e) => self
+                .shared
+                .trouble(format!("the stored limit windows cannot be read: {e}")),
+        }
     }
 
     /// The scheduler's gates of this repository at `now_ms`.
@@ -401,8 +442,37 @@ impl Loop {
 #[cfg(test)]
 mod tests {
     use bosun_core::{Next, Park, ParkReason};
+    use bosun_store::WindowSource;
 
     use super::*;
+
+    fn window(provider: &str, reset_ms: i64) -> LimitWindow {
+        LimitWindow {
+            provider: provider.to_owned(),
+            kind: "five_hour".to_owned(),
+            start_ms: 0,
+            reset_ms,
+            source: WindowSource::Reported,
+        }
+    }
+
+    #[test]
+    fn the_stored_windows_hold_until_the_latest_reset_still_ahead() {
+        let windows = [
+            window("claude", 50),
+            window("claude", 300),
+            window("claude", 100),
+            window("codex", 400),
+        ];
+        assert_eq!(hold_until(&windows, "claude", 60), Some(300));
+        assert_eq!(
+            hold_until(&windows, "claude", 300),
+            None,
+            "every window reset"
+        );
+        assert_eq!(hold_until(&windows, "codex", 60), Some(400));
+        assert_eq!(hold_until(&[], "claude", 60), None);
+    }
 
     #[test]
     fn the_meter_leaves_out_time_parked() {

@@ -110,6 +110,7 @@ impl Loop {
     /// done; `false` when the board or the store could not be read (asked again at the next
     /// tick).
     pub(crate) async fn recover(&mut self) -> bool {
+        self.restore_limit().await;
         if !self.recover_items().await {
             return false;
         }

@@ -1,0 +1,24 @@
+# #269: a window limit holds every repository of its account (identity and provider).
+[[mutant]]
+name = "mutant_core_limit_hold_ignored"
+breaks = "the gates ignore the account's limit: claims and sessions go on under it"
+package = "bosun-core"
+test = "schedule::tests::a_limit_holds_claims_back_until_its_reset"
+
+[[mutant]]
+name = "mutant_control_limit_by_provider"
+breaks = "the limit is looked up by provider alone: another identity's limit holds a repository"
+package = "bosund"
+test = "control::tests::a_window_limit_holds_every_repository_of_its_identity_and_no_other"
+
+[[mutant]]
+name = "mutant_loop_limit_not_shared"
+breaks = "a session's window limit holds no other repository of the identity"
+package = "bosund"
+test = "executor::tests::control::a_window_limit_holds_every_repository_of_the_identity_until_its_reset"
+
+[[mutant]]
+name = "mutant_loop_limit_not_restored"
+breaks = "a restart forgets the stored windows: the account's hold is lifted"
+package = "bosund"
+test = "executor::hold::tests::the_stored_windows_hold_until_the_latest_reset_still_ahead"

@@ -1,5 +1,5 @@
-//! Control (#7, #67): pauses, the kill switch, the daily cap's hold, the fast-death breaker's
-//! trips and the operator token.
+//! Control (#7, #67): pauses, the kill switch, the daily cap's hold, the window limit's hold, the
+//! fast-death breaker's trips and the operator token.
 //!
 //! All of it is in memory: a pause by hand and a trip of the breaker (a repository paused
 //! because its sessions keep dying at once, `executor::breaker`) do not survive a daemon
@@ -10,7 +10,9 @@
 //! ([`Control::hold`] into the machine's context and the scheduler's gates) and is woken by
 //! every change ([`Control::subscribe`]), so a kill switch reaches the running child at once.
 //! The loops write back what they observe: the automatic pause of a repository with an
-//! interactive session in its checkout, and the daily cap of an identity.
+//! interactive session in its checkout, the daily cap of an identity, and the window limit of an
+//! account (identity and provider): the loops set it from a session's exit and restore it at
+//! start from the stored windows (#10), so it is the one hold here a restart does not lift.
 //!
 //! # The kill switch and board writes
 //!
@@ -43,7 +45,26 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::api::call;
+use crate::executor::PROVIDER;
 use crate::state::{Served, State};
+
+/// The reset until which the window limit of `identity`'s account holds its repositories. Every
+/// repository runs the Claude runner today ([`PROVIDER`]); when a repository names its runner,
+/// the repository's provider replaces the constant. Never looked up by provider alone.
+fn limit_of(limits: &BTreeMap<(String, String), i64>, identity: &str) -> Option<i64> {
+    if cfg!(mutant = "mutant_control_limit_by_provider") {
+        // Mutant (`mutant_control_limit_by_provider`): the latest limit of the provider of any
+        // identity.
+        return limits
+            .iter()
+            .filter(|((_, provider), _)| provider == PROVIDER)
+            .map(|(_, &until)| until)
+            .max();
+    }
+    limits
+        .get(&(identity.to_owned(), PROVIDER.to_owned()))
+        .copied()
+}
 
 /// The hold names of the API.
 pub(crate) fn hold_name(hold: Hold) -> &'static str {
@@ -51,6 +72,7 @@ pub(crate) fn hold_name(hold: Hold) -> &'static str {
         Hold::Kill => "kill",
         Hold::Pause => "pause",
         Hold::DailyCap => "daily_cap",
+        Hold::Limit => "limit",
     }
 }
 
@@ -68,6 +90,9 @@ struct Flags {
     resumed: BTreeMap<String, i64>,
     /// Identities whose daily cap holds their queue, until when.
     daily: BTreeMap<String, i64>,
+    /// Accounts (identity, provider) whose provider's window limit holds every repository of the
+    /// identity, until the window's reset.
+    limits: BTreeMap<(String, String), i64>,
     /// Repositories paused by the fast-death breaker, until `bosun resume`.
     tripped: BTreeMap<String, Trip>,
 }
@@ -275,6 +300,30 @@ impl Control {
         changed
     }
 
+    /// Holds every repository of `identity` that runs `provider` until `until_ms`, the reset of
+    /// the account's window (#10, #2 rule 3: the account is the pair, never the provider alone).
+    /// Keeps the later of the stored and the new reset: a five-hour reset does not shorten a
+    /// seven-day hold, and a stored reset that has passed is replaced. `true` when it changed.
+    pub(crate) fn set_limit(&self, identity: &str, provider: &str, until_ms: i64) -> bool {
+        let changed = {
+            let mut flags = self.flags();
+            let entry = flags
+                .limits
+                .entry((identity.to_owned(), provider.to_owned()))
+                .or_insert(i64::MIN);
+            if until_ms > *entry {
+                *entry = until_ms;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.bump();
+        }
+        changed
+    }
+
     /// The scheduler's gates of `repo` of `identity` at `now_ms`.
     pub(crate) fn gates(&self, identity: &str, repo: &str, now_ms: i64) -> Gates {
         let flags = self.flags();
@@ -288,6 +337,7 @@ impl Control {
             paused: flags.paused.contains(identity),
             paused_repos,
             daily_cap_until_ms: flags.daily.get(identity).copied(),
+            limit_until_ms: limit_of(&flags.limits, identity),
             busy_repos: BTreeSet::new(),
         }
     }
@@ -543,6 +593,35 @@ mod tests {
         assert_eq!(control.hold("other", "z", 0), Some(Hold::Kill));
         control.set_killed(false);
         assert!(!control.board_writes_stopped());
+    }
+
+    #[test]
+    fn a_window_limit_holds_every_repository_of_its_identity_and_no_other() {
+        let control = Control::default();
+        assert!(control.set_limit("me", "claude", 100));
+        assert_eq!(control.hold("me", "a", 99), Some(Hold::Limit));
+        assert_eq!(control.hold("me", "b", 99), Some(Hold::Limit));
+        assert_eq!(
+            control.hold("other", "a", 99),
+            None,
+            "another identity's account is not the spent one, even on the same repository name"
+        );
+        assert_eq!(control.hold("me", "a", 100), None, "the window reset");
+
+        assert!(
+            !control.set_limit("me", "claude", 50),
+            "an earlier reset does not shorten the stored hold"
+        );
+        assert_eq!(control.hold("me", "a", 99), Some(Hold::Limit));
+        assert!(control.set_limit("me", "claude", 200));
+        assert_eq!(control.hold("me", "a", 199), Some(Hold::Limit));
+
+        assert!(control.set_limit("other", "codex", 300));
+        assert_eq!(
+            control.hold("other", "a", 250),
+            None,
+            "the repositories of `other` run claude, not codex"
+        );
     }
 
     #[test]

@@ -144,7 +144,7 @@ mod health;
 mod hold;
 mod identity;
 mod landing;
-mod outbox;
+pub(crate) mod outbox;
 mod park;
 mod pulls;
 mod quarantine;

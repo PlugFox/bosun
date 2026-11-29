@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_heat_followup_wrong_issue"
+breaks = "a heat follow-up prefers the proposal's own card over the landed item's issue"
+package = "bosund"
+test = "heat_card::tests::a_follow_up_goes_to_the_landed_items_issue_else_the_drafts"
+
+[[mutant]]
+name = "mutant_heat_followup_unredacted"
+breaks = "a heat follow-up's body is not redacted"
+package = "bosund"
+test = "heat_card::tests::a_follow_up_names_the_before_the_after_the_target_and_the_outcome"
+
+[[mutant]]
+name = "mutant_heat_followup_posted_twice"
+breaks = "the follow-up pass takes a proposal whose follow-up was posted already"
+package = "bosund"
+test = "heat_tests::a_measured_proposal_gets_one_follow_up_comment_on_its_issue"
+
+[[mutant]]
+name = "mutant_heat_followup_any_repo"
+breaks = "the follow-up pass reads every repository's proposals of the identity"
+package = "bosund"
+test = "heat_tests::a_follow_up_goes_only_to_its_own_repositorys_board"

@@ -449,7 +449,12 @@ async fn a_follow_up_is_acknowledged_once_and_only_when_measured() {
     let early = posted(T0 + 2).await;
     assert!(refused(&early).contains("landed"), "{early:?}");
     assert_eq!(
-        reader.proposal("p1").await.unwrap().unwrap().followup_posted_ms,
+        reader
+            .proposal("p1")
+            .await
+            .unwrap()
+            .unwrap()
+            .followup_posted_ms,
         None
     );
 
@@ -457,7 +462,12 @@ async fn a_follow_up_is_acknowledged_once_and_only_when_measured() {
         .await
         .unwrap();
     assert_eq!(
-        reader.proposal("p1").await.unwrap().unwrap().followup_posted_ms,
+        reader
+            .proposal("p1")
+            .await
+            .unwrap()
+            .unwrap()
+            .followup_posted_ms,
         None
     );
     posted(T0 + 4).await.unwrap();
@@ -468,7 +478,12 @@ async fn a_follow_up_is_acknowledged_once_and_only_when_measured() {
     let again = posted(T0 + 5).await;
     assert!(refused(&again).contains("already"), "{again:?}");
     assert_eq!(
-        reader.proposal("p1").await.unwrap().unwrap().followup_posted_ms,
+        reader
+            .proposal("p1")
+            .await
+            .unwrap()
+            .unwrap()
+            .followup_posted_ms,
         Some(T0 + 4)
     );
     let unknown = store

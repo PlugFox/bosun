@@ -1212,3 +1212,166 @@ async fn a_tick_publishes_what_its_evaluation_promoted() {
     assert_eq!(published.published_ms, Some(ended + SETTLE_MS));
     world.close().await;
 }
+
+/// Creates a card on repository `repo`'s local-file board, as the planner would; its number.
+fn add_card(world: &World, repo: &str, title: &str) -> u64 {
+    use bosun_queue::Queue;
+
+    let path = world.dir.path().join(format!("{repo}-board.toml"));
+    let draft = bosun_queue::LocalFile::new(&path)
+        .create_draft(
+            &format!("test:{}", title.replace(' ', "-")),
+            title,
+            "A synthetic card.",
+        )
+        .unwrap();
+    draft.item.unwrap().0
+}
+
+/// Records in `identity`'s store that item `<repo>#<n>` exists (its card `n`), that proposal
+/// `key` landed by it a day before `now`, and that its follow-up measured `moved`.
+async fn land_and_measure(
+    world: &World,
+    identity: &str,
+    index: usize,
+    n: u64,
+    key: &str,
+    now: i64,
+) {
+    use bosun_core::proposal::{FollowupOutcome, LandedHow};
+    use bosun_store::ProposalStep;
+
+    let served = &world.state.identities[identity];
+    let (name, repo) = &served.repos[index];
+    let item = ItemId::new(format!("{name}#{n}"));
+    let step = |step: ProposalStep, at_ms: i64| Write::ProposalStep {
+        key: key.to_owned(),
+        step,
+        at_ms,
+    };
+    served
+        .store
+        .writer()
+        .write(vec![
+            Write::Item(NewItem {
+                item: item.clone(),
+                name: name.clone(),
+                repo: repo.key.clone(),
+                card_key: Some(n.to_string()),
+                at_ms: now - 2 * DAY,
+            }),
+            step(
+                ProposalStep::Landed {
+                    item: Some(item),
+                    sha: None,
+                    how: LandedHow::Item,
+                    landed_ms: now - DAY,
+                    followup_due_ms: now - DAY / 2,
+                },
+                now - DAY,
+            ),
+            step(
+                ProposalStep::Measured {
+                    after_value: Some(4),
+                    after_sample: 8,
+                    guard: None,
+                    params_json: None,
+                    outcome: FollowupOutcome::Moved,
+                },
+                now - DAY / 2,
+            ),
+        ])
+        .await
+        .unwrap();
+}
+
+/// The comments of card `n` of repository `repo`'s board, by key and body.
+fn comments(world: &World, repo: &str, n: u64) -> Vec<(Option<String>, String)> {
+    cards(world, repo)
+        .into_iter()
+        .find(|c| c.id == bosun_queue::ItemId(n))
+        .unwrap_or_else(|| panic!("no card #{n} on {repo}: {}", world.board(repo)))
+        .comments
+        .into_iter()
+        .map(|c| (c.key, c.body))
+        .collect()
+}
+
+/// #275: a measured proposal whose remedy landed by item `beta#2` gets one follow-up comment,
+/// keyed by the proposal, on that item's card and not on its own draft, and the row records it;
+/// a second pass posts nothing more, and the kill switch holds the pass
+/// (`mutant_heat_followup_posted_twice` takes the posted row again).
+#[tokio::test]
+async fn a_measured_proposal_gets_one_follow_up_comment_on_its_issue() {
+    let world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let now = crate::overview::now_ms();
+    let key = seed_proposal(&world, "b", 0, 1, Some(100), true, now - 3 * DAY).await;
+    let heat = &world.state.identities["b"].heat;
+    assert_eq!(heat.publish("beta", now - 3 * DAY, false).await, Ok(1));
+    assert_eq!(add_card(&world, "beta", "Split src/f1.rs"), 2);
+    land_and_measure(&world, "b", 0, 2, &key, now).await;
+
+    let before = world.board("beta");
+    assert_eq!(heat.post_followups("beta", now, true).await, Ok(0));
+    assert_eq!(world.board("beta"), before);
+    assert_eq!(row(&world, "b", &key).await.followup_posted_ms, None);
+
+    assert_eq!(heat.post_followups("beta", now, false).await, Ok(1));
+    let on_item = comments(&world, "beta", 2);
+    assert_eq!(on_item.len(), 1, "{}", world.board("beta"));
+    let (comment_key, body) = &on_item[0];
+    assert_eq!(
+        comment_key.as_deref(),
+        Some(format!("followup:{key}").as_str())
+    );
+    assert!(body.contains("- Outcome: moved"), "{body}");
+    assert!(body.contains("(item `beta#2`)"), "{body}");
+    assert_eq!(comments(&world, "beta", 1), []);
+    assert_eq!(row(&world, "b", &key).await.followup_posted_ms, Some(now));
+
+    let after = world.board("beta");
+    assert_eq!(
+        heat.post_followups("beta", now + 60_000, false).await,
+        Ok(0)
+    );
+    assert_eq!(world.board("beta"), after);
+    assert_eq!(row(&world, "b", &key).await.followup_posted_ms, Some(now));
+    world.close().await;
+}
+
+/// #275, #2: a follow-up reaches only the board of its proposal's own repository, of its own
+/// identity: `gamma`'s pass posts nothing for `beta`'s proposal, `beta`'s posts it on `beta`'s
+/// `#1`, and `a`'s `alpha` gets nothing (`mutant_heat_followup_any_repo` reads every
+/// repository's proposals of the identity).
+#[tokio::test]
+async fn a_follow_up_goes_only_to_its_own_repositorys_board() {
+    let world = World::with_boards(&[
+        ("a", &[("alpha", Some(true))]),
+        ("b", &[("beta", Some(true)), ("gamma", Some(true))]),
+    ])
+    .await;
+    let now = crate::overview::now_ms();
+    for repo in ["alpha", "beta", "gamma"] {
+        assert_eq!(add_card(&world, repo, "A card"), 1);
+    }
+    let key = seed_proposal(&world, "b", 0, 1, Some(100), true, now - 3 * DAY).await;
+    land_and_measure(&world, "b", 0, 1, &key, now).await;
+    let b = &world.state.identities["b"].heat;
+    let a = &world.state.identities["a"].heat;
+
+    assert_eq!(b.post_followups("gamma", now, false).await, Ok(0));
+    assert_eq!(comments(&world, "gamma", 1), []);
+    assert_eq!(row(&world, "b", &key).await.followup_posted_ms, None);
+    assert_eq!(a.post_followups("alpha", now, false).await, Ok(0));
+
+    assert_eq!(b.post_followups("beta", now, false).await, Ok(1));
+    let on_beta = comments(&world, "beta", 1);
+    assert_eq!(on_beta.len(), 1, "{}", world.board("beta"));
+    assert_eq!(
+        on_beta[0].0.as_deref(),
+        Some(format!("followup:{key}").as_str())
+    );
+    assert_eq!(comments(&world, "gamma", 1), []);
+    assert_eq!(comments(&world, "alpha", 1), []);
+    world.close().await;
+}

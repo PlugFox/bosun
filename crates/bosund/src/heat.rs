@@ -69,6 +69,29 @@
 //! Out of scope: a dismissed or expired proposal leaves its draft on the board (removing the
 //! user's cards is the user's), and the planner is not told through the notify outbox that a
 //! draft was published.
+//!
+//! # Follow-up comments (#275)
+//!
+//! A measured proposal (`reached`, `moved`, `not_moved` or `insufficient`) of a repository with
+//! `publish_proposals` gets one comment, keyed `followup:<key>`, with its metric, before, after,
+//! target, window, outcome and guard ([`Heat::post_followups`], the text of
+//! [`crate::heat_card::followup`], redacted whole, with no `Proposal:` line and no `bosun`
+//! block).
+//!
+//! - **Where.** On the landed item's issue (its card on the repository's board) when the row
+//!   names an item; else on the proposal's own card when it has a number (a local-file draft);
+//!   else nowhere: a Projects v2 draft has no issue and takes no comments, so the follow-up of
+//!   one landed by hand stays in `bosun heat` ([`crate::heat_card::followup_target`]).
+//! - **Only from the timer**, in [`Heat::tick`] right after the publish pass, with the same kill
+//!   switch, and like it gated by `publish_proposals` (the text is derived from transcripts) and
+//!   by the repository having a board. Its error is logged and retried at the next evaluation.
+//! - **Once.** The row is its own outbox again: `measured` with no `followup_posted_ms` is the
+//!   pending comment and [`Write::ProposalFollowupPosted`] its acknowledgement, which the store
+//!   refuses twice; the comment is keyed, and the lookup by key runs before every create, so a
+//!   crash between the comment and the acknowledgement finds the same comment. Oldest
+//!   `measured_ms` first; the first error ends the pass and the rest wait for the next.
+//! - **Identity isolation (#2).** The pass reads only the rows of its own repository, holds the
+//!   identity's mutex, and writes to that repository's board under the identity's `gh`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -278,6 +301,11 @@ impl Heat {
                                 "bosund: identity {identity}: heat of {name}: publishing: {e}"
                             );
                         }
+                        if let Err(e) = self.post_followups(name, now_ms, stopped).await {
+                            crate::log::log!(
+                                "bosund: identity {identity}: heat of {name}: follow-ups: {e}"
+                            );
+                        }
                     }
                 }
                 Err(e) => crate::log::log!("bosund: identity {identity}: heat: {e}"),
@@ -387,6 +415,89 @@ impl Heat {
             published += 1;
         }
         Ok(published)
+    }
+
+    /// Posts the follow-up comment of each measured proposal of the repository named `repo` at
+    /// `now_ms` on its board, under the identity's mutex: nothing while `stopped` (the kill
+    /// switch), for a repository without `publish_proposals` (the text is derived from
+    /// transcripts, as a draft's) or without a board. The measured proposals not posted yet that
+    /// have a [`crate::heat_card::followup_target`], oldest `measured_ms` first: each one's
+    /// keyed comment, then its [`Write::ProposalFollowupPosted`]. The comments posted.
+    ///
+    /// # Errors
+    ///
+    /// `repo` names no repository of the identity, or the board's or the store's first error,
+    /// which ends the pass: the rows left wait for the next one.
+    pub(crate) async fn post_followups(
+        &self,
+        repo: &str,
+        now_ms: i64,
+        stopped: bool,
+    ) -> Result<u64, String> {
+        if stopped {
+            return Ok(0);
+        }
+        let (_, config) = self
+            .repos
+            .iter()
+            .find(|(n, _)| n == repo)
+            .ok_or_else(|| format!("no repository named {repo:?}"))?;
+        if !config.publish_proposals {
+            return Ok(0);
+        }
+        let Some(board) = self.boards.get(repo) else {
+            return Ok(0);
+        };
+        let _running = self.lock().await;
+        // Mutant (`mutant_heat_followup_any_repo`): every repository's proposals are read.
+        let asked = if cfg!(mutant = "mutant_heat_followup_any_repo") {
+            None
+        } else {
+            Some(config.key.as_str())
+        };
+        let rows = self
+            .reader
+            .proposals(asked)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut due: Vec<(&ProposalRow, bosun_queue::ItemId)> = rows
+            .iter()
+            .filter(|row| row.state == ProposalState::Measured)
+            // Mutant (`mutant_heat_followup_posted_twice`): a posted row is taken too.
+            .filter(|row| {
+                row.followup_posted_ms.is_none()
+                    || cfg!(mutant = "mutant_heat_followup_posted_twice")
+            })
+            .filter_map(|row| Some((row, crate::heat_card::followup_target(row)?)))
+            .collect();
+        due.sort_by(|(a, _), (b, _)| {
+            a.measured_ms
+                .cmp(&b.measured_ms)
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        let mut posted = 0;
+        for (row, target) in due {
+            let (key, body) = crate::heat_card::followup(row, &subject(row));
+            let queue = board.clone();
+            tokio::task::spawn_blocking(move || queue.upsert_comment(target, &key, &body))
+                .await
+                .map_err(|e| format!("the follow-up of proposal {} stopped: {e}", row.key))?
+                .map_err(|e| format!("the follow-up of proposal {}: {e}", row.key))?;
+            self.writer
+                .write(vec![Write::ProposalFollowupPosted {
+                    key: row.key.clone(),
+                    at_ms: now_ms,
+                }])
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::log::log!(
+                "bosund: heat: posted the follow-up of proposal {} on {repo}#{}",
+                row.key,
+                target.0
+            );
+            posted += 1;
+        }
+        Ok(posted)
     }
 
     /// Evaluates the repository named `repo`, or each one, at `now_ms`, and writes each
@@ -826,7 +937,7 @@ async fn land(served: &Served, p: &HeatLandParams) -> Result<ProposalView, Error
 }
 
 /// The confounder a follow-up recorded in `params`, as one line.
-fn confounder(params: &Value) -> Option<String> {
+pub(crate) fn confounder(params: &Value) -> Option<String> {
     let c = params.get("confounder")?;
     let models = |name: &str| -> String {
         c.get(name)

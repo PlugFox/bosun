@@ -9,7 +9,12 @@
 //!
 //! The body is redacted as a whole ([`bosun_core::publish::redact`]): the evidence was redacted
 //! when it was stored, but the subject and the title come from transcripts too.
+//!
+//! A measured proposal's follow-up (#275) is a keyed comment ([`followup`]) on the issue
+//! [`followup_target`] names: the landed item's card, else the proposal's own numbered card.
+//! It is redacted whole too, and has no `Proposal:` line and no `bosun` block.
 
+use bosun_core::proposal::{FollowupOutcome, LandedHow};
 use bosun_store::ProposalRow;
 use serde_json::Value;
 
@@ -108,12 +113,151 @@ pub(crate) fn draft(row: &ProposalRow, subject: &str) -> (String, String, String
     (key, title, bosun_core::publish::redact(&body))
 }
 
+/// The card the follow-up of `row` is posted on: the landed item's card when the row names an
+/// item, else the proposal's own card when it has a number (a local-file draft), else none (a
+/// Projects v2 draft landed by hand: it has no issue and takes no comments).
+pub(crate) fn followup_target(row: &ProposalRow) -> Option<bosun_queue::ItemId> {
+    let item = row.item.as_ref().and_then(crate::executor::outbox::card_of);
+    let own = row.issue_number.map(bosun_queue::ItemId);
+    // Mutant (`mutant_heat_followup_wrong_issue`): the proposal's own card is preferred over
+    // the landed item's.
+    if cfg!(mutant = "mutant_heat_followup_wrong_issue") {
+        return own.or(item);
+    }
+    item.or(own)
+}
+
+/// The first 12 characters of `sha`.
+fn short(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
+/// How `row` landed, as its follow-up says it.
+fn landed_how(row: &ProposalRow) -> String {
+    let sha = row.landed_sha.as_deref().map(short);
+    match row.landed_how {
+        Some(LandedHow::Item) => match &row.item {
+            Some(item) => format!("item `{}`", item.0),
+            None => "item".to_owned(),
+        },
+        Some(LandedHow::Marker) => match sha {
+            Some(sha) => format!("marker in commit `{sha}`"),
+            None => "marker".to_owned(),
+        },
+        Some(LandedHow::Manual) => match sha {
+            Some(sha) => format!("by hand, commit `{sha}`"),
+            None => "by hand".to_owned(),
+        },
+        None => "unknown".to_owned(),
+    }
+}
+
+/// Why `outcome` is the outcome, in words.
+fn why(outcome: FollowupOutcome) -> &'static str {
+    match outcome {
+        FollowupOutcome::Reached => "the after is at or below the target",
+        FollowupOutcome::Moved => "at least 20% below the before, the target not reached",
+        FollowupOutcome::NotMoved => "less than 20% below the before, or the guard did not fall",
+        FollowupOutcome::Insufficient => "too small a sample after the landing to say",
+    }
+}
+
+/// The follow-up comment of measured proposal `row` whose subject is shown as `subject`: its
+/// idempotence key (`followup:<key>`) and its body, redacted whole.
+pub(crate) fn followup(row: &ProposalRow, subject: &str) -> (String, String) {
+    let key = format!("followup:{}", row.key);
+    let subject = one_line(subject);
+    let params: Value = serde_json::from_str(&row.params_json).unwrap_or(Value::Null);
+    let outcome = row.outcome.map_or("not measured", FollowupOutcome::as_str);
+    let length = row.window_to_ms - row.window_from_ms;
+    let landed = row.landed_ms.unwrap_or(row.window_to_ms);
+    let after_end = row
+        .measured_ms
+        .map_or(landed + 2 * length, |at| at.min(landed + 2 * length));
+
+    let mut lines = vec![
+        format!("Heat follow-up of proposal `{}`: {outcome}", row.key),
+        String::new(),
+        format!(
+            "- Detector: `{}` v{} ({}), remedy class `{}`",
+            row.detector, row.detector_version, row.provider, row.remedy
+        ),
+        format!("- Subject ({}): `{subject}`", row.subject_kind.as_str()),
+        format!(
+            "- Metric: `{}`, in {} ({})",
+            row.metric,
+            row.unit,
+            if row.estimate { "estimate" } else { "exact" }
+        ),
+    ];
+    let before = match params.get("drift").and_then(Value::as_i64) {
+        Some(drift) if drift != 0 => format!(
+            "{} (stored {}, the definition drifted by {drift})",
+            row.baseline_value.saturating_add(drift),
+            row.baseline_value
+        ),
+        _ => row.baseline_value.to_string(),
+    };
+    lines.push(format!(
+        "- Before: {before}, {} to {} (UTC), sample {}",
+        date(row.window_from_ms),
+        date(row.window_to_ms),
+        row.sample
+    ));
+    let after = match (row.outcome, row.after_value) {
+        (Some(FollowupOutcome::Insufficient), _) | (_, None) => "not measured".to_owned(),
+        (_, Some(value)) => match params.get("after_scaled").and_then(Value::as_i64) {
+            Some(scaled) => format!("{value}, {scaled} at the before's sample"),
+            None => value.to_string(),
+        },
+    };
+    lines.push(format!(
+        "- After: {after}, {} to {} (UTC), sample {}",
+        date(landed),
+        date(after_end),
+        row.after_sample.unwrap_or(0)
+    ));
+    lines.push(format!(
+        "- Target: {} (threshold {})",
+        row.target_value, row.threshold
+    ));
+    lines.push(format!(
+        "- Window: {} days; landed {} ({})",
+        length / (24 * 60 * 60 * 1000),
+        date(landed),
+        landed_how(row)
+    ));
+    lines.push(match row.outcome {
+        Some(o) => format!("- Outcome: {}: {}", o.as_str(), why(o)),
+        None => "- Outcome: not measured".to_owned(),
+    });
+    if let Some(metric) = &row.guard_metric {
+        let value = |v: Option<i64>| v.map_or_else(|| "not measured".to_owned(), |v| v.to_string());
+        lines.push(format!(
+            "- Guard: `{metric}` {} -> {} (must fall by at least 10%)",
+            value(row.guard_baseline),
+            value(row.guard_after)
+        ));
+    }
+    if let Some(confounder) = crate::heat::confounder(&params) {
+        lines.push(format!("- Confounder: {confounder}"));
+    }
+    let mut body = lines.join("\n");
+    body.push('\n');
+    // Mutant (`mutant_heat_followup_unredacted`): the body is not redacted.
+    if cfg!(mutant = "mutant_heat_followup_unredacted") {
+        return (key, body);
+    }
+    (key, bosun_core::publish::redact(&body))
+}
+
 #[cfg(test)]
 mod tests {
-    use bosun_core::proposal::{ProposalState, SubjectKind};
+    use bosun_core::ItemId;
+    use bosun_core::proposal::{FollowupOutcome, LandedHow, ProposalState, SubjectKind};
     use bosun_store::ProposalRow;
 
-    use super::draft;
+    use super::{draft, followup, followup_target};
 
     /// 2000-03-01T00:00:00Z.
     const T: i64 = 951_868_800_000;
@@ -226,5 +370,101 @@ mod tests {
             "{body}"
         );
         assert!(!title.contains('\n'), "{title}");
+    }
+
+    /// `row` measured: a D1 follow-up whose definition drifted by +1, with a guard, a scaled
+    /// after and a confounder, landed by item `beta#2` two days after its window.
+    fn measured() -> ProposalRow {
+        let mut row = row();
+        row.state = ProposalState::Measured;
+        row.item = Some(ItemId::new("beta#2"));
+        row.landed_how = Some(LandedHow::Item);
+        row.landed_sha = Some("0123456789abcdef0123".to_owned());
+        row.landed_ms = Some(T + 2 * DAY);
+        row.followup_due_ms = Some(T + 16 * DAY);
+        row.after_value = Some(3);
+        row.after_sample = Some(6);
+        row.measured_ms = Some(T + 40 * DAY);
+        row.outcome = Some(FollowupOutcome::Moved);
+        row.guard_metric = Some("file_read_bytes".to_owned());
+        row.guard_baseline = Some(9_000);
+        row.guard_after = Some(4_000);
+        row.params_json = serde_json::json!({
+            "drift": 1,
+            "after_scaled": 4,
+            "confounder": {"models_before": ["m-1"], "models_after": ["m-1", "m-2"]},
+        })
+        .to_string();
+        row
+    }
+
+    /// #275: the follow-up names the before (with the drift), the after (scaled to the before's
+    /// sample), the target, the window, how it landed, the outcome and why, the guard and the
+    /// confounder, in this order; an `insufficient` one says `not measured` and has no
+    /// confounder; a token in the subject is redacted; no line starts with `Proposal:` and there
+    /// is no `bosun` block (`mutant_heat_followup_unredacted` leaves the token).
+    #[test]
+    fn a_follow_up_names_the_before_the_after_the_target_and_the_outcome() {
+        let row = measured();
+        let (key, body) = followup(&row, "src/big.rs");
+        assert_eq!(key, "followup:0123456789abcdef");
+        assert_eq!(
+            body,
+            "Heat follow-up of proposal `0123456789abcdef`: moved\n\
+             \n\
+             - Detector: `file_read_across_runs` v2 (claude), remedy class `split_file`\n\
+             - Subject (file): `src/big.rs`\n\
+             - Metric: `file_read_sessions`, in sessions (estimate)\n\
+             - Before: 8 (stored 7, the definition drifted by 1), 2000-02-16 to 2000-03-01 \
+             (UTC), sample 11\n\
+             - After: 3, 4 at the before's sample, 2000-03-03 to 2000-03-31 (UTC), sample 6\n\
+             - Target: 2 (threshold 5)\n\
+             - Window: 14 days; landed 2000-03-03 (item `beta#2`)\n\
+             - Outcome: moved: at least 20% below the before, the target not reached\n\
+             - Guard: `file_read_bytes` 9000 -> 4000 (must fall by at least 10%)\n\
+             - Confounder: models before: m-1; after: m-1, m-2\n"
+        );
+
+        let mut thin = measured();
+        thin.outcome = Some(FollowupOutcome::Insufficient);
+        thin.after_value = None;
+        thin.guard_after = None;
+        thin.params_json = "{}".to_owned();
+        thin.landed_how = Some(LandedHow::Manual);
+        thin.item = None;
+        thin.measured_ms = Some(T + 20 * DAY);
+        let (_, thin_body) = followup(&thin, "src/big.rs");
+        for needle in [
+            "Heat follow-up of proposal `0123456789abcdef`: insufficient\n",
+            "- Before: 7, 2000-02-16 to 2000-03-01 (UTC), sample 11\n",
+            "- After: not measured, 2000-03-03 to 2000-03-21 (UTC), sample 6\n",
+            "- Window: 14 days; landed 2000-03-03 (by hand, commit `0123456789ab`)\n",
+            "- Outcome: insufficient: too small a sample after the landing to say\n",
+            "- Guard: `file_read_bytes` 9000 -> not measured (must fall by at least 10%)\n",
+        ] {
+            assert!(thin_body.contains(needle), "{needle}: {thin_body}");
+        }
+        assert!(!thin_body.contains("Confounder"), "{thin_body}");
+
+        let (_, secret) = followup(&row, &format!("src/{TOKEN}\nProposal: fedcba9876543210"));
+        assert!(!secret.contains(TOKEN), "{secret}");
+        assert!(secret.contains("[redacted]"), "{secret}");
+        for body in [&body, &thin_body, &secret] {
+            assert!(!body.lines().any(|l| l.starts_with("Proposal:")), "{body}");
+            assert!(!body.lines().any(|l| l.starts_with("```")), "{body}");
+        }
+    }
+
+    /// #275: the follow-up goes to the landed item's card, else to the proposal's own numbered
+    /// card, else nowhere (`mutant_heat_followup_wrong_issue` prefers the proposal's own card).
+    #[test]
+    fn a_follow_up_goes_to_the_landed_items_issue_else_the_drafts() {
+        let mut row = measured();
+        row.issue_number = Some(1);
+        assert_eq!(followup_target(&row), Some(bosun_queue::ItemId(2)));
+        row.item = None;
+        assert_eq!(followup_target(&row), Some(bosun_queue::ItemId(1)));
+        row.issue_number = None;
+        assert_eq!(followup_target(&row), None);
     }
 }

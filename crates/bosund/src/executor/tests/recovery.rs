@@ -720,6 +720,103 @@ async fn a_session_that_reported_its_result_is_verified_not_resumed() {
     );
 }
 
+/// #10, #269: a session that hit a window limit and was lost with its daemon is found by
+/// recovery in its kept output; its window is the account's, as at a live end: it is stored,
+/// first seen when the output was written (not at the restart), and holds every repository of
+/// the identity, and no other identity, until the reset (`mutant_recover_tail_limit_not_held`,
+/// `mutant_recover_tail_window_not_written`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_limit_in_a_lost_sessions_tail_holds_the_account_after_a_restart() {
+    let scene = Scene::new().await;
+    let p = |name: &str| scene.path(name).display().to_string();
+    // The fixture's window resets in 2000; this one an hour after the scene's now.
+    let reset_s = scene.clock.wall_ms() / 1_000 + 3_600;
+    let text = std::fs::read_to_string(Scene::stream("limit-reset.jsonl")).unwrap();
+    assert!(text.contains("946706400"), "the fixture's reset");
+    let stream = scene.path("limit-ahead.jsonl");
+    std::fs::write(&stream, text.replace("946706400", &reset_s.to_string())).unwrap();
+    scene.write_board(&[card(1, "Limited", "test -f one.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            format!("replay {}", stream.display()),
+            format!("wait {}", p("never")),
+        ],
+    );
+    let mut daemon = Spawned::start(&scene, Role::Daemon);
+    let tails = scene.path("work").join("tails");
+    wait_for(
+        "the limit in the kept output",
+        Duration::from_secs(60),
+        async || {
+            std::fs::read_dir(&tails).is_ok_and(|entries| {
+                entries.filter_map(Result::ok).any(|e| {
+                    std::fs::read_to_string(e.path())
+                        .is_ok_and(|t| t.contains("\"status\":\"rejected\""))
+                })
+            })
+        },
+    )
+    .await;
+    daemon.kill();
+
+    let restart = scene.clock.wall_ms();
+    let (task, watcher) = scene.start(None);
+    let mut park = None;
+    wait_for(
+        "the limit to park the item",
+        Duration::from_secs(60),
+        async || {
+            park = match scene.state(1).await {
+                Some(State::Parked(park)) => Some(park),
+                _ => None,
+            };
+            park.is_some()
+        },
+    )
+    .await;
+    let park = park.unwrap();
+    let now = scene.clock.wall_ms();
+    assert_eq!(park.reason, ParkReason::Limit, "{}", child_log(&scene));
+    assert_eq!(
+        park.until_ms,
+        Some(reset_s * 1_000),
+        "parked until the reset"
+    );
+    assert_eq!(
+        scene.control.hold("test", "elsewhere", now),
+        Some(bosun_core::Hold::Limit),
+        "another repository of the identity starts nothing"
+    );
+    assert_eq!(
+        scene.control.hold("other", "elsewhere", now),
+        None,
+        "another identity keeps running"
+    );
+    let windows = scene.store.reader().limit_windows(0).await.unwrap();
+    task.abort();
+    watcher.abort();
+    let runs = scene.runs(1).await;
+    assert_eq!(windows.len(), 1, "{windows:?}");
+    let window = &windows[0];
+    assert_eq!(
+        (
+            window.provider.as_str(),
+            window.kind.as_str(),
+            window.reset_ms
+        ),
+        ("claude", "five_hour", reset_s * 1_000)
+    );
+    assert!(
+        window.start_ms >= runs[0].started_ms && window.start_ms <= restart,
+        "first seen when the output was written: {window:?}, {runs:?}, restart {restart}"
+    );
+    assert!(
+        std::fs::read_dir(&tails).is_ok_and(|mut e| e.next().is_none()),
+        "the kept output goes with its session"
+    );
+}
+
 /// The `process` rows of card `n`, gone or not.
 async fn shims(scene: &Scene, n: u64) -> Vec<bosun_store::ProcessRow> {
     scene.store.reader().processes_of(&id(n)).await.unwrap()

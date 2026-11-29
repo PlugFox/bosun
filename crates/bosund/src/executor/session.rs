@@ -342,7 +342,7 @@ pub(crate) fn window_of(exit: &bosun_runner::Exit, now_ms: i64) -> Option<LimitW
 /// A window limit with a reset still ahead of `now_ms` is the account's, not the repository's
 /// (#10, #2 rule 3): it holds every repository of `identity` that runs the window's provider
 /// until the reset. Nothing is published; the item that hit it parks until the reset as before.
-fn hold_account(shared: &Shared, identity: &str, window: &LimitWindow, now_ms: i64) {
+pub(crate) fn hold_account(shared: &Shared, identity: &str, window: &LimitWindow, now_ms: i64) {
     // Mutant (`mutant_loop_limit_not_shared`): only the item that hit the limit parks.
     if window.reset_ms <= now_ms || cfg!(mutant = "mutant_loop_limit_not_shared") {
         return;

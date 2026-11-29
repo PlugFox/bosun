@@ -1,0 +1,18 @@
+# #273: a window limit in a lost session's tail is the account's, as at a live end (#269).
+[[mutant]]
+name = "mutant_recover_tail_limit_not_held"
+breaks = "a window limit found in a lost session's tail at recovery holds no other repository of the identity"
+package = "bosund"
+test = "executor::tests::recovery::a_window_limit_in_a_lost_sessions_tail_holds_the_account_after_a_restart"
+
+[[mutant]]
+name = "mutant_recover_tail_window_not_written"
+breaks = "a window limit found in a lost session's tail at recovery is not stored"
+package = "bosund"
+test = "executor::tests::recovery::a_window_limit_in_a_lost_sessions_tail_holds_the_account_after_a_restart"
+
+[[mutant]]
+name = "mutant_recover_tail_window_seen_now"
+breaks = "the window found in a lost session's tail starts at the recovery, not when the tail was written"
+package = "bosund"
+test = "executor::recover::tests::a_window_limit_in_a_tail_is_the_accounts_window_seen_when_the_tail_was_written"

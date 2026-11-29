@@ -27,9 +27,11 @@
 //!    same steps re-attach its sessions.
 //! 3. Otherwise the item's lost work goes back to the machine as `Event::Restarted`: a
 //!    `running` item is classified from its session's tail (the exit its run row recorded, else
-//!    the output the session task kept on disk) and otherwise resumed once, uncounted; a
-//!    `verifying` one runs
-//!    its verdict again under a new run number, uncounted; a `landing` one redoes its keyed
+//!    the output the session task kept on disk) and otherwise resumed once, uncounted. A window
+//!    limit with a reset in the kept output is stored as the account's window, first seen when
+//!    the output was last written, and holds every repository of the identity until the reset,
+//!    as a live session's end does (#10, #269); a run whose row has its exit ended through the
+//!    session task, which stored the window already. A `verifying` one runs its verdict again under a new run number, uncounted; a `landing` one redoes its keyed
 //!    step; a `claimed` one redoes the claim, whose board writes are keyed too. A parked item
 //!    waits for its tick.
 //! 4. Only then does the outbox drainer start: rows a previous daemon sent but did not
@@ -49,7 +51,9 @@ use std::sync::Arc;
 use bosun_core::{Action, AttemptState, Child, Event, Exit, Facts, ItemId, RunResult, State};
 use bosun_queue::{Card, Changes, Column, Snapshot};
 use bosun_runner::{ProcessExit, Runner, Tail};
-use bosun_store::{OutboxOp, ProcessRow, Reader, RecordedChild, StoredItem, Write, Writer};
+use bosun_store::{
+    LimitWindow, OutboxOp, ProcessRow, Reader, RecordedChild, StoredItem, Write, Writer,
+};
 
 use super::{
     Claimed, Current, Loop, blocking, commands, item_id, lookup, now_ms, outbox, park, session,
@@ -98,10 +102,32 @@ fn bare_card(id: bosun_queue::ItemId) -> Card {
 /// session's tail: a successful `result` event the CLI printed before the daemon died is a
 /// session that ended (the CLI exits 0 after it); a limit or an expired login is that; anything
 /// else is a crash. `now_ms` is the loop's clock, from which an overload's short backoff runs.
+/// A window limit in it is also the account's window, which recovery stores and which holds
+/// the account, as a live end does: that is [`read_tail`]'s, which this reads with the window
+/// seen at `now_ms`. Recovery itself reads tails with [`read_tail`]; this stays for the tests.
+#[cfg(test)]
 pub(crate) fn classify_tail(text: &str, now_ms: i64) -> Exit {
+    read_tail(text, now_ms, now_ms).0
+}
+
+/// The exit `text` (a session's output kept on disk) shows, as [`classify_tail`] reads it, and
+/// the account's window it ran into (`session::window_of`: a window limit with a reset),
+/// classified once (#10, #269). `now_ms` is the loop's clock, from which an overload's short
+/// backoff runs; `seen_ms` is when the tail was last written, the window's start: when bosun
+/// first saw the window at its limit, not the time of the recovery.
+pub(crate) fn read_tail(text: &str, now_ms: i64, seen_ms: i64) -> (Exit, Option<LimitWindow>) {
     let runner = bosun_runner::claude::ClaudeRunner::new("claude");
     let exit = runner.classify_exit(ProcessExit { code: Some(0) }, &Tail::from_text(text));
-    session::exit_of(&exit, now_ms)
+    // Mutant (`mutant_recover_tail_window_seen_now`): the window is first seen at the recovery.
+    let seen_ms = if cfg!(mutant = "mutant_recover_tail_window_seen_now") {
+        now_ms
+    } else {
+        seen_ms
+    };
+    (
+        session::exit_of(&exit, now_ms),
+        session::window_of(&exit, seen_ms),
+    )
 }
 
 impl Loop {
@@ -673,7 +699,11 @@ impl Loop {
     }
 
     /// How the session lost with the daemon ended, if anything says: the exit its run row
-    /// recorded (the daemon died before the transition), else its output kept on disk.
+    /// recorded (the daemon died before the transition), else its output kept on disk. A window
+    /// limit in the kept output is the account's, as at a live end (#10, #269): it holds every
+    /// repository of the identity until the reset and is stored, first seen when the output was
+    /// last written (else at the run's start, never after now). The hold comes before the
+    /// write, so a failed write still holds the account until this daemon stops.
     async fn lost_exit(&self, item: &bosun_core::Item) -> Option<Exit> {
         let attempt = item.attempt.as_ref()?;
         let runs = self.shared.deps.reader.runs(&item.id).await.ok()?;
@@ -686,13 +716,44 @@ impl Loop {
         }
         let path: PathBuf = session::tail_path(&self.shared.options.work_dir, &run.session_key);
         // Read once: the session it kept is over.
-        let text = blocking(move || {
+        let (text, written) = blocking(move || {
             let text = std::fs::read_to_string(&path).ok();
+            let written = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_millis()).ok());
             let _ = std::fs::remove_file(&path);
-            text
+            text.map(|text| (text, written))
         })
         .await?;
-        Some(classify_tail(&text, self.shared.deps.clock.wall_ms()))
+        let now = self.shared.deps.clock.wall_ms();
+        let seen = written.unwrap_or(run.started_ms).min(now);
+        let (exit, window) = read_tail(&text, now, seen);
+        if let Some(window) = window {
+            // Mutant (`mutant_recover_tail_limit_not_held`): the lost session's limit holds only
+            // its own item.
+            if !cfg!(mutant = "mutant_recover_tail_limit_not_held")
+                && let Some(identity) = self.identity_name()
+            {
+                session::hold_account(&self.shared, &identity, &window, now);
+            }
+            // Mutant (`mutant_recover_tail_window_not_written`): the window is not stored.
+            if !cfg!(mutant = "mutant_recover_tail_window_not_written")
+                && let Err(e) = self
+                    .shared
+                    .deps
+                    .writer
+                    .write(vec![Write::LimitWindow(window)])
+                    .await
+            {
+                self.shared.trouble(format!(
+                    "{}: the limit window of the lost session: {e}",
+                    item.id
+                ));
+            }
+        }
+        Some(exit)
     }
 
     /// What the claim of `item` found, from the store (#68): the snapshot, the base with its
@@ -909,5 +970,34 @@ mod tests {
             .collect();
         assert_eq!(classify_tail(&cut.join("\n"), 0), Exit::Crash);
         assert_eq!(classify_tail("", 0), Exit::Crash);
+    }
+
+    /// #10, #269: a window limit in a lost session's tail is the account's window, first seen
+    /// when the tail was last written, not at the recovery
+    /// (`mutant_recover_tail_window_seen_now`).
+    #[test]
+    fn a_window_limit_in_a_tail_is_the_accounts_window_seen_when_the_tail_was_written() {
+        const N: i64 = 946_700_000_000;
+        const S: i64 = 946_690_000_000;
+        assert_eq!(
+            read_tail(&fixture("limit-reset.jsonl"), N, S),
+            (
+                Exit::Limit {
+                    reset_ms: Some(946_706_400_000)
+                },
+                Some(LimitWindow {
+                    provider: "claude".to_owned(),
+                    kind: "five_hour".to_owned(),
+                    start_ms: S,
+                    reset_ms: 946_706_400_000,
+                    source: bosun_store::WindowSource::Reported,
+                })
+            )
+        );
+        assert_eq!(read_tail(&fixture("limit-no-reset.jsonl"), N, S).1, None);
+        assert_eq!(
+            read_tail(&fixture("normal-end.jsonl"), N, S),
+            (Exit::Ok, None)
+        );
     }
 }

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_xtask_mutant_dir_kept"
+breaks = "the runner deletes no mutant's target directory after judging it"
+package = "xtask"
+test = "mutants::tests::a_judged_mutant_leaves_no_target_directory"
+
+[[mutant]]
+name = "mutant_xtask_disk_full_unnamed"
+breaks = "a build that failed for a full disk is reported as a broken mutant"
+package = "xtask"
+test = "mutants::tests::a_full_disk_is_named_in_the_outcome"

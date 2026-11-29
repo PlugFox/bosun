@@ -9,6 +9,13 @@
 //!    mutant that merely breaks the build is not red, it is broken;
 //! 2. runs the check, which must pass without the cfg and fail with it.
 //!
+//! Each mutant builds in a target directory of its own, `target/mutants/<name>`, so the changed
+//! `RUSTFLAGS` do not invalidate the main cache; the unmutated steps share
+//! `target/mutants/baseline`. Once a mutant is judged its directory is deleted (#264), so a shard
+//! holds the baseline and one mutant's build at a time; `--keep` keeps them, for a session that
+//! reruns one mutant while it fixes its check. A build that failed because the disk is full says
+//! so (`no space left on device`) rather than calling the mutant broken.
+//!
 //! # The registry
 //!
 //! The mutants are registered in `xtask/mutants/<issue>.toml`, one file per issue (#253): a
@@ -288,8 +295,9 @@ fn list<'a>(mutants: impl IntoIterator<Item = &'a Mutant>) -> String {
 /// What one side (without or with the cfg) of a mutant run produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// The package's tests did not build; the check never ran.
-    Unbuilt,
+    /// The package's tests did not build; the check never ran. `disk_full` when cargo's output
+    /// says the disk is full.
+    Unbuilt { disk_full: bool },
     /// Built, and the check failed.
     Red,
     /// Built, and the check passed.
@@ -300,7 +308,10 @@ enum Step {
 enum Outcome {
     BaselineBuildFailed,
     BaselineRed,
-    BuildFailed,
+    /// The mutated build failed; `disk_full` when the disk was full rather than the mutant broken.
+    BuildFailed {
+        disk_full: bool,
+    },
     StaysGreen,
     RedAsExpected,
 }
@@ -310,7 +321,12 @@ impl Outcome {
         match self {
             Self::BaselineBuildFailed => "the tests do not build without the mutant",
             Self::BaselineRed => "the check is red without the mutant",
-            Self::BuildFailed => "build failed with the mutant (a broken build is not red)",
+            Self::BuildFailed { disk_full: true } => {
+                "build failed with the mutant: no space left on device"
+            }
+            Self::BuildFailed { disk_full: false } => {
+                "build failed with the mutant (a broken build is not red)"
+            }
             Self::StaysGreen => "the check stays green with the mutant",
             Self::RedAsExpected => "red as expected",
         }
@@ -319,22 +335,89 @@ impl Outcome {
 
 fn judge(baseline: Step, mutated: Step) -> Outcome {
     match (baseline, mutated) {
-        (Step::Unbuilt, _) => Outcome::BaselineBuildFailed,
+        (Step::Unbuilt { .. }, _) => Outcome::BaselineBuildFailed,
         (Step::Red, _) => Outcome::BaselineRed,
         (Step::Green, Step::Green) => Outcome::StaysGreen,
-        (Step::Green, Step::Unbuilt) if !cfg!(mutant = "mutant_xtask_no_build_step") => {
-            Outcome::BuildFailed
+        (Step::Green, Step::Unbuilt { disk_full })
+            if !cfg!(mutant = "mutant_xtask_no_build_step") =>
+        {
+            Outcome::BuildFailed { disk_full }
         }
-        (Step::Green, Step::Unbuilt | Step::Red) => Outcome::RedAsExpected,
+        (Step::Green, Step::Unbuilt { .. } | Step::Red) => Outcome::RedAsExpected,
     }
 }
 
-/// Runs `cargo` with the mutant's cfg when `mutated`. Returns whether it succeeded.
-fn cargo(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<bool, String> {
-    let status = command(mutant, mutated, args)?
-        .status()
+/// The words of a full disk in cargo's and rustc's output.
+const DISK_FULL: &str = "No space left on device";
+
+/// The last line of `output` that says the disk is full, if any.
+fn disk_full_line(output: &str) -> Option<&str> {
+    if cfg!(mutant = "mutant_xtask_disk_full_unnamed") {
+        // Mutant (`mutant_xtask_disk_full_unnamed`): the reason is never found.
+        return None;
+    }
+    output.lines().rev().find(|line| line.contains(DISK_FULL))
+}
+
+/// How much of cargo's stderr [`cargo`] keeps: the end, where a build's error is.
+const STDERR_TAIL: usize = 64 * 1024;
+
+/// What one `cargo` run gave: whether it succeeded, and the last [`STDERR_TAIL`] bytes of its
+/// stderr.
+struct Ran {
+    success: bool,
+    stderr: String,
+}
+
+/// Runs `cargo` with the mutant's cfg when `mutated`. Its stderr still reaches the terminal as
+/// it comes; the end of it is kept for [`disk_full_line`].
+fn cargo(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<Ran, String> {
+    use std::io::{Read as _, Write as _};
+    let mut child = command(mutant, mutated, args)?
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
-    Ok(status.success())
+    let mut pipe = child.stderr.take().ok_or("cargo has no stderr")?;
+    let mut tail = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                let chunk = &buffer[..n];
+                let mut terminal = std::io::stderr().lock();
+                let _ = terminal.write_all(chunk);
+                let _ = terminal.flush();
+                tail.extend_from_slice(chunk);
+                if tail.len() > STDERR_TAIL {
+                    tail.drain(..tail.len() - STDERR_TAIL);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    let status = child.wait().map_err(|e| format!("cannot run cargo: {e}"))?;
+    Ok(Ran {
+        success: status.success(),
+        stderr: String::from_utf8_lossy(&tail).into_owned(),
+    })
+}
+
+/// Deletes the target directory of the judged mutant `name` under the workspace `root`, unless
+/// `keep`. The baseline's directory and the empty git config stay. Returns the warning of a
+/// failed delete.
+fn cleanup(root: &Path, name: &str, keep: bool) -> Option<String> {
+    if keep || name == "baseline" || cfg!(mutant = "mutant_xtask_mutant_dir_kept") {
+        // Mutant (`mutant_xtask_mutant_dir_kept`): the cleanup deletes nothing.
+        return None;
+    }
+    let dir = root.join("target").join("mutants").join(name);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!("warning: cannot delete {}: {e}", dir.display())),
+    }
 }
 
 /// The `cargo` command of [`cargo`], in the verdict's git environment (E26): an empty global
@@ -387,16 +470,18 @@ fn empty_git_config(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn builds(mutant: &Mutant, mutated: bool) -> Result<bool, String> {
-    cargo(
+/// Builds the package's tests: `Ok(None)` when they built, else whether the disk was full.
+fn builds(mutant: &Mutant, mutated: bool) -> Result<Option<bool>, String> {
+    let ran = cargo(
         mutant,
         mutated,
         &["test", "--package", &mutant.package, "--no-run", "--locked"],
-    )
+    )?;
+    Ok((!ran.success).then(|| disk_full_line(&ran.stderr).is_some()))
 }
 
 fn check_passes(mutant: &Mutant, mutated: bool) -> Result<bool, String> {
-    match &mutant.check {
+    let ran = match &mutant.check {
         Check::Test(test) => cargo(
             mutant,
             mutated,
@@ -414,12 +499,13 @@ fn check_passes(mutant: &Mutant, mutated: bool) -> Result<bool, String> {
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             cargo(mutant, mutated, &args)
         }
-    }
+    }?;
+    Ok(ran.success)
 }
 
 fn step(mutant: &Mutant, mutated: bool) -> Result<Step, String> {
-    Ok(if !builds(mutant, mutated)? {
-        Step::Unbuilt
+    Ok(if let Some(disk_full) = builds(mutant, mutated)? {
+        Step::Unbuilt { disk_full }
     } else if check_passes(mutant, mutated)? {
         Step::Green
     } else {
@@ -433,9 +519,13 @@ pub(crate) fn workspace_root() -> PathBuf {
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
-/// Command-line selection: `[--list] [--shard K/N] [--platform-only] [NAME...]`.
+/// Command-line selection: `[--list] [--shard K/N] [--platform-only] [--keep] [NAME...]`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Selection {
+    /// Keep each mutant's target directory `target/mutants/<name>` after it is judged, for a
+    /// session that reruns one mutant while it fixes its check; without it the directory is
+    /// deleted.
+    keep: bool,
     /// One-based shard index and shard count.
     shard: Option<(usize, usize)>,
     /// Run only the mutants bound to the host platform.
@@ -461,6 +551,7 @@ fn parse(args: &[String]) -> Result<Selection, String> {
             }
             "--platform-only" => selection.platform_only = true,
             "--list" => selection.list = true,
+            "--keep" => selection.keep = true,
             flag if flag.starts_with("--") => return Err(format!("unknown flag {flag}")),
             name => selection.names.push(name.to_owned()),
         }
@@ -510,7 +601,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let mut failures = Vec::new();
     for mutant in selected {
         println!("== {} (#{}): {}", mutant.name, mutant.issue, mutant.breaks);
-        let outcome = judge(step(mutant, false)?, step(mutant, true)?);
+        let judged =
+            step(mutant, false).and_then(|baseline| Ok(judge(baseline, step(mutant, true)?)));
+        if let Some(warning) = cleanup(&workspace_root(), &mutant.name, selection.keep) {
+            eprintln!("{warning}");
+        }
+        let outcome = judged?;
         if outcome == Outcome::RedAsExpected {
             println!("== {}: {}", mutant.name, outcome.describe());
         } else {
@@ -534,7 +630,83 @@ mod tests {
 
     #[test]
     fn a_build_failure_is_not_red() {
-        assert_eq!(judge(Step::Green, Step::Unbuilt), Outcome::BuildFailed);
+        assert_eq!(
+            judge(Step::Green, Step::Unbuilt { disk_full: false }),
+            Outcome::BuildFailed { disk_full: false }
+        );
+    }
+
+    #[test]
+    fn a_full_disk_is_named_in_the_outcome() {
+        let full = "   Compiling bosund v0.1.0\n\
+                    rustc-LLVM ERROR: IO failure on output stream: No space left on device\n\
+                    error: could not compile `bosund` (lib test)\n";
+        assert_eq!(
+            disk_full_line(full),
+            Some("rustc-LLVM ERROR: IO failure on output stream: No space left on device")
+        );
+        let broken = "   Compiling bosund v0.1.0\n\
+                      error[E0425]: cannot find value `x` in this scope\n\
+                      error: could not compile `bosund` (lib test)\n";
+        assert_eq!(disk_full_line(broken), None);
+
+        let outcome = judge(Step::Green, Step::Unbuilt { disk_full: true });
+        assert_eq!(outcome, Outcome::BuildFailed { disk_full: true });
+        assert!(
+            outcome.describe().contains("no space left on device"),
+            "{}",
+            outcome.describe()
+        );
+        let broken = Outcome::BuildFailed { disk_full: false }.describe();
+        assert!(!broken.contains("no space left on device"), "{broken}");
+    }
+
+    #[test]
+    fn a_judged_mutant_leaves_no_target_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let mutants = root.path().join("target").join("mutants");
+        let make = || {
+            for (dir, file) in [("mutant_a", "x"), ("baseline", "y")] {
+                std::fs::create_dir_all(mutants.join(dir)).unwrap();
+                std::fs::write(mutants.join(dir).join(file), "built").unwrap();
+            }
+        };
+        make();
+        assert_eq!(cleanup(root.path(), "mutant_a", false), None);
+        assert!(!mutants.join("mutant_a").exists());
+        assert!(mutants.join("baseline").join("y").exists());
+        // A mutant whose directory is already gone is not a warning.
+        assert_eq!(cleanup(root.path(), "mutant_a", false), None);
+
+        make();
+        assert_eq!(cleanup(root.path(), "mutant_a", true), None);
+        assert!(mutants.join("mutant_a").join("x").exists());
+        assert!(mutants.join("baseline").join("y").exists());
+    }
+
+    #[test]
+    fn the_flags_are_parsed() {
+        let args =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|s| (*s).to_owned()).collect() };
+        let selection = parse(&args(&[
+            "--keep",
+            "--platform-only",
+            "--shard",
+            "2/3",
+            "mutant_a",
+        ]))
+        .unwrap();
+        assert_eq!(
+            selection,
+            Selection {
+                keep: true,
+                shard: Some((2, 3)),
+                platform_only: true,
+                list: false,
+                names: vec!["mutant_a".to_owned()],
+            }
+        );
+        assert!(!parse(&[]).unwrap().keep);
     }
 
     #[test]
@@ -543,7 +715,7 @@ mod tests {
         assert_eq!(judge(Step::Green, Step::Green), Outcome::StaysGreen);
         assert_eq!(judge(Step::Red, Step::Red), Outcome::BaselineRed);
         assert_eq!(
-            judge(Step::Unbuilt, Step::Red),
+            judge(Step::Unbuilt { disk_full: false }, Step::Red),
             Outcome::BaselineBuildFailed
         );
     }

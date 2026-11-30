@@ -14,8 +14,10 @@
 //!   device with no `limit` is never hot.
 //! - **Each holder's identity gets its own row** (#2): a sample is stored once per holder, in
 //!   that holder's identity's store, with its item as `item_key`; an identity's store holds
-//!   only its own items' samples. At most once an hour per identity, the samples older than
-//!   `[retention] device_samples` are pruned with it.
+//!   only its own items' samples. At most once an hour, every period's step prunes each
+//!   served identity's samples older than `[retention] device_samples`, whether or not the
+//!   device is due and whether or not that identity holds it; a failed prune is logged and
+//!   tried again the next period.
 //! - **A lost device pauses its holder's repository.** The first answer that is
 //!   [`crate::adb::Reading::Lost`] is enough (no confirmation count), so a device unplugged
 //!   while held is found by the next sample, within one period. Each holder is told once: its
@@ -24,7 +26,8 @@
 //!   killed (a pause lets its attempt finish); the lease is not released (#11: "releases
 //!   nothing by itself"); after the lease ends, the watch and quarantine of #206 take over. A
 //!   device that comes back does not lift the pause: the operator resumes. Only current
-//!   holders are remembered as told, so a later holder of the same device is told again.
+//!   holders are remembered as told, so a later holder of the same device is told again, and
+//!   only until the device answers again, so a second loss under the same hold is told too.
 //! - **Its own cost** is each sample's `took_ms`, the command's wall time, stored and shown
 //!   with the period (`lease.list`'s reading, the TUI's Resources tab): the measure of #11's
 //!   "Sampling is cheap and its own cost is measured". Whether it stays under 0.5 % of one
@@ -83,7 +86,8 @@ pub(crate) struct Sampler {
     pub(crate) serial: String,
     /// The sample period.
     pub(crate) every: Duration,
-    /// The holders told of the device's loss; only current holders are kept.
+    /// The holders told of the device's loss; only current holders are kept, and none past
+    /// an answer of the device.
     told: BTreeSet<ItemId>,
     /// When each identity's old samples were last pruned.
     pruned: std::collections::BTreeMap<String, i64>,
@@ -140,6 +144,13 @@ impl Sampler {
         self.told
             .retain(|told| holders.iter().any(|(item, _)| item == told));
         let reading = crate::adb::read(answer);
+        // Mutant (`mutant_devices_told_kept_on_answer`): an answer keeps the told holders, so a
+        // second loss under the same hold is told to no one.
+        if matches!(reading, Reading::Device(_))
+            && !cfg!(mutant = "mutant_devices_told_kept_on_answer")
+        {
+            self.told.clear();
+        }
         let mut effects = Vec::new();
         for (item, identity) in holders {
             // Mutant (`mutant_devices_other_store`): every row names the first holder's
@@ -296,6 +307,11 @@ pub(crate) async fn step(
     now_ms: i64,
     retention: Duration,
 ) {
+    // Mutant (`mutant_devices_prune_only_writers`): only an identity that stores a new sample
+    // prunes its old ones, so one that no longer holds the device keeps them forever.
+    if !cfg!(mutant = "mutant_devices_prune_only_writers") {
+        prune(state, sampler, now_ms, retention).await;
+    }
     let holders = state.leases.item_holders(&sampler.instance);
     if !sampler.due(&holders) {
         return;
@@ -333,8 +349,45 @@ pub(crate) async fn step(
     }
 }
 
-/// Writes `sample` to the store of `identity`, with the prune of its old samples at most once
-/// an hour.
+/// Whether the old samples of `identity` are due for a prune at `now_ms`: at most once an hour.
+fn prune_due(sampler: &Sampler, identity: &str, now_ms: i64) -> bool {
+    sampler
+        .pruned
+        .get(identity)
+        .is_none_or(|at| now_ms - at >= PRUNE_EVERY_MS)
+}
+
+/// The prune of the samples older than `retention` at `now_ms`.
+fn prune_write(now_ms: i64, retention: Duration) -> Write {
+    let keep = i64::try_from(retention.as_millis()).unwrap_or(i64::MAX);
+    Write::PruneDeviceSamples {
+        before_ms: now_ms.saturating_sub(keep),
+    }
+}
+
+/// Prunes every served identity's samples older than `retention`, each at most once an hour,
+/// whether or not it holds the device now; a failed prune is logged and tried again the next
+/// period.
+async fn prune(state: &State, sampler: &mut Sampler, now_ms: i64, retention: Duration) {
+    for (identity, served) in &state.identities {
+        if !prune_due(sampler, identity, now_ms) {
+            continue;
+        }
+        let batch = vec![prune_write(now_ms, retention)];
+        match served.store.writer().write(batch).await {
+            Ok(()) => {
+                sampler.pruned.insert(identity.clone(), now_ms);
+            }
+            Err(e) => crate::log::log!(
+                "bosund: resource {}: the old samples of identity {identity} cannot be pruned: \
+                 {e}",
+                sampler.instance
+            ),
+        }
+    }
+}
+
+/// Writes `sample` to the store of `identity`.
 async fn store(
     state: &State,
     sampler: &mut Sampler,
@@ -347,15 +400,12 @@ async fn store(
         return;
     };
     let mut batch = vec![Write::DeviceSample(sample)];
-    let prune = sampler
-        .pruned
-        .get(identity)
-        .is_none_or(|at| now_ms - at >= PRUNE_EVERY_MS);
+    // The prune of today's rule rides with a new sample only under the mutant: [`prune`] does
+    // it otherwise.
+    let prune =
+        cfg!(mutant = "mutant_devices_prune_only_writers") && prune_due(sampler, identity, now_ms);
     if prune {
-        let keep = i64::try_from(retention.as_millis()).unwrap_or(i64::MAX);
-        batch.push(Write::PruneDeviceSamples {
-            before_ms: now_ms.saturating_sub(keep),
-        });
+        batch.push(prune_write(now_ms, retention));
     }
     match served.store.writer().write(batch).await {
         Ok(()) => {

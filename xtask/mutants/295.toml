@@ -1,0 +1,24 @@
+# #295 (#11 B): review fixes of the sampled devices (#292-#294).
+[[mutant]]
+name = "mutant_devices_told_kept_on_answer"
+breaks = "a device answer keeps the told holders: a second loss under the same hold is told to no one"
+package = "bosund"
+test = "devices::tests::a_device_lost_again_under_the_same_hold_is_told_again"
+
+[[mutant]]
+name = "mutant_devices_prune_only_writers"
+breaks = "only an identity that stores a new sample prunes its old ones: a former holder keeps them forever"
+package = "bosund"
+test = "devices::tests::every_identitys_old_samples_are_pruned_also_when_it_no_longer_holds_the_device"
+
+[[mutant]]
+name = "mutant_adb_detail_last_line"
+breaks = "a lost answer is named by stderr's last line: an unauthorized device by adb's hint"
+package = "bosund"
+test = "adb::tests::an_unauthorized_device_is_named_by_adbs_error_line_not_its_hint"
+
+[[mutant]]
+name = "mutant_config_thermal_status_fraction"
+breaks = "a thermal_status limit takes a fraction of a level"
+package = "bosun-config"
+test = "tests::a_thermal_status_limit_takes_whole_levels_only"

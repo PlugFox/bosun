@@ -194,3 +194,91 @@ fn an_unplugged_device_is_lost_at_the_next_sample_and_told_once() {
     let effects = sampler.observe(&later, &unplugged(), next + 60_000);
     assert_eq!(lost(&effects), [("a".to_owned(), "alpha#4".to_owned())]);
 }
+
+/// #11 B: a device lost, replugged (it answers again) and lost again while one item still
+/// holds it is told both times; two lost answers in a row are told once.
+/// `mutant_devices_told_kept_on_answer` keeps the told holder past the answer, so the second
+/// loss is told to no one.
+#[test]
+fn a_device_lost_again_under_the_same_hold_is_told_again() {
+    let mut sampler = phone();
+    let holders = [holder("demo#1", "a")];
+    let demo = [("a".to_owned(), "demo#1".to_owned())];
+    assert_eq!(lost(&sampler.observe(&holders, &unplugged(), T)), demo);
+    assert_eq!(
+        lost(&sampler.observe(&holders, &unplugged(), T + 30_000)),
+        []
+    );
+    assert_eq!(
+        lost(&sampler.observe(&holders, &answered(), T + 60_000)),
+        []
+    );
+    assert_eq!(
+        lost(&sampler.observe(&holders, &unplugged(), T + 90_000)),
+        demo
+    );
+    assert_eq!(
+        lost(&sampler.observe(&holders, &unplugged(), T + 120_000)),
+        []
+    );
+}
+
+/// #11 B: identity `b` held the phone and stored a sample at `T`; then only `a` holds it. A
+/// step past the retention and the prune period prunes `b`'s old sample though `b` stores
+/// nothing new. `mutant_devices_prune_only_writers` prunes only with a new sample of the
+/// identity, so `b`'s row stays.
+#[tokio::test]
+async fn every_identitys_old_samples_are_pruned_also_when_it_no_longer_holds_the_device() {
+    use crate::leases::{Holder, Request};
+
+    let world = crate::view_tests::World::with_resources(crate::view_tests::PHONE).await;
+    let state = &world.state;
+    let take = |item: &str, repo: &str, identity: &str| {
+        state.leases.acquire(Request {
+            holder: Holder::Item(ItemId::new(item)),
+            names: vec!["phone".to_owned()],
+            repo: repo.to_owned(),
+            identity: identity.to_owned(),
+            writer: None,
+        })
+    };
+    let wait = Duration::from_secs(5);
+    tokio::time::timeout(wait, take("beta#1", "beta", "b"))
+        .await
+        .expect("phone is free")
+        .unwrap();
+    let (instance, device) = state.leases.sampled().remove(0);
+    let mut sampler = Sampler::new(&instance, &device);
+    let fake = Arc::new(crate::adb::FakeAdb::default());
+    let adb: Arc<dyn Adb> = fake.clone();
+    let retention = Duration::from_hours(24);
+    // Nothing queued: the fake answers as a device that is not attached.
+    step(state, &mut sampler, &adb, T, retention).await;
+    let rows_of = |identity: &str| {
+        let reader = state.identities[identity].store.reader().clone();
+        async move { reader.device_samples("phone", 0).await.unwrap() }
+    };
+    assert_eq!(rows_of("b").await.len(), 1, "b's sample at T");
+
+    state
+        .leases
+        .release(&Holder::Item(ItemId::new("beta#1")))
+        .await;
+    tokio::time::timeout(wait, take("alpha#1", "alpha", "a"))
+        .await
+        .expect("phone is free")
+        .unwrap();
+    let keep = i64::try_from(retention.as_millis()).unwrap();
+    let now = T + keep + PRUNE_EVERY_MS;
+    step(state, &mut sampler, &adb, now, retention).await;
+    assert_eq!(fake.calls().len(), 2);
+    let kept: Vec<i64> = rows_of("b").await.iter().map(|s| s.ts_ms).collect();
+    assert!(
+        kept.iter().all(|ts| *ts >= now - keep),
+        "b's samples older than the retention are kept: {kept:?}"
+    );
+    assert!(kept.is_empty(), "{kept:?}");
+    let mine: Vec<i64> = rows_of("a").await.iter().map(|s| s.ts_ms).collect();
+    assert_eq!(mine, [now]);
+    world.close().await;
+}

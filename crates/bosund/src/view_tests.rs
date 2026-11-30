@@ -40,9 +40,9 @@ fn card(id: u64, column: Column, verdict: Option<&str>, prose: &str) -> Card {
     }
 }
 
-struct World {
+pub(crate) struct World {
     dir: TempDir,
-    state: State,
+    pub(crate) state: State,
 }
 
 /// A machine-scope device: one holder at a time, shared by every identity.
@@ -55,7 +55,7 @@ impl World {
 
     /// A world whose configuration also has `resources` (TOML): its lease manager has them,
     /// journalled in the world's directory. With none, it has a manager of no resource.
-    async fn with_resources(resources: &str) -> Self {
+    pub(crate) async fn with_resources(resources: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let mut config = String::new();
@@ -223,7 +223,7 @@ impl World {
         error["code"].as_i64().unwrap()
     }
 
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         state::shut_down(self.state.identities).await;
     }
 }
@@ -1315,7 +1315,7 @@ async fn ingest_status_sums_the_drift_counts_and_names_the_drifted_files() {
 }
 
 /// A sampled machine-scope phone (#11 B).
-const PHONE: &str = "[resource.phone]\nkind = 'device'\nprobe = 'true'\n\n\
+pub(crate) const PHONE: &str = "[resource.phone]\nkind = 'device'\nprobe = 'true'\n\n\
                      [resource.phone.adb]\nserial = 'FIXTURE0001'\n";
 
 /// #11 B, #2: a phone lost while alpha#1 of `a` holds it pauses `alpha` (its reason in `a`'s

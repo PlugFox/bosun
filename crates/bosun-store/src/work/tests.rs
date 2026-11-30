@@ -1249,6 +1249,7 @@ async fn landing_replaces_the_base_refs_and_the_users_capture() {
     let worktree = NewWorktree {
         item: id(),
         path: "/work/trees/demo-1".to_owned(),
+        admin: None,
         branch: "bosun/demo-1".to_owned(),
         base_sha: "a".repeat(40),
         kind: WorktreeKind::Item,
@@ -1310,6 +1311,7 @@ async fn a_worktree_its_process_and_its_landing_read_back() {
     let worktree = NewWorktree {
         item: id(),
         path: "/work/trees/demo-1".to_owned(),
+        admin: Some("/work/trees/.clone/worktrees/demo-1".to_owned()),
         branch: "bosun/demo-1".to_owned(),
         base_sha: "a".repeat(40),
         kind: WorktreeKind::Item,
@@ -1328,6 +1330,7 @@ async fn a_worktree_its_process_and_its_landing_read_back() {
     let created = WorktreeRow {
         item: id(),
         path: worktree.path.clone(),
+        admin: worktree.admin.clone(),
         branch: worktree.branch.clone(),
         base_sha: worktree.base_sha.clone(),
         kind: WorktreeKind::Item,

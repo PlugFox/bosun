@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT i.item_key, w.path, w.branch, w.base_sha, w.kind, w.state, w.blocking,\n                    w.error, w.bytes, w.user_base_json, w.created_ms, w.ended_ms,\n                    w.child_pid, w.child_started_ms\n             FROM worktree w JOIN item i ON i.id = w.item_id\n             WHERE (?1 IS NULL OR i.item_key = ?1) AND (?2 IS NULL OR w.state = ?2)\n             ORDER BY w.id",
+  "query": "SELECT i.item_key, w.path, w.admin, w.branch, w.base_sha, w.kind, w.state, w.blocking,\n                    w.error, w.bytes, w.user_base_json, w.created_ms, w.ended_ms,\n                    w.child_pid, w.child_started_ms\n             FROM worktree w JOIN item i ON i.id = w.item_id\n             WHERE (?1 IS NULL OR i.item_key = ?1) AND (?2 IS NULL OR w.state = ?2)\n             ORDER BY w.id",
   "describe": {
     "columns": [
       {
@@ -26,8 +26,19 @@
         }
       },
       {
-        "name": "branch",
+        "name": "admin",
         "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worktree",
+            "name": "admin"
+          }
+        }
+      },
+      {
+        "name": "branch",
+        "ordinal": 3,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -38,7 +49,7 @@
       },
       {
         "name": "base_sha",
-        "ordinal": 3,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +60,7 @@
       },
       {
         "name": "kind",
-        "ordinal": 4,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "state",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "blocking",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "error",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "bytes",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "user_base_json",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "created_ms",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       },
       {
         "name": "ended_ms",
-        "ordinal": 11,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +148,7 @@
       },
       {
         "name": "child_pid",
-        "ordinal": 12,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +159,7 @@
       },
       {
         "name": "child_started_ms",
-        "ordinal": 13,
+        "ordinal": 14,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -164,6 +175,7 @@
     "nullable": [
       false,
       false,
+      true,
       false,
       false,
       false,
@@ -178,5 +190,5 @@
       true
     ]
   },
-  "hash": "6fa1ee12a97da820f9d4ea6ac7211e49cf054935f53d2f6d0f59f535fb629717"
+  "hash": "e3ced7782ad88c75a5885594fc1e22ba06267e35cd9d68f6d75ff4c7461ce8ac"
 }

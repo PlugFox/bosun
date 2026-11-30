@@ -179,6 +179,8 @@ pub struct OutboxRow {
 pub struct WorktreeRow {
     pub item: ItemId,
     pub path: String,
+    /// The administrative directory in the daemon's clone. Absent on older rows.
+    pub admin: Option<String>,
     pub branch: String,
     pub base_sha: String,
     pub kind: WorktreeKind,
@@ -904,7 +906,7 @@ impl Reader {
         let key = item.map(|id| id.0.as_str());
         let state = state.map(codec::worktree_state);
         let rows = sqlx::query!(
-            "SELECT i.item_key, w.path, w.branch, w.base_sha, w.kind, w.state, w.blocking,
+            "SELECT i.item_key, w.path, w.admin, w.branch, w.base_sha, w.kind, w.state, w.blocking,
                     w.error, w.bytes, w.user_base_json, w.created_ms, w.ended_ms,
                     w.child_pid, w.child_started_ms
              FROM worktree w JOIN item i ON i.id = w.item_id
@@ -920,6 +922,7 @@ impl Reader {
                 Ok(WorktreeRow {
                     item: ItemId::new(row.item_key),
                     path: row.path,
+                    admin: row.admin,
                     branch: row.branch,
                     base_sha: row.base_sha,
                     kind: codec::parse_worktree_kind(&row.kind)?,

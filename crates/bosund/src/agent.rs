@@ -55,7 +55,8 @@
 //! environment and the trailer values). Every git command of the tool (the check of the git
 //! directory, `add`, the staged listing, the protected check, `reset`, `commit` and the read
 //! of the new HEAD) runs under that one environment and nothing of the daemon's, so all of
-//! them resolve the same repository, index and configuration.
+//! them resolve the same repository, index and configuration. On re-attach, the daemon
+//! rebuilds the environment from the identity configuration and the recorded session.
 //!
 //! The commit runs outside the agent's sandbox, as the daemon's user, so nothing the session
 //! could have written is executed or trusted there (#308):
@@ -69,8 +70,9 @@
 //!   stay only for the commits an agent makes itself. The daemon adds the trailers instead: it
 //!   appends `Item:`, `Run:` and `Session:` to the message itself, in Rust ([`trailed`]), by
 //!   the rule the injected `prepare-commit-msg` applies with `git interpret-trailers` (`--where
-//!   end --if-exists replace --if-missing add`), from the session's values, so the commit
-//!   carries what a commit the session made would. What a repository's `pre-commit` would
+//!   end --if-exists replace --if-missing add`), from the session's values. The trailers go
+//!   after the last message paragraph before any `---` patch divider, replacing their keys
+//!   in an existing trailer block. What a repository's `pre-commit` would
 //!   have checked is enforced for a sandboxed agent by the verdict and the guards before it,
 //!   not by the hook.
 //! - **No command from the configuration** (#311). Git runs programs the configuration names;
@@ -89,16 +91,20 @@
 //!   working file is, unfiltered: a file Git LFS tracks is committed as its full content, not
 //!   as a pointer. The overriding was chosen over staging through `hash-object --no-filters`
 //!   and `update-index` because it keeps git's own `add -A` (the index's stat cache,
-//!   deletions, modes, submodules, line endings). What it leaves: a driver first defined
+//!   deletions, modes, line endings). What it leaves: a driver first defined
 //!   between the listing and the staging (an included file rewritten by a process the session
 //!   left, in that window) is not overridden. In worktree mode the repository's
 //!   configuration is the daemon's clone's, which includes no file of the checkout.
+//! - **No nested repository.** Before staging, the tool refuses an index gitlink (including
+//!   one from the base) or a nested `.git` reachable by staging. A nested repository's
+//!   configuration is the session's and can define filter drivers of its own. Refusing the
+//!   paths keeps git from entering those repositories in the daemon's staging command.
 //! - **Only the attempt's own repository, bound.** The tool commits only in an item's
 //!   worktree: a session without one (the repository's own checkout) is refused, naming it,
-//!   as is a worktree rebuilt from its record after a restart (its administrative directory is
-//!   not recorded). The worktree's administrative directory (`<common>/worktrees/<name>`) is
-//!   recorded when the worktree is made, before anything runs in it
-//!   ([`bosun_git::worktree::Worktree::admin`]). Before anything is staged, the checkout's
+//!   as is a worktree with no known administrative directory. The daemon stores that directory
+//!   (`<common>/worktrees/<name>`) when it makes the worktree, before anything runs in it
+//!   ([`bosun_git::worktree::Worktree::admin`]). For older rows it uses the clone's own
+//!   `worktrees/*/gitdir` records. Before anything is staged, the checkout's
 //!   `git rev-parse --absolute-git-dir` and `--git-common-dir` must be that directory and the
 //!   clone's common directory (read in the clone, never in the checkout); a worktree whose
 //!   `.git` file the session rewrote to name another repository is refused with both paths,
@@ -121,7 +127,7 @@
 //! summaries are not deduplicated: a retried one may be a second row (of a summary, the last
 //! call wins anyway).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::{self, Write as _};
 use std::io::Write as _;
@@ -184,8 +190,7 @@ pub(crate) struct Binding {
     /// The item's worktree, in worktree mode: the repository `agent.commit` commits to. `None`
     /// when the checkout is the repository's own (`repo`): the tool then refuses (#311).
     pub(crate) worktree: Option<OwnWorktree>,
-    /// The session's git environment, for `agent.commit`; unset (the call is refused) until the
-    /// session has one, and for a session re-attached after a daemon restart.
+    /// The session's git environment, for `agent.commit`; the call is refused while it is unset.
     pub(crate) commit_env: CommitEnv,
     /// The repository's permission policy: the protected paths `agent.commit` refuses.
     pub(crate) policy: bosun_config::Policy,
@@ -575,6 +580,7 @@ impl ToolGit<'_> {
         also_ok: Option<i32>,
     ) -> Result<String, String> {
         session_git(self, args, stdin, also_ok)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 }
 
@@ -584,7 +590,7 @@ fn session_git(
     args: &[&str],
     stdin: Option<&str>,
     also_ok: Option<i32>,
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let mut command = crate::child::command("git");
     command.current_dir(how.dir).env_clear();
     command.envs(how.env.iter().map(|(name, value)| (name, value)));
@@ -626,7 +632,7 @@ fn session_git(
         .wait_with_output()
         .map_err(|e| format!("{what}: {e}"))?;
     if out.status.success() || (also_ok.is_some() && out.status.code() == also_ok) {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(out.stdout)
     } else {
         let said = String::from_utf8_lossy(&out.stderr);
         let said = if said.trim().is_empty() {
@@ -667,9 +673,8 @@ fn own_git_dirs(
 ) -> Result<(PathBuf, PathBuf), String> {
     let Some(admin) = &worktree.admin else {
         return Err(
-            "the worktree's administrative directory was not recorded (a worktree \
-                    rebuilt from its record after a daemon restart)"
-                .to_owned(),
+            "the worktree's administrative directory is missing from its row and the clone's records"
+                .to_owned()
         );
     };
     let in_clone = ToolGit {
@@ -780,12 +785,32 @@ fn trailer_key(line: &str) -> Option<&str> {
 /// or when it holds a `Signed-off-by: ` or `(cherry picked from commit ` line and at least a
 /// quarter of its lines are trailers (git's rule). For each trailer in turn, the last one of the
 /// block with its key (compared without case) is removed, and it is added at the end; with no
-/// block, the trailers are a new paragraph.
+/// block, the trailers are a new paragraph. The first `---` divider (alone or followed by
+/// whitespace) and everything after it remain after the trailers.
 fn trailed(message: &str, trailers: &[(&str, String)]) -> String {
     if trailers.is_empty() {
         return message.to_owned();
     }
-    let body = message.trim_end();
+    let mut divider = 0;
+    for line in message.split_inclusive('\n') {
+        if line
+            .strip_prefix("---")
+            .is_some_and(|rest| rest.is_empty() || rest.as_bytes()[0].is_ascii_whitespace())
+        {
+            break;
+        }
+        divider += line.len();
+    }
+    let body = message[..divider].trim_end();
+    let patch = if divider == message.len() {
+        ""
+    } else {
+        // Keep the original blank lines before the divider, after the trailers.
+        let start = message[body.len()..divider]
+            .find('\n')
+            .map_or(divider, |newline| body.len() + newline + 1);
+        &message[start..]
+    };
     let lines: Vec<&str> = body.lines().map(|l| l.trim_end_matches('\r')).collect();
     // The last paragraph: after the last blank line; the first paragraph is the subject.
     let start = lines
@@ -841,8 +866,9 @@ fn trailed(message: &str, trailers: &[(&str, String)]) -> String {
     let block: Vec<&str> = block.iter().map(|(_, text)| text.as_str()).collect();
     match head {
         // `head` ends with the block's blank line.
-        Some(head) => format!("{head}\n{}\n", block.join("\n")),
-        None => format!("{body}\n\n{}\n", block.join("\n")),
+        Some(head) => format!("{head}\n{}\n{patch}", block.join("\n")),
+        None if body.is_empty() => format!("\n{}\n{patch}", block.join("\n")),
+        None => format!("{body}\n\n{}\n{patch}", block.join("\n")),
     }
 }
 
@@ -920,6 +946,91 @@ fn filters_off(git: &ToolGit<'_>) -> Result<Vec<String>, String> {
         }
     }
     Ok(entries)
+}
+
+/// Git's NUL-delimited listings emit raw path bytes on Unix and UTF-8 on Windows.
+fn listed_path(bytes: &[u8]) -> Result<&Path, String> {
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt as _;
+        Path::new(std::ffi::OsStr::from_bytes(bytes))
+    };
+    #[cfg(not(unix))]
+    let path =
+        Path::new(std::str::from_utf8(bytes).map_err(|_| "git listed a path that is not UTF-8")?);
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!("git listed an invalid path {}", path.display()));
+    }
+    Ok(path)
+}
+
+/// The gitlinks in the index and nested `.git` entries reachable by `add -A`. Without
+/// `--directory`, git lists untracked repositories with a final slash and recurses into
+/// ordinary untracked directories, respecting its ignore rules. Also check the parents of
+/// files git lists: git can descend into a directory it already tracks or one with a
+/// malformed `.git` entry.
+fn nested_repositories(git: &ToolGit<'_>) -> Result<BTreeSet<PathBuf>, String> {
+    let index = session_git(git, &["ls-files", "--stage", "-z"], None, None)?;
+    let untracked = session_git(
+        git,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        None,
+        None,
+    )?;
+    let mut nested = BTreeSet::new();
+    let mut parents = BTreeSet::new();
+    for entry in index.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
+        let tab = entry
+            .iter()
+            .position(|&b| b == b'\t')
+            .ok_or("git listed an unrecognised index entry")?;
+        let path = listed_path(&entry[tab + 1..])?;
+        if entry.starts_with(b"160000 ") {
+            nested.insert(path.to_owned());
+        }
+        parents.extend(
+            path.ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty()),
+        );
+    }
+    for entry in untracked
+        .split(|&b| b == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        if let Some(repo) = entry.strip_suffix(b"/") {
+            nested.insert(listed_path(repo)?.to_owned());
+        }
+        let path = listed_path(entry)?;
+        parents.extend(
+            path.ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty()),
+        );
+    }
+    // Parents sort before their children. Skip tracked paths replaced by a symlink or file.
+    let mut absent = HashSet::new();
+    for parent in parents {
+        if parent.ancestors().skip(1).any(|p| absent.contains(p)) {
+            continue;
+        }
+        let dir = git.dir.join(parent);
+        let metadata = |path: &Path| match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Ok(Some(metadata)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        };
+        if !metadata(&dir)?.is_some_and(|m| m.is_dir()) {
+            absent.insert(parent);
+        } else if metadata(&dir.join(".git"))?.is_some() {
+            nested.insert(parent.to_owned());
+        }
+    }
+    Ok(nested)
 }
 
 /// Test seams of the commit tool.
@@ -1020,9 +1131,7 @@ fn commit_for(binding: &Binding, message: &str) -> Result<String, String> {
     };
     let Some(env) = binding.commit_env.get() else {
         return Err(
-            "the session's git environment is not known to this daemon (a session re-attached \
-             after a restart): nothing was committed"
-                .to_owned(),
+            "the session's git environment is unavailable: nothing was committed".to_owned(),
         );
     };
     if message.trim().is_empty() {
@@ -1046,6 +1155,23 @@ fn commit_for(binding: &Binding, message: &str) -> Result<String, String> {
     // are left to the configuration.
     let commands_off = !bosun_mutant::mutant!("mutant_agent_commit_runs_config_commands");
     let git = checked_git(binding, worktree, env, commands_off)?;
+    // Mutant (`mutant_agent_commit_nested_repo`): staging can enter a nested repository.
+    if !bosun_mutant::mutant!("mutant_agent_commit_nested_repo") {
+        let nested = nested_repositories(&git).map_err(|e| {
+            format!("refused: cannot check for nested repositories: {e}; nothing was staged")
+        })?;
+        if !nested.is_empty() {
+            let paths: Vec<_> = nested
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            return Err(format!(
+                "refused: nested repositories and gitlinks are not supported ({}); \
+                 nothing was staged or committed",
+                paths.join(", ")
+            ));
+        }
+    }
     let unstage = |why: String| -> String {
         match git.run(&["reset", "-q"], None) {
             Ok(_) => why,
@@ -1334,6 +1460,27 @@ mod tests {
         );
         // No values (the marker unset): the message as given.
         assert_eq!(trailed("Add a.txt", &[]), "Add a.txt");
+    }
+
+    /// Git adds trailers before the first patch divider, preserving the patch and its space.
+    #[test]
+    fn trailers_follow_git_around_a_divider() {
+        let ours = "Item: demo#1\nRun: a1s1\nSession: s-1\n";
+        let message = "Subject\n\nBody.\n---\nItem: in the patch\n";
+        assert_eq!(
+            trailed(message, &session("demo#1")),
+            format!("Subject\n\nBody.\n\n{ours}---\nItem: in the patch\n")
+        );
+        let message = "Subject\n\nItem: old\nSee-also: x\n\n--- notes\nPatch.\n";
+        assert_eq!(
+            trailed(message, &session("demo#1")),
+            format!("Subject\n\nSee-also: x\n{ours}\n--- notes\nPatch.\n")
+        );
+        let message = "Subject\n\n---part of the message\n";
+        assert_eq!(
+            trailed(message, &session("demo#1")),
+            format!("{message}\n{ours}")
+        );
     }
 
     /// The trailers are the session's values, only with the marker set and only non-empty.

@@ -425,6 +425,7 @@ fn leases_and_worktrees() -> Vec<Write> {
         Write::Worktree(bosun_store::NewWorktree {
             item,
             path: path.to_owned(),
+            admin: None,
             branch: "bosun/synthetic".to_owned(),
             base_sha: sha(1),
             kind: bosun_store::WorktreeKind::Item,

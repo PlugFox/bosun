@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worktree (item_id, path, admin, branch, base_sha, kind, user_base_json, created_ms)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?)\n         ON CONFLICT (path) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "888eaabcc1ea7ee0a3c85fb3eb57cfabd693935c0bdd09679117ce1ae5832b6a"
+}

@@ -855,6 +855,7 @@ async fn the_resource_list_shows_another_identitys_holder_only_as_busy() {
             Write::Worktree(bosun_store::NewWorktree {
                 item: ItemId::new("alpha#3"),
                 path: path.display().to_string(),
+                admin: None,
                 branch: "bosun/alpha-3".to_owned(),
                 base_sha: "base".to_owned(),
                 kind: bosun_store::WorktreeKind::Item,

@@ -594,6 +594,7 @@ impl Scene {
             boot: None,
             watch_every: Duration::from_millis(50),
             failpoint,
+            before_agent_command: None,
         };
         let deps = Deps {
             reader: self.store.reader().clone(),

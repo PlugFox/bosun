@@ -37,7 +37,7 @@ fn two_providers(scene: &Scene) -> String {
 
 /// `scene` with a Codex home for its identity (written before its configuration is) and, when
 /// `served`, the second provider `codex` served by the fake agent.
-fn with_codex(scene: &mut Scene, served: bool) {
+pub(super) fn with_codex(scene: &mut Scene, served: bool) {
     let home = scene.path("codex");
     std::fs::create_dir_all(&home).unwrap();
     scene.identity_more = format!("codex_home = '{}'\n", home.display());
@@ -52,6 +52,39 @@ fn labelled(n: u64, labels: &[&str]) -> Card {
     let mut card = card(n, "Card", &format!("test -f file{n}.txt"), "Item.");
     card.labels = labels.iter().map(|&l| l.to_owned()).collect();
     card
+}
+
+/// The actual Codex runner reads a missing prompt. The daemon records the path in the crash
+/// and starts no shim (`mutant_session_codex_refusal_spawns` tries to start the fake program).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codex_card_with_an_unreadable_prompt_starts_nothing() {
+    let mut scene = Scene::with_worktrees(None).await;
+    with_codex(&mut scene, false);
+    scene.write_board(&[labelled(1, &["fast"])]);
+    let (mut options, deps) = scene.options_and_deps(None, scene.queue());
+    options.codex = Some(scene.agent_of("codex"));
+    options.before_agent_command = Some(|system| std::fs::remove_file(system).unwrap());
+    let (_config, rx) = watch::channel(Arc::new(scene.config()));
+    let task = tokio::spawn(Loop::new(options, deps, rx).run());
+
+    let mut run = None;
+    wait_for("the Codex run to end", LIMIT, async || {
+        run = scene.runs(1).await.into_iter().next();
+        run.as_ref().is_some_and(|r| r.exit.is_some())
+    })
+    .await;
+    task.abort();
+    let run = run.unwrap();
+    assert_eq!(scene.spawner.shimmed.load(Ordering::SeqCst), 0);
+    assert_eq!(run.provider, "codex");
+    assert_eq!(run.exit, Some(bosun_core::Exit::Crash), "{run:?}");
+    let system = scene
+        .path("work")
+        .join("sessions")
+        .join(&run.session_key)
+        .join("system.md");
+    let reason = run.end_reason.unwrap_or_default();
+    assert!(reason.contains(&*system.to_string_lossy()), "{reason}");
 }
 
 /// Card 1 has no label and runs under `medium`'s Claude, card 2 is labelled `fast` and runs
@@ -511,13 +544,13 @@ async fn a_codex_landing_conflict_is_needs_you() {
 /// The provider's session id the scenes' Codex sessions report: the one of the stream the
 /// harness replays at the end of every script (`normal-end.jsonl`), so that replay reports the
 /// same thread.
-const REPORTED: &str = "00000000-0000-4000-8000-052100000000";
+pub(super) const REPORTED: &str = "00000000-0000-4000-8000-052100000000";
 
 /// Another thread than [`REPORTED`]: the one `limit-reset.jsonl` reports as it is.
 const OTHER: &str = "00000000-0000-4000-8000-052200000000";
 
 /// The init line of a session that reports `id`.
-fn init_line(id: &str) -> String {
+pub(super) fn init_line(id: &str) -> String {
     format!(r#"print {{"type":"system","subtype":"init","session_id":"{id}","model":"gpt"}}"#)
 }
 

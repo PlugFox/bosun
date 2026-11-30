@@ -1250,6 +1250,10 @@ pub(crate) async fn session(
         model: claimed.asked.model.clone(),
         effort: claimed.asked.effort.clone(),
     };
+    #[cfg(test)]
+    if let Some(before) = shared.options.before_agent_command {
+        before(&ctx.system_prompt_file);
+    }
     let command = match &resumed {
         Some(provider_id) => runner.resume_command(provider_id, &ctx),
         None => runner.command(&ctx),
@@ -1375,7 +1379,12 @@ pub(crate) async fn session(
     drop(prepare);
     // A command its runner refused while building it (#311: Codex's unreadable system prompt)
     // starts nothing, not even the shim: the session ends as a crash with the refusal.
-    let spawned = match (&command.refusal, &shim_dir) {
+    // Mutant (`mutant_session_codex_refusal_spawns`): the daemon ignores the refusal.
+    let refusal = command
+        .refusal
+        .as_ref()
+        .filter(|_| !bosun_mutant::mutant!("mutant_session_codex_refusal_spawns"));
+    let spawned = match (refusal, &shim_dir) {
         (Some(refusal), _) => Err(Unspawned::Spawn(refusal.clone())),
         (None, Some(dir)) => spawn_under_shim(shared, run, &spec, dir).await,
         (None, None) => shared
@@ -2078,18 +2087,21 @@ pub(crate) async fn attach(
         // re-admitted; the session's agent calls are refused.
         None
     } else {
+        let commit_env = if digest.is_some() && commits_through_tool(shared, &run_row.provider) {
+            restored_commit_env(shared, repo, identity, claimed, run, &session_id).await
+        } else {
+            CommitEnv::default()
+        };
         digest.map(|digest| {
             shared.deps.credentials.readmit(
                 digest,
-                // The session's environment is not rebuilt here: its `agent.commit` is
-                // refused until it ends (#299).
                 binding(
                     shared,
                     repo,
                     claimed,
                     run,
                     &session_id,
-                    CommitEnv::default(),
+                    commit_env,
                     on_blocking,
                 ),
             )
@@ -2241,6 +2253,43 @@ async fn fallback_start(shared: &Shared, claimed: &Claimed, run: &Run) -> Option
                     .map_or_else(|| claimed.base.head.clone(), |w| w.worktree.base.clone()),
             )
         })
+}
+
+/// Rebuilds the commit environment from daemon configuration and the run's trailer values.
+/// Nothing is taken from the agent's files. Git hooks are disabled by the tool itself.
+async fn restored_commit_env(
+    shared: &Shared,
+    repo: &Repo,
+    identity: &bosun_config::Identity,
+    claimed: &Claimed,
+    run: &Run,
+    id: &SessionId,
+) -> CommitEnv {
+    let trailers = Trailers {
+        item: run.item.0.clone(),
+        run: git::run_label(run.attempt, run.spawn),
+        session: id.to_string(),
+    };
+    let repo = repo.clone();
+    let identity = identity.clone();
+    let work_dir = shared.options.work_dir.clone();
+    let checkout = claimed.workdir.clone();
+    let restored = blocking(move || {
+        let bundle = identity::bundle(&repo.identity, &identity, &repo.path)?;
+        let mut env = identity::agent_env(&bundle, &work_dir).map_err(|e| e.to_string())?;
+        for (name, value) in Hooks::env(&trailers, &checkout.to_string_lossy()) {
+            env.add_session_var(&name, value);
+        }
+        Ok::<Vec<_>, String>(env.iter().map(|(k, v)| (k.into(), v.to_owned())).collect())
+    })
+    .await;
+    match restored {
+        Ok(env) => Arc::new(env.into()),
+        Err(e) => {
+            shared.trouble(format!("{}: the session's git environment: {e}", run.item));
+            CommitEnv::default()
+        }
+    }
 }
 
 /// The binding of the credential of session `id` of `run` (#63). `commit_env` is the session's

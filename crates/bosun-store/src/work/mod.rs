@@ -288,6 +288,8 @@ pub enum PrState {
 pub struct NewWorktree {
     pub item: ItemId,
     pub path: String,
+    /// The absolute path of the worktree's administrative directory in the daemon's clone.
+    pub admin: Option<String>,
     pub branch: String,
     /// The commit it was made from.
     pub base_sha: String,

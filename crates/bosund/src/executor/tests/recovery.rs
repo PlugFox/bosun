@@ -23,6 +23,10 @@ const ROOT_VAR: &str = "BOSUN_TEST_RECOVERY_ROOT";
 /// What the child process does: [`Role`].
 const ROLE_VAR: &str = "BOSUN_TEST_RECOVERY_ROLE";
 
+/// The scene's fake providers and their commit-tool options, passed to the child daemon.
+const PROVIDERS_VAR: &str = "BOSUN_TEST_RECOVERY_PROVIDERS";
+const COMMIT_TOOL_VAR: &str = "BOSUN_TEST_RECOVERY_COMMIT_TOOL";
+
 /// The child's test, run with `--exact`.
 const CHILD_TEST: &str = "executor::tests::recovery::child_daemon";
 
@@ -116,7 +120,16 @@ async fn child_daemon() {
         }
         return;
     }
-    let scene = Scene::reopen(root).await;
+    let mut scene = Scene::reopen(root).await;
+    let names = |key| {
+        std::env::var(key)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    scene.providers = names(PROVIDERS_VAR);
+    scene.commit_tool = names(COMMIT_TOOL_VAR);
     let queue: board::Shared = match role {
         Role::DaemonDyingAfterReport => Arc::new(DyingAfterReport(LocalFile::new(&scene.board))),
         _ => scene.queue(),
@@ -140,6 +153,8 @@ impl Spawned {
             .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
             .env(ROOT_VAR, scene.dir.path())
             .env(ROLE_VAR, role.name())
+            .env(PROVIDERS_VAR, scene.providers.join(" "))
+            .env(COMMIT_TOOL_VAR, scene.commit_tool.join(" "))
             .env(BUILT_AGENT_VAR, fake_agent())
             .env(BUILT_MCP_VAR, bosun_mcp())
             .env(BUILT_SHIM_VAR, bosun_shim())

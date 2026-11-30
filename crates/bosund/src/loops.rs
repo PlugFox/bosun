@@ -173,6 +173,8 @@ impl Make for Kit {
             watch_every: executor::WATCH_EVERY,
             #[cfg(test)]
             failpoint: None,
+            #[cfg(test)]
+            before_agent_command: None,
         };
         // Mutant (`mutant_loops_live_per_repo`): each loop gets a set of its own.
         let live = if bosun_mutant::mutant!("mutant_loops_live_per_repo") {

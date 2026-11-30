@@ -946,13 +946,12 @@ impl Loop {
             .and_then(super::checkout::UserCheckout::from_json)?;
         let target = super::landing_target(repo, &user.base)
             .ok_or("the user's checkout was on a detached HEAD at claim and `landing.target` is not configured")?;
-        let worktree = bosun_git::worktree::Worktree {
-            path: path.clone(),
-            branch: row.branch,
-            base: row.base_sha,
-            // Not recorded: a commit through the tool is refused for a recovered item (#311).
-            admin: None,
-        };
+        let from = workspace.clone();
+        let mut worktree = blocking(move || from.recorded_worktree(row)).await;
+        // Mutant (`mutant_worktree_admin_not_stored`): recovery loses the admin directory.
+        if bosun_mutant::mutant!("mutant_worktree_admin_not_stored") {
+            worktree.admin = None;
+        }
         let base_ref = super::base_ref(repo, &target);
         Ok((
             path,

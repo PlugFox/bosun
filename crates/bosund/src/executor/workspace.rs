@@ -443,6 +443,22 @@ impl Workspace {
         Git::new(self.clone_path())
     }
 
+    /// Rebuilds a worktree from its row. For a row predating the admin column, only the
+    /// daemon's clone can supply the directory: the checkout's `.git` is session writable.
+    pub(crate) fn recorded_worktree(&self, row: WorktreeRow) -> Worktree {
+        let path = PathBuf::from(row.path);
+        let admin = row
+            .admin
+            .map(PathBuf::from)
+            .or_else(|| find_worktree_admin(&self.clone_git(), &path));
+        Worktree {
+            path,
+            branch: row.branch,
+            base: row.base_sha,
+            admin,
+        }
+    }
+
     /// The daemon's bare clone at `<root>/.clone`: made from the user's checkout when missing,
     /// checked when present.
     ///
@@ -663,6 +679,10 @@ impl Workspace {
         let row = Write::Worktree(NewWorktree {
             item: item.clone(),
             path: made.path.to_string_lossy().into_owned(),
+            admin: made
+                .admin
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
             branch: made.branch.clone(),
             base_sha: made.base.clone(),
             kind,
@@ -1072,12 +1092,8 @@ impl Workspace {
 
     /// Step 2: closes the worktree of `row`, which no item owns.
     async fn close_unowned(&self, shared: &Shared, identity: &Identity, row: &WorktreeRow) {
-        let worktree = Worktree {
-            path: PathBuf::from(&row.path),
-            branch: row.branch.clone(),
-            base: row.base_sha.clone(),
-            admin: None,
-        };
+        let (workspace, record) = (self.clone(), row.clone());
+        let worktree = blocking(move || workspace.recorded_worktree(record)).await;
         let what = match row.kind {
             WorktreeKind::Item => "the worktree",
             WorktreeKind::Verdict => "the verdict checkout",
@@ -1373,6 +1389,37 @@ fn drop_branch(git: &Git, branch: &str) {
     }
 }
 
+/// Finds the administrative directory whose git-written `gitdir` points at the checkout's
+/// `.git` file. Compare the parent directories without resolving the checkout's `.git`.
+fn find_worktree_admin(git: &Git, checkout: &Path) -> Option<PathBuf> {
+    let checkout = std::fs::canonicalize(checkout).ok()?;
+    let common = git
+        .run(
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            None,
+        )
+        .ok()?;
+    let worktrees = Path::new(common.trim_end_matches(['\r', '\n'])).join("worktrees");
+    let mut matches = std::fs::read_dir(worktrees).ok()?.filter_map(|entry| {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
+        let admin = entry.path();
+        let gitdir = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+        let dot_git = admin.join(gitdir.trim_end_matches(['\r', '\n']));
+        if dot_git.file_name()? == ".git"
+            && std::fs::canonicalize(dot_git.parent()?).ok()? == checkout
+        {
+            Some(admin)
+        } else {
+            None
+        }
+    });
+    let admin = matches.next()?;
+    matches.next().is_none().then_some(admin)
+}
+
 /// The worktrees `git worktree list` gives for the clone `git` directly under `root`, on a
 /// `bosun/` branch, other than the clone and those `recorded` names.
 fn unrecorded(git: &Git, root: &Path, recorded: &[PathBuf]) -> Result<Vec<Worktree>, Error> {
@@ -1415,11 +1462,12 @@ fn unrecorded(git: &Git, root: &Path, recorded: &[PathBuf]) -> Result<Vec<Worktr
         {
             continue;
         }
+        let path = root.join(real.file_name().unwrap_or_default());
         found.push(Worktree {
-            path: root.join(real.file_name().unwrap_or_default()),
+            admin: find_worktree_admin(git, &path),
+            path,
             branch,
             base: head,
-            admin: None,
         });
     }
     Ok(found)
@@ -1637,6 +1685,7 @@ mod tests {
                 boot: None,
                 watch_every: Duration::from_millis(50),
                 failpoint: None,
+                before_agent_command: None,
             };
             let deps = Deps {
                 reader: store.reader().clone(),
@@ -1811,6 +1860,29 @@ mod tests {
         w.git(&ws.clone_path(), &["config", "core.eol", "crlf"]);
         ws.ensure_clone().unwrap();
         assert_eq!(pinned(&w), ["false", "native"]);
+    }
+
+    #[tokio::test]
+    async fn an_old_worktree_row_uses_the_clones_backlink() {
+        let w = World::new().await;
+        let ws = w.workspace(|_| {});
+        ws.ensure_clone().unwrap();
+        let at = ws.sync_target("main").unwrap();
+        let made = ws
+            .open(&w.shared, &w.item, "demo-1", &at, WorktreeKind::Item, None)
+            .await
+            .unwrap();
+        let mut row = w.rows().await.remove(0);
+        assert_eq!(ws.recorded_worktree(row.clone()), made);
+
+        row.admin = None;
+        std::fs::write(made.path.join(".git"), "gitdir: elsewhere\n").unwrap();
+        let admin = made.admin.unwrap();
+        let legacy = ws.recorded_worktree(row.clone()).admin.unwrap();
+        assert_eq!(canonical(legacy), canonical(&admin));
+
+        std::fs::remove_file(admin.join("gitdir")).unwrap();
+        assert_eq!(ws.recorded_worktree(row).admin, None);
     }
 
     #[tokio::test]

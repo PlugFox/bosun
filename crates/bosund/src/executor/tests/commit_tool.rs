@@ -4,8 +4,8 @@
 //!
 //! The scenes give the fake agent's `bosun-mcp` `--commit-tool` through the scene's
 //! `commit_tool` (the daemon's [`Options::commit_tool`]), for the provider the cards run under.
-//! Before the tool's result is checked the scripts make no git call of their own; the refused
-//! commits' scenes then commit what their verdict needs themselves, so the item ends. The
+//! The scripts leave the attempt's commit to the tool until its result is checked. After a
+//! refusal, some scripts commit what their verdict needs themselves, so the item ends. The
 //! scenes whose repository has a configuration of its own make the daemon's clone before the
 //! daemon starts ([`clone_ahead`]): in worktree mode the repository's configuration is the
 //! clone's.
@@ -13,6 +13,8 @@
 use bosun_store::AgentCallKind;
 use serde_json::Value;
 
+use super::providers::{REPORTED, init_line, with_codex};
+use super::recovery::{api_of, end_agent, kill_under_shim, reattached};
 use super::worktrees::git_in;
 use super::*;
 
@@ -354,6 +356,196 @@ async fn a_filter_driver_is_not_run_by_the_commit_tool() {
     std::fs::write(scene.path("release"), "x").unwrap();
     task.abort();
     watcher.abort();
+}
+
+/// Staging never enters the agent's nested repository, and the refusal leaves the index
+/// alone. A second call after the nested repository is removed can commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_nested_repository_is_refused_by_the_commit_tool() {
+    let scene = scene(true).await;
+    let worktree = worktree_of(&scene, 1);
+    let marker = scene.path("nested-filter-ran");
+    let first = scene.path("first.json");
+    let second = scene.path("second.json");
+    let started = scene.path("started");
+    let try_commit = scene.path("try-commit");
+    let inspected = scene.path("inspected");
+    let retry = scene.path("retry");
+    let clone = clone_ahead(&scene);
+    std::fs::write(clone.join("info/exclude"), "ignored/\n").unwrap();
+    let base = scene.git(&["rev-parse", "HEAD"]);
+    scene.write_board(&[card(1, "Nested repo", "test -f a.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            "git init -q sub".to_owned(),
+            "git -C sub commit -qm Nested --allow-empty".to_owned(),
+            "git -C sub config filter.y.clean ./clean.sh".to_owned(),
+            "write sub/.gitattributes * filter=y".to_owned(),
+            "write sub/nested.txt filtered".to_owned(),
+            "git init -q ignored".to_owned(),
+            "write a.txt from-the-agent".to_owned(),
+            format!("write {} x", started.display()),
+            format!("wait {}", try_commit.display()),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Commit with sub present"}}"#,
+                first.display()
+            ),
+            format!("write {} x", inspected.display()),
+            format!("wait {}", retry.display()),
+            "git clean -q -f -f -- sub".to_owned(),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Commit after removing sub"}}"#,
+                second.display()
+            ),
+            "git clean -q -f -f -d -x -- ignored".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&started).await;
+    marker_script(&worktree.join("sub/clean.sh"), &marker);
+    std::fs::write(try_commit, "").unwrap();
+    wait_file(&inspected).await;
+
+    let (said, is_error) = result_of(&first);
+    let head = git_in(&scene, &worktree, &["rev-parse", "HEAD"]);
+    let staged = git_in(&scene, &worktree, &["diff", "--cached", "--name-only"]);
+    std::fs::write(retry, "").unwrap();
+    assert!(
+        is_error && said.contains("nested") && said.contains("sub"),
+        "{said}"
+    );
+    assert_eq!(head, base);
+    assert!(staged.is_empty(), "{staged}");
+    assert!(!marker.exists());
+
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+    let (said, is_error) = result_of(&second);
+    assert!(!is_error, "{said}");
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let calls = commits(&scene, 1).await;
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].kind, AgentCallKind::Commit { sha: None });
+    assert!(
+        matches!(calls[1].kind, AgentCallKind::Commit { sha: Some(_) }),
+        "{calls:?}"
+    );
+}
+
+/// A gitlink already on the base is refused even with no repository at that path on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gitlink_in_the_base_is_refused_by_the_commit_tool() {
+    let scene = scene(true).await;
+    let head = scene.git(&["rev-parse", "HEAD"]);
+    let entry = format!("160000,{head},base-sub");
+    scene.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    scene.git(&["commit", "-qm", "Add a base gitlink"]);
+    std::fs::create_dir(scene.repo.join("base-sub")).unwrap();
+    let base = scene.git(&["rev-parse", "HEAD"]);
+    let result = scene.path("result.json");
+    let inspected = scene.path("inspected");
+    let release = scene.path("release");
+    scene.write_board(&[card(1, "With a gitlink", "test -f a.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            "write a.txt from-the-agent".to_owned(),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Commit with a base gitlink"}}"#,
+                result.display()
+            ),
+            format!("write {} x", inspected.display()),
+            format!("wait {}", release.display()),
+            "commit a.txt Commit from the session".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&inspected).await;
+    let (said, is_error) = result_of(&result);
+    let worktree = worktree_of(&scene, 1);
+    assert_eq!(git_in(&scene, &worktree, &["rev-parse", "HEAD"]), base);
+    assert_eq!(
+        git_in(&scene, &worktree, &["diff", "--cached", "--name-only"]),
+        ""
+    );
+    std::fs::write(release, "").unwrap();
+    assert!(
+        is_error && said.contains("gitlink") && said.contains("base-sub"),
+        "{said}"
+    );
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(state, State::Done(Outcome::Pass));
+}
+
+/// A running Codex card is re-attached after the child daemon dies; its existing credential
+/// can still commit, with the original run's trailers (`mutant_worktree_admin_not_stored`
+/// leaves the re-attached session with no admin directory).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_commit_tool_works_after_a_daemon_restart() {
+    let mut scene = Scene::with_worktrees(None).await;
+    with_codex(&mut scene, true);
+    scene.commit_tool = vec!["codex".to_owned()];
+    let mut codex = card(1, "Commit after restart", "test -f a.txt", "Item one.");
+    codex.labels = vec!["fast".to_owned()];
+    scene.write_board(&[codex]);
+    scene.script(
+        1,
+        &[
+            init_line(REPORTED),
+            "write a.txt from-the-agent".to_owned(),
+            format!("write {} x", scene.path("started").display()),
+            format!("wait {}", scene.path("release").display()),
+        ],
+    );
+    let record = kill_under_shim(&scene).await;
+    let credential = credential_of_session(&scene.path("work"));
+    let (task, watcher) = scene.start(None);
+    reattached(&scene).await;
+    let api = api_of(&scene);
+    let mut conn = crate::api::Connection::default();
+    let mut commit = Value::Null;
+    wait_for(
+        "the session's credential to be admitted",
+        LIMIT,
+        async || {
+            commit = rpc(
+                &api,
+                &mut conn,
+                "agent.commit",
+                serde_json::json!({
+                    "credential": credential, "item": "demo#1", "message": "Add a.txt after restart"
+                }),
+            )
+            .await;
+            error_code(&commit) != Some(bosun_api::rpc::code::RECOVERING.into())
+        },
+    )
+    .await;
+    std::fs::write(scene.path("release"), "").unwrap();
+    let Some(sha) = commit["result"]["sha"].as_str() else {
+        task.abort();
+        watcher.abort();
+        end_agent(&record);
+        panic!("commit refused after re-attach: {commit}");
+    };
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+    end_agent(&record);
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let runs = scene.runs(1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].provider, "codex");
+    assert_eq!(trailer_in(&scene, &scene.repo, sha, "Item"), ["demo#1"]);
+    assert_eq!(trailer_in(&scene, &scene.repo, sha, "Run"), ["a1s1"]);
+    assert_eq!(
+        trailer_in(&scene, &scene.repo, sha, "Session"),
+        [runs[0].session_key.clone()]
+    );
 }
 
 /// The repository's configuration includes (`include.path`) a file tracked in the checkout

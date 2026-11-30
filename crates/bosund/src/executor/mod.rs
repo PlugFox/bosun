@@ -385,6 +385,9 @@ pub(crate) struct Options {
     /// Test only: a transition this returns an error for fails to be written, refused with it.
     #[cfg(test)]
     pub(crate) failpoint: Option<Failpoint>,
+    /// Test only: changes to the system prompt file just before the runner reads it.
+    #[cfg(test)]
+    pub(crate) before_agent_command: Option<fn(&std::path::Path)>,
 }
 
 /// A transition write that fails on purpose (the failpoint test): `None` writes it, `Some(e)`

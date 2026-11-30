@@ -1,0 +1,18 @@
+# #313: nested repositories, recovery of the commit tool, and Codex prompt refusal.
+[[mutant]]
+name = "mutant_agent_commit_nested_repo"
+breaks = "the commit tool stages an embedded repository instead of refusing it"
+package = "bosund"
+test = "executor::tests::commit_tool::a_nested_repository_is_refused_by_the_commit_tool"
+
+[[mutant]]
+name = "mutant_worktree_admin_not_stored"
+breaks = "a re-attached session loses the worktree admin directory and cannot commit"
+package = "bosund"
+test = "executor::tests::commit_tool::the_commit_tool_works_after_a_daemon_restart"
+
+[[mutant]]
+name = "mutant_session_codex_refusal_spawns"
+breaks = "the daemon attempts to spawn Codex despite the runner's refusal"
+package = "bosund"
+test = "executor::tests::providers::a_codex_card_with_an_unreadable_prompt_starts_nothing"

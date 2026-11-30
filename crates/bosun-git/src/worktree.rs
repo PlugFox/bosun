@@ -78,8 +78,8 @@ pub struct Worktree {
     pub base: String,
     /// Its administrative directory in the repository (`<common>/worktrees/<name>`, absolute),
     /// as git made it at creation, before anything ran in the worktree (#311): the git
-    /// directory a commit made for the item must use. `None` for a worktree rebuilt from a
-    /// record, which does not keep it.
+    /// directory a commit made for the item must use. `None` when neither the daemon nor
+    /// the clone has a record of it.
     pub admin: Option<PathBuf>,
 }
 

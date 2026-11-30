@@ -911,11 +911,12 @@ pub(crate) async fn insert_worktree(
     let item = item_id(conn, &new.item).await?;
     let kind = codec::worktree_kind(new.kind);
     sqlx::query!(
-        "INSERT INTO worktree (item_id, path, branch, base_sha, kind, user_base_json, created_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO worktree (item_id, path, admin, branch, base_sha, kind, user_base_json, created_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (path) DO NOTHING",
         item,
         new.path,
+        new.admin,
         new.branch,
         new.base_sha,
         kind,

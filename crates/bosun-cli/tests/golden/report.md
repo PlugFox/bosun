@@ -79,8 +79,8 @@ Over the whole store, whatever the range.
 
 | parser version | files | files with a line count | lines | gaps | gaps per line |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 4 | 17 | 17 | 131 | 3 | 2.3% |
-| total | 17 | 17 | 131 | 3 | 2.3% |
+| 5 | 18 | 18 | 146 | 3 | 2.1% |
+| total | 18 | 18 | 146 | 3 | 2.1% |
 
 ### Agreement with the provider's own totals
 

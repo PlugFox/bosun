@@ -2001,12 +2001,12 @@ fn a_preset_is_read_per_identity_and_checked() {
         "{ultra:?}"
     );
     let misspelt = problems(&with_preset(&format!(
-        "[{path}]\nprovider = 'claude'\nmodel = 'opus'\nefort = 'high'\n"
+        "[{path}]\nprovider = 'claude'\nmodel = 'opus'\nefforts = 'high'\n"
     )));
     assert!(
         misspelt
             .iter()
-            .any(|p| p.contains(&format!("{path}.efort"))),
+            .any(|p| p.contains(&format!("{path}.efforts"))),
         "{misspelt:?}"
     );
     let spaced = problems(&with_preset(

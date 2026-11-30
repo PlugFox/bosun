@@ -1366,7 +1366,7 @@ async fn a_measured_proposal_gets_one_follow_up_comment_on_its_issue() {
 /// `#1`, and `a`'s `alpha` gets nothing (`mutant_heat_followup_any_repo` reads every
 /// repository's proposals of the identity).
 #[tokio::test]
-async fn a_follow_up_goes_only_to_its_own_repositorys_board() {
+async fn a_follow_up_goes_only_to_its_own_repository_board() {
     let world = World::with_boards(&[
         ("a", &[("alpha", Some(true))]),
         ("b", &[("beta", Some(true)), ("gamma", Some(true))]),

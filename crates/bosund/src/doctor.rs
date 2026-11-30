@@ -99,3 +99,37 @@ fn essentials(inherited: &[(OsString, OsString)]) -> Vec<(OsString, OsString)> {
         .cloned()
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only the system essentials reach the probe's child: an identity's variables (its token,
+    /// its `GH_CONFIG_DIR`) never do.
+    #[test]
+    fn the_probe_child_gets_only_the_system_essentials() {
+        let essential = ESSENTIALS[0];
+        let inherited = vec![
+            (OsString::from(essential), OsString::from("kept")),
+            (OsString::from("GH_TOKEN"), OsString::from("secret")),
+            (OsString::from("GH_CONFIG_DIR"), OsString::from("elsewhere")),
+        ];
+        let kept = essentials(&inherited);
+        assert_eq!(
+            kept,
+            vec![(OsString::from(essential), OsString::from("kept"))]
+        );
+    }
+
+    /// A `gh` that cannot be started is a failed probe whose detail says why, never an ok one.
+    #[test]
+    fn a_missing_program_is_a_failed_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-gh.exe");
+        let result = probe("test".to_owned(), &missing);
+        assert!(!result.ok, "{result:?}");
+        assert_eq!(result.identity, "test");
+        assert_eq!(result.program, missing.display().to_string());
+        assert!(!result.detail.is_empty(), "{result:?}");
+    }
+}

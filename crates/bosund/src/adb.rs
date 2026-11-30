@@ -1,11 +1,11 @@
 //! An Android device's readings over adb (#11 B): the one command per sample and its parser.
 //!
 //! A device declared with `[resource.<name>.adb]` is sampled by its serial while an item holds
-//! it ([`crate::devices`]). Each sample is one
+//! it, or after its release while it is hot ([`crate::devices`]). Each sample is one
 //! `adb -s <serial> shell <SCRIPT>`: one `adb` start and one remote shell, whose script prints every metric in
 //! sections after an `@@<name>` line. One call, not one per metric, because each `adb` start
 //! costs host CPU and each remote shell keeps the device awake a little longer, and that cost
-//! is part of #11's acceptance (under 0.5 % of a core; an unheld phone is never woken).
+//! is part of #11's acceptance (under 0.5 % of a core; an unheld cool phone is never woken).
 //!
 //! [`read`] turns the answer into a [`Reading`]: the device's [`Metrics`], each `None` when the
 //! device does not give it (never 0), or [`Reading::Lost`] with what adb said when the device

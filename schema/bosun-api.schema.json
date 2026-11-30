@@ -1328,7 +1328,7 @@
       "type": "object"
     },
     "DeviceReadingView": {
-      "description": "A sampled device's last reading (#11 B): taken over adb while an item holds the device.",
+      "description": "A sampled device's last reading (#11 B): taken over adb while an item holds the\ndevice, or while it is hot after its release.",
       "properties": {
         "at_ms": {
           "description": "When it was taken.",

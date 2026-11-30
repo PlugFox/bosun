@@ -156,7 +156,8 @@ pub struct ResourceView {
     pub hot: Option<String>,
 }
 
-/// A sampled device's last reading (#11 B): taken over adb while an item holds the device.
+/// A sampled device's last reading (#11 B): taken over adb while an item holds the
+/// device, or while it is hot after its release.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceReadingView {
     /// When it was taken.

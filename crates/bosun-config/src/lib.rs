@@ -277,8 +277,8 @@
 //!     clear <instance>` (`lease.clear`). A retry on a
 //!     device that vanished after a run is usually another hang.
 //!   - `adb` (#11 B): the resource is an Android device, sampled over adb while an item holds
-//!     it (thermal status, zone temperatures, CPU frequency, memory, battery), never while
-//!     nobody does, so sampling does not keep an idle phone awake. `serial` (required) is what
+//!     it (thermal status, zone temperatures, CPU frequency, memory, battery), and after its
+//!     release only while it is hot, until it cools; an idle cool phone is never woken. `serial` (required) is what
 //!     `adb -s` names it by, 1 to 64 ASCII letters, digits, `.`, `:`, `-` and `_` (a USB serial
 //!     or `host:port`); anything else is refused, since it is passed to adb. `every` (default
 //!     `30s`, from `5s` to `10m`) is the sample period. It is refused without `probe` (which

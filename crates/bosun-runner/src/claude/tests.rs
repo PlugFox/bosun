@@ -307,6 +307,34 @@ fn the_session_settings_hold_a_pre_compact_hook_that_prints_the_instructions_fil
 }
 
 #[test]
+fn the_command_offers_only_the_built_in_tools_a_card_uses() {
+    let ctx = ctx();
+    for spawn in [
+        ClaudeRunner::new("claude").command(&ctx),
+        ClaudeRunner::new("claude").resume_command(&ctx.session_id, &ctx),
+    ] {
+        let argv = args(&spawn);
+        assert_eq!(
+            values(&argv, "--tools"),
+            [BUILTIN_TOOLS.join(",")],
+            "one comma-joined list: {argv:?}"
+        );
+        assert_eq!(
+            BUILTIN_TOOLS,
+            ["Bash", "Read", "Edit", "Write", "Grep", "Glob", "TaskStop"]
+        );
+        for unused in ["Task", "Monitor", "NotebookEdit", "ToolSearch"] {
+            assert!(
+                !values(&argv, "--tools")
+                    .iter()
+                    .any(|list| list.split(',').any(|tool| tool == unused)),
+                "{unused} is not offered: {argv:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_command_loads_only_the_session_mcp_servers() {
     let ctx = ctx();
     for spawn in [

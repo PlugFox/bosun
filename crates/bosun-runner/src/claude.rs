@@ -12,6 +12,7 @@
 //!        --settings <per-session file>
 //!        --append-system-prompt-file <file>
 //!        --permission-mode dontAsk
+//!        --tools Bash,Read,Edit,Write,Grep,Glob,TaskStop
 //!        --allowedTools <rule>...
 //!        --disallowedTools <push rule>... <protected rule>... <rule>...
 //!        [--model <model>] [--effort <level>]
@@ -42,6 +43,9 @@
 //! - The run waits for its background work without a ceiling ([`BG_WAIT_UNBOUNDED`], #201):
 //!   the daemon's item caps bound the session instead, and a background subagent cut off at the
 //!   CLI's ceiling loses its result.
+//! - `--tools` offers only the built-in tools of [`BUILTIN_TOOLS`] (#297): the rest of the
+//!   CLI's set costs every turn its definitions. `--help` (2.1.332) gives it as
+//!   `--tools <tools...>`, names comma-joined; bosun passes one comma-joined argument.
 //! - The tools of `bosun` and of the repository's servers are pre-allowed; the policy's
 //!   rules follow. Push is denied unless the policy allows it ([`PUSH_RULES`]).
 //! - `--disallowedTools` carries, after the push rules and before the policy's own deny rules,
@@ -184,6 +188,23 @@ pub const BOSUN_SERVER: &str = "bosun";
 /// The tools of `bosun-mcp` in stage 1 (#7), pre-allowed.
 pub const BOSUN_TOOLS: &[&str] = &["ask_question", "submit_summary", "note"];
 
+/// The built-in tools a session is offered (`--tools`, #297); the MCP tools of
+/// [`mcp_config`]'s servers come on top of them.
+///
+/// - `Bash`: the shell, for git, cargo and every other command.
+/// - `Read`, `Edit`, `Write`: the file tools, byte-exact and reviewable as diffs.
+/// - `Grep`, `Glob`: search, so a session reads the lines it needs rather than whole files.
+/// - `TaskStop`: a session stops a background command of its own.
+///
+/// Every other built-in tool (`Task`, `Monitor`, `Cron*`, `Workflow`, `NotebookEdit`, the worktree
+/// tools, ...) costs every turn its definition and is not used by an unattended session:
+/// measured with Claude Code 2.1.332 (`--model haiku`, one MCP server of three tools), the
+/// first turn's context was 38,233 tokens with the default set (30 built-in tools) and 9,003
+/// with this list. `ToolSearch` is left out too: without it the CLI defers no tool, so the MCP
+/// tools are in the list from the first turn and are called directly; with it they were
+/// deferred and loaded through it, a turn more.
+pub const BUILTIN_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "Grep", "Glob", "TaskStop"];
+
 /// The deny rules that keep `git push` out of a session, for both shell tools of the CLI.
 ///
 /// A rule matches a command prefix only, so `git -C . push` is not caught. The rules are a
@@ -274,6 +295,11 @@ impl ClaudeRunner {
         args.push("--append-system-prompt-file".into());
         args.push(ctx.system_prompt_file.clone().into());
         args.extend(["--permission-mode", "dontAsk"].map(OsString::from));
+        // Mutant (`mutant_runner_all_builtin_tools`): the CLI's whole built-in set is offered.
+        if !cfg!(mutant = "mutant_runner_all_builtin_tools") {
+            args.push("--tools".into());
+            args.push(BUILTIN_TOOLS.join(",").into());
+        }
         let allowed = allowed_tools(ctx);
         if !allowed.is_empty() {
             args.push("--allowedTools".into());

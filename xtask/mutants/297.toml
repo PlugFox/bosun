@@ -1,0 +1,6 @@
+# #297: a card session is offered only the built-in tools it uses.
+[[mutant]]
+name = "mutant_runner_all_builtin_tools"
+breaks = "the session is offered the CLI's whole built-in tool set, every definition each turn"
+package = "bosun-runner"
+test = "claude::tests::the_command_offers_only_the_built_in_tools_a_card_uses"

@@ -26,6 +26,8 @@
 
 #[cfg(feature = "claude")]
 pub mod claude;
+#[cfg(feature = "codex")]
+pub mod codex;
 pub mod prompt;
 pub mod verdict;
 

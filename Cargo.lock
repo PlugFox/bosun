@@ -431,6 +431,7 @@ dependencies = [
  "bosun-mutant",
  "bosun-proc",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

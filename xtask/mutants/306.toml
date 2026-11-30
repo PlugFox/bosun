@@ -1,0 +1,25 @@
+# #306: the Codex runner (#299, card 4): an isolated `codex exec` command and the classified
+# ends of its stream.
+[[mutant]]
+name = "mutant_codex_ephemeral"
+breaks = "the Codex command passes --ephemeral: the session leaves no rollout"
+package = "bosun-runner"
+test = "codex::tests::the_command_isolates_the_session"
+
+[[mutant]]
+name = "mutant_codex_user_config"
+breaks = "the Codex command drops --ignore-user-config: the user's configuration reaches the session"
+package = "bosun-runner"
+test = "codex::tests::the_command_isolates_the_session"
+
+[[mutant]]
+name = "mutant_codex_credential_in_argv"
+breaks = "the bosun server's credential goes into argv as an env entry"
+package = "bosun-runner"
+test = "codex::tests::the_command_isolates_the_session"
+
+[[mutant]]
+name = "mutant_codex_overload_is_limit"
+breaks = "a Codex 503 overload is classified as a window limit"
+package = "bosun-runner"
+test = "codex::tests::each_end_is_classified"

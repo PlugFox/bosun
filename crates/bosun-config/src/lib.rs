@@ -95,6 +95,7 @@
 //!
 //! [retention]
 //! reingest_window = "30d"       # whole hours, days or weeks: "12h", "30d", "6w"; default 30d
+//! device_samples = "7d"         # how long a device's samples are kept; default 7d
 //!
 //! [resource.target]             # a leasable resource (#8), leased in worktree mode
 //! kind = "build-dir"            # free text: "build-dir", "gpu", "device", ...
@@ -106,6 +107,10 @@
 //! probe = "adb get-state"       # run before each claim of a card that needs it; 0 is healthy
 //! probe_timeout = "10s"         # the probe's; default 10s, at most 60s
 //! quarantine_grace = "60s"      # its probe must pass again this soon after a run; at most 10m
+//!
+//! [resource.phone.adb]          # an Android device sampled over adb (#11 B)
+//! serial = "FIXTURE0001"        # passed to `adb -s`
+//! every = "30s"                 # the sample period; default 30s, from 5s to 10m
 //!
 //! [resource.phone.artifact.app] # a file the verdict builds and pushes to the device (#44 C)
 //! local = "out/app"             # absolute, or relative to the verdict's working directory
@@ -267,6 +272,15 @@
 //!     even when the device answers again, and is cleared only by an operator, with `bosun lease
 //!     clear <instance>` (`lease.clear`). A retry on a
 //!     device that vanished after a run is usually another hang.
+//!   - `adb` (#11 B): the resource is an Android device, sampled over adb while an item holds
+//!     it (thermal status, zone temperatures, CPU frequency, memory, battery), never while
+//!     nobody does, so sampling does not keep an idle phone awake. `serial` (required) is what
+//!     `adb -s` names it by, 1 to 64 ASCII letters, digits, `.`, `:`, `-` and `_` (a USB serial
+//!     or `host:port`); anything else is refused, since it is passed to adb. `every` (default
+//!     `30s`, from `5s` to `10m`) is the sample period. It is refused without `probe` (which
+//!     guards the device's claims), on a `scope` other than `machine` (a device is one thing on
+//!     this machine), and with an unknown key. The samples are kept for `[retention]
+//!     device_samples` (default `7d`, whole hours, days or weeks).
 //! - `notify`, and every other key of #4 that a later stage reads (`repo.<name>.report`,
 //!   `daemon.http_port`, ...), is accepted and ignored with a [`Notice`]. Any other section is
 //!   an error.
@@ -547,7 +561,36 @@ pub struct Resource {
     /// [`QUARANTINE_GRACE`], at most [`QUARANTINE_GRACE_MAX`]; zero: no watch. A quarantine
     /// ends only by `bosun lease clear <instance>`.
     pub quarantine_grace: Duration,
+    /// `[resource.<name>.adb]` (#11 B): the resource is an Android device sampled over adb.
+    /// Default: none, the resource is never sampled.
+    pub adb: Option<AdbDevice>,
 }
+
+/// `[resource.<name>.adb]` (#11 B): an Android device sampled over adb by its serial, every
+/// [`AdbDevice::every`] while an item holds it. A sampled device has a `probe` and the
+/// `machine` scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AdbDevice {
+    /// `serial`: what `adb -s` names the device by: a USB serial, or `host:port` of adb over
+    /// the network. 1 to 64 ASCII letters, digits, `.`, `:`, `-` and `_`. Required.
+    pub serial: String,
+    /// `every`: the sample period. Default [`ADB_EVERY`], from [`ADB_EVERY_MIN`] to
+    /// [`ADB_EVERY_MAX`].
+    pub every: Duration,
+}
+
+/// `[resource.<name>.adb] every`'s default.
+pub const ADB_EVERY: Duration = Duration::from_secs(30);
+
+/// The shortest `[resource.<name>.adb] every`: each sample costs host CPU and device wake time.
+pub const ADB_EVERY_MIN: Duration = Duration::from_secs(5);
+
+/// The longest `[resource.<name>.adb] every`: a disconnect is detected within one period.
+pub const ADB_EVERY_MAX: Duration = Duration::from_mins(10);
+
+/// `[retention] device_samples`'s default.
+pub const DEFAULT_DEVICE_SAMPLES: Duration = Duration::from_hours(7 * 24);
 
 /// `[resource.<name>] probe_timeout`'s default.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -837,6 +880,9 @@ pub struct Retention {
     /// `reingest_window`: how far back `bosun reingest` is expected to reach; `bosun doctor`
     /// warns when a provider deletes transcripts sooner (#3).
     pub reingest_window: Duration,
+    /// `device_samples` (#11 B): how long `device_sample` keeps a sample. Default
+    /// [`DEFAULT_DEVICE_SAMPLES`]; whole hours, days or weeks.
+    pub device_samples: Duration,
 }
 
 /// Parses and validates the text of a configuration file. `probe` tells whether each
@@ -933,6 +979,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
         repos,
         retention: Retention {
             reingest_window: draft.reingest_window,
+            device_samples: draft.device_samples,
         },
         budget: draft.budget,
         daemon: draft.daemon,
@@ -984,6 +1031,7 @@ pub fn reload(previous: Config, text: &str, probe: &dyn DiskProbe) -> Reload {
                     repos: BTreeMap::new(),
                     retention: Retention {
                         reingest_window: read::DEFAULT_REINGEST_WINDOW,
+                        device_samples: DEFAULT_DEVICE_SAMPLES,
                     },
                     budget: Budget::default(),
                     daemon: Daemon::default(),

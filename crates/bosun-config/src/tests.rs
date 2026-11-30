@@ -886,6 +886,113 @@ fn a_resource_probe_has_a_command_and_a_timeout() {
 }
 
 #[test]
+fn a_sampled_device_has_a_serial_a_period_and_a_probe() {
+    let device = |adb: &str| {
+        format!(
+            "[resource.phone]\nkind = 'device'\nprobe = 'adb get-state'\n[resource.phone.adb]\n{adb}"
+        )
+    };
+    let config = parse(&device("serial = 'FIXTURE0001'\n"), &Local).unwrap();
+    assert_eq!(config.notices, []);
+    let adb = config.resources["phone"].adb.as_ref().unwrap();
+    assert_eq!(adb.serial, "FIXTURE0001");
+    assert_eq!(adb.every, Duration::from_secs(30));
+    assert_eq!(
+        config.retention.device_samples,
+        Duration::from_hours(7 * 24)
+    );
+
+    for (adb, serial, every) in [
+        ("serial = '127.0.0.1:5555'\n", "127.0.0.1:5555", 30),
+        ("serial = 'FIXTURE0001'\nevery = '5s'\n", "FIXTURE0001", 5),
+        (
+            "serial = 'FIXTURE0001'\nevery = '10m'\n",
+            "FIXTURE0001",
+            600,
+        ),
+    ] {
+        let config = parse(&device(adb), &Local).unwrap();
+        let read = config.resources["phone"].adb.as_ref().unwrap();
+        assert_eq!(read.serial, serial, "{adb}");
+        assert_eq!(read.every, Duration::from_secs(every), "{adb}");
+    }
+    assert_eq!(
+        parse(TARGET_RESOURCE, &Local).unwrap().resources["target"].adb,
+        None
+    );
+
+    let long = "F".repeat(65);
+    for serial in ["FIXTURE 0001", "FIXTURE0001;reboot", "", long.as_str()] {
+        let found = problems(&device(&format!("serial = '{serial}'\n")));
+        let expected = format!(
+            "line 5, column 10: `resource.phone.adb.serial` is {serial:?}; expected an adb \
+             serial: letters, digits, `.`, `:`, `-`, `_`"
+        );
+        assert_eq!(found, [expected], "{serial:?}");
+    }
+    for every in ["4s", "11m"] {
+        let found = problems(&device(&format!(
+            "serial = 'FIXTURE0001'\nevery = '{every}'\n"
+        )));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(
+            found[0].starts_with("line 6, column 1: `resource.phone.adb.every` is"),
+            "{found:?}"
+        );
+    }
+
+    let found = problems(
+        "[resource.a]\n\
+         kind = 'device'\n\
+         [resource.a.adb]\n\
+         serial = 'FIXTURE0001'\n\
+         [resource.b]\n\
+         kind = 'device'\n\
+         probe = 'true'\n\
+         scope = 'identity'\n\
+         [resource.b.adb]\n\
+         serial = 'FIXTURE0001'\n\
+         [resource.c]\n\
+         kind = 'device'\n\
+         probe = 'true'\n\
+         [resource.c.adb]\n\
+         every = '30s'\n\
+         [resource.d]\n\
+         kind = 'device'\n\
+         probe = 'true'\n\
+         [resource.d.adb]\n\
+         serial = 'FIXTURE0001'\n\
+         push = 'app'\n",
+    );
+    let expected = [
+        "line 3, column 13: `resource.a.adb` without `probe`: a sampled device has a `probe`, \
+         which guards its claims",
+        "line 9, column 13: `resource.b.adb` on another scope: a device is one thing on this \
+         machine: `scope` is `machine`",
+        "line 14, column 13: `resource.c.adb` has no `serial`",
+        "line 21, column 1: unknown key `resource.d.adb.push`",
+    ];
+    assert_eq!(found.len(), expected.len(), "{found:#?}");
+    for (found, expected) in found.iter().zip(expected) {
+        assert!(found.starts_with(expected), "{found:?} is not {expected:?}");
+    }
+
+    let config = parse("[retention]\ndevice_samples = '2w'\n", &Local).unwrap();
+    assert_eq!(
+        config.retention.device_samples,
+        Duration::from_hours(14 * 24)
+    );
+    let found = problems("[retention]\ndevice_samples = '90m'\n");
+    assert_eq!(
+        found,
+        [
+            "line 2, column 18: `retention.device_samples` is \"90m\"; expected a positive whole \
+          number of hours, days or weeks, such as \"7d\""
+        ]
+    );
+}
+
+#[test]
 fn a_worktree_root_inside_the_repository_is_refused() {
     // The repository is `git/bosun`; on Windows the root is matched whatever its case.
     let inside = if cfg!(windows) {

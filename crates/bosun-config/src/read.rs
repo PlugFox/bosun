@@ -12,7 +12,8 @@ use toml_edit::{Document, Item, TableLike};
 use crate::error::{Location, Notice, Problem};
 use crate::policy::{Census, Policy, relative_entry};
 use crate::{
-    ARTIFACT_TIMEOUT, Artifact, Budget, Daemon, Landing, LandingMode, McpServer, PRESET_PROVIDERS,
+    ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
+    DEFAULT_DEVICE_SAMPLES, Daemon, Landing, LandingMode, McpServer, PRESET_PROVIDERS,
     PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE, QUARANTINE_GRACE_MAX,
     Queue, Resource, Sweep, Verdict,
 };
@@ -132,6 +133,7 @@ pub(crate) struct Draft {
     pub(crate) identities: Vec<DraftIdentity>,
     pub(crate) repos: Vec<DraftRepo>,
     pub(crate) reingest_window: Duration,
+    pub(crate) device_samples: Duration,
     pub(crate) budget: Budget,
     /// Where `budget.reserve_eqv` is written, for the cross-check against the daily cap.
     pub(crate) reserve_at: Option<Location>,
@@ -167,6 +169,7 @@ pub(crate) fn read(text: &str, problems: &mut Vec<Problem>) -> Option<Draft> {
         identities: Vec::new(),
         repos: Vec::new(),
         reingest_window: DEFAULT_REINGEST_WINDOW,
+        device_samples: DEFAULT_DEVICE_SAMPLES,
         budget: Budget::default(),
         reserve_at: None,
         daemon: Daemon::default(),
@@ -194,9 +197,7 @@ pub(crate) fn read(text: &str, problems: &mut Vec<Problem>) -> Option<Draft> {
                 }
             }
             "retention" => {
-                if let Some(window) = reader.retention(item, at) {
-                    draft.reingest_window = window;
-                }
+                reader.retention(item, at, &mut draft);
             }
             "budget" => {
                 if let Some(table) = reader.table(item, "budget", at) {
@@ -1015,9 +1016,11 @@ impl Reader<'_> {
             probe: None,
             probe_timeout: PROBE_TIMEOUT,
             quarantine_grace: QUARANTINE_GRACE,
+            adb: None,
         };
         let mut probe_timeout_at = None;
         let mut quarantine_grace_at = None;
+        let mut adb_at = None;
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
             let what = format!("{path}.{key}");
@@ -1071,13 +1074,40 @@ impl Reader<'_> {
                         }
                     }
                 }
+                "adb" => {
+                    adb_at = Some(key_at);
+                    if let Some(table) = self.table(item, &what, key_at) {
+                        resource.adb = self.adb(&what, table, key_at);
+                    }
+                }
                 other => self.problem(
                     key_at,
                     format!(
                         "unknown key `{path}.{other}`; a resource has `kind`, `capacity`, \
-                         `scope`, `probe`, `probe_timeout`, `quarantine_grace` and `artifact`"
+                         `scope`, `probe`, `probe_timeout`, `quarantine_grace`, `artifact` and \
+                         `adb`"
                     ),
                 ),
+            }
+        }
+        if let Some(at) = adb_at {
+            if table.get("probe").is_none() {
+                self.problem(
+                    at,
+                    format!(
+                        "`{path}.adb` without `probe`: a sampled device has a `probe`, which \
+                         guards its claims"
+                    ),
+                );
+            }
+            if resource.scope != Scope::Machine {
+                self.problem(
+                    at,
+                    format!(
+                        "`{path}.adb` on another scope: a device is one thing on this machine: \
+                         `scope` is `machine`"
+                    ),
+                );
             }
         }
         if let Some(at) = probe_timeout_at
@@ -1097,6 +1127,70 @@ impl Reader<'_> {
         }
         resource.kind = kind?;
         Some(resource)
+    }
+
+    /// Reads `[resource.<name>.adb]` (#11 B). An unknown key is refused.
+    fn adb(
+        &mut self,
+        path: &str,
+        table: &dyn TableLike,
+        at: Option<Location>,
+    ) -> Option<AdbDevice> {
+        let mut serial = None;
+        let mut every = ADB_EVERY;
+        for (key, item) in table.iter() {
+            let key_at = self.key_at(table, key, item);
+            let what = format!("{path}.{key}");
+            match key {
+                "serial" => {
+                    let Some((text, at)) = self.string(item, &what) else {
+                        continue;
+                    };
+                    if adb_serial(text) {
+                        serial = Some(text.to_owned());
+                    } else {
+                        self.problem(
+                            at,
+                            format!(
+                                "`{what}` is {text:?}; expected an adb serial: letters, digits, \
+                                 `.`, `:`, `-`, `_`"
+                            ),
+                        );
+                    }
+                }
+                "every" => {
+                    let Some(period) = self.duration(item, &what) else {
+                        continue;
+                    };
+                    if (ADB_EVERY_MIN..=ADB_EVERY_MAX).contains(&period) {
+                        every = period;
+                    } else {
+                        self.problem(
+                            key_at,
+                            format!(
+                                "`{what}` is {}s; a sample period is from {}s to {}s",
+                                period.as_secs(),
+                                ADB_EVERY_MIN.as_secs(),
+                                ADB_EVERY_MAX.as_secs()
+                            ),
+                        );
+                    }
+                }
+                other => self.problem(
+                    key_at,
+                    format!(
+                        "unknown key `{path}.{other}`; a sampled device has `serial` and `every`"
+                    ),
+                ),
+            }
+        }
+        if table.get("serial").is_none() {
+            self.problem(at, format!("`{path}` has no `serial`"));
+        }
+        Some(AdbDevice {
+            serial: serial?,
+            every,
+        })
     }
 
     /// Reads `[identity.<name>.budget]` (#10); returns its `reserve`. An unknown key is
@@ -1354,26 +1448,39 @@ impl Reader<'_> {
         servers
     }
 
-    fn retention(&mut self, item: &Item, at: Option<Location>) -> Option<Duration> {
-        let table = self.table(item, "retention", at)?;
-        let mut window = None;
+    /// Reads `[retention]` into `draft`: `reingest_window` and `device_samples` (#11 B).
+    fn retention(&mut self, item: &Item, at: Option<Location>, draft: &mut Draft) {
+        let Some(table) = self.table(item, "retention", at) else {
+            return;
+        };
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
-            if key == "reingest_window" {
-                let (text, at) = self.string(item, "retention.reingest_window")?;
-                window = parse_duration(text, WINDOW_UNITS);
-                if window.is_none() {
-                    self.problem(
-                        at,
-                        format!(
-                            "`retention.reingest_window` is {text:?}; expected a positive \
-                             whole number of hours, days or weeks, such as \"30d\""
-                        ),
-                    );
+            match key {
+                "reingest_window" => {
+                    let window = self.window(item, "retention.reingest_window", "30d");
+                    set(&mut draft.reingest_window, window);
                 }
-            } else {
-                self.ignored(key_at, &format!("retention.{key}"));
+                "device_samples" => {
+                    let window = self.window(item, "retention.device_samples", "7d");
+                    set(&mut draft.device_samples, window);
+                }
+                _ => self.ignored(key_at, &format!("retention.{key}")),
             }
+        }
+    }
+
+    /// A retention window: a positive whole number of hours, days or weeks.
+    fn window(&mut self, item: &Item, what: &str, example: &str) -> Option<Duration> {
+        let (text, at) = self.string(item, what)?;
+        let window = parse_duration(text, WINDOW_UNITS);
+        if window.is_none() {
+            self.problem(
+                at,
+                format!(
+                    "`{what}` is {text:?}; expected a positive whole number of hours, days or \
+                     weeks, such as \"{example}\""
+                ),
+            );
         }
         window
     }
@@ -1796,6 +1903,19 @@ fn env_name(name: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// An adb serial (#11 B): 1 to 64 ASCII letters, digits, `.`, `:`, `-` and `_`, a USB serial or
+/// `host:port`. It is passed to `adb -s`, so nothing else is taken.
+fn adb_serial(text: &str) -> bool {
+    // Mutant (`mutant_config_adb_serial_unchecked`): any non-empty serial is taken.
+    if cfg!(mutant = "mutant_config_adb_serial_unchecked") {
+        return !text.is_empty();
+    }
+    (1..=64).contains(&text.len())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
 }
 
 /// Parses `<n><unit>` with `n > 0` and the unit one of `units` (its letter and its seconds).

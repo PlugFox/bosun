@@ -1046,21 +1046,8 @@ impl Reader<'_> {
                 }
                 "probe_timeout" => {
                     probe_timeout_at = Some(key_at);
-                    if let Some(timeout) = self.duration(item, &what) {
-                        if timeout > PROBE_TIMEOUT_MAX {
-                            self.problem(
-                                key_at,
-                                format!(
-                                    "`{what}` is {}s; a probe runs inside the loop's poll, so it \
-                                     is at most {}s",
-                                    timeout.as_secs(),
-                                    PROBE_TIMEOUT_MAX.as_secs()
-                                ),
-                            );
-                        } else {
-                            resource.probe_timeout = timeout;
-                        }
-                    }
+                    let timeout = self.probe_timeout(item, &what, key_at);
+                    set(&mut resource.probe_timeout, timeout);
                 }
                 "quarantine_grace" => {
                     quarantine_grace_at = Some(key_at);
@@ -1091,24 +1078,7 @@ impl Reader<'_> {
             }
         }
         if let Some(at) = adb_at {
-            if table.get("probe").is_none() {
-                self.problem(
-                    at,
-                    format!(
-                        "`{path}.adb` without `probe`: a sampled device has a `probe`, which \
-                         guards its claims"
-                    ),
-                );
-            }
-            if resource.scope != Scope::Machine {
-                self.problem(
-                    at,
-                    format!(
-                        "`{path}.adb` on another scope: a device is one thing on this machine: \
-                         `scope` is `machine`"
-                    ),
-                );
-            }
+            self.adb_needs(&path, table.get("probe").is_some(), resource.scope, at);
         }
         if let Some(at) = probe_timeout_at
             && table.get("probe").is_none()
@@ -1127,6 +1097,46 @@ impl Reader<'_> {
         }
         resource.kind = kind?;
         Some(resource)
+    }
+
+    /// `[resource.<name>] probe_timeout`: a duration of at most [`PROBE_TIMEOUT_MAX`].
+    fn probe_timeout(&mut self, item: &Item, what: &str, at: Option<Location>) -> Option<Duration> {
+        let timeout = self.duration(item, what)?;
+        if timeout > PROBE_TIMEOUT_MAX {
+            self.problem(
+                at,
+                format!(
+                    "`{what}` is {}s; a probe runs inside the loop's poll, so it is at most {}s",
+                    timeout.as_secs(),
+                    PROBE_TIMEOUT_MAX.as_secs()
+                ),
+            );
+            return None;
+        }
+        Some(timeout)
+    }
+
+    /// What `[resource.<name>.adb]` needs of its resource (#11 B): a `probe` and the machine
+    /// scope.
+    fn adb_needs(&mut self, path: &str, probe: bool, scope: Scope, at: Option<Location>) {
+        if !probe {
+            self.problem(
+                at,
+                format!(
+                    "`{path}.adb` without `probe`: a sampled device has a `probe`, which guards \
+                     its claims"
+                ),
+            );
+        }
+        if scope != Scope::Machine {
+            self.problem(
+                at,
+                format!(
+                    "`{path}.adb` on another scope: a device is one thing on this machine: \
+                     `scope` is `machine`"
+                ),
+            );
+        }
     }
 
     /// Reads `[resource.<name>.adb]` (#11 B). An unknown key is refused.

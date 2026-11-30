@@ -1,0 +1,30 @@
+# #292 (#11 B, #3): a sampled Android device, its adb answer read, and device_sample.
+[[mutant]]
+name = "mutant_config_adb_serial_unchecked"
+breaks = "any non-empty adb serial is taken"
+package = "bosun-config"
+test = "tests::a_sampled_device_has_a_serial_a_period_and_a_probe"
+
+[[mutant]]
+name = "mutant_adb_battery_tenths_unread"
+breaks = "the battery temperature is read as whole degrees"
+package = "bosund"
+test = "adb::tests::a_full_answer_reads_every_metric"
+
+[[mutant]]
+name = "mutant_adb_zone_millidegrees"
+breaks = "a zone's value is never divided by 1000"
+package = "bosund"
+test = "adb::tests::a_full_answer_reads_every_metric"
+
+[[mutant]]
+name = "mutant_adb_lost_as_reading"
+breaks = "an answer without its battery section is a reading of what it has"
+package = "bosund"
+test = "adb::tests::a_device_that_does_not_answer_is_lost_with_what_adb_said"
+
+[[mutant]]
+name = "mutant_store_device_samples_kept"
+breaks = "PruneDeviceSamples deletes nothing"
+package = "bosun-store"
+test = "device::tests::a_device_sample_is_stored_and_pruned_by_its_retention"

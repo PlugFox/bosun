@@ -85,6 +85,19 @@ day is 9.
 | --- | --- | --- |
 | `basic` | a `start`; a turn in `repo-a` that opens a file; a turn in `repo-b`, under no root, that runs a failing command; their results; an unknown `telemetry` event | 2 messages, one per repository entry; the unknown event is skipped |
 
+## `adb/`: answers of an Android device over adb
+
+Synthetic, from no real device: the standard output of the one shell script the daemon runs per
+sample (`SCRIPT` in `crates/bosund/src/adb.rs`, #11 B), section by section after its `@@<name>`
+lines. The serial of every case is `FIXTURE0001`. The script prints each thermal zone's type, not
+its path, so no file holds a device path. The expected readings are in `crates/bosund/src/adb/tests.rs`.
+
+| File | What it holds | Read as |
+| --- | --- | --- |
+| `sample.txt` | `Thermal Status: 1`; zones `cpu-0 41000`, `cpu-1 43500`, `battery 36100`, `skin 38200` (millidegrees), a `disabled` zone at -273000 and an `empty` one with no value; eight CPU frequencies up to 1804800 kHz; `MemTotal` and `MemAvailable`; battery level 82, temperature 361 (tenths of a degree), voltage 4123 | every metric; the disabled and empty zones left out |
+| `sample-old.txt` | an older Android: `Can't find service: thermalservice`; zones in whole degrees (`battery 36`, `cpu 44`); two CPU frequencies; `MemTotal` only; battery level 15, temperature 402 | no thermal status and no `MemAvailable`, the rest read |
+| `sample-cut.txt` | `sample.txt` cut after its `@@meminfo` section: the device went away mid-answer | lost: the answer has no battery section |
+
 ## `claude-stream/`: Claude Code headless output
 
 The standard output of `claude -p --output-format stream-json --verbose`, one file per case, for

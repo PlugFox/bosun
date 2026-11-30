@@ -1,0 +1,23 @@
+@@thermalservice
+Can't find service: thermalservice
+@@zones
+battery 36
+cpu 44
+@@cpufreq
+1401600
+1689600
+@@meminfo
+MemTotal:        2843664 kB
+@@battery
+Current Battery Service state:
+  AC powered: false
+  USB powered: false
+  Wireless powered: false
+  status: 3
+  health: 2
+  present: true
+  level: 15
+  scale: 100
+  voltage: 3650
+  temperature: 402
+  technology: Li-ion

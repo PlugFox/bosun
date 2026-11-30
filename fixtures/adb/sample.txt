@@ -1,0 +1,50 @@
+@@thermalservice
+IsStatusOverride: false
+ThermalEventListeners:
+	callbacks: 1
+	killed: false
+	broadcasts count: -1
+ThermalStatusListeners:
+	callbacks: 1
+	killed: false
+	broadcasts count: -1
+Thermal Status: 1
+Cached temperatures:
+	Temperature{mValue=41.0, mType=0, mName=cpu-0, mStatus=0}
+	Temperature{mValue=36.1, mType=2, mName=battery, mStatus=0}
+HAL Ready: true
+@@zones
+cpu-0 41000
+cpu-1 43500
+battery 36100
+skin 38200
+disabled -273000
+empty
+@@cpufreq
+300000
+300000
+1094400
+1094400
+1497600
+1497600
+1804800
+1708800
+@@meminfo
+MemTotal:        7682344 kB
+MemAvailable:    3021444 kB
+@@battery
+Current Battery Service state:
+  AC powered: false
+  USB powered: true
+  Wireless powered: false
+  Max charging current: 500000
+  Max charging voltage: 5000000
+  Charge counter: 3012000
+  status: 2
+  health: 2
+  present: true
+  level: 82
+  scale: 100
+  voltage: 4123
+  temperature: 361
+  technology: Li-ion

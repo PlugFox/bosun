@@ -45,6 +45,7 @@
     allow(clippy::disallowed_methods, reason = "a test's own children")
 )]
 
+mod adb;
 mod agent;
 mod api;
 mod blockers;

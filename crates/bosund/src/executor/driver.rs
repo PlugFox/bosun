@@ -16,7 +16,7 @@ impl Loop {
         // Raised before the API serves, so no call meets a credential not re-admitted yet as
         // unknown.
         let recovering = deps.credentials.recovering();
-        let recovering = if cfg!(mutant = "mutant_agent_recovering_never_ends") {
+        let recovering = if bosun_mutant::mutant!("mutant_agent_recovering_never_ends") {
             // Mutant (`mutant_agent_recovering_never_ends`): the guard is leaked, never dropped.
             std::mem::forget(recovering);
             None
@@ -155,7 +155,7 @@ impl Loop {
         // flight released its own when it was killed.
         // Mutant (`mutant_loop_halt_keeps_leases`): a halted loop keeps them.
         if self.halted
-            && !cfg!(mutant = "mutant_loop_halt_keeps_leases")
+            && !bosun_mutant::mutant!("mutant_loop_halt_keeps_leases")
             && let Some(cur) = &self.current
             && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
         {
@@ -175,7 +175,7 @@ impl Loop {
 
     pub(super) fn ctx(&self) -> Ctx {
         let config = self.config();
-        let park_cap = if cfg!(mutant = "mutant_loop_no_park_cap") {
+        let park_cap = if bosun_mutant::mutant!("mutant_loop_no_park_cap") {
             // Mutant: the configured cap of uncounted parks is not applied.
             u32::MAX
         } else {
@@ -252,13 +252,13 @@ impl Loop {
         id: &ItemId,
         error: bosun_store::Error,
     ) -> Option<(Option<Item>, Option<Stepped>)> {
-        let stale = if cfg!(mutant = "mutant_loop_stale_on_any_refusal") {
+        let stale = if bosun_mutant::mutant!("mutant_loop_stale_on_any_refusal") {
             // Mutant (`mutant_loop_stale_on_any_refusal`): every refusal costs its item only.
             true
         } else {
             // Mutant (`mutant_loop_halt_on_stale`): a stale transition halts the loop too.
             matches!(error, bosun_store::Error::Stale(_))
-                && !cfg!(mutant = "mutant_loop_halt_on_stale")
+                && !bosun_mutant::mutant!("mutant_loop_halt_on_stale")
         };
         if !stale {
             self.halt("a transition", &error.to_string());
@@ -354,7 +354,7 @@ impl Loop {
             let Some(stepped) = step(&cur.item, &event, &ctx) else {
                 continue;
             };
-            if cfg!(mutant = "mutant_loop_effect_before_transition") {
+            if bosun_mutant::mutant!("mutant_loop_effect_before_transition") {
                 // Mutant: the effects are performed first and the row written after.
                 let follow = self.perform(&stepped.transition.effects).await;
                 if let Err(e) = self.record(&stepped).await {
@@ -401,7 +401,7 @@ impl Loop {
             // its next session asks again, all or nothing ([`hold_leases`]).
             // Mutant (`mutant_loop_hold_leases_while_parked`): it keeps them while parked.
             if matches!(state, State::Parked(_))
-                && !cfg!(mutant = "mutant_loop_hold_leases_while_parked")
+                && !bosun_mutant::mutant!("mutant_loop_hold_leases_while_parked")
                 && let Some(cur) = &self.current
                 && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
             {
@@ -480,7 +480,7 @@ impl Loop {
                     self.start_landing(attempt).await;
                 }
                 EffectKind::Land { .. } => {
-                    if cfg!(mutant = "mutant_outbox_stop_on_outage") {
+                    if bosun_mutant::mutant!("mutant_outbox_stop_on_outage") {
                         // Mutant: landing waits until the board has every write of the item.
                         self.wait_for_board().await;
                     }

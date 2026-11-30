@@ -159,13 +159,14 @@ impl Env {
         declared: &[String],
         empty_dir: &Path,
     ) -> Self {
-        #[cfg(mutant = "mutant_identity_agent_gets_bundle")]
-        let mut env = {
-            let _ = empty_dir;
+        // Mutant (`mutant_identity_agent_gets_bundle`): the agent gets the tool's environment,
+        // the bundle's credentials included, and none of the closures below.
+        let gets_bundle = bosun_mutant::mutant!("mutant_identity_agent_gets_bundle");
+        let mut env = if gets_bundle {
             Self::tool(bundle, inherited)
+        } else {
+            Self::essentials(inherited)
         };
-        #[cfg(not(mutant = "mutant_identity_agent_gets_bundle"))]
-        let mut env = Self::essentials(inherited);
         for name in declared {
             if declarable(name, bundle) {
                 if let Some(value) = lookup(inherited, name) {
@@ -189,8 +190,7 @@ impl Env {
                 env.set(name, value);
             }
         }
-        #[cfg(not(mutant = "mutant_identity_agent_gets_bundle"))]
-        {
+        if !gets_bundle {
             env.set("GIT_CONFIG_GLOBAL", bundle.git_config.as_os_str());
             env.set("GIT_CONFIG_NOSYSTEM", "1");
             env.set("GIT_CONFIG_COUNT", "1");
@@ -275,16 +275,18 @@ impl Env {
 
     fn essentials(inherited: &[(OsString, OsString)]) -> Self {
         let mut env = Self::default();
-        #[cfg(mutant = "mutant_identity_inherit_env")]
-        for (name, value) in inherited {
-            if let Some(name) = name.to_str() {
-                env.set(name, value);
+        if bosun_mutant::mutant!("mutant_identity_inherit_env") {
+            // Mutant (`mutant_identity_inherit_env`): the whole inherited environment.
+            for (name, value) in inherited {
+                if let Some(name) = name.to_str() {
+                    env.set(name, value);
+                }
             }
-        }
-        #[cfg(not(mutant = "mutant_identity_inherit_env"))]
-        for name in ESSENTIALS {
-            if let Some(value) = lookup(inherited, name) {
-                env.set(name, value);
+        } else {
+            for name in ESSENTIALS {
+                if let Some(value) = lookup(inherited, name) {
+                    env.set(name, value);
+                }
             }
         }
         env
@@ -322,18 +324,12 @@ pub fn reserved(name: &str) -> bool {
 /// Whether a repository may declare `name`: not a credential, not reserved, not a runner
 /// directory of the bundle.
 fn declarable(name: &str, bundle: &Bundle) -> bool {
-    #[cfg(mutant = "mutant_identity_declared_credentials")]
-    {
-        let _ = (name, bundle);
-        true
-    }
-    #[cfg(not(mutant = "mutant_identity_declared_credentials"))]
-    {
-        !credential(name)
+    // Mutant (`mutant_identity_declared_credentials`): a repository may declare any name.
+    bosun_mutant::mutant!("mutant_identity_declared_credentials")
+        || (!credential(name)
             && !reserved(name)
             && !bundle.runner_dirs.iter().any(|(k, _)| same_name(k, name))
-            && !bundle.runner_env.iter().any(|(k, _)| same_name(k, name))
-    }
+            && !bundle.runner_env.iter().any(|(k, _)| same_name(k, name)))
 }
 
 fn lookup<'a>(inherited: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {

@@ -284,11 +284,13 @@ impl ClaudeRunner {
         args.extend(session.map(OsString::from));
         args.push("--mcp-config".into());
         args.push(ctx.mcp_config_file.clone().into());
-        #[cfg(not(mutant = "mutant_runner_loose_mcp"))]
-        args.push("--strict-mcp-config".into());
+        // Mutant (`mutant_runner_loose_mcp`): the session may load MCP servers of its own.
+        if !bosun_mutant::mutant!("mutant_runner_loose_mcp") {
+            args.push("--strict-mcp-config".into());
+        }
         args.extend(["--setting-sources", SETTING_SOURCES].map(OsString::from));
         // Mutant (`mutant_runner_settings_not_passed`): the session's settings are left out.
-        if !cfg!(mutant = "mutant_runner_settings_not_passed") {
+        if !bosun_mutant::mutant!("mutant_runner_settings_not_passed") {
             args.push("--settings".into());
             args.push(ctx.settings_file.clone().into());
         }
@@ -296,7 +298,7 @@ impl ClaudeRunner {
         args.push(ctx.system_prompt_file.clone().into());
         args.extend(["--permission-mode", "dontAsk"].map(OsString::from));
         // Mutant (`mutant_runner_all_builtin_tools`): the CLI's whole built-in set is offered.
-        if !cfg!(mutant = "mutant_runner_all_builtin_tools") {
+        if !bosun_mutant::mutant!("mutant_runner_all_builtin_tools") {
             args.push("--tools".into());
             args.push(BUILTIN_TOOLS.join(",").into());
         }
@@ -319,17 +321,18 @@ impl ClaudeRunner {
             args.push(effort.into());
         }
         // Mutant `mutant_runner_auto_memory_on` (#135): the switch is not passed.
-        let mut env: Vec<(OsString, OsString)> = if cfg!(mutant = "mutant_runner_auto_memory_on") {
-            Vec::new()
-        } else {
-            vec![(AUTO_MEMORY_OFF.0.into(), AUTO_MEMORY_OFF.1.into())]
-        };
+        let mut env: Vec<(OsString, OsString)> =
+            if bosun_mutant::mutant!("mutant_runner_auto_memory_on") {
+                Vec::new()
+            } else {
+                vec![(AUTO_MEMORY_OFF.0.into(), AUTO_MEMORY_OFF.1.into())]
+            };
         // Mutant (`mutant_runner_bg_wait_ceiling_kept`): the CLI's ceiling is left in place.
-        if !cfg!(mutant = "mutant_runner_bg_wait_ceiling_kept") {
+        if !bosun_mutant::mutant!("mutant_runner_bg_wait_ceiling_kept") {
             env.push((BG_WAIT_UNBOUNDED.0.into(), BG_WAIT_UNBOUNDED.1.into()));
         }
         // Mutant (`mutant_runner_entrypoint_unnamed`): the CLI labels the run `sdk-cli`.
-        if !cfg!(mutant = "mutant_runner_entrypoint_unnamed") {
+        if !bosun_mutant::mutant!("mutant_runner_entrypoint_unnamed") {
             env.push((ENTRYPOINT.0.into(), ENTRYPOINT.1.into()));
         }
         Spawn {
@@ -368,7 +371,7 @@ pub fn disallowed_tools(ctx: &SessionContext) -> Vec<String> {
         out.extend(PUSH_RULES.iter().map(|rule| (*rule).to_owned()));
     }
     // Mutant (`mutant_runner_no_protected_rules`): the protected paths get no rules.
-    if !cfg!(mutant = "mutant_runner_no_protected_rules") {
+    if !bosun_mutant::mutant!("mutant_runner_no_protected_rules") {
         out.extend(
             ctx.policy
                 .protected
@@ -512,7 +515,7 @@ pub fn session_settings(instructions_file: &Path) -> Result<String, SettingsErro
         return Err(SettingsError::Quote);
     }
     // Mutant (`mutant_runner_compaction_hook_dropped`): the settings hold no hook.
-    if cfg!(mutant = "mutant_runner_compaction_hook_dropped") {
+    if bosun_mutant::mutant!("mutant_runner_compaction_hook_dropped") {
         return Ok("{}".to_owned());
     }
     let settings = serde_json::json!({
@@ -578,7 +581,7 @@ impl Runner for ClaudeRunner {
 
     fn background(&self, line: &str) -> Vec<BackgroundEvent> {
         // Mutant (`mutant_runner_background_uncounted`): no line says anything.
-        if cfg!(mutant = "mutant_runner_background_uncounted") {
+        if bosun_mutant::mutant!("mutant_runner_background_uncounted") {
             return Vec::new();
         }
         let Ok(value) = serde_json::from_str::<Value>(line) else {
@@ -593,7 +596,7 @@ impl Runner for ClaudeRunner {
 
     fn denials(&self, tail: &Tail) -> Vec<Denial> {
         // Mutant `mutant_runner_drop_denials`: the runner reads no denials.
-        if cfg!(mutant = "mutant_runner_drop_denials") {
+        if bosun_mutant::mutant!("mutant_runner_drop_denials") {
             return Vec::new();
         }
         read_denials(tail)
@@ -609,7 +612,7 @@ fn background_events(event: &Value) -> Option<BackgroundEvent> {
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
     // Mutant (`mutant_runner_background_counts_ambient`): the CLI's own tasks count too.
     let ambient = |v: &Value| {
-        !cfg!(mutant = "mutant_runner_background_counts_ambient")
+        !bosun_mutant::mutant!("mutant_runner_background_counts_ambient")
             && v.get("ambient").and_then(Value::as_bool) == Some(true)
     };
     let id = || text(event, "task_id");
@@ -802,7 +805,6 @@ struct Seen {
     /// The `rateLimitType` of the last rejected `rate_limit_event`, if it had one.
     rejected_window: Option<String>,
     /// The agent's last text. Read only by a mutant.
-    #[cfg_attr(not(mutant = "mutant_runner_question_from_text"), allow(dead_code))]
     last_text: Option<String>,
 }
 
@@ -852,13 +854,14 @@ impl Seen {
                         seen.rejected_reset =
                             info.and_then(|i| i.get("resetsAt")).and_then(Value::as_u64);
                         // Mutant (`mutant_runner_window_unread`): the window is never read.
-                        seen.rejected_window = if cfg!(mutant = "mutant_runner_window_unread") {
-                            None
-                        } else {
-                            info.and_then(|i| i.get("rateLimitType"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        };
+                        seen.rejected_window =
+                            if bosun_mutant::mutant!("mutant_runner_window_unread") {
+                                None
+                            } else {
+                                info.and_then(|i| i.get("rateLimitType"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            };
                     }
                 }
                 _ => {}
@@ -885,9 +888,11 @@ impl Seen {
 }
 
 fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
-    #[cfg(mutant = "mutant_runner_question_from_text")]
-    if seen.last_text.as_deref().is_some_and(|t| t.contains('?')) {
-        // Mutant: a question in the agent's text is taken for a question.
+    if bosun_mutant::mutant!("mutant_runner_question_from_text")
+        && seen.last_text.as_deref().is_some_and(|t| t.contains('?'))
+    {
+        // Mutant (`mutant_runner_question_from_text`): a question in the agent's text is taken
+        // for a question.
         return Exit::Question;
     }
 
@@ -896,7 +901,7 @@ fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
     }
 
     let legacy = seen.api_error.as_ref().and_then(|e| legacy_reset(&e.text));
-    if !cfg!(mutant = "mutant_runner_limit_is_crash") {
+    if !bosun_mutant::mutant!("mutant_runner_limit_is_crash") {
         // (a) A rejected window.
         if seen.rejected {
             return Exit::Limit {
@@ -916,7 +921,7 @@ fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
     // (c) An overload.
     if seen.status_is(529) || seen.kind_is("overloaded") || seen.type_is("overloaded_error") {
         // Mutant (`mutant_runner_overload_is_window_limit`): an overload parks as a window limit.
-        if cfg!(mutant = "mutant_runner_overload_is_window_limit") {
+        if bosun_mutant::mutant!("mutant_runner_overload_is_window_limit") {
             return Exit::Limit {
                 reset: None,
                 window: None,
@@ -928,7 +933,7 @@ fn classify(exit: ProcessExit, seen: &Seen) -> Exit {
     // (d) A short rate limit: no window was rejected.
     if seen.kind_is("rate_limit") || seen.status_is(429) {
         // Mutant (`mutant_runner_rate_limit_is_window_limit`): it parks as a window limit.
-        if cfg!(mutant = "mutant_runner_rate_limit_is_window_limit") {
+        if bosun_mutant::mutant!("mutant_runner_rate_limit_is_window_limit") {
             return Exit::Limit {
                 reset: None,
                 window: None,

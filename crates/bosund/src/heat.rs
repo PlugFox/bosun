@@ -146,7 +146,7 @@ pub(crate) fn due(
 ) -> bool {
     // Mutant (`mutant_heat_timer_at_start`): the stored row is ignored, so every start (and
     // every tick) evaluates.
-    let last = if cfg!(mutant = "mutant_heat_timer_at_start") {
+    let last = if bosun_mutant::mutant!("mutant_heat_timer_at_start") {
         None
     } else {
         last
@@ -159,7 +159,7 @@ pub(crate) fn due(
     }
     // Mutant (`mutant_heat_failed_evaluation_retries_every_tick`): the error is ignored.
     if last.error.is_some()
-        && !cfg!(mutant = "mutant_heat_failed_evaluation_retries_every_tick")
+        && !bosun_mutant::mutant!("mutant_heat_failed_evaluation_retries_every_tick")
         && now_ms - last.tried_ms < RETRY_MS
     {
         return false;
@@ -169,7 +169,7 @@ pub(crate) fn due(
     };
     // Mutant (`mutant_heat_finished_session_not_due`): a newer finished session does not make
     // an evaluation due.
-    let session = !cfg!(mutant = "mutant_heat_finished_session_not_due")
+    let session = !bosun_mutant::mutant!("mutant_heat_finished_session_not_due")
         && newest_run_ms
             .is_some_and(|ended| Some(ended) > last.run_ms && now_ms - ended >= SETTLE_MS);
     session || now_ms - at_ms >= DAY_MS
@@ -223,7 +223,7 @@ impl Heat {
     /// their boards, are `repos`.
     pub(crate) fn of(store: &bosun_store::Store, repos: RepoSet) -> Self {
         // Mutant (`mutant_repos_copied_at_start`): heat keeps the repositories as they are now.
-        let repos = if cfg!(mutant = "mutant_repos_copied_at_start") {
+        let repos = if bosun_mutant::mutant!("mutant_repos_copied_at_start") {
             let now = repos.snapshot();
             RepoSet::new(now.list.clone(), now.boards.clone())
         } else {
@@ -248,7 +248,7 @@ impl Heat {
     /// failure, or one whose text changed ([`Said::first`]).
     pub(crate) fn followup_failed(&self, key: &str, text: &str) -> bool {
         // Mutant (`mutant_heat_followup_failure_said_every_pass`): every failure is said.
-        if cfg!(mutant = "mutant_heat_followup_failure_said_every_pass") {
+        if bosun_mutant::mutant!("mutant_heat_followup_failure_said_every_pass") {
             return true;
         }
         self.followup_said
@@ -333,7 +333,7 @@ impl Heat {
                     let succeeded = evaluated.iter().any(|(_, s)| s.error.is_none());
                     out.extend(evaluated);
                     // Mutant (`mutant_heat_tick_never_publishes`): the timer only evaluates.
-                    if succeeded && !cfg!(mutant = "mutant_heat_tick_never_publishes") {
+                    if succeeded && !bosun_mutant::mutant!("mutant_heat_tick_never_publishes") {
                         // Not attached yet: held, as with the kill switch thrown.
                         let stopped = self.control.get().is_none_or(Control::board_writes_stopped);
                         if let Err(e) = self.publish(name, now_ms, stopped).await {
@@ -372,7 +372,7 @@ impl Heat {
         stopped: bool,
     ) -> Result<u64, String> {
         // Mutant (`mutant_heat_publish_during_kill_switch`): the kill switch is ignored.
-        if stopped && !cfg!(mutant = "mutant_heat_publish_during_kill_switch") {
+        if stopped && !bosun_mutant::mutant!("mutant_heat_publish_during_kill_switch") {
             return Ok(0);
         }
         let repos = self.repos.snapshot();
@@ -382,7 +382,8 @@ impl Heat {
             .find(|(n, _)| n == repo)
             .ok_or_else(|| format!("no repository named {repo:?}"))?;
         // Mutant (`mutant_heat_publish_ignores_opt_in`): every repository publishes.
-        if !config.publish_proposals && !cfg!(mutant = "mutant_heat_publish_ignores_opt_in") {
+        if !config.publish_proposals && !bosun_mutant::mutant!("mutant_heat_publish_ignores_opt_in")
+        {
             return Ok(0);
         }
         let Some(board) = Self::board(&repos, repo) else {
@@ -390,7 +391,7 @@ impl Heat {
         };
         let _running = self.lock().await;
         // Mutant (`mutant_heat_publish_any_repo`): every repository's proposals are read.
-        let asked = if cfg!(mutant = "mutant_heat_publish_any_repo") {
+        let asked = if bosun_mutant::mutant!("mutant_heat_publish_any_repo") {
             None
         } else {
             Some(config.key.as_str())
@@ -405,7 +406,7 @@ impl Heat {
             .filter(|row| row.published_ms.is_some_and(|at| at >= now_ms - DAY_MS))
             .count();
         // Mutant (`mutant_heat_publish_no_rate_limit`): no daily limit.
-        let left = if cfg!(mutant = "mutant_heat_publish_no_rate_limit") {
+        let left = if bosun_mutant::mutant!("mutant_heat_publish_no_rate_limit") {
             usize::MAX
         } else {
             PUBLISH_PER_DAY.saturating_sub(recent)
@@ -415,10 +416,12 @@ impl Heat {
             .filter(|row| {
                 // Mutant (`mutant_heat_publish_published_again`): a published row is taken too.
                 let state = row.state == ProposalState::Open
-                    || (cfg!(mutant = "mutant_heat_publish_published_again")
+                    || (bosun_mutant::mutant!("mutant_heat_publish_published_again")
                         && row.state == ProposalState::Published);
                 // Mutant (`mutant_heat_publish_sighting`): a sighting is taken too.
-                state && (row.seen_count >= 2 || cfg!(mutant = "mutant_heat_publish_sighting"))
+                state
+                    && (row.seen_count >= 2
+                        || bosun_mutant::mutant!("mutant_heat_publish_sighting"))
             })
             .collect();
         candidates.sort_by(|a, b| {
@@ -499,7 +502,7 @@ impl Heat {
         };
         let _running = self.lock().await;
         // Mutant (`mutant_heat_followup_any_repo`): every repository's proposals are read.
-        let asked = if cfg!(mutant = "mutant_heat_followup_any_repo") {
+        let asked = if bosun_mutant::mutant!("mutant_heat_followup_any_repo") {
             None
         } else {
             Some(config.key.as_str())
@@ -515,7 +518,7 @@ impl Heat {
             // Mutant (`mutant_heat_followup_posted_twice`): a posted row is taken too.
             .filter(|row| {
                 row.followup_posted_ms.is_none()
-                    || cfg!(mutant = "mutant_heat_followup_posted_twice")
+                    || bosun_mutant::mutant!("mutant_heat_followup_posted_twice")
             })
             .filter_map(|row| Some((row, crate::heat_card::followup_target(row)?)))
             .collect();
@@ -540,7 +543,7 @@ impl Heat {
             if let Err(e) = sent {
                 // Mutant (`mutant_heat_followup_failure_ends_pass`): the first board failure
                 // ends the pass, as before #284, so a target that is gone holds the newer ones.
-                if cfg!(mutant = "mutant_heat_followup_failure_ends_pass") {
+                if bosun_mutant::mutant!("mutant_heat_followup_failure_ends_pass") {
                     return Err(format!("the follow-up of proposal {}: {e}", row.key));
                 }
                 if self.followup_failed(&row.key, &e) {
@@ -607,7 +610,7 @@ impl Heat {
                     );
                     // Mutant (`mutant_heat_listing_failure_fails_evaluation`): a failed listing
                     // is the repository's error.
-                    if cfg!(mutant = "mutant_heat_listing_failure_fails_evaluation") {
+                    if bosun_mutant::mutant!("mutant_heat_listing_failure_fails_evaluation") {
                         Err(e)
                     } else {
                         Ok(None)
@@ -752,7 +755,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::HeatDismiss::NAME => {
             call::<method::HeatDismiss, _, _>(p, |p| async move {
                 // Mutant (`mutant_heat_dismiss_without_token`): any caller may dismiss.
-                if !cfg!(mutant = "mutant_heat_dismiss_without_token") {
+                if !bosun_mutant::mutant!("mutant_heat_dismiss_without_token") {
                     state.control.authorize(&p.operator)?;
                 }
                 dismiss(state.identity(&p.identity)?, &p).await
@@ -781,7 +784,7 @@ async fn evaluate(state: &State, p: &HeatEvaluateParams) -> Result<HeatEvaluatio
     let now = now_ms();
     // Mutant (`mutant_heat_evaluate_other_identity`): every other identity of the daemon is
     // evaluated too, each into its own store.
-    if cfg!(mutant = "mutant_heat_evaluate_other_identity") {
+    if bosun_mutant::mutant!("mutant_heat_evaluate_other_identity") {
         for other in state.identities.values() {
             if other.name != served.name {
                 let _ = other.heat.evaluate(&other.name, None, now).await;
@@ -852,7 +855,7 @@ async fn list(
     };
     let waiting = rows.iter().filter(|row| is_sighting(row)).count() as u64;
     // Mutant (`mutant_heat_list_sightings_unasked`): the sightings are listed unasked.
-    let sightings = p.sightings || cfg!(mutant = "mutant_heat_list_sightings_unasked");
+    let sightings = p.sightings || bosun_mutant::mutant!("mutant_heat_list_sightings_unasked");
     let proposals = rows
         .into_iter()
         .filter(|row| {
@@ -890,7 +893,7 @@ async fn list(
 async fn dismiss(served: &Served, p: &HeatDismissParams) -> Result<ProposalView, ErrorObject> {
     // Mutant (`mutant_heat_user_write_without_lock`): the dismissal does not wait for a running
     // evaluation.
-    let _running = if cfg!(mutant = "mutant_heat_user_write_without_lock") {
+    let _running = if bosun_mutant::mutant!("mutant_heat_user_write_without_lock") {
         None
     } else {
         Some(served.heat.lock().await)
@@ -955,7 +958,7 @@ async fn land(served: &Served, p: &HeatLandParams) -> Result<ProposalView, Error
     }
     // Mutant (`mutant_heat_land_without_lock`): the landing does not wait for a running
     // evaluation.
-    let _running = if cfg!(mutant = "mutant_heat_land_without_lock") {
+    let _running = if bosun_mutant::mutant!("mutant_heat_land_without_lock") {
         None
     } else {
         Some(served.heat.lock().await)

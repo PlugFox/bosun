@@ -138,7 +138,7 @@ pub(super) async fn check(
         if let Some(gate) = leases.gate(&probed.instance, me) {
             // Mutant (`mutant_leases_quarantine_cleared_on_reconnect`): a quarantined instance
             // is probed, and a pass clears it.
-            let cleared = cfg!(mutant = "mutant_leases_quarantine_cleared_on_reconnect")
+            let cleared = bosun_mutant::mutant!("mutant_leases_quarantine_cleared_on_reconnect")
                 && matches!(gate.kind, GateKind::Quarantined { .. })
                 && probe(shared, repo, identity, &probed).await.is_ok()
                 && leases.clear_quarantine(&probed.instance);
@@ -212,7 +212,7 @@ pub(super) async fn tell(shared: &Arc<Shared>, repo: &Repo, item: &ItemId, faili
         .leases
         .probe_tell(&failing.resource, &repo.identity);
     // Mutant (`mutant_loop_probe_told_every_time`): every failing check is told.
-    if !told && !cfg!(mutant = "mutant_loop_probe_told_every_time") {
+    if !told && !bosun_mutant::mutant!("mutant_loop_probe_told_every_time") {
         return;
     }
     let name = shared.options.repo.clone();

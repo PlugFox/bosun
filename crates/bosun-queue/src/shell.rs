@@ -322,7 +322,7 @@ fn end_pipeline(
     });
     // Mutant (`mutant_queue_lint_pipefail_always_on`): `pipefail` is on from the start and
     // never changes.
-    if !cfg!(mutant = "mutant_queue_lint_pipefail_always_on") {
+    if !bosun_mutant::mutant!("mutant_queue_lint_pipefail_always_on") {
         pipefail.0 = after;
     }
 }
@@ -349,7 +349,7 @@ fn set_pipefail(step: &Step, mut on: bool) -> bool {
 
 /// Records `name` as a function the script defines.
 fn define(functions: &mut BTreeSet<String>, name: String) {
-    if cfg!(mutant = "mutant_queue_lint_functions_are_programs") {
+    if bosun_mutant::mutant!("mutant_queue_lint_functions_are_programs") {
         // Mutant (#7): a function the verdict defines is still resolved as a program.
         return;
     }
@@ -361,7 +361,9 @@ pub(crate) fn analyse(command: &str) -> Analysis {
     let (tokens, mut opaque) = lex(command);
     let mut analysis = Analysis::default();
     let mut pipelines: Vec<Pipeline> = Vec::new();
-    let mut pipefail = Pipefail(cfg!(mutant = "mutant_queue_lint_pipefail_always_on"));
+    let mut pipefail = Pipefail(bosun_mutant::mutant!(
+        "mutant_queue_lint_pipefail_always_on"
+    ));
     let mut pipeline: Vec<Step> = Vec::new();
     let mut step = Step::default();
     let mut command_position = true;

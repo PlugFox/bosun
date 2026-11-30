@@ -107,7 +107,7 @@ pub(crate) async fn note_unready(shared: &super::Shared, item: &ItemId, text: &s
 pub(crate) async fn note_setup(shared: &super::Shared, item: &ItemId, cause: &str, tail: &str) {
     // Mutant (`mutant_loop_setup_comment_without_cause`): no note; the comment cannot say what
     // failed.
-    if cfg!(mutant = "mutant_loop_setup_comment_without_cause") {
+    if bosun_mutant::mutant!("mutant_loop_setup_comment_without_cause") {
         return;
     }
     let mut text = cause.trim().to_owned();
@@ -415,7 +415,7 @@ impl Drainer {
                 {
                     return Ok(Sent::Done);
                 }
-                let body = if cfg!(mutant = "mutant_outbox_stored_body") {
+                let body = if bosun_mutant::mutant!("mutant_outbox_stored_body") {
                     // Mutant: the body rendered for the first send is replayed as it was.
                     if let Some(body) = self.bodies.get(&row.id) {
                         body.clone()
@@ -454,7 +454,7 @@ impl Drainer {
 
     /// The hidden key a comment is sent under.
     fn key(key: &str, tries: u32) -> String {
-        if cfg!(mutant = "mutant_outbox_no_key") {
+        if bosun_mutant::mutant!("mutant_outbox_no_key") {
             // Mutant: no idempotence key; every send is a new comment, a send repeated after a
             // daemon restart (with the same `tries`) included.
             let nanos = std::time::SystemTime::now()
@@ -479,7 +479,7 @@ impl Drainer {
         )
         .await?;
         // The tails only on a repository known to be private (#5, #111).
-        let public = if cfg!(mutant = "mutant_report_tails_on_public") {
+        let public = if bosun_mutant::mutant!("mutant_report_tails_on_public") {
             // Mutant: the visibility is not asked; every repository gets its tails.
             false
         } else {
@@ -700,7 +700,7 @@ impl Drainer {
             .blockers
             .dependants_of(&self.shared.options.repo, item);
         // Mutant (`mutant_outbox_comment_without_dependants`): the paragraph is left out.
-        if waiting.is_empty() || cfg!(mutant = "mutant_outbox_comment_without_dependants") {
+        if waiting.is_empty() || bosun_mutant::mutant!("mutant_outbox_comment_without_dependants") {
             return String::new();
         }
         let names: Vec<String> = waiting.iter().map(ToString::to_string).collect();
@@ -951,7 +951,7 @@ pub(crate) async fn report_facts(
             blocking(move || {
                 let git = bosun_git::Git::new(path);
                 let commits = super::git::range(&git, &base, &head).unwrap_or_default();
-                if cfg!(mutant = "mutant_outbox_report_duplicate_spawns") {
+                if bosun_mutant::mutant!("mutant_outbox_report_duplicate_spawns") {
                     // Mutant (`mutant_outbox_report_duplicate_spawns`): the diff stat is run a
                     // second time and its output is unused.
                     let _ = git.run(&["diff", "--shortstat", &base, &head], None);
@@ -1048,7 +1048,7 @@ fn failing_runs_note<'a>(
 ) -> Option<&'a str> {
     // Mutant (`mutant_outbox_device_note_by_attempt_only`): the old prefix match, by the attempt
     // only.
-    if cfg!(mutant = "mutant_outbox_device_note_by_attempt_only") {
+    if bosun_mutant::mutant!("mutant_outbox_device_note_by_attempt_only") {
         return note
             .starts_with(&format!("attempt {attempt}, "))
             .then_some(note);

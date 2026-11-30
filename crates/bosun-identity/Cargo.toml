@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
+
 # Throwaway configuration files and homes for the tests.
 [dev-dependencies]
 tempfile.workspace = true

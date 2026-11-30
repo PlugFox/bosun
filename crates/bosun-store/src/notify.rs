@@ -180,7 +180,7 @@ pub(crate) async fn queue(conn: &mut SqliteConnection, notice: &NewNotice) -> Re
         .map_err(|e| Error::Corrupt(format!("notice facts: {e}")))?;
     // Mutant (`mutant_notify_no_dedup_key`): every row gets a fresh key, so the unique index
     // never matches a replay.
-    let key = if cfg!(mutant = "mutant_notify_no_dedup_key") {
+    let key = if bosun_mutant::mutant!("mutant_notify_no_dedup_key") {
         let n = FRESH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         format!("{}#{}-{n}", notice.key, std::process::id())
     } else {
@@ -188,7 +188,7 @@ pub(crate) async fn queue(conn: &mut SqliteConnection, notice: &NewNotice) -> Re
     };
     // Mutant (`mutant_store_notify_every_channel`): the fan-out ignores the channels' events
     // and their removal.
-    if cfg!(mutant = "mutant_store_notify_every_channel") {
+    if bosun_mutant::mutant!("mutant_store_notify_every_channel") {
         sqlx::query!(
             "INSERT OR IGNORE INTO notify_outbox (channel_id, key, event, repo, item, facts,
                                                   created_ms)
@@ -227,7 +227,7 @@ pub(crate) async fn queue(conn: &mut SqliteConnection, notice: &NewNotice) -> Re
 /// only the path's last segment, never the path itself.
 fn repo_label(name: Option<String>, path: &str) -> String {
     // Mutant (`mutant_store_notice_repo_path`): an unnamed repository is named by its path.
-    if cfg!(mutant = "mutant_store_notice_repo_path") {
+    if bosun_mutant::mutant!("mutant_store_notice_repo_path") {
         return name.unwrap_or_else(|| path.to_owned());
     }
     name.unwrap_or_else(|| {

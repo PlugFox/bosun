@@ -53,7 +53,7 @@ pub(crate) fn reference(pace: &Pace) -> (Option<f64>, String) {
                 (daily_eqv.0 as f64, reserve_eqv.0 as f64, cap_eqv.0 as f64);
             let until = duration(pace.reset_ms - pace.now_ms);
             // The mutant `mutant_tui_pace_unlabelled` drops what the reference is.
-            let label = if cfg!(mutant = "mutant_tui_pace_unlabelled") {
+            let label = if bosun_mutant::mutant!("mutant_tui_pace_unlabelled") {
                 ""
             } else {
                 "configured "

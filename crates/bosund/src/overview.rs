@@ -169,7 +169,7 @@ async fn accounts(
         let Some(account) = accounts.last_mut() else {
             continue;
         };
-        if cfg!(mutant = "mutant_overview_window_unread") {
+        if bosun_mutant::mutant!("mutant_overview_window_unread") {
             // Mutant (`mutant_overview_window_unread`): every account's windows are left empty.
             continue;
         }

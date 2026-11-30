@@ -207,7 +207,7 @@ impl Quarantines {
         // Mutant (`mutant_quarantine_stale_watch_unwatches`): any watch is ended.
         let own = match self.states.get(instance) {
             Some(State::Watched { .. })
-                if cfg!(mutant = "mutant_quarantine_stale_watch_unwatches") =>
+                if bosun_mutant::mutant!("mutant_quarantine_stale_watch_unwatches") =>
             {
                 true
             }
@@ -228,7 +228,7 @@ impl Quarantines {
             return false;
         };
         // Mutant (`mutant_quarantine_stale_watch_quarantines`): any watch is quarantined.
-        let own = if cfg!(mutant = "mutant_quarantine_stale_watch_quarantines") {
+        let own = if bosun_mutant::mutant!("mutant_quarantine_stale_watch_quarantines") {
             matches!(state, State::Watched { .. })
         } else {
             match (&record.item, &record.identity) {
@@ -289,7 +289,7 @@ impl Quarantines {
             State::Quarantined(record) => {
                 // Mutant (`mutant_api_quarantine_detail_across_identities`): the detail and the
                 // item go to every identity.
-                let own = cfg!(mutant = "mutant_api_quarantine_detail_across_identities")
+                let own = bosun_mutant::mutant!("mutant_api_quarantine_detail_across_identities")
                     || record.identity.as_deref() == Some(identity);
                 bosun_api::QuarantineView {
                     state: "quarantined".to_owned(),
@@ -364,7 +364,7 @@ fn is_watch(state: &State, item: &ItemId, identity: &str, since_ms: i64) -> bool
 fn shown<'a>(record: &'a Record, identity: &str) -> &'a str {
     // Mutant (`mutant_leases_quarantine_detail_across_identities`): every identity is shown the
     // probe's detail.
-    let own = cfg!(mutant = "mutant_leases_quarantine_detail_across_identities")
+    let own = bosun_mutant::mutant!("mutant_leases_quarantine_detail_across_identities")
         || record.identity.as_deref() == Some(identity);
     if own { &record.detail } else { &record.failure }
 }

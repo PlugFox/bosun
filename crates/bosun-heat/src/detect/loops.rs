@@ -80,7 +80,7 @@ struct Failed {
 /// Whether an attempt in `state` failed: its verdict failed or timed out.
 fn failed(state: AttemptState) -> bool {
     // Mutant (`mutant_heat_a1_counts_every_attempt`): every attempt is a failed one.
-    cfg!(mutant = "mutant_heat_a1_counts_every_attempt")
+    bosun_mutant::mutant!("mutant_heat_a1_counts_every_attempt")
         || matches!(state, AttemptState::Fail | AttemptState::Timeout)
 }
 
@@ -89,7 +89,7 @@ fn failed(state: AttemptState) -> bool {
 fn redacted(text: &str) -> String {
     // Mutant (`mutant_heat_loop_subject_redact_only`): the subject is only redacted, so a token
     // split by a zero-width character keeps all but that character.
-    let mut out = if cfg!(mutant = "mutant_heat_loop_subject_redact_only") {
+    let mut out = if bosun_mutant::mutant!("mutant_heat_loop_subject_redact_only") {
         redact(text)
     } else {
         scrub(text)
@@ -110,7 +110,7 @@ fn denial_subject(tool: &str, target: Option<&str>) -> String {
     let target = target.unwrap_or_default();
     // Mutant (`mutant_heat_denial_target_unredacted`): denials are grouped and named by the raw
     // target.
-    let target = if cfg!(mutant = "mutant_heat_denial_target_unredacted") {
+    let target = if bosun_mutant::mutant!("mutant_heat_denial_target_unredacted") {
         target.to_owned()
     } else {
         redacted(target)
@@ -177,7 +177,7 @@ impl<'a> LoopRows<'a> {
         let item = history.item.item.id.0.as_str();
         // Mutant (`mutant_heat_loop_attempts_unwindowed`): every attempt counts.
         let counted = |attempt: u32| {
-            cfg!(mutant = "mutant_heat_loop_attempts_unwindowed")
+            bosun_mutant::mutant!("mutant_heat_loop_attempts_unwindowed")
                 || attempt_start(history, attempt).is_some_and(in_range)
         };
         for (attempt, test) in history.flaky_tests.iter().filter(|(a, _)| counted(*a)) {
@@ -413,7 +413,7 @@ fn tests_evidence<'s>(
 /// F1: per test, the distinct (item, attempt) pairs it was flaky in.
 fn f1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_f1_threshold_inf`): F1 never fires.
-    let threshold = if cfg!(mutant = "mutant_heat_f1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_f1_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.f1_attempts
@@ -440,7 +440,7 @@ fn f1(context: &Context<'_, '_>) -> Vec<Finding> {
 /// attempt's flaky tests share; one finding per prefix, however many attempts show it.
 fn f2(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_f2_threshold_inf`): F2 never fires.
-    let threshold = if cfg!(mutant = "mutant_heat_f2_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_f2_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.f2_tests
@@ -485,7 +485,7 @@ fn f2(context: &Context<'_, '_>) -> Vec<Finding> {
 /// R1: per tool and redacted target, the permission denials, on enough items.
 fn r1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_r1_threshold_inf`): R1 never fires.
-    let threshold = if cfg!(mutant = "mutant_heat_r1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_r1_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.r1_denials
@@ -519,7 +519,7 @@ fn r1(context: &Context<'_, '_>) -> Vec<Finding> {
 /// V1: per redacted verdict command, its runs slower than the threshold or timed out.
 fn v1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_v1_threshold_inf`): V1 (and B1) never fire.
-    let threshold = if cfg!(mutant = "mutant_heat_v1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_v1_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.v1_runs
@@ -559,7 +559,7 @@ fn v1(context: &Context<'_, '_>) -> Vec<Finding> {
 /// B1: the items of the group stopped by their budget.
 fn b1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_v1_threshold_inf`): B1 (and V1) never fire.
-    let threshold = if cfg!(mutant = "mutant_heat_v1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_v1_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.b1_items
@@ -589,7 +589,7 @@ fn b1(context: &Context<'_, '_>) -> Vec<Finding> {
 /// A1: the items of the group that needed another attempt (one failed in the window).
 fn a1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_a1_threshold_inf`): A1 never fires.
-    let threshold = if cfg!(mutant = "mutant_heat_a1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_a1_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.a1_items

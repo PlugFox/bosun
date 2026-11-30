@@ -67,7 +67,7 @@ fn cleared(format: Format, instance: &str, result: &ClearResult) -> Result<Strin
         _ => String::new(),
     };
     // Mutant (`mutant_cli_lease_clear_nothing_succeeds`): nothing cleared exits 0.
-    if result.cleared || cfg!(mutant = "mutant_cli_lease_clear_nothing_succeeds") {
+    if result.cleared || bosun_mutant::mutant!("mutant_cli_lease_clear_nothing_succeeds") {
         return Ok(text);
     }
     Err(Failure::new(

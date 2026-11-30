@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
 # The redactor every text goes through before it is sent (#208).
 bosun-core = { path = "../bosun-core" }
 keyring-core.workspace = true

@@ -284,7 +284,8 @@ fn text(item: &Item) -> Result<String, String> {
 fn effort(item: &Item) -> Result<String, String> {
     let value = text(item)?;
     // Mutant (`mutant_queue_effort_unchecked`): any non-blank string is taken as a level.
-    if cfg!(mutant = "mutant_queue_effort_unchecked") || bosun_core::is_effort_level(&value) {
+    if bosun_mutant::mutant!("mutant_queue_effort_unchecked") || bosun_core::is_effort_level(&value)
+    {
         return Ok(value);
     }
     Err(format!(

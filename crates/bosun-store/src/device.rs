@@ -128,7 +128,7 @@ pub(crate) async fn store(conn: &mut SqliteConnection, sample: &DeviceSample) ->
 /// Deletes the samples taken before `before_ms`: the retention's prune.
 pub(crate) async fn prune(conn: &mut SqliteConnection, before_ms: i64) -> Result<(), Error> {
     // Mutant (`mutant_store_device_samples_kept`): the prune deletes nothing.
-    if cfg!(mutant = "mutant_store_device_samples_kept") {
+    if bosun_mutant::mutant!("mutant_store_device_samples_kept") {
         return Ok(());
     }
     sqlx::query!("DELETE FROM device_sample WHERE ts_ms < ?", before_ms)

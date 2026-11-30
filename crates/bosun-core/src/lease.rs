@@ -240,7 +240,7 @@ impl<H: Clone + Eq> Leases<H> {
         if self.is_pending(&holder) || !self.holds(&holder).is_empty() {
             return Err(LeaseError::AlreadyHolding);
         }
-        let order: Vec<String> = if cfg!(mutant = "mutant_lease_one_by_one") {
+        let order: Vec<String> = if bosun_mutant::mutant!("mutant_lease_one_by_one") {
             // Mutant (`mutant_lease_one_by_one`): resources are taken one by one in the order
             // the request lists them, not in the global order.
             let mut seen = BTreeSet::new();
@@ -291,7 +291,7 @@ impl<H: Clone + Eq> Leases<H> {
         // The first `free` holders in the queue may take a slot; the rest wait their turn. A
         // blocked resource has no free slot.
         // Mutant (`mutant_lease_blocked_still_grants`): `blocked` is ignored.
-        let free = if slot.blocked && !cfg!(mutant = "mutant_lease_blocked_still_grants") {
+        let free = if slot.blocked && !bosun_mutant::mutant!("mutant_lease_blocked_still_grants") {
             0
         } else {
             slot.resource.capacity.saturating_sub(slot.holders.len())
@@ -323,7 +323,7 @@ impl<H: Clone + Eq> Leases<H> {
     /// attempt and waits in the queue of every resource it needs, in filing order.
     fn back_off(&mut self, index: usize) {
         let request = &mut self.pending[index];
-        let returned = if cfg!(mutant = "mutant_lease_hold_and_wait") {
+        let returned = if bosun_mutant::mutant!("mutant_lease_hold_and_wait") {
             // Mutant (`mutant_lease_hold_and_wait`): the attempt keeps what it took and waits
             // for the rest.
             0
@@ -391,7 +391,7 @@ impl<H: Clone + Eq> Leases<H> {
     /// Releases every lease and request whose holder `alive` says is gone; returns those
     /// holders. A live holder's leases are kept.
     pub fn release_stale(&mut self, alive: impl Fn(&H) -> bool) -> Vec<H> {
-        if cfg!(mutant = "mutant_lease_keep_dead_holder") {
+        if bosun_mutant::mutant!("mutant_lease_keep_dead_holder") {
             // Mutant (`mutant_lease_keep_dead_holder`): a dead holder's leases are kept.
             return Vec::new();
         }

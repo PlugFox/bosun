@@ -32,13 +32,10 @@ const TRUNCATED_INLINE: &str = " *(truncated)*";
 /// nothing in it (#8). The caller redacts secrets first ([`super::scrub`]).
 #[must_use]
 pub fn sanitise(markdown: &str, cap: usize) -> String {
-    #[cfg(mutant = "mutant_publish_passthrough")]
-    {
-        let _ = cap;
+    if bosun_mutant::mutant!("mutant_publish_passthrough") {
+        // Mutant (`mutant_publish_passthrough`): the Markdown is published as written.
         markdown.to_owned()
-    }
-    #[cfg(not(mutant = "mutant_publish_passthrough"))]
-    {
+    } else {
         capped(markdown, cap, TRUNCATED, render_markdown)
     }
 }
@@ -48,13 +45,10 @@ pub fn sanitise(markdown: &str, cap: usize) -> String {
 /// not interpreted.
 #[must_use]
 pub fn sanitise_inline(text: &str, cap: usize) -> String {
-    #[cfg(mutant = "mutant_publish_passthrough")]
-    {
-        let _ = cap;
+    if bosun_mutant::mutant!("mutant_publish_passthrough") {
+        // Mutant (`mutant_publish_passthrough`): the text is published as written.
         text.to_owned()
-    }
-    #[cfg(not(mutant = "mutant_publish_passthrough"))]
-    {
+    } else {
         capped(text, cap, TRUNCATED_INLINE, |t| {
             let mut emitter = Emitter::new();
             emitter.text = clean(t).replace('\n', " ");

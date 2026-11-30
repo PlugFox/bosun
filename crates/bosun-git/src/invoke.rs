@@ -52,14 +52,13 @@ impl Git {
         crate::spawns::note(&self.repo);
         let mut command = crate::child::command("git");
         command.arg("-C").arg(&self.repo);
-        #[cfg(not(mutant = "mutant_git_repo_hooks"))]
-        if hooks_off {
-            command.args(["-c", &format!("core.hooksPath={NO_HOOKS}")]);
+        // Mutant (`mutant_git_repo_hooks`): the repository's own hooks and fsmonitor stay on.
+        if !bosun_mutant::mutant!("mutant_git_repo_hooks") {
+            if hooks_off {
+                command.args(["-c", &format!("core.hooksPath={NO_HOOKS}")]);
+            }
+            command.args(["-c", "core.fsmonitor=false"]);
         }
-        #[cfg(not(mutant = "mutant_git_repo_hooks"))]
-        command.args(["-c", "core.fsmonitor=false"]);
-        #[cfg(mutant = "mutant_git_repo_hooks")]
-        let _ = hooks_off;
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")

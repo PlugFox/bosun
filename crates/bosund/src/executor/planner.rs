@@ -16,7 +16,7 @@ impl Loop {
         self.plan_and_claim().await;
         // Mutant (`mutant_loop_want_forgotten`): a poll the slots refused does not want one,
         // and a lower loop claims the next free slot first.
-        let wanted = self.slot_wanted && !cfg!(mutant = "mutant_loop_want_forgotten");
+        let wanted = self.slot_wanted && !bosun_mutant::mutant!("mutant_loop_want_forgotten");
         self.end_poll(wanted);
     }
 
@@ -35,7 +35,7 @@ impl Loop {
         };
         if let Some((repo, identity)) = lookup(&self.config(), &self.shared.options.repo) {
             seat.polled(repo.priority, identity.sessions, wanted);
-        } else if !cfg!(mutant = "mutant_loop_removed_seat_frozen") {
+        } else if !bosun_mutant::mutant!("mutant_loop_removed_seat_frozen") {
             // Mutant (`mutant_loop_removed_seat_frozen`): the seat keeps the state it had, and
             // a released one holds every other loop of the identity back until this one ends.
             seat.idle();
@@ -50,11 +50,11 @@ impl Loop {
             return true;
         };
         // Mutant (`mutant_loop_slot_ungated`): the loop claims without a slot.
-        if cfg!(mutant = "mutant_loop_slot_ungated") {
+        if bosun_mutant::mutant!("mutant_loop_slot_ungated") {
             return true;
         }
         // Mutant (`mutant_loop_limit_fixed_at_one`): the configured limit is ignored.
-        let limit = if cfg!(mutant = "mutant_loop_limit_fixed_at_one") {
+        let limit = if bosun_mutant::mutant!("mutant_loop_limit_fixed_at_one") {
             1
         } else {
             identity.sessions
@@ -153,7 +153,7 @@ impl Loop {
         // one of them already names the cards waiting on it (the bounces change no blocker's
         // `satisfied`).
         // Mutant (`mutant_loop_blockers_unpublished`): the plan's waiting cards are ignored.
-        if !cfg!(mutant = "mutant_loop_blockers_unpublished") {
+        if !bosun_mutant::mutant!("mutant_loop_blockers_unpublished") {
             self.shared
                 .deps
                 .blockers
@@ -243,14 +243,16 @@ impl Loop {
                 // Cleared before the refusal is told: no probe runs while the claim is refused.
                 self.no_probe_this_poll();
                 // Mutant (`mutant_loop_claim_refusal_every_poll`): every refusal is logged.
-                if self.refused.first(&e) || cfg!(mutant = "mutant_loop_claim_refusal_every_poll") {
+                if self.refused.first(&e)
+                    || bosun_mutant::mutant!("mutant_loop_claim_refusal_every_poll")
+                {
                     self.shared.trouble(e);
                 }
                 return;
             }
             // Mutant (`mutant_loop_refusal_kept_after_a_pass`): the last refusal is kept across
             // a claim that passed, so the same refusal later is not said.
-            Ok(()) if cfg!(mutant = "mutant_loop_refusal_kept_after_a_pass") => {}
+            Ok(()) if bosun_mutant::mutant!("mutant_loop_refusal_kept_after_a_pass") => {}
             Ok(()) => self.refused.clear(),
         }
         // The probes of what the card would lease (#8): a failing one keeps it in Ready, and
@@ -258,7 +260,7 @@ impl Loop {
         let (mut next, mut card) = (next.clone(), card);
         let mut probing = Vec::new();
         // Mutant (`mutant_loop_skip_probe`): the loop claims without probing.
-        while !cfg!(mutant = "mutant_loop_skip_probe") {
+        while !bosun_mutant::mutant!("mutant_loop_skip_probe") {
             let needs = self
                 .lints
                 .get(&card.id.0)
@@ -279,7 +281,7 @@ impl Loop {
             }
             // Mutant (`mutant_loop_probe_holds_the_repository`): the poll ends at the first
             // failing probe, so no other card is claimed while it fails.
-            let again = if cfg!(mutant = "mutant_loop_probe_holds_the_repository") {
+            let again = if bosun_mutant::mutant!("mutant_loop_probe_holds_the_repository") {
                 None
             } else {
                 let plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
@@ -339,7 +341,7 @@ impl Loop {
     /// notice. A loop that never claimed, and every idle poll after the first, queues nothing.
     pub(super) async fn ready_drained(&mut self) {
         // Mutant (`mutant_loop_no_drained_notice`): a drained Ready column queues nothing.
-        if cfg!(mutant = "mutant_loop_no_drained_notice") {
+        if bosun_mutant::mutant!("mutant_loop_no_drained_notice") {
             return;
         }
         let Some((last, claimed_ms)) = self.claimed_since_drained.take() else {
@@ -348,7 +350,7 @@ impl Loop {
         let repo = self.shared.options.repo.clone();
         // Mutant (`mutant_loop_drained_key_per_item`): the key names the item only, so a second
         // drain after the same item's claim is deduplicated away.
-        let key = if cfg!(mutant = "mutant_loop_drained_key_per_item") {
+        let key = if bosun_mutant::mutant!("mutant_loop_drained_key_per_item") {
             format!("ready_drained:{repo}/{last}")
         } else {
             format!("ready_drained:{repo}/{last}/{claimed_ms}")
@@ -382,7 +384,7 @@ impl Loop {
     /// keeps the last list, as it keeps every other fact of the last poll.
     pub(super) fn no_probe_this_poll(&self) {
         // Mutant (`mutant_loop_probing_kept_on_early_return`): the early returns keep the list.
-        if cfg!(mutant = "mutant_loop_probing_kept_on_early_return") {
+        if bosun_mutant::mutant!("mutant_loop_probing_kept_on_early_return") {
             return;
         }
         self.shared
@@ -446,7 +448,7 @@ impl Loop {
             // Mutant (`mutant_loop_lint_cache_ignores_labels`): the cache compares the body
             // only, so a label edit alone keeps a stale lint.
             && (cached.labels == card.labels
-                || cfg!(mutant = "mutant_loop_lint_cache_ignores_labels"))
+                || bosun_mutant::mutant!("mutant_loop_lint_cache_ignores_labels"))
         {
             return cached.clone();
         }

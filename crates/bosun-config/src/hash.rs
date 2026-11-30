@@ -155,7 +155,7 @@ impl Config {
 }
 
 fn policy(canon: &mut Canon, policy: &Policy) {
-    if cfg!(mutant = "mutant_config_hash_ignores_policy") {
+    if bosun_mutant::mutant!("mutant_config_hash_ignores_policy") {
         // Mutant: the protected paths are left out of the encoding.
         canon.strs(std::iter::empty());
     } else {
@@ -217,7 +217,7 @@ fn extensions(canon: &mut Canon, repo: &Repo, identity: &Identity) {
     let landing = &repo.landing;
     // Mutant (`mutant_config_hash_always_extended`): the new values are encoded even at their
     // defaults, so every stage-1 repository's hash changes.
-    let always = cfg!(mutant = "mutant_config_hash_always_extended");
+    let always = bosun_mutant::mutant!("mutant_config_hash_always_extended");
     if always
         || landing.target != defaults.target
         || landing.merge != defaults.merge
@@ -264,7 +264,8 @@ fn extensions(canon: &mut Canon, repo: &Repo, identity: &Identity) {
     // The presets of the repository's identity (#9), only when it has one: a configuration
     // without presets keeps the hash it had before they existed.
     // Mutant (`mutant_config_presets_unhashed`): the section is never written.
-    if !cfg!(mutant = "mutant_config_presets_unhashed") && (always || !identity.presets.is_empty())
+    if !bosun_mutant::mutant!("mutant_config_presets_unhashed")
+        && (always || !identity.presets.is_empty())
     {
         canon.str("preset/2");
         for (name, preset) in &identity.presets {
@@ -279,7 +280,7 @@ fn extensions(canon: &mut Canon, repo: &Repo, identity: &Identity) {
     // item runs, so changing it while an item is in flight must not send it to Needs you.
     // `publish_proposals` is absent too (#252): it decides what heat writes to the board.
     // Mutant (`mutant_config_auto_pause_hashed`): the key is encoded when set.
-    if cfg!(mutant = "mutant_config_auto_pause_hashed")
+    if bosun_mutant::mutant!("mutant_config_auto_pause_hashed")
         && let Some(auto_pause) = repo.auto_pause
     {
         canon.str("auto_pause/2").bool(auto_pause);
@@ -289,7 +290,7 @@ fn extensions(canon: &mut Canon, repo: &Repo, identity: &Identity) {
     // order its repositories claim), not how an item runs.
     // Mutant (`mutant_config_session_keys_hashed`): the keys are encoded when not at their
     // defaults.
-    if cfg!(mutant = "mutant_config_session_keys_hashed")
+    if bosun_mutant::mutant!("mutant_config_session_keys_hashed")
         && (identity.sessions != 1 || repo.priority != 0)
     {
         canon
@@ -381,7 +382,7 @@ fn daemon(canon: &mut Canon, daemon: &Daemon, fast_death: FastDeath) {
     // Mutant (`mutant_config_fast_death_always_hashed`): they are encoded even at their
     // defaults, so every existing hash changes.
     if fast_death == FastDeath::WhenNotDefault
-        && (cfg!(mutant = "mutant_config_fast_death_always_hashed")
+        && (bosun_mutant::mutant!("mutant_config_fast_death_always_hashed")
             || daemon.fast_death_sessions != defaults.fast_death_sessions
             || daemon.fast_death_within != defaults.fast_death_within)
     {

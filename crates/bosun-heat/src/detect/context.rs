@@ -245,7 +245,7 @@ fn finding(
 pub(crate) fn c1(context: &Context<'_, '_>, start: &Start) -> Option<Finding> {
     let t = context.thresholds;
     // Mutant (`mutant_heat_c1_threshold_inf`): C1 never fires.
-    let band = if cfg!(mutant = "mutant_heat_c1_threshold_inf") {
+    let band = if bosun_mutant::mutant!("mutant_heat_c1_threshold_inf") {
         u64::MAX
     } else {
         t.c1_tokens
@@ -272,7 +272,7 @@ pub(crate) fn c1(context: &Context<'_, '_>, start: &Start) -> Option<Finding> {
 pub(crate) fn n1(context: &Context<'_, '_>, dirs: &Dirs) -> Option<Finding> {
     let t = context.thresholds;
     // Mutant (`mutant_heat_n1_threshold_inf`): the threshold is above any share.
-    let threshold = if cfg!(mutant = "mutant_heat_n1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_n1_threshold_inf") {
         1_000_001
     } else {
         t.n1_share_ppm
@@ -428,7 +428,8 @@ fn unopened(
         .filter(|path| has_suffix(path, &suffixes))
         // Mutant (`mutant_heat_u1_lists_instruction_files`): the instruction files are listed.
         .filter(|path| {
-            cfg!(mutant = "mutant_heat_u1_lists_instruction_files") || !is_instruction_file(path)
+            bosun_mutant::mutant!("mutant_heat_u1_lists_instruction_files")
+                || !is_instruction_file(path)
         })
         .filter(|path| !opened.paths.contains(&canonical_path(path, style)))
         .cloned()
@@ -482,7 +483,7 @@ pub(crate) fn u1(
             continue;
         };
         // Mutant (`mutant_heat_u1_threshold_inf`): U1 fires only at `u64::MAX` documents.
-        let threshold = if cfg!(mutant = "mutant_heat_u1_threshold_inf") {
+        let threshold = if bosun_mutant::mutant!("mutant_heat_u1_threshold_inf") {
             u64::MAX
         } else {
             thresholds.u1_documents

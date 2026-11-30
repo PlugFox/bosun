@@ -572,11 +572,26 @@ pub const AGENT_GROUP: &str = "agent.";
 
 /// Params of `hello`: none yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HelloParams {
-    /// Mutant `mutant_api_extra_field` (#24): a field added without regenerating the schema.
-    #[cfg(mutant = "mutant_api_extra_field")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra: Option<u32>,
+#[schemars(transform = extra_field)]
+pub struct HelloParams {}
+
+/// Mutant `mutant_api_extra_field` (#24): the schema of `hello`'s params gains a field
+/// `extra` without the committed schema being regenerated. A switch is an expression, so the
+/// field is added to the derived schema rather than to the struct.
+fn extra_field(schema: &mut schemars::Schema) {
+    if bosun_mutant::mutant!("mutant_api_extra_field") {
+        // Mutant (`mutant_api_extra_field`): a field the committed schema does not have.
+        let properties = schema
+            .ensure_object()
+            .entry("properties")
+            .or_insert_with(|| json!({}));
+        if let Value::Object(properties) = properties {
+            properties.insert(
+                "extra".to_owned(),
+                json!({ "type": ["integer", "null"], "format": "uint32", "minimum": 0 }),
+            );
+        }
+    }
 }
 
 /// Result of `hello`.

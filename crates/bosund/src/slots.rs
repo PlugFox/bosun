@@ -156,15 +156,15 @@ impl Slots {
         }
         // (a) under the limit.
         // Mutant (`mutant_slots_limit_ignored`): the count never refuses.
-        let full = seats.held() >= limit && !cfg!(mutant = "mutant_slots_limit_ignored");
+        let full = seats.held() >= limit && !bosun_mutant::mutant!("mutant_slots_limit_ignored");
         let others = || seats.repos.iter().filter(|(name, _)| name.as_str() != repo);
         // (b) every other loop of the identity is known.
         // Mutant (`mutant_slots_unknown_ignored`): a seat still starting holds nothing back.
-        let unknown = !cfg!(mutant = "mutant_slots_unknown_ignored")
+        let unknown = !bosun_mutant::mutant!("mutant_slots_unknown_ignored")
             && others().any(|(_, e)| e.state == SlotState::Starting);
         // (c) no loop ordered before this one wants a slot.
         // Mutant (`mutant_slots_priority_ignored`): the wants of higher loops are ignored.
-        let outranked = !cfg!(mutant = "mutant_slots_priority_ignored")
+        let outranked = !bosun_mutant::mutant!("mutant_slots_priority_ignored")
             && others().any(|(name, e)| {
                 e.state == SlotState::Wanting && before(e.priority, name, priority, repo)
             });
@@ -220,7 +220,7 @@ impl Slots {
             // Unknown until its next poll ends, so a lower loop cannot slip in before this
             // loop has looked at its next card.
             // Mutant (`mutant_slots_release_known`): the seat is left idle.
-            entry.state = if cfg!(mutant = "mutant_slots_release_known") {
+            entry.state = if bosun_mutant::mutant!("mutant_slots_release_known") {
                 SlotState::Idle
             } else {
                 SlotState::Starting

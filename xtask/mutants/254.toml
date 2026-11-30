@@ -1,7 +1,7 @@
-# A runner that passes the bare name switches no mutant on: every check would stay green.
+# A runner that sets the wrong variable switches no mutant on: every check would stay green.
 [[mutant]]
 name = "mutant_xtask_runner_bare_cfg"
-breaks = "the runner passes the mutant as a bare cfg, not as a value of the key `mutant`"
+breaks = "the runner sets the variable of the name without its `mutant_` prefix, which no switch reads"
 package = "xtask"
 test = "mutants::tests::the_mutated_command_carries_the_mutant_as_a_value_of_one_key"
 

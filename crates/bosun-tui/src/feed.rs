@@ -84,8 +84,8 @@ impl Feed {
 
     async fn client(&mut self) -> Result<&mut Client, Error> {
         if self.client.is_none() {
-            #[cfg(mutant = "mutant_tui_no_reconnect")]
-            if self.opened {
+            // Mutant (`mutant_tui_no_reconnect`): a dropped connection is never opened again.
+            if bosun_mutant::mutant!("mutant_tui_no_reconnect") && self.opened {
                 return Err(Error::Closed);
             }
             self.client = Some(Client::connect(&self.endpoint).await?);
@@ -485,7 +485,7 @@ pub(crate) async fn on_tail(app: &mut App, feed: &mut Feed, changed: TailChanged
         },
         TailSignal::Opened => feed.tail(app, false).await,
         TailSignal::Resync => {
-            if cfg!(mutant = "mutant_tui_ignore_resync") {
+            if bosun_mutant::mutant!("mutant_tui_ignore_resync") {
                 return;
             }
             view.resyncs += 1;

@@ -135,8 +135,11 @@ pub(crate) async fn items(
         .map(|r| (r.provider.clone(), r.session_key.clone()))
         .collect();
     let (table, folds, _) = fold_sessions(reader, &sessions).await?;
-    #[cfg(mutant = "mutant_report_merge_inferred")]
-    let inferred = inferred(reader, scope, repo_ref).await?;
+    let inferred = if bosun_mutant::mutant!("mutant_report_merge_inferred") {
+        Some(inferred(reader, scope, repo_ref).await?)
+    } else {
+        None
+    };
 
     let mut out = Items::default();
     let mut parked_total: BTreeMap<String, ParkedTime> = BTreeMap::new();
@@ -145,13 +148,15 @@ pub(crate) async fn items(
         let Folded {
             attempts,
             sessions,
-            #[cfg_attr(not(mutant = "mutant_report_merge_inferred"), allow(unused_mut))]
             mut fold,
             wall_clock_ms,
         } = attempts(history, &folds, &table, &mut out.flaky);
-        #[cfg(mutant = "mutant_report_merge_inferred")]
-        if let Some(row) = inferred.rows.iter().find(|r| &r.item == key) {
-            // Mutant: the inferred sessions' messages folded into the item's runs.
+        if let Some(row) = inferred
+            .as_ref()
+            .and_then(|inferred| inferred.rows.iter().find(|r| &r.item == key))
+        {
+            // Mutant (`mutant_report_merge_inferred`): the inferred sessions' messages folded
+            // into the item's runs.
             let ids: BTreeSet<SessionKey> = row
                 .sessions
                 .iter()
@@ -426,7 +431,7 @@ fn attempts(
             });
         }
         let last = index + 1 == history.attempts.len();
-        if !cfg!(mutant = "mutant_report_item_last_attempt") || last {
+        if !bosun_mutant::mutant!("mutant_report_item_last_attempt") || last {
             // Mutant `mutant_report_item_last_attempt`: only the last attempt is billed.
             item_fold.merge(&fold);
         }
@@ -515,12 +520,15 @@ fn add_commits(out: &mut Items, commits: &[RunCommitRow], repo_ref: &impl Fn(&st
 }
 
 /// The commits of the range in `scope` that a run's commit range holds.
-#[cfg(not(mutant = "mutant_report_commit_by_time"))]
 async fn run_commits(
     reader: &Reader,
     scope: Scope<'_>,
-    _histories: &[ItemHistory],
+    histories: &[ItemHistory],
 ) -> Result<Vec<RunCommitRow>, bosun_store::Error> {
+    if bosun_mutant::mutant!("mutant_report_commit_by_time") {
+        // Mutant (`mutant_report_commit_by_time`): linked by time, not by commit range.
+        return run_commits_by_time(reader, scope, histories).await;
+    }
     Ok(reader
         .run_commits(scope.from_ms, scope.to_ms)
         .await?
@@ -531,8 +539,7 @@ async fn run_commits(
 
 /// Mutant `mutant_report_commit_by_time`: a commit is linked to every run of the repository
 /// whose time span contains it, as the inferred link of stage 0 does.
-#[cfg(mutant = "mutant_report_commit_by_time")]
-async fn run_commits(
+async fn run_commits_by_time(
     reader: &Reader,
     scope: Scope<'_>,
     histories: &[ItemHistory],

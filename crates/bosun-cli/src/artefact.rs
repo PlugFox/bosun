@@ -104,7 +104,7 @@ pub(crate) fn windows_task(launch: &Launch, user: &str) -> String {
     }
     // Mutant `mutant_install_boot_trigger` (#28): the task starts at boot instead of at the
     // user's logon.
-    let trigger = if cfg!(mutant = "mutant_install_boot_trigger") {
+    let trigger = if bosun_mutant::mutant!("mutant_install_boot_trigger") {
         "    <BootTrigger>\n      <Enabled>true</Enabled>\n    </BootTrigger>\n".to_owned()
     } else {
         format!(

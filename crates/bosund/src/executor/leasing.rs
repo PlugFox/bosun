@@ -102,7 +102,7 @@ pub(super) fn guards(
     use bosun_core::Guard;
     use bosun_git::Refusal;
 
-    if cfg!(mutant = "mutant_loop_skip_guards") {
+    if bosun_mutant::mutant!("mutant_loop_skip_guards") {
         // Mutant: the loop skips the guards of #59 and goes on to the preconditions.
         return Ok(Vec::new());
     }

@@ -277,23 +277,19 @@ impl App {
                 return None;
             }
         };
-        #[cfg(mutant = "mutant_tui_no_confirm")]
-        {
-            let _ = what;
+        if bosun_mutant::mutant!("mutant_tui_no_confirm") {
+            // Mutant (`mutant_tui_no_confirm`): the action is performed without a question.
             return Some(Effect::Perform {
                 action: spec.action,
                 target,
             });
         }
-        #[cfg(not(mutant = "mutant_tui_no_confirm"))]
-        {
-            self.pending = Some(Pending {
-                spec,
-                question: spec.confirmation(&what),
-                target,
-            });
-            None
-        }
+        self.pending = Some(Pending {
+            spec,
+            question: spec.confirmation(&what),
+            target,
+        });
+        None
     }
 
     /// What `spec` acts on, from the selection, and how the question names it.

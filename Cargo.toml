@@ -99,11 +99,12 @@ windows-sys = "0.61.2"
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
-# Mutants are values of the one cfg key `mutant` (`--cfg mutant="mutant_<name>"`), never
-# features, so --all-features cannot enable one (#12). The registry is xtask/mutants/; this
-# entry is never edited for a mutant: `cargo test -p xtask` checks that every value used in the
-# source is registered and every registered one is used.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(mutant, values(any()))'] }
+# Mutants are switched on by build-time variables BOSUN_MUTANT_<name> (`bosun_mutant::mutant!`,
+# #298), never by features, so --all-features cannot enable one (#12). A switch in a manifest is
+# a value of the one cfg key `manifest_mutant` (`--cfg manifest_mutant="mutant_<name>"`). The
+# registry is xtask/mutants/; this entry is never edited for a mutant: `cargo test -p xtask`
+# checks that every name switched in the source is registered and every registered one is used.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(manifest_mutant, values(any()))'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -109,7 +109,7 @@ pub(super) fn current_from(
     now_ms: i64,
 ) -> i64 {
     let trailing = now_ms - length_ms;
-    if cfg!(mutant = "mutant_loop_reserve_trailing_only") {
+    if bosun_mutant::mutant!("mutant_loop_reserve_trailing_only") {
         // Mutant (`mutant_loop_reserve_trailing_only`): the current window is always the
         // trailing length, a reset within it ignored.
         return trailing;
@@ -128,7 +128,7 @@ pub(super) fn judge(size_eqv: u64, spend: &Spend, share_pct: u8) -> (u64, u64, b
     let keep = 100 - u128::from(share_pct.min(100));
     let limit = u64::try_from(u128::from(size_eqv) * keep / 100).unwrap_or(u64::MAX);
     // Mutant (`mutant_loop_reserve_runs_only`): only run sessions count toward the window.
-    let used = if cfg!(mutant = "mutant_loop_reserve_runs_only") {
+    let used = if bosun_mutant::mutant!("mutant_loop_reserve_runs_only") {
         whole(spend.run.tokens())
     } else {
         whole(spend.run.tokens() + spend.interactive.tokens())
@@ -172,7 +172,7 @@ pub(super) fn figure(share_pct: u8, judged: &[Judged]) -> Reserve {
             used_eqv: 0,
             limit_eqv: 0,
             // Mutant (`mutant_loop_reserve_unknown_size_holds`): an unknown size holds.
-            held: cfg!(mutant = "mutant_loop_reserve_unknown_size_holds"),
+            held: bosun_mutant::mutant!("mutant_loop_reserve_unknown_size_holds"),
         },
     }
 }

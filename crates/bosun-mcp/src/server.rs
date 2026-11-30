@@ -120,12 +120,14 @@ pub(crate) fn tools() -> Vec<Value> {
             }
         }),
     ];
-    #[cfg(mutant = "mutant_mcp_extra_tool")]
-    tools.push(json!({
-        "name": "done",
-        "description": "Mark the task done.",
-        "inputSchema": {"type": "object", "properties": {}}
-    }));
+    if bosun_mutant::mutant!("mutant_mcp_extra_tool") {
+        // Mutant (`mutant_mcp_extra_tool`): a fourth tool, `done`.
+        tools.push(json!({
+            "name": "done",
+            "description": "Mark the task done.",
+            "inputSchema": {"type": "object", "properties": {}}
+        }));
+    }
     tools
 }
 

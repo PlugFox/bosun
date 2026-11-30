@@ -294,7 +294,7 @@ pub(crate) fn size(bytes: u64) -> String {
 /// The waits for leased resources in the range (#8): the measured cost of contention.
 /// Omitted when no request was granted in the range.
 pub(crate) fn lease_waits(items: &Items, out: &mut String) {
-    if items.lease_waits.is_empty() || cfg!(mutant = "mutant_report_drop_lease_waits") {
+    if items.lease_waits.is_empty() || bosun_mutant::mutant!("mutant_report_drop_lease_waits") {
         // Mutant (`mutant_report_drop_lease_waits`): the section is never printed.
         return;
     }
@@ -367,7 +367,7 @@ pub(crate) fn worktrees(items: &Items, out: &mut String) {
 /// The tool calls the agent CLI refused under the permission lists (#7): what the work wanted
 /// and could not have. Omitted when there is none.
 pub(crate) fn denied_calls(items: &Items, out: &mut String) {
-    if items.denied_calls.is_empty() || cfg!(mutant = "mutant_report_drop_denied_calls") {
+    if items.denied_calls.is_empty() || bosun_mutant::mutant!("mutant_report_drop_denied_calls") {
         // Mutant (`mutant_report_drop_denied_calls`): the section is never printed.
         return;
     }

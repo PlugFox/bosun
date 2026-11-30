@@ -403,7 +403,8 @@ impl Reader<'_> {
                 }
                 "sessions" => {
                     // Mutant (`mutant_config_sessions_zero_accepted`): 0 is accepted.
-                    let sessions = if cfg!(mutant = "mutant_config_sessions_zero_accepted") {
+                    let sessions = if bosun_mutant::mutant!("mutant_config_sessions_zero_accepted")
+                    {
                         self.non_negative_count(item, &what)
                     } else {
                         self.count(item, &what)
@@ -499,7 +500,7 @@ impl Reader<'_> {
         // mode reads; without a worktree, commits stay on the current branch, as before.
         // Mutant (`mutant_config_target_kept_without_worktree`): the target is kept, silently.
         if repo.worktree.is_none()
-            && !cfg!(mutant = "mutant_config_target_kept_without_worktree")
+            && !bosun_mutant::mutant!("mutant_config_target_kept_without_worktree")
             && repo.landing.landing.target.take().is_some()
         {
             self.notice(
@@ -515,7 +516,7 @@ impl Reader<'_> {
         }
         // Fail closed (#133): with no model of its own, a session runs on whatever the agent
         // CLI defaults to that day. An ingest-only repository spawns nothing and needs none.
-        let unchecked = cfg!(mutant = "mutant_config_queue_without_model");
+        let unchecked = bosun_mutant::mutant!("mutant_config_queue_without_model");
         if !unchecked && table.get("queue").is_some() && table.get("model").is_none() {
             self.problem(
                 at,
@@ -1027,7 +1028,7 @@ impl Reader<'_> {
             match key {
                 "kind" => kind = self.word(item, &what),
                 "capacity" => {
-                    let capacity = if cfg!(mutant = "mutant_config_resource_any_capacity") {
+                    let capacity = if bosun_mutant::mutant!("mutant_config_resource_any_capacity") {
                         // Mutant (`mutant_config_resource_any_capacity`): a capacity of 0 is
                         // accepted, a resource no one can ever hold.
                         self.non_negative(item, &what)
@@ -1088,7 +1089,7 @@ impl Reader<'_> {
         // Mutant (`mutant_config_quarantine_grace_without_probe`): it is accepted without one.
         if let Some(at) = quarantine_grace_at
             && table.get("probe").is_none()
-            && !cfg!(mutant = "mutant_config_quarantine_grace_without_probe")
+            && !bosun_mutant::mutant!("mutant_config_quarantine_grace_without_probe")
         {
             self.problem(at, format!("`{path}.quarantine_grace` without `probe`"));
         }
@@ -1257,7 +1258,7 @@ impl Reader<'_> {
         // Mutant (`mutant_config_thermal_status_fraction`): they are read in tenths as the
         // temperatures are.
         let whole = metric == Metric::ThermalStatus
-            && !cfg!(mutant = "mutant_config_thermal_status_fraction");
+            && !bosun_mutant::mutant!("mutant_config_thermal_status_fraction");
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
             let what = format!("{path}.{key}");
@@ -1413,7 +1414,7 @@ impl Reader<'_> {
             let share = digits.parse::<u32>().ok()?;
             // Mutant (`mutant_config_reserve_any_share`): any whole number before `%` is taken,
             // 0 and 100 and above included.
-            if cfg!(mutant = "mutant_config_reserve_any_share") {
+            if bosun_mutant::mutant!("mutant_config_reserve_any_share") {
                 return Some(u8::try_from(share).unwrap_or(u8::MAX));
             }
             u8::try_from(share)
@@ -1449,7 +1450,7 @@ impl Reader<'_> {
                     };
                     // Mutant (`mutant_config_preset_provider_unchecked`): any word is taken as a
                     // provider.
-                    if cfg!(mutant = "mutant_config_preset_provider_unchecked")
+                    if bosun_mutant::mutant!("mutant_config_preset_provider_unchecked")
                         || PRESET_PROVIDERS.contains(&word.as_str())
                     {
                         provider = Some(word);
@@ -1529,7 +1530,7 @@ impl Reader<'_> {
         }
         // Mutant (`mutant_config_artifact_digest_optional`): an artifact without `digest` is
         // accepted, a device copy nobody can ask about.
-        let required: &[&str] = if cfg!(mutant = "mutant_config_artifact_digest_optional") {
+        let required: &[&str] = if bosun_mutant::mutant!("mutant_config_artifact_digest_optional") {
             &["local", "device"]
         } else {
             &["local", "device", "digest"]
@@ -1693,7 +1694,7 @@ impl Reader<'_> {
     fn effort(&mut self, item: &Item, what: &str) -> Option<String> {
         let (text, at) = self.string(item, what)?;
         // Mutant (`mutant_config_effort_unchecked`): any word is taken as a level.
-        let known = if cfg!(mutant = "mutant_config_effort_unchecked") {
+        let known = if bosun_mutant::mutant!("mutant_config_effort_unchecked") {
             !text.is_empty() && text.trim() == text
         } else {
             bosun_core::is_effort_level(text)
@@ -1716,7 +1717,7 @@ impl Reader<'_> {
         let (text, at) = self.string(item, what)?;
         let why = if text.starts_with("refs/") {
             Some("write the bare branch name, without `refs/heads/`")
-        } else if cfg!(mutant = "mutant_config_target_loose_branch_rules") {
+        } else if bosun_mutant::mutant!("mutant_config_target_loose_branch_rules") {
             // Mutant (`mutant_config_target_loose_branch_rules`): the rules before git's.
             if text.is_empty() || text.chars().any(char::is_whitespace) {
                 Some("it must be non-empty, with no whitespace")
@@ -1836,7 +1837,7 @@ impl Reader<'_> {
     fn unready_exit(&mut self, item: &Item, what: &str) -> Option<u8> {
         let at = self.at(item.span());
         // Mutant (`mutant_config_unready_exit_any_code`): any integer is accepted.
-        let range = if cfg!(mutant = "mutant_config_unready_exit_any_code") {
+        let range = if bosun_mutant::mutant!("mutant_config_unready_exit_any_code") {
             i64::MIN..=i64::MAX
         } else {
             2..=125
@@ -2091,7 +2092,7 @@ fn env_name(name: &str) -> bool {
 /// `host:port`. It is passed to `adb -s`, so nothing else is taken.
 fn adb_serial(text: &str) -> bool {
     // Mutant (`mutant_config_adb_serial_unchecked`): any non-empty serial is taken.
-    if cfg!(mutant = "mutant_config_adb_serial_unchecked") {
+    if bosun_mutant::mutant!("mutant_config_adb_serial_unchecked") {
         return !text.is_empty();
     }
     (1..=64).contains(&text.len())

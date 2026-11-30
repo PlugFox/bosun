@@ -159,7 +159,7 @@ impl Handle {
         };
         // Mutant (`mutant_outbox_stop_aborts`): the stop aborts at once, a send in flight
         // delivered without its mark.
-        if !cfg!(mutant = "mutant_outbox_stop_aborts") {
+        if !bosun_mutant::mutant!("mutant_outbox_stop_aborts") {
             let _ = stop.send(true);
             if tokio::time::timeout(STOP_DEADLINE, &mut task).await.is_ok() {
                 return;
@@ -344,7 +344,7 @@ impl Handle {
 async fn raise(state: &State, served: &Served) -> Result<Option<String>, ErrorObject> {
     let mut items = Vec::new();
     // Mutant (`mutant_hook_raises_every_identity`): every served identity's items are read.
-    let stores: Vec<&Served> = if cfg!(mutant = "mutant_hook_raises_every_identity") {
+    let stores: Vec<&Served> = if bosun_mutant::mutant!("mutant_hook_raises_every_identity") {
         state.identities.values().collect()
     } else {
         vec![served]
@@ -371,7 +371,7 @@ async fn raise(state: &State, served: &Served) -> Result<Option<String>, ErrorOb
             .filter(|(stored, _)| {
                 let key = (stored.item.id.0.clone(), stored.item.seq);
                 // Mutant (`mutant_hook_raises_twice`): the raised set is ignored.
-                raised.insert(key) || cfg!(mutant = "mutant_hook_raises_twice")
+                raised.insert(key) || bosun_mutant::mutant!("mutant_hook_raises_twice")
             })
             .collect()
     };
@@ -404,7 +404,7 @@ async fn raise(state: &State, served: &Served) -> Result<Option<String>, ErrorOb
 async fn hook(state: &State, served: &Served, p: &HookParams) -> Result<HookAnswer, ErrorObject> {
     let call = reduce(p)?;
     // Mutant (`mutant_hook_any_transcript`): the transcript may lie anywhere.
-    if !cfg!(mutant = "mutant_hook_any_transcript")
+    if !bosun_mutant::mutant!("mutant_hook_any_transcript")
         && !under(&p.transcript_path, &served.transcripts)
     {
         return Err(invalid(format!(
@@ -416,12 +416,12 @@ async fn hook(state: &State, served: &Served, p: &HookParams) -> Result<HookAnsw
         Some(repo) => repo,
         // Mutant (`mutant_hook_any_cwd`): a directory in none of the identity's repositories
         // notifies too.
-        None if cfg!(mutant = "mutant_hook_any_cwd") => dir_label(&p.cwd),
+        None if bosun_mutant::mutant!("mutant_hook_any_cwd") => dir_label(&p.cwd),
         // Another identity's session, under a shared Claude configuration directory.
         None => return Ok(HookAnswer::default()),
     };
     // Mutant (`mutant_hook_run_session_notifies`): a run's own session notifies.
-    if !cfg!(mutant = "mutant_hook_run_session_notifies")
+    if !bosun_mutant::mutant!("mutant_hook_run_session_notifies")
         && served
             .store
             .reader()
@@ -486,7 +486,7 @@ fn invalid(message: impl Into<String>) -> ErrorObject {
 
 fn authorize(state: &State, operator: &str) -> Result<(), ErrorObject> {
     // Mutant (`mutant_notify_no_operator_token`): the writes take any caller.
-    if cfg!(mutant = "mutant_notify_no_operator_token") {
+    if bosun_mutant::mutant!("mutant_notify_no_operator_token") {
         return Ok(());
     }
     state.control.authorize(operator)
@@ -496,7 +496,7 @@ fn view(row: ChannelRow, secret_present: bool) -> ChannelView {
     ChannelView {
         name: row.name,
         // Mutant (`mutant_notify_view_unredacted`): the row's parameters are shown as they are.
-        params: if cfg!(mutant = "mutant_notify_view_unredacted") {
+        params: if bosun_mutant::mutant!("mutant_notify_view_unredacted") {
             row.params
         } else {
             bosun_notify::shown_params(&row.kind, &row.params)
@@ -599,7 +599,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 // earlier channel.
                 if let Some(secret) = &p.secret {
                     // Mutant (`mutant_notify_secret_in_row`): the secret goes into the row.
-                    if cfg!(mutant = "mutant_notify_secret_in_row") {
+                    if bosun_mutant::mutant!("mutant_notify_secret_in_row") {
                         params.insert("secret".to_owned(), secret.clone());
                     }
                     served.notify.put(entry.clone(), secret.clone()).await?;
@@ -652,7 +652,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 let served = state.identity(&p.identity)?;
                 // Mutant (`mutant_notify_list_every_identity`): every served identity's
                 // channels are listed.
-                let channels = if cfg!(mutant = "mutant_notify_list_every_identity") {
+                let channels = if bosun_mutant::mutant!("mutant_notify_list_every_identity") {
                     let mut all = Vec::new();
                     for other in state.identities.values() {
                         all.extend(list(other).await?);

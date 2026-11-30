@@ -141,7 +141,7 @@ impl MetricsArgs {
 /// repository's evaluation failed, else 0.
 pub(crate) fn exit_code(evaluation: &HeatEvaluation) -> u8 {
     // Mutant (`mutant_cli_heat_evaluate_error_exits_zero`): a failed repository exits 0.
-    if cfg!(mutant = "mutant_cli_heat_evaluate_error_exits_zero") {
+    if bosun_mutant::mutant!("mutant_cli_heat_evaluate_error_exits_zero") {
         return 0;
     }
     if evaluation.repos.iter().any(|r| r.error.is_some()) {

@@ -57,7 +57,7 @@ pub const SECRET_CAP: usize = 1_280;
 #[must_use]
 pub fn secret_too_long(secret: &str) -> bool {
     // Mutant (`mutant_notify_secret_cap_chars`): the cap counts characters, at 2,048.
-    if cfg!(mutant = "mutant_notify_secret_cap_chars") {
+    if bosun_mutant::mutant!("mutant_notify_secret_cap_chars") {
         return secret.chars().count() > 2_048;
     }
     secret.encode_utf16().count() > SECRET_CAP
@@ -78,7 +78,7 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 #[must_use]
 pub fn entry(identity: &str, channel: &str, id: &str) -> String {
     // Mutant (`mutant_notify_entry_without_id`): the entry name has no id.
-    if cfg!(mutant = "mutant_notify_entry_without_id") {
+    if bosun_mutant::mutant!("mutant_notify_entry_without_id") {
         return format!("notify/{identity}/{channel}");
     }
     format!("notify/{identity}/{channel}/{id}")

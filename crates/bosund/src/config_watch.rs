@@ -161,7 +161,7 @@ pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
             (None, Some(after)) => {
                 // Mutant (`mutant_reload_add_still_restart_only`): a repository of a served
                 // identity waits for the next start as well.
-                if cfg!(mutant = "mutant_reload_add_still_restart_only") {
+                if bosun_mutant::mutant!("mutant_reload_add_still_restart_only") {
                     lines.push(format!("repository {name} is added: its loop {NEXT_START}"));
                 } else if !served.identities.contains_key(&after.identity) {
                     lines.push(format!(
@@ -174,7 +174,7 @@ pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
             (Some(before), Some(after)) => {
                 // Mutant (`mutant_reload_misses_queue_change`): the queue is not compared.
                 let queue = before.queue != after.queue
-                    && !cfg!(mutant = "mutant_reload_misses_queue_change");
+                    && !bosun_mutant::mutant!("mutant_reload_misses_queue_change");
                 for (field, changed) in [
                     ("identity", before.identity != after.identity),
                     ("queue", queue),
@@ -264,13 +264,15 @@ fn identity_changes(before: &Identity, after: &Identity) -> Vec<&'static str> {
         // Mutant (`mutant_reload_preset_unnamed`): the presets are not compared.
         (
             "preset",
-            !cfg!(mutant = "mutant_reload_preset_unnamed") && before.presets != after.presets,
+            !bosun_mutant::mutant!("mutant_reload_preset_unnamed")
+                && before.presets != after.presets,
         ),
         // Mutant (`mutant_reload_reserve_named`): the reserve, which the loop reads live, is
         // named as waiting for a restart.
         (
             "budget",
-            cfg!(mutant = "mutant_reload_reserve_named") && before.reserve_pct != after.reserve_pct,
+            bosun_mutant::mutant!("mutant_reload_reserve_named")
+                && before.reserve_pct != after.reserve_pct,
         ),
     ]
     .into_iter()
@@ -290,7 +292,9 @@ impl Pending {
         let new = now
             .iter()
             // Mutant (`mutant_reload_relogs_pending`): every line is new at every reload.
-            .filter(|line| cfg!(mutant = "mutant_reload_relogs_pending") || !self.0.contains(*line))
+            .filter(|line| {
+                bosun_mutant::mutant!("mutant_reload_relogs_pending") || !self.0.contains(*line)
+            })
             .cloned()
             .collect();
         self.0 = now.iter().cloned().collect();

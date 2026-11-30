@@ -96,7 +96,7 @@ pub(super) async fn watch(
         // Mutant (`mutant_leases_quarantine_without_grace`): the first failing probe
         // quarantines.
         if now.saturating_sub(since_ms) < grace_ms
-            && !cfg!(mutant = "mutant_leases_quarantine_without_grace")
+            && !bosun_mutant::mutant!("mutant_leases_quarantine_without_grace")
         {
             tokio::select! {
                 () = tokio::time::sleep(shared.options.watch_every) => {}

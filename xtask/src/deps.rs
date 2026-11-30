@@ -1,7 +1,7 @@
 //! The workspace dependency rules of #12, enforced on the resolved graph.
 //!
 //! The graph comes from `cargo metadata --filter-platform <host>`, so a target-specific
-//! dependency counts only when it is active, and `RUSTFLAGS=--cfg mutant="..."` is honoured: that is how
+//! dependency counts only when it is active, and `RUSTFLAGS=--cfg manifest_mutant="..."` is honoured: that is how
 //! the mutant `mutant_core_async_runtime` reaches this check.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,10 +24,12 @@ const IO_CRATES: &[&str] = &[
 
 /// Clients of the local API (#4) and the only workspace crates they may depend on directly:
 /// `bosun-config` so that `bosun doctor` works with the daemon down.
-#[cfg(not(mutant = "mutant_xtask_mcp_not_client"))]
-const CLIENTS: &[&str] = &["bosun-cli", "bosun-tui", "bosun-mcp"];
-#[cfg(mutant = "mutant_xtask_mcp_not_client")]
-const CLIENTS: &[&str] = &["bosun-cli", "bosun-tui"];
+const CLIENTS: &[&str] = if bosun_mutant::mutant!("mutant_xtask_mcp_not_client") {
+    // Mutant (`mutant_xtask_mcp_not_client`): bosun-mcp is not a client.
+    &["bosun-cli", "bosun-tui"]
+} else {
+    &["bosun-cli", "bosun-tui", "bosun-mcp"]
+};
 const CLIENT_ALLOWED: &[&str] = &["bosun-client", "bosun-api", "bosun-config"];
 
 /// The one edge between clients: `bosun tui` is a subcommand of `bosun` (#73). `bosun-tui` is
@@ -56,6 +58,10 @@ const SIDE_EFFECT_ALLOWED: &[(&str, &str)] = &[("bosun-runner", "bosun-proc")];
 /// Crates that may reach no workspace crate at all: the independent recount (#16) shares no
 /// code with the parser it checks.
 const STANDALONE: &[&str] = &["recount"];
+
+/// Workspace crates every crate may depend on, which the rules above do not count: the switch
+/// of the mutants (#15), a macro and a `const fn` with no dependencies of its own.
+const ANYWHERE: &[&str] = &["bosun-mutant"];
 
 /// The dependency graph of the workspace, normal and build edges only: dev-dependencies never
 /// end up in a binary.
@@ -88,7 +94,12 @@ impl Graph {
     }
 
     fn direct_members(&self, name: &str) -> impl Iterator<Item = &str> {
-        self.direct(name).filter(|dep| self.members.contains(*dep))
+        self.direct(name).filter(|dep| self.is_ruled(dep))
+    }
+
+    /// Whether `name` is a workspace crate the rules count: not one of [`ANYWHERE`].
+    fn is_ruled(&self, name: &str) -> bool {
+        self.members.contains(name) && !ANYWHERE.contains(&name)
     }
 }
 
@@ -147,7 +158,7 @@ pub(crate) fn violations(graph: &Graph) -> Vec<String> {
         .filter(|c| graph.members.contains(*c))
     {
         for dep in graph.reachable(standalone) {
-            if graph.members.contains(dep) {
+            if graph.is_ruled(dep) {
                 out.push(format!(
                     "{standalone} reaches workspace crate {dep}; it may share no code with the \
                      workspace"
@@ -304,6 +315,22 @@ mod tests {
                 ("bosun-store", "sqlx"),
             ],
         );
+        assert_eq!(violations(&g), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_crate_may_depend_on_the_mutant_switch() {
+        let crates = [
+            "bosun-core",
+            "bosun-api",
+            "bosun-cli",
+            "recount",
+            "bosun-git",
+        ];
+        let mut members = crates.to_vec();
+        members.push("bosun-mutant");
+        let edges: Vec<(&str, &str)> = crates.iter().map(|c| (*c, "bosun-mutant")).collect();
+        let g = graph(&members, &edges);
         assert_eq!(violations(&g), Vec::<String>::new());
     }
 

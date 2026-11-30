@@ -51,7 +51,9 @@ impl fmt::Display for Refusal {
         let opt = |o: &Option<String>| o.clone().unwrap_or_else(|| "(none)".to_owned());
         match self {
             // Mutant (`mutant_git_ignored_unfolded`): every path listed, as before the fold.
-            Self::NewIgnored { paths, .. } if cfg!(mutant = "mutant_git_ignored_unfolded") => {
+            Self::NewIgnored { paths, .. }
+                if bosun_mutant::mutant!("mutant_git_ignored_unfolded") =>
+            {
                 write!(
                     f,
                     "new ignored files outside the build directories: {}",
@@ -169,7 +171,9 @@ fn fold(paths: &[String], build_names: &[String]) -> String {
         files(paths.len())
     );
     // Mutant (`mutant_git_ignored_no_build_hint`): the hint is never written.
-    if places.iter().any(|p| p.below_root) && !cfg!(mutant = "mutant_git_ignored_no_build_hint") {
+    if places.iter().any(|p| p.below_root)
+        && !bosun_mutant::mutant!("mutant_git_ignored_no_build_hint")
+    {
         text.push_str(BELOW_ROOT);
         text.push_str("; ");
     }

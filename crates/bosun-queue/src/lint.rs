@@ -216,7 +216,7 @@ impl fmt::Debug for LintContext<'_> {
 #[must_use]
 pub fn lint(card: &Card, context: &LintContext<'_>) -> Lint {
     let mut lint = Lint::default();
-    if cfg!(mutant = "mutant_queue_lint_off") {
+    if bosun_mutant::mutant!("mutant_queue_lint_off") {
         // Mutant (#51): lint finds nothing, so the card with no verdict is claimable.
         return lint;
     }
@@ -242,7 +242,7 @@ pub fn lint(card: &Card, context: &LintContext<'_>) -> Lint {
             }
         }
         // Mutant (`mutant_queue_lint_quiet_grep_unflagged`): the rule is skipped.
-        if !cfg!(mutant = "mutant_queue_lint_quiet_grep_unflagged")
+        if !bosun_mutant::mutant!("mutant_queue_lint_quiet_grep_unflagged")
             && analysis.pipelines.iter().any(quiet_grep_under_pipefail)
         {
             lint.error(Code::QuietGrepUnderPipefail);
@@ -270,13 +270,13 @@ pub fn lint(card: &Card, context: &LintContext<'_>) -> Lint {
         }
     }
     // Mutant (`mutant_queue_lint_two_presets_unflagged`): two preset labels are no finding.
-    if !cfg!(mutant = "mutant_queue_lint_two_presets_unflagged")
+    if !bosun_mutant::mutant!("mutant_queue_lint_two_presets_unflagged")
         && let Err((first, second)) = preset_label(&card.labels, context.presets)
     {
         lint.error(Code::TwoPresets(first, second));
     }
     // Mutant (`mutant_queue_lint_references_unwarned`): no reference is ever warned about.
-    if !cfg!(mutant = "mutant_queue_lint_references_unwarned") {
+    if !bosun_mutant::mutant!("mutant_queue_lint_references_unwarned") {
         for n in leaned_on_references(&card.body, &contract.verdict) {
             lint.warning(Code::UnquotedReference(n));
         }
@@ -451,7 +451,7 @@ fn leaned_on_references(body: &str, verdict: &str) -> Vec<u64> {
             }
         }
         // Mutant (`mutant_queue_lint_provenance_warns`): provenance lines are scanned too.
-        if is_provenance(trimmed) && !cfg!(mutant = "mutant_queue_lint_provenance_warns") {
+        if is_provenance(trimmed) && !bosun_mutant::mutant!("mutant_queue_lint_provenance_warns") {
             continue;
         }
         let text = without_code_spans(line);
@@ -490,7 +490,7 @@ fn is_provenance(line: &str) -> bool {
         return true;
     }
     // Mutant (`mutant_queue_lint_parent_scanned`): a `Parent:` line is not provenance.
-    !cfg!(mutant = "mutant_queue_lint_parent_scanned") && starts("parent") && {
+    !bosun_mutant::mutant!("mutant_queue_lint_parent_scanned") && starts("parent") && {
         let rest = &line["parent".len()..];
         rest.strip_prefix("**").unwrap_or(rest).starts_with(':')
     }

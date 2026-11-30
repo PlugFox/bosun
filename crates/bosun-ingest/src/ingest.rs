@@ -307,7 +307,7 @@ impl<P: Provider> Ingest<P> {
     async fn known(&self) -> Result<&Mutex<HashMap<String, SourceFile>>, Error> {
         self.known
             .get_or_try_init(|| async {
-                let files = if cfg!(mutant = "mutant_ingest_backfill_from_zero") {
+                let files = if bosun_mutant::mutant!("mutant_ingest_backfill_from_zero") {
                     // Mutant: a restarted ingest forgets every stored offset.
                     Vec::new()
                 } else {
@@ -530,7 +530,7 @@ impl<P: Provider> Ingest<P> {
         for record in chunk.batch.records() {
             batch.push(match record.clone() {
                 Record::Message(mut message) => {
-                    if cfg!(mutant = "mutant_ingest_no_dedup") {
+                    if bosun_mutant::mutant!("mutant_ingest_no_dedup") {
                         // Mutant: the message key includes the file, so a message seen in two
                         // files is counted twice.
                         message.id = format!("{}@{}", message.id, message.origin.file);
@@ -659,7 +659,7 @@ impl<P: Provider> Ingest<P> {
 
 /// The offset a file is resumed from.
 fn stored_offset(known: &SourceFile) -> u64 {
-    if cfg!(mutant = "mutant_ingest_no_offset") {
+    if bosun_mutant::mutant!("mutant_ingest_no_offset") {
         // Mutant: the stored offset is ignored.
         0
     } else {
@@ -696,10 +696,12 @@ impl Open {
 /// What a reingest writes before it re-reads: nothing, since it never truncates. Under the
 /// mutant `mutant_ingest_reingest_truncates`, the deletion of every row.
 fn truncate() -> Vec<Write> {
-    #[cfg(mutant = "mutant_ingest_reingest_truncates")]
-    return vec![Write::Truncate];
-    #[cfg(not(mutant = "mutant_ingest_reingest_truncates"))]
-    Vec::new()
+    if bosun_mutant::mutant!("mutant_ingest_reingest_truncates") {
+        // Mutant (`mutant_ingest_reingest_truncates`): a reingest deletes every row first.
+        vec![Write::Truncate]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Why one file failed: an I/O error skips the file; anything else ends the pass.

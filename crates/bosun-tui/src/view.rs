@@ -212,7 +212,7 @@ fn control(o: &Overview) -> String {
         ));
     }
     for account in &o.accounts {
-        if cfg!(mutant = "mutant_tui_window_unshown") {
+        if bosun_mutant::mutant!("mutant_tui_window_unshown") {
             // Mutant (`mutant_tui_window_unshown`): the heading names no account.
             break;
         }
@@ -365,7 +365,7 @@ fn card_row(card: &CardView, width: u16) -> String {
         marks.push_str(" EDIT");
     }
     // Mutant (`mutant_tui_queue_hides_waits`): a waiting card is not marked.
-    if !card.waiting_on.is_empty() && !cfg!(mutant = "mutant_tui_queue_hides_waits") {
+    if !card.waiting_on.is_empty() && !bosun_mutant::mutant!("mutant_tui_queue_hides_waits") {
         marks.push_str(" WAITS");
     }
     let errors = card.lint.iter().filter(|f| f.severity == "error").count();
@@ -452,7 +452,8 @@ fn queue(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Some((column, card)) => {
             let mut text = vec![format!("{} in {column}: {}", card.item, card.title)];
             // Its open blockers (#5), while it waits in Ready on them.
-            if !card.waiting_on.is_empty() && !cfg!(mutant = "mutant_tui_queue_hides_waits") {
+            if !card.waiting_on.is_empty() && !bosun_mutant::mutant!("mutant_tui_queue_hides_waits")
+            {
                 text.push(format!("waits on {}", card.waiting_on.join(", ")));
             }
             if card.edit_pending {
@@ -491,7 +492,7 @@ fn resources(frame: &mut Frame<'_>, app: &App, area: Rect, now_ms: i64) {
             continue;
         };
         // Mutant (`mutant_tui_resources_tab_blank`): the tab draws no rows.
-        let blank = cfg!(mutant = "mutant_tui_resources_tab_blank");
+        let blank = bosun_mutant::mutant!("mutant_tui_resources_tab_blank");
         lines.push(Line::styled(
             format!(
                 "  {} {} {:>5} {:>7}  {}",
@@ -516,7 +517,7 @@ fn resources(frame: &mut Frame<'_>, app: &App, area: Rect, now_ms: i64) {
             // A watched or quarantined instance (#206) is marked after its holders.
             // Mutant (`mutant_tui_quarantine_unmarked`): it is not.
             let mark = match &r.quarantine {
-                _ if cfg!(mutant = "mutant_tui_quarantine_unmarked") => String::new(),
+                _ if bosun_mutant::mutant!("mutant_tui_quarantine_unmarked") => String::new(),
                 Some(q) if q.state == "watched" => " [watched]".to_owned(),
                 Some(q) => format!(" [quarantined: {}]", q.failure.as_deref().unwrap_or("?")),
                 None => String::new(),
@@ -537,7 +538,7 @@ fn resources(frame: &mut Frame<'_>, app: &App, area: Rect, now_ms: i64) {
             if let Some(reading) = r
                 .reading
                 .as_ref()
-                .filter(|_| !cfg!(mutant = "mutant_tui_device_reading_unshown"))
+                .filter(|_| !bosun_mutant::mutant!("mutant_tui_device_reading_unshown"))
             {
                 lines.push(Line::raw(clip(&reading_line(reading, now_ms), area.width)));
             }

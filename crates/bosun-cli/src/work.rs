@@ -122,7 +122,7 @@ pub(crate) async fn status(global: &Global) -> Result<String, Failure> {
 /// The identity's accounts with their window limits (#10).
 fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
     for account in accounts {
-        if cfg!(mutant = "mutant_cli_status_window_unshown") {
+        if bosun_mutant::mutant!("mutant_cli_status_window_unshown") {
             // Mutant (`mutant_cli_status_window_unshown`): no account line is printed.
             break;
         }
@@ -141,7 +141,7 @@ fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
         }
         // Mutant (`mutant_cli_status_reserve_unshown`): no reserve line is printed.
         if let Some(r) = &account.reserve
-            && !cfg!(mutant = "mutant_cli_status_reserve_unshown")
+            && !bosun_mutant::mutant!("mutant_cli_status_reserve_unshown")
         {
             render_reserve(r, out);
         }
@@ -213,7 +213,7 @@ fn render_status(o: &Overview, out: &mut String) {
     // The identity's session slots (#10).
     // Mutant (`mutant_cli_status_slots_unshown`): the line is not printed.
     if let Some(slots) = &o.sessions
-        && !cfg!(mutant = "mutant_cli_status_slots_unshown")
+        && !bosun_mutant::mutant!("mutant_cli_status_slots_unshown")
     {
         let _ = writeln!(out, "sessions: {} of {} in use", slots.held, slots.limit);
     }
@@ -282,7 +282,7 @@ fn render_status(o: &Overview, out: &mut String) {
 
 /// Each resource whose probe fails, with `probe failing since <time>: <detail>`.
 fn unhealthy(list: &[bosun_api::UnhealthyResource]) -> Vec<(&str, String)> {
-    if cfg!(mutant = "mutant_cli_probe_wait_unprinted") {
+    if bosun_mutant::mutant!("mutant_cli_probe_wait_unprinted") {
         // Mutant (`mutant_cli_probe_wait_unprinted`): the failing probes are not printed.
         return Vec::new();
     }
@@ -471,7 +471,7 @@ fn render_item(d: &ItemDetail, out: &mut String) {
             // A record written before the guard folded its list may hold thousands of paths.
             let length = reason.chars().count();
             // Mutant (`mutant_cli_item_refusal_uncut`): the reason is printed whole.
-            if length > REASON_CAP && !cfg!(mutant = "mutant_cli_item_refusal_uncut") {
+            if length > REASON_CAP && !bosun_mutant::mutant!("mutant_cli_item_refusal_uncut") {
                 reason = reason.chars().take(REASON_CAP).collect();
                 let _ = write!(reason, "... [{} more characters]", length - REASON_CAP);
             }

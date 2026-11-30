@@ -119,7 +119,7 @@ pub(crate) fn read_tail(text: &str, now_ms: i64, seen_ms: i64) -> (Exit, Option<
     let runner = bosun_runner::claude::ClaudeRunner::new("claude");
     let exit = runner.classify_exit(ProcessExit { code: Some(0) }, &Tail::from_text(text));
     // Mutant (`mutant_recover_tail_window_seen_now`): the window is first seen at the recovery.
-    let seen_ms = if cfg!(mutant = "mutant_recover_tail_window_seen_now") {
+    let seen_ms = if bosun_mutant::mutant!("mutant_recover_tail_window_seen_now") {
         now_ms
     } else {
         seen_ms
@@ -349,7 +349,7 @@ impl Loop {
     async fn reap(&self, item: &ItemId, children: &[RecordedChild]) {
         for child in children {
             let key = key_of(child);
-            if cfg!(mutant = "mutant_recover_skip_reap") {
+            if bosun_mutant::mutant!("mutant_recover_skip_reap") {
                 // Mutant: the children a previous daemon left running are not killed.
             } else {
                 match blocking(move || bosun_proc::reap(key)).await {
@@ -433,7 +433,7 @@ impl Loop {
             // Its end is recorded: recovered from it, as in stage 1.
             return None;
         }
-        let offsets = if cfg!(mutant = "mutant_loop_reattach_from_zero") {
+        let offsets = if bosun_mutant::mutant!("mutant_loop_reattach_from_zero") {
             // Mutant (`mutant_loop_reattach_from_zero`): the session's output is read again
             // from its start.
             bosun_proc::shim::Offsets {
@@ -538,7 +538,7 @@ impl Loop {
         let mut attached = None;
         if item.state == State::Running
             && claimed.as_ref().is_some_and(|c| c.worktree.is_some())
-            && !cfg!(mutant = "mutant_loop_reap_instead_of_attach")
+            && !bosun_mutant::mutant!("mutant_loop_reap_instead_of_attach")
         {
             // Mutant (`mutant_loop_reap_instead_of_attach`): no session is attachable; each is
             // reaped and resumed, as in stage 1.
@@ -565,7 +565,7 @@ impl Loop {
         if item.state == State::Running && attached.is_none() {
             facts.tail = self.lost_exit(&item).await;
         }
-        if cfg!(mutant = "mutant_recover_resume_before_board") {
+        if bosun_mutant::mutant!("mutant_recover_resume_before_board") {
             // Mutant: the lost work is resumed before the board's command is looked at; the
             // command waits for the next poll.
             facts.command = None;
@@ -597,7 +597,7 @@ impl Loop {
             plan.retain(|a| matches!(a, Action::Reap { .. }));
             plan.push(Action::Apply(Event::ConfigChanged));
         }
-        if cfg!(mutant = "mutant_recover_counts_crash") {
+        if bosun_mutant::mutant!("mutant_recover_counts_crash") {
             // Mutant: the work lost with the daemon is reported to the machine as a crash of
             // the session or a verdict run that did not pass, which counts.
             for action in &mut plan {
@@ -733,13 +733,13 @@ impl Loop {
         if let Some(window) = window {
             // Mutant (`mutant_recover_tail_limit_not_held`): the lost session's limit holds only
             // its own item.
-            if !cfg!(mutant = "mutant_recover_tail_limit_not_held")
+            if !bosun_mutant::mutant!("mutant_recover_tail_limit_not_held")
                 && let Some(identity) = self.identity_name()
             {
                 session::hold_account(&self.shared, &identity, &window, now);
             }
             // Mutant (`mutant_recover_tail_window_not_written`): the window is not stored.
-            if !cfg!(mutant = "mutant_recover_tail_window_not_written")
+            if !bosun_mutant::mutant!("mutant_recover_tail_window_not_written")
                 && let Err(e) = self
                     .shared
                     .deps
@@ -853,7 +853,7 @@ impl Loop {
             .worktrees(item)
             .await
             .map_err(|e| e.to_string())?;
-        let claimed_in_worktree = if cfg!(mutant = "mutant_loop_mode_from_config") {
+        let claimed_in_worktree = if bosun_mutant::mutant!("mutant_loop_mode_from_config") {
             // Mutant (`mutant_loop_mode_from_config`): the mode comes from the configuration
             // now.
             repo.worktree.is_some()

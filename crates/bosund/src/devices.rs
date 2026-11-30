@@ -124,9 +124,9 @@ impl Sampler {
     pub(crate) fn due(&self, holders: &[(ItemId, String)]) -> bool {
         // Mutant (`mutant_devices_hot_unsampled_after_release`): the heat is ignored.
         let hot = matches!(self.heat, Heat::Hot { .. })
-            && !cfg!(mutant = "mutant_devices_hot_unsampled_after_release");
+            && !bosun_mutant::mutant!("mutant_devices_hot_unsampled_after_release");
         // Mutant (`mutant_devices_sample_unheld`): the device is sampled with no holder.
-        cfg!(mutant = "mutant_devices_sample_unheld") || !holders.is_empty() || hot
+        bosun_mutant::mutant!("mutant_devices_sample_unheld") || !holders.is_empty() || hot
     }
 
     /// The `adb` call's timeout: the shorter of the period and 10 s.
@@ -147,7 +147,7 @@ impl Sampler {
         // Mutant (`mutant_devices_told_kept_on_answer`): an answer keeps the told holders, so a
         // second loss under the same hold is told to no one.
         if matches!(reading, Reading::Device(_))
-            && !cfg!(mutant = "mutant_devices_told_kept_on_answer")
+            && !bosun_mutant::mutant!("mutant_devices_told_kept_on_answer")
         {
             self.told.clear();
         }
@@ -155,7 +155,7 @@ impl Sampler {
         for (item, identity) in holders {
             // Mutant (`mutant_devices_other_store`): every row names the first holder's
             // identity.
-            let identity = if cfg!(mutant = "mutant_devices_other_store") {
+            let identity = if bosun_mutant::mutant!("mutant_devices_other_store") {
                 &holders[0].1
             } else {
                 identity
@@ -167,7 +167,7 @@ impl Sampler {
         }
         if let Reading::Lost(detail) = &reading {
             // Mutant (`mutant_devices_lost_not_tripped`): a lost reading yields no `Lost`.
-            if !cfg!(mutant = "mutant_devices_lost_not_tripped") {
+            if !bosun_mutant::mutant!("mutant_devices_lost_not_tripped") {
                 for (item, identity) in holders {
                     if self.told.insert(item.clone()) {
                         effects.push(Effect::Lost {
@@ -309,7 +309,7 @@ pub(crate) async fn step(
 ) {
     // Mutant (`mutant_devices_prune_only_writers`): only an identity that stores a new sample
     // prunes its old ones, so one that no longer holds the device keeps them forever.
-    if !cfg!(mutant = "mutant_devices_prune_only_writers") {
+    if !bosun_mutant::mutant!("mutant_devices_prune_only_writers") {
         prune(state, sampler, now_ms, retention).await;
     }
     let holders = state.leases.item_holders(&sampler.instance);
@@ -402,8 +402,8 @@ async fn store(
     let mut batch = vec![Write::DeviceSample(sample)];
     // The prune of today's rule rides with a new sample only under the mutant: [`prune`] does
     // it otherwise.
-    let prune =
-        cfg!(mutant = "mutant_devices_prune_only_writers") && prune_due(sampler, identity, now_ms);
+    let prune = bosun_mutant::mutant!("mutant_devices_prune_only_writers")
+        && prune_due(sampler, identity, now_ms);
     if prune {
         batch.push(prune_write(now_ms, retention));
     }

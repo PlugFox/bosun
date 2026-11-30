@@ -294,7 +294,7 @@ impl Credentials {
     /// the first time only.
     fn fire_once(&self, item: &ItemId, attempt: u32) -> bool {
         // Mutant (`mutant_agent_blocking_question_twice`): every blocking question fires.
-        cfg!(mutant = "mutant_agent_blocking_question_twice")
+        bosun_mutant::mutant!("mutant_agent_blocking_question_twice")
             || self.lock().fired.insert((item.clone(), attempt))
     }
 
@@ -308,7 +308,9 @@ impl Credentials {
         let Some(live) = inner.live.get(&digest(credential)) else {
             // Mutant (`mutant_agent_recovering_unauthorized`): the loops still recovering are
             // not looked at.
-            if inner.recovering > 0 && !cfg!(mutant = "mutant_agent_recovering_unauthorized") {
+            if inner.recovering > 0
+                && !bosun_mutant::mutant!("mutant_agent_recovering_unauthorized")
+            {
                 return Err(ErrorObject::new(
                     code::RECOVERING,
                     "the daemon is recovering its sessions and has not admitted this \
@@ -320,7 +322,7 @@ impl Credentials {
             ));
         };
         // Mutant `mutant_agent_any_item`: the item the call names is not checked.
-        if !cfg!(mutant = "mutant_agent_any_item") && live.binding.item.0 != item {
+        if !bosun_mutant::mutant!("mutant_agent_any_item") && live.binding.item.0 != item {
             return Err(unauthorized(format!(
                 "the agent credential is bound to another item than {item:?}"
             )));
@@ -337,7 +339,7 @@ impl Credentials {
             .or_insert(0);
         *n = n.saturating_add(1);
         // Mutant `mutant_agent_no_rate_cap`: no call is over its cap.
-        cfg!(mutant = "mutant_agent_no_rate_cap") || *n <= cap(tool)
+        bosun_mutant::mutant!("mutant_agent_no_rate_cap") || *n <= cap(tool)
     }
 
     /// Whether a credential bound to `item` is live (tests wait for the spawn with it).
@@ -409,7 +411,7 @@ async fn record(
 /// there is none, or when the store cannot be read (the question is recorded again).
 async fn asked_already(binding: &Binding, text: &str) -> Option<AgentAck> {
     // Mutant (`mutant_agent_blocking_question_twice`): no repeated question is looked for.
-    if cfg!(mutant = "mutant_agent_blocking_question_twice") {
+    if bosun_mutant::mutant!("mutant_agent_blocking_question_twice") {
         return None;
     }
     let rows = binding.reader.agent_calls(&binding.item).await.ok()?;

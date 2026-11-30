@@ -105,7 +105,9 @@ pub fn on_hook(turn: &mut Turn, hook: &Hook, done_after_ms: i64, now_ms: i64) ->
             }
             // Mutant (`mutant_session_idle_after_done`): an idle reminder after a done is
             // sent.
-            if !cfg!(mutant = "mutant_session_idle_after_done") && kind == IDLE_PROMPT && turn.told
+            if !bosun_mutant::mutant!("mutant_session_idle_after_done")
+                && kind == IDLE_PROMPT
+                && turn.told
             {
                 return Outcome::Nothing;
             }
@@ -120,16 +122,18 @@ pub fn on_hook(turn: &mut Turn, hook: &Hook, done_after_ms: i64, now_ms: i64) ->
         }
         Hook::Stopped { background } => {
             // Mutant (`mutant_session_done_despite_background`): the background is ignored.
-            let idle = cfg!(mutant = "mutant_session_done_despite_background") || *background == 0;
+            let idle =
+                bosun_mutant::mutant!("mutant_session_done_despite_background") || *background == 0;
             // Mutant (`mutant_session_done_twice_per_prompt`): `told` is not checked.
-            let untold = cfg!(mutant = "mutant_session_done_twice_per_prompt") || !turn.told;
+            let untold =
+                bosun_mutant::mutant!("mutant_session_done_twice_per_prompt") || !turn.told;
             let Some(began) = turn.began_ms else {
                 return Outcome::Nothing;
             };
             let elapsed_ms = now_ms.saturating_sub(began);
             // Mutant (`mutant_session_done_under_threshold`): the threshold is ignored.
-            let long =
-                cfg!(mutant = "mutant_session_done_under_threshold") || elapsed_ms >= done_after_ms;
+            let long = bosun_mutant::mutant!("mutant_session_done_under_threshold")
+                || elapsed_ms >= done_after_ms;
             if idle && untold && long {
                 turn.told = true;
                 Outcome::Done { elapsed_ms }

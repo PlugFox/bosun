@@ -166,7 +166,7 @@ impl Attempt {
             (S::Pass | S::Flaky, AttemptEvent::Reverify) => {
                 // Mutant (`mutant_core_reverify_keeps_first_run`): a flaky attempt's failed first
                 // run counts as the first run on the rebased commit.
-                if !cfg!(mutant = "mutant_core_reverify_keeps_first_run") {
+                if !bosun_mutant::mutant!("mutant_core_reverify_keeps_first_run") {
                     next.first_run = None;
                 }
                 S::VerdictRunning
@@ -186,7 +186,7 @@ impl Attempt {
             (None, RunResult::Pass) => next.state = AttemptState::Pass,
             (None, first) => next.first_run = Some(first),
             (Some(_), RunResult::Pass) => {
-                next.state = if cfg!(mutant = "mutant_core_flaky_is_fail") {
+                next.state = if bosun_mutant::mutant!("mutant_core_flaky_is_fail") {
                     AttemptState::Fail
                 } else {
                     AttemptState::Flaky

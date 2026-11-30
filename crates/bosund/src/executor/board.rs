@@ -73,7 +73,8 @@ impl Pace {
     pub(crate) fn new(idle_backoff: bool, tick: Duration) -> Self {
         Self {
             // Mutant (`mutant_loop_no_idle_backoff`): an idle board is read at every tick.
-            pacer: (idle_backoff && !cfg!(mutant = "mutant_loop_no_idle_backoff")).then(Pacer::new),
+            pacer: (idle_backoff && !bosun_mutant::mutant!("mutant_loop_no_idle_backoff"))
+                .then(Pacer::new),
             slack: tick / 2,
             due: None,
         }
@@ -99,7 +100,9 @@ impl Pace {
         };
         let mut wait = pacer.next(active, changed, None, 0);
         // Mutant (`mutant_loop_ignores_quota`): a nearly spent quota is read at the usual pace.
-        if let Some(rate) = rate.filter(|r| low(r) && !cfg!(mutant = "mutant_loop_ignores_quota")) {
+        if let Some(rate) =
+            rate.filter(|r| low(r) && !bosun_mutant::mutant!("mutant_loop_ignores_quota"))
+        {
             let until_reset = Duration::from_secs(rate.reset.saturating_sub(wall));
             wait = wait.max(until_reset.min(WINDOW));
         }
@@ -230,7 +233,7 @@ impl Visibility {
                 let mut failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
                 // Mutant (`mutant_board_visibility_every_failure`): every failure is logged.
                 if failed.as_deref() != Some(e.as_str())
-                    || cfg!(mutant = "mutant_board_visibility_every_failure")
+                    || bosun_mutant::mutant!("mutant_board_visibility_every_failure")
                 {
                     (self.log)(&format!(
                         "bosund: the repository's visibility cannot be read ({e}); verdict \
@@ -335,9 +338,12 @@ impl Queue for Lazy {
         self.queue()?.lint_target(item)
     }
 
-    // Mutant (`mutant_loop_lazy_draft_unsupported`): the trait's default, so no draft.
-    #[cfg(not(mutant = "mutant_loop_lazy_draft_unsupported"))]
     fn create_draft(&self, key: &str, title: &str, body: &str) -> Result<Draft, QueueError> {
+        if bosun_mutant::mutant!("mutant_loop_lazy_draft_unsupported") {
+            // Mutant (`mutant_loop_lazy_draft_unsupported`): what the trait's default answers,
+            // so no draft.
+            return Err(QueueError::Setup("this board cannot create cards".into()));
+        }
         self.queue()?.create_draft(key, title, body)
     }
 

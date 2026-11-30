@@ -114,7 +114,7 @@ pub(crate) fn preconditions(
     let commits = bosun_git::log(&git, base)?;
     // Mutant (`mutant_git_preconditions_duplicate_spawns`): HEAD and the log are read a second
     // time, their output unused, as before #255.
-    if cfg!(mutant = "mutant_git_preconditions_duplicate_spawns") {
+    if bosun_mutant::mutant!("mutant_git_preconditions_duplicate_spawns") {
         let _ = git.run(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], None);
         let _ = git.run(
             &["log", "--format=%B", &format!("{}..{head}", base.head)],
@@ -265,7 +265,7 @@ pub(crate) fn keep_work_at(
     // Mutant (`mutant_loop_aside_commit_fixed_identity`): the set-aside commit is made as
     // `bosun <bosun@localhost>`, as stage 1's.
     let fixed = fixed_ident();
-    let author = if cfg!(mutant = "mutant_loop_aside_commit_fixed_identity") {
+    let author = if bosun_mutant::mutant!("mutant_loop_aside_commit_fixed_identity") {
         &fixed
     } else {
         author

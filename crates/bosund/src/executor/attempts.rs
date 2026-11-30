@@ -72,7 +72,7 @@ impl Loop {
 
     /// The hashes at claim differ from the configuration's now.
     pub(super) fn hashes_changed(&self, claimed: &Claimed) -> bool {
-        if cfg!(mutant = "mutant_loop_ignore_hash_change") {
+        if bosun_mutant::mutant!("mutant_loop_ignore_hash_change") {
             // Mutant: a change of the configuration or the policy goes unnoticed.
             return false;
         }
@@ -84,7 +84,7 @@ impl Loop {
             // and the loop stops once the item has left it (`check_removed`, #10).
             // Mutant (`mutant_loop_removed_repo_keeps_item`): a removed repository counts as
             // unchanged.
-            None => !cfg!(mutant = "mutant_loop_removed_repo_keeps_item"),
+            None => !bosun_mutant::mutant!("mutant_loop_removed_repo_keeps_item"),
         }
     }
 
@@ -287,7 +287,7 @@ impl Loop {
             .flatten()
             .and_then(|(repo, _)| repo.policy.census.clone())
             // Mutant (`mutant_loop_skip_census`): the census never runs.
-            .filter(|_| !cfg!(mutant = "mutant_loop_skip_census"));
+            .filter(|_| !bosun_mutant::mutant!("mutant_loop_skip_census"));
         if let Some(census) = &census
             && let Some(cur) = self.current.as_mut()
             && !std::mem::replace(&mut cur.census_logged, true)
@@ -310,7 +310,7 @@ impl Loop {
             let (mut event, failing) = {
                 // Mutant (`mutant_timing_drops_verdict_step`): the verdict's span is never
                 // recorded.
-                let _t = (!cfg!(mutant = "mutant_timing_drops_verdict_step")).then(|| {
+                let _t = (!bosun_mutant::mutant!("mutant_timing_drops_verdict_step")).then(|| {
                     shared
                         .deps
                         .timings
@@ -518,7 +518,7 @@ impl Loop {
                 // Mutant (`mutant_loop_pr_message_range_local_target`): the item's own commits
                 // are counted from the user's local target in `pr` mode too.
                 let from = claimed.worktree.as_ref().map(|wt| {
-                    if cfg!(mutant = "mutant_loop_pr_message_range_local_target") {
+                    if bosun_mutant::mutant!("mutant_loop_pr_message_range_local_target") {
                         format!("refs/heads/{}", wt.target)
                     } else {
                         wt.base_ref.clone()
@@ -571,7 +571,7 @@ impl Loop {
         repo: &Repo,
     ) -> Option<Event> {
         let wt = claimed.worktree.as_ref()?;
-        if cfg!(mutant = "mutant_loop_skip_checkout_guard") {
+        if bosun_mutant::mutant!("mutant_loop_skip_checkout_guard") {
             // Mutant (`mutant_loop_skip_checkout_guard`): the user's checkout is not compared.
             return None;
         }
@@ -615,7 +615,7 @@ impl Loop {
     /// the event that fails it: the report, `bosun item` and the next attempt's prompt read
     /// them from the attempt's row.
     pub(super) async fn refused(&self, item: &ItemId, attempt: u32, reasons: Vec<String>) {
-        if cfg!(mutant = "mutant_executor_drop_precondition_reasons") {
+        if bosun_mutant::mutant!("mutant_executor_drop_precondition_reasons") {
             // Mutant: the reasons go to the log only.
             return;
         }

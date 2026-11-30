@@ -101,7 +101,7 @@ fn subject(call: &ToolRow) -> String {
     match &call.target {
         // Mutant (`mutant_heat_t1_subject_unscrubbed`): the head goes into the subject raw.
         Some(head) if SHELLS.contains(&call.name.as_str()) => {
-            if cfg!(mutant = "mutant_heat_t1_subject_unscrubbed") {
+            if bosun_mutant::mutant!("mutant_heat_t1_subject_unscrubbed") {
                 format!("{} {head}", call.name)
             } else {
                 format!("{} {}", call.name, scrub(head))
@@ -129,7 +129,7 @@ impl<'a> ToolCalls<'a> {
             *command.sessions.entry(session).or_default() += 1;
         }
         // Mutant (`mutant_heat_t1_times_subagents`): the subagent tools are timed.
-        if cfg!(mutant = "mutant_heat_t1_times_subagents")
+        if bosun_mutant::mutant!("mutant_heat_t1_times_subagents")
             || !SUBAGENTS.contains(&call.name.as_str())
         {
             let timed = self.timed.entry(subject(call)).or_default();
@@ -148,7 +148,7 @@ impl<'a> ToolCalls<'a> {
     /// without a call is).
     pub(crate) fn current(&self) -> bool {
         // Mutant (`mutant_heat_ignore_parser_version`): the gate is skipped.
-        cfg!(mutant = "mutant_heat_ignore_parser_version")
+        bosun_mutant::mutant!("mutant_heat_ignore_parser_version")
             || self.min_parser.is_none_or(|v| v >= MIN_PARSER_VERSION)
     }
 
@@ -172,7 +172,9 @@ pub(crate) fn sample(context: &Context<'_, '_>) -> (u64, &'static str) {
 /// minimum sample).
 pub(crate) fn sufficient(context: &Context<'_, '_>) -> Result<(), Option<&'static str>> {
     // Mutant (`mutant_heat_tool_gate_any_provider`): the gate compares the version only.
-    if !cfg!(mutant = "mutant_heat_tool_gate_any_provider") && context.provider != TOOL_PROVIDER {
+    if !bosun_mutant::mutant!("mutant_heat_tool_gate_any_provider")
+        && context.provider != TOOL_PROVIDER
+    {
         Err(Some(NO_TOOL_FIGURES))
     } else if !context.tools.current() {
         Err(Some(REINGEST_NEEDED))
@@ -376,7 +378,7 @@ pub(crate) fn media_lines(media: &MediaEvidence) -> Vec<String> {
 /// X1: per fingerprint, its most calls in one run session.
 fn x1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_x1_threshold_inf`): X1 fires only at `u64::MAX` calls.
-    let threshold = if cfg!(mutant = "mutant_heat_x1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_x1_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.x1_calls
@@ -454,7 +456,7 @@ fn overlap(calls: &[(&str, i64, i64)]) -> (u64, u64) {
 /// T1: per tool (and shell command head), the p90 of its wall times.
 fn t1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_t1_threshold_inf`): T1's threshold is `i64::MAX` ms.
-    let threshold = if cfg!(mutant = "mutant_heat_t1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_t1_threshold_inf") {
         i64::MAX.unsigned_abs()
     } else {
         context.thresholds.t1_ms
@@ -500,7 +502,7 @@ fn t1(context: &Context<'_, '_>) -> Vec<Finding> {
 /// M1: the media share of the group's result bytes, with enough media bytes.
 fn m1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_m1_threshold_inf`): M1's threshold is above 1_000_000 ppm.
-    let threshold = if cfg!(mutant = "mutant_heat_m1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_m1_threshold_inf") {
         1_000_001
     } else {
         context.thresholds.m1_share_ppm

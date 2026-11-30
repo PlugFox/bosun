@@ -172,7 +172,7 @@ pub fn merge_commit(
     }
     let tree = resolve(repo, &item, "tree")?;
     // Mutant (`mutant_git_squash_skip_tree_check`): any tree lands.
-    if tree != verified && !cfg!(mutant = "mutant_git_squash_skip_tree_check") {
+    if tree != verified && !bosun_mutant::mutant!("mutant_git_squash_skip_tree_check") {
         return Err(Error::TreeMismatch { verified, tree });
     }
     let parents: &[&str] = match method {
@@ -184,7 +184,7 @@ pub fn merge_commit(
     // Explicitly unsigned (decided on #126). `commit-tree` reads no `commit.gpgSign` today, so
     // the flag guards against a git that starts to.
     // Mutant (`mutant_git_merge_signed`): the commit is signed, as the repository asks.
-    let sign = if cfg!(mutant = "mutant_git_merge_signed") {
+    let sign = if bosun_mutant::mutant!("mutant_git_merge_signed") {
         "--gpg-sign"
     } else {
         "--no-gpg-sign"
@@ -197,7 +197,7 @@ pub fn merge_commit(
     let mut command = repo.command();
     // Mutant (`mutant_loop_ambient_commit_identity`): the commit gets the process's global git
     // identity as its author and committer.
-    if !cfg!(mutant = "mutant_loop_ambient_commit_identity") {
+    if !bosun_mutant::mutant!("mutant_loop_ambient_commit_identity") {
         ident.author_and_committer(&mut command);
     }
     Ok(repo
@@ -209,7 +209,7 @@ pub fn merge_commit(
 /// `message` with the `Item:`, `Run:` and `Session:` trailers, one of each.
 fn with_trailers(repo: &Git, message: &str, trailers: &Trailers) -> Result<String, Error> {
     // Mutant (`mutant_git_merge_drop_trailers`): the message goes in as given.
-    if cfg!(mutant = "mutant_git_merge_drop_trailers") {
+    if bosun_mutant::mutant!("mutant_git_merge_drop_trailers") {
         return Ok(message.to_owned());
     }
     let item = format!("Item: {}", trailers.item);

@@ -85,7 +85,7 @@ pub(crate) fn observe(heat: &Heat, reading: &Reading, limits: &[Limit], now_ms: 
             let value = tenths(metrics, metric);
             // Mutant (`mutant_thermal_unread_clears`): an unavailable metric counts as below
             // its clear level.
-            let value = if cfg!(mutant = "mutant_thermal_unread_clears") {
+            let value = if bosun_mutant::mutant!("mutant_thermal_unread_clears") {
                 value.or(Some(i32::MIN))
             } else {
                 value
@@ -116,7 +116,7 @@ pub(crate) fn observe(heat: &Heat, reading: &Reading, limits: &[Limit], now_ms: 
 /// The level, in tenths, below which `limit` lets a hot device go: `hold - hysteresis`.
 pub(crate) fn clear_tenths(limit: &Limit) -> i32 {
     // Mutant (`mutant_thermal_no_hysteresis`): the hold clears below `hold`.
-    if cfg!(mutant = "mutant_thermal_no_hysteresis") {
+    if bosun_mutant::mutant!("mutant_thermal_no_hysteresis") {
         limit.hold_tenths
     } else {
         limit.hold_tenths - limit.hysteresis_tenths

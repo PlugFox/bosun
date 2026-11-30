@@ -200,7 +200,7 @@ pub(crate) fn read(answer: &Answer) -> Reading {
     let sections = sections(&answer.stdout);
     // Mutant (`mutant_adb_lost_as_reading`): an answer without its battery section is a
     // reading of what it has.
-    if !sections.contains_key("battery") && !cfg!(mutant = "mutant_adb_lost_as_reading") {
+    if !sections.contains_key("battery") && !bosun_mutant::mutant!("mutant_adb_lost_as_reading") {
         return Reading::Lost(lost_detail(answer));
     }
     let section = |name: &str| sections.get(name).map_or(&[][..], Vec::as_slice);
@@ -256,7 +256,7 @@ fn lost_detail(answer: &Answer) -> String {
     // Mutant (`mutant_adb_detail_last_line`): the last non-empty line, a hint, names it.
     let error = lines()
         .rfind(|line| line.starts_with("error:"))
-        .filter(|_| !cfg!(mutant = "mutant_adb_detail_last_line"));
+        .filter(|_| !bosun_mutant::mutant!("mutant_adb_detail_last_line"));
     let detail = error
         .or_else(|| lines().rfind(|line| !line.is_empty()))
         .map_or_else(
@@ -297,7 +297,7 @@ fn zones(lines: &[&str]) -> BTreeMap<String, f64> {
 /// (some kernels).
 fn zone_degrees(raw: f64) -> f64 {
     // Mutant (`mutant_adb_zone_millidegrees`): the value is never divided by 1000.
-    if raw.abs() >= 1000.0 && !cfg!(mutant = "mutant_adb_zone_millidegrees") {
+    if raw.abs() >= 1000.0 && !bosun_mutant::mutant!("mutant_adb_zone_millidegrees") {
         raw / 1000.0
     } else {
         raw
@@ -307,7 +307,7 @@ fn zone_degrees(raw: f64) -> f64 {
 /// The battery's `temperature:` in °C: it is tenths of a degree.
 fn battery_degrees(tenths: f64) -> f64 {
     // Mutant (`mutant_adb_battery_tenths_unread`): it is read as whole degrees.
-    if cfg!(mutant = "mutant_adb_battery_tenths_unread") {
+    if bosun_mutant::mutant!("mutant_adb_battery_tenths_unread") {
         tenths
     } else {
         tenths / 10.0

@@ -102,7 +102,7 @@ pub(crate) fn decide(result: RunResult, local: Option<&str>, device: &Device) ->
     let Some(local) = local else {
         // Mutant (`mutant_loop_pass_without_artifact_stands`): a pass that built nothing stands
         // against whatever the device holds.
-        if pass && !cfg!(mutant = "mutant_loop_pass_without_artifact_stands") {
+        if pass && !bosun_mutant::mutant!("mutant_loop_pass_without_artifact_stands") {
             return Decision::Stale("the run did not build it".to_owned());
         }
         // A failed build: the run failed for its own reason.
@@ -115,7 +115,7 @@ pub(crate) fn decide(result: RunResult, local: Option<&str>, device: &Device) ->
     };
     // Mutant (`mutant_loop_failed_run_against_stale_copy_uncounted`): a fail against another
     // copy is Needs you, uncounted, like a pass.
-    if pass || cfg!(mutant = "mutant_loop_failed_run_against_stale_copy_uncounted") {
+    if pass || bosun_mutant::mutant!("mutant_loop_failed_run_against_stale_copy_uncounted") {
         Decision::Stale(why.to_owned())
     } else {
         Decision::Noted(why.to_owned())
@@ -132,7 +132,7 @@ pub(crate) fn parse_digest(stdout: &str) -> Option<String> {
     let line = stdout.lines().rev().find(|l| !l.trim().is_empty())?;
     let token = line.split_whitespace().next()?;
     // Mutant (`mutant_artifact_digest_keeps_escape`): the leading `\` is kept.
-    let token = if cfg!(mutant = "mutant_artifact_digest_keeps_escape") {
+    let token = if bosun_mutant::mutant!("mutant_artifact_digest_keeps_escape") {
         token
     } else {
         token.strip_prefix('\\').unwrap_or(token)
@@ -204,7 +204,7 @@ pub(crate) async fn check(
         note: None,
     };
     // Mutant (`mutant_loop_skip_artifact_check`): every run stands.
-    if cfg!(mutant = "mutant_loop_skip_artifact_check")
+    if bosun_mutant::mutant!("mutant_loop_skip_artifact_check")
         || !matches!(result, RunResult::Pass | RunResult::Fail)
     {
         return Some(stands);
@@ -217,7 +217,7 @@ pub(crate) async fn check(
         for (artifact_name, artifact) in &resource.artifacts {
             // Mutant (`mutant_loop_artifact_local_in_item_worktree`): a relative artifact is
             // looked for in the item's worktree, not where the verdict built it.
-            let base = if cfg!(mutant = "mutant_loop_artifact_local_in_item_worktree") {
+            let base = if bosun_mutant::mutant!("mutant_loop_artifact_local_in_item_worktree") {
                 claimed.workdir.as_path()
             } else {
                 place.cwd

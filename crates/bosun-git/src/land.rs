@@ -196,7 +196,7 @@ pub fn rebase_onto(worktree: &Git, target: &str, committer: &Ident) -> Result<Re
     let mut command = worktree.command();
     // Mutant (`mutant_loop_ambient_commit_identity`): the rebased commits get the process's
     // global git identity as their committer.
-    if !cfg!(mutant = "mutant_loop_ambient_commit_identity") {
+    if !bosun_mutant::mutant!("mutant_loop_ambient_commit_identity") {
         committer.committer(&mut command);
     }
     let out = command
@@ -234,7 +234,7 @@ pub fn rebase_onto(worktree: &Git, target: &str, committer: &Ident) -> Result<Re
         .map(str::to_owned)
         .collect();
     // Mutant (`mutant_git_rebase_keep_conflict`): the conflict is left in the worktree.
-    if !cfg!(mutant = "mutant_git_rebase_keep_conflict") {
+    if !bosun_mutant::mutant!("mutant_git_rebase_keep_conflict") {
         worktree.run(&["rebase", "--abort"], None)?;
     }
     if files.is_empty() {
@@ -291,7 +291,7 @@ pub fn fast_forward(repo: &Git, branch: &str, to: &str) -> Result<FastForward, E
         .trim()
         .to_owned();
     // Mutant (`mutant_git_ff_skip_descendant_check`): any commit is taken as a descendant.
-    if !cfg!(mutant = "mutant_git_ff_skip_descendant_check")
+    if !bosun_mutant::mutant!("mutant_git_ff_skip_descendant_check")
         && !repo.test(&["merge-base", "--is-ancestor", &head, &to])?
     {
         return Err(Error::NotDescendant {
@@ -306,7 +306,7 @@ pub fn fast_forward(repo: &Git, branch: &str, to: &str) -> Result<FastForward, E
 
     // Mutant (`mutant_git_ff_checked_out_by_ref`): a checked-out branch moves by its ref alone,
     // like one no worktree has checked out.
-    let holder = if cfg!(mutant = "mutant_git_ff_checked_out_by_ref") {
+    let holder = if bosun_mutant::mutant!("mutant_git_ff_checked_out_by_ref") {
         None
     } else {
         holder(repo, &full)?
@@ -333,7 +333,7 @@ pub fn fast_forward(repo: &Git, branch: &str, to: &str) -> Result<FastForward, E
         .map(|entry| entry.get(3..).unwrap_or(&entry).to_owned())
         .collect();
     // Mutant (`mutant_git_ff_dirty_checkout`): local changes are not looked at.
-    if !files.is_empty() && !cfg!(mutant = "mutant_git_ff_dirty_checkout") {
+    if !files.is_empty() && !bosun_mutant::mutant!("mutant_git_ff_dirty_checkout") {
         return Ok(FastForward::Deferred {
             reason: Deferred::LocalChanges {
                 worktree: holder.path,
@@ -345,7 +345,7 @@ pub fn fast_forward(repo: &Git, branch: &str, to: &str) -> Result<FastForward, E
     // endings included, so it is left as the user's own git would leave it.
     // Mutant (`mutant_git_ff_ignores_eol`): the merge writes the files with
     // `core.autocrlf=false`, whatever the user set.
-    let eol: &[&str] = if cfg!(mutant = "mutant_git_ff_ignores_eol") {
+    let eol: &[&str] = if bosun_mutant::mutant!("mutant_git_ff_ignores_eol") {
         &["-c", "core.autocrlf=false"]
     } else {
         &[]
@@ -382,7 +382,7 @@ fn update(repo: &Git, branch: &str, to: &str, expected: &str) -> Result<FastForw
         }),
         // Mutant (`mutant_git_ff_race_is_failure`): a branch that moved before its update is a
         // plain git failure, not a reason to start again.
-        Err(e) if cfg!(mutant = "mutant_git_ff_race_is_failure") => Err(e.into()),
+        Err(e) if bosun_mutant::mutant!("mutant_git_ff_race_is_failure") => Err(e.into()),
         Err(e) => {
             let now = repo.run(
                 &[

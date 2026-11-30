@@ -94,7 +94,7 @@ fn ms_u64(ms: i64) -> u64 {
 /// The latest reset after `now_ms` of `provider`'s stored `windows`: until when its account is
 /// held, if at all.
 fn hold_until(windows: &[LimitWindow], provider: &str, now_ms: i64) -> Option<i64> {
-    if cfg!(mutant = "mutant_loop_limit_not_restored") {
+    if bosun_mutant::mutant!("mutant_loop_limit_not_restored") {
         // Mutant (`mutant_loop_limit_not_restored`): a restart forgets every stored window.
         return None;
     }
@@ -181,7 +181,7 @@ impl Loop {
         };
         // Mutant (`mutant_control_pause_kills`): a pause stops the session like the kill switch.
         let kills = hold == Some(Hold::Kill)
-            || (cfg!(mutant = "mutant_control_pause_kills") && hold == Some(Hold::Pause));
+            || (bosun_mutant::mutant!("mutant_control_pause_kills") && hold == Some(Hold::Pause));
         match cur.item.state {
             State::Running | State::Verifying if kills => {
                 self.apply(Event::KillSwitch).await;
@@ -240,7 +240,7 @@ impl Loop {
         let mut until = None;
         // Mutant (`mutant_control_auto_pause_global_only`): the global key decides for every
         // repository, worktree mode included.
-        let on = if cfg!(mutant = "mutant_control_auto_pause_global_only") {
+        let on = if bosun_mutant::mutant!("mutant_control_auto_pause_global_only") {
             config.daemon.auto_pause
         } else {
             repo.auto_pause(&config.daemon)
@@ -262,7 +262,7 @@ impl Loop {
                         // Mutant (`mutant_control_autopause_own_sessions`): bosun's own run
                         // sessions pause the repository too.
                         .filter(|s| {
-                            !s.run || cfg!(mutant = "mutant_control_autopause_own_sessions")
+                            !s.run || bosun_mutant::mutant!("mutant_control_autopause_own_sessions")
                         })
                         .map(|s| s.last_ms)
                         .filter(|&last| last > resumed)
@@ -343,7 +343,7 @@ impl Loop {
     /// The item's caps: the card's, else `[budget]`. Over one, the item is killed and goes to
     /// Needs you.
     async fn item_caps(&mut self, now: i64) {
-        if cfg!(mutant = "mutant_budget_ignore_item_cap") {
+        if bosun_mutant::mutant!("mutant_budget_ignore_item_cap") {
             // Mutant: no item is held to its caps.
             return;
         }

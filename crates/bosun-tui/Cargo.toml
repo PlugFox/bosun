@@ -10,6 +10,7 @@ publish.workspace = true
 
 # A client (#12): bosun-client and bosun-api only; `cargo xtask check-deps` enforces it.
 [dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
 bosun-api = { path = "../bosun-api" }
 bosun-client = { path = "../bosun-client" }
 ratatui.workspace = true

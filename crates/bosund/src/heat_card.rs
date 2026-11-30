@@ -32,7 +32,7 @@ fn date(at_ms: i64) -> String {
 /// second `Proposal:` line that links the wrong landing.
 fn one_line(text: &str) -> String {
     // Mutant (`mutant_heat_card_multiline`): the text keeps its line breaks.
-    if cfg!(mutant = "mutant_heat_card_multiline") {
+    if bosun_mutant::mutant!("mutant_heat_card_multiline") {
         return text.to_owned();
     }
     text.chars()
@@ -54,7 +54,7 @@ pub(crate) fn draft(row: &ProposalRow, subject: &str) -> (String, String, String
     let mut lines = Vec::new();
     // Mutant (`mutant_heat_card_without_proposal_line`): the line that links the landing is
     // left out.
-    if !cfg!(mutant = "mutant_heat_card_without_proposal_line") {
+    if !bosun_mutant::mutant!("mutant_heat_card_without_proposal_line") {
         lines.push(format!("Proposal: {}", row.key));
         lines.push(String::new());
     }
@@ -121,7 +121,7 @@ pub(crate) fn followup_target(row: &ProposalRow) -> Option<bosun_queue::ItemId> 
     let own = row.issue_number.map(bosun_queue::ItemId);
     // Mutant (`mutant_heat_followup_wrong_issue`): the proposal's own card is preferred over
     // the landed item's.
-    if cfg!(mutant = "mutant_heat_followup_wrong_issue") {
+    if bosun_mutant::mutant!("mutant_heat_followup_wrong_issue") {
         return own.or(item);
     }
     item.or(own)
@@ -245,7 +245,7 @@ pub(crate) fn followup(row: &ProposalRow, subject: &str) -> (String, String) {
     let mut body = lines.join("\n");
     body.push('\n');
     // Mutant (`mutant_heat_followup_unredacted`): the body is not redacted.
-    if cfg!(mutant = "mutant_heat_followup_unredacted") {
+    if bosun_mutant::mutant!("mutant_heat_followup_unredacted") {
         return (key, body);
     }
     (key, bosun_core::publish::redact(&body))

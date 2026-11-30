@@ -148,7 +148,7 @@ pub fn measure(
     let landed_ms = proposal.landed_ms?;
     let due_ms = proposal.followup_due_ms?;
     // Mutant (`mutant_heat_followup_before_due`): a landed proposal is measured at once.
-    if !cfg!(mutant = "mutant_heat_followup_before_due") && now_ms < due_ms {
+    if !bosun_mutant::mutant!("mutant_heat_followup_before_due") && now_ms < due_ms {
         return None;
     }
     let length = proposal.window_to_ms - proposal.window_from_ms;
@@ -207,7 +207,7 @@ pub fn measure(
     };
 
     // Mutant (`mutant_heat_followup_unscaled`): D1's after value is compared as measured.
-    let compared = if scaled(detector) && !cfg!(mutant = "mutant_heat_followup_unscaled") {
+    let compared = if scaled(detector) && !bosun_mutant::mutant!("mutant_heat_followup_unscaled") {
         at_sample(a.value, b.sample, a.sample)
     } else {
         a.value
@@ -228,7 +228,7 @@ pub fn measure(
         || u128::from(guard_baseline.saturating_sub(guard_after)) * 10
             >= u128::from(guard_baseline);
     // Mutant (`mutant_heat_followup_ignores_guard`): the guard is computed but not applied.
-    let outcome = if holds || cfg!(mutant = "mutant_heat_followup_ignores_guard") {
+    let outcome = if holds || bosun_mutant::mutant!("mutant_heat_followup_ignores_guard") {
         metric_outcome
     } else {
         FollowupOutcome::NotMoved
@@ -312,14 +312,15 @@ pub fn decision(row: &ProposalRow, now_ms: i64) -> Option<Decision> {
         ProposalState::Expired => Some(Decision::Ignored),
         ProposalState::Open | ProposalState::Published => {
             // Mutant (`mutant_heat_ignored_from_creation`): a draft is offered at its creation.
-            let offered_ms = if cfg!(mutant = "mutant_heat_ignored_from_creation") {
+            let offered_ms = if bosun_mutant::mutant!("mutant_heat_ignored_from_creation") {
                 row.created_ms
             } else {
                 row.published_ms.unwrap_or(row.created_ms)
             };
             let length = row.window_to_ms - row.window_from_ms;
             // Mutant (`mutant_heat_ignored_never`): an offered proposal stays pending forever.
-            if !cfg!(mutant = "mutant_heat_ignored_never") && now_ms >= offered_ms + length {
+            if !bosun_mutant::mutant!("mutant_heat_ignored_never") && now_ms >= offered_ms + length
+            {
                 Some(Decision::Ignored)
             } else {
                 Some(Decision::Pending)
@@ -357,7 +358,7 @@ pub struct DetectorStanding {
 /// dismissed or measured ones were dismissed (`mostly_dismissed`); the first wins.
 fn flag(measured: u64, improved: u64, dismissed: u64) -> Option<&'static str> {
     // Mutant (`mutant_heat_flag_never`): no detector is flagged.
-    if cfg!(mutant = "mutant_heat_flag_never") {
+    if bosun_mutant::mutant!("mutant_heat_flag_never") {
         return None;
     }
     let decided = dismissed + measured;
@@ -411,7 +412,7 @@ pub fn standings(proposals: &[ProposalRow], now_ms: i64) -> Vec<DetectorStanding
         .map(|(detector, c)| {
             let mut decided = c.accepted + c.ignored + c.dismissed;
             // Mutant (`mutant_heat_rate_counts_pending`): pending proposals count as decided.
-            if cfg!(mutant = "mutant_heat_rate_counts_pending") {
+            if bosun_mutant::mutant!("mutant_heat_rate_counts_pending") {
                 decided += c.pending;
             }
             DetectorStanding {

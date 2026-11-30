@@ -35,7 +35,7 @@ pub(crate) struct FileReads<'a> {
 fn is_read(kind: TouchKind) -> bool {
     // Mutant (`mutant_heat_exec_counts_as_read`): a script run is taken for a read.
     kind == TouchKind::Read
-        || (cfg!(mutant = "mutant_heat_exec_counts_as_read") && kind == TouchKind::Exec)
+        || (bosun_mutant::mutant!("mutant_heat_exec_counts_as_read") && kind == TouchKind::Exec)
 }
 
 /// The paths `call` wrote.
@@ -119,7 +119,7 @@ pub(crate) fn rank(finding: &Finding) -> u64 {
     };
     if finding.detector == UNCHANGED_FILE_READ_BYTES {
         // Mutant (`mutant_heat_d3_rank_by_opens`): unchanged files ranked by their reads.
-        if cfg!(mutant = "mutant_heat_d3_rank_by_opens") {
+        if bosun_mutant::mutant!("mutant_heat_d3_rank_by_opens") {
             evidence.reads
         } else {
             finding.impact_bytes
@@ -187,7 +187,7 @@ pub(crate) fn value(detector: Detector, context: &Context<'_, '_>, path: &str) -
 /// D1: per file, the run sessions that read it.
 fn d1(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_d1_threshold_inf`): D1 never fires.
-    let threshold = if cfg!(mutant = "mutant_heat_d1_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_d1_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.d1_sessions
@@ -216,7 +216,7 @@ fn d1(context: &Context<'_, '_>) -> Vec<Finding> {
 /// D2: per file, its most reads in one run session.
 fn d2(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_d2_threshold_inf`): D2 never fires.
-    let threshold = if cfg!(mutant = "mutant_heat_d2_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_d2_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.d2_reads
@@ -245,7 +245,7 @@ fn d2(context: &Context<'_, '_>) -> Vec<Finding> {
 /// D3: per file nobody wrote in the window, its single-file read bytes per closed item.
 fn d3(context: &Context<'_, '_>) -> Vec<Finding> {
     // Mutant (`mutant_heat_d3_threshold_inf`): D3 never fires.
-    let threshold = if cfg!(mutant = "mutant_heat_d3_threshold_inf") {
+    let threshold = if bosun_mutant::mutant!("mutant_heat_d3_threshold_inf") {
         u64::MAX
     } else {
         context.thresholds.d3_bytes_per_item

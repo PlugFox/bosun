@@ -111,7 +111,7 @@ pub(crate) fn note(repo: &Path) {
     for watched in live {
         // Mutant (`mutant_git_spawn_watch_counts_everything`): every git command of the
         // process counts, wherever it runs.
-        if cfg!(mutant = "mutant_git_spawn_watch_counts_everything")
+        if bosun_mutant::mutant!("mutant_git_spawn_watch_counts_everything")
             || repo.starts_with(&watched.dir)
         {
             let mut commands = lock(&watched.commands);

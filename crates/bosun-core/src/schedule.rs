@@ -56,12 +56,12 @@ impl Gates {
         } else if self
             .limit_until_ms
             // Mutant (`mutant_core_limit_hold_ignored`): the account's limit holds nothing.
-            .is_some_and(|t| now_ms < t && !cfg!(mutant = "mutant_core_limit_hold_ignored"))
+            .is_some_and(|t| now_ms < t && !bosun_mutant::mutant!("mutant_core_limit_hold_ignored"))
         {
             Some(Hold::Limit)
         } else if self.reserve
             // Mutant (`mutant_core_reserve_hold_ignored`): a spent reserve holds nothing.
-            && !cfg!(mutant = "mutant_core_reserve_hold_ignored")
+            && !bosun_mutant::mutant!("mutant_core_reserve_hold_ignored")
         {
             Some(Hold::Reserve)
         } else if self.daily_cap_until_ms.is_some_and(|t| now_ms < t) {
@@ -119,7 +119,9 @@ pub fn plan(cards: &[Card], satisfied: &BTreeSet<ItemId>, gates: &Gates, now_ms:
     for card in cards.iter().filter(|c| c.ready) {
         if in_cycle(&card.item, &open) {
             plan.cycles.push(card.item.clone());
-        } else if !cfg!(mutant = "mutant_core_ignore_blockers") && !open[&card.item].is_empty() {
+        } else if !bosun_mutant::mutant!("mutant_core_ignore_blockers")
+            && !open[&card.item].is_empty()
+        {
             plan.blocked.push(Blocked {
                 item: card.item.clone(),
                 open: open[&card.item].iter().map(|b| (*b).clone()).collect(),

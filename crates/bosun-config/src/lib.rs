@@ -501,7 +501,7 @@ impl Repo {
         // Mutant (`mutant_config_auto_pause_worktree_default_on`): the worktree is ignored, and
         // the global value is the default everywhere.
         let worktree = self.worktree.is_some()
-            && !cfg!(mutant = "mutant_config_auto_pause_worktree_default_on");
+            && !bosun_mutant::mutant!("mutant_config_auto_pause_worktree_default_on");
         self.auto_pause
             .unwrap_or(if worktree { false } else { daemon.auto_pause })
     }
@@ -1031,7 +1031,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     auto_pause: r.auto_pause,
                     // Mutant (`mutant_config_publish_proposals_default_on`): absent reads as on.
                     publish_proposals: r.publish_proposals.map_or(
-                        cfg!(mutant = "mutant_config_publish_proposals_default_on"),
+                        bosun_mutant::mutant!("mutant_config_publish_proposals_default_on"),
                         |(on, _)| on,
                     ),
                     priority: r.priority,
@@ -1088,7 +1088,7 @@ pub fn reload(previous: Config, text: &str, probe: &dyn DiskProbe) -> Reload {
             error: None,
         },
         Err(error) => {
-            let config = if cfg!(mutant = "mutant_config_reload_adopts_invalid") {
+            let config = if bosun_mutant::mutant!("mutant_config_reload_adopts_invalid") {
                 // Mutant: the refused edit is adopted, as if it named nothing.
                 drop(previous);
                 Config {

@@ -169,7 +169,7 @@ impl Events {
             seq
         };
         self.inner.head.send_replace(seq);
-        if cfg!(mutant = "mutant_api_slow_subscriber_blocks") {
+        if bosun_mutant::mutant!("mutant_api_slow_subscriber_blocks") {
             // Mutant: the publisher waits for its subscribers to catch up.
             self.wait_for_subscribers(seq);
         }
@@ -234,7 +234,7 @@ impl Events {
         let ring = lock(&self.inner.ring);
         let head = ring.next - 1;
         let live = head + 1;
-        let from_seq = if cfg!(mutant = "mutant_api_no_event_seq") {
+        let from_seq = if bosun_mutant::mutant!("mutant_api_no_event_seq") {
             // Mutant: the client's sequence is ignored; a reconnect starts from now.
             None
         } else {
@@ -373,7 +373,7 @@ fn admits(filter: &EventFilter, stored: &Stored) -> bool {
     let Some(item) = &stored.output_of else {
         return true;
     };
-    if cfg!(mutant = "mutant_api_tail_always_on") {
+    if bosun_mutant::mutant!("mutant_api_tail_always_on") {
         // Mutant: output lines go to every subscription.
         return true;
     }

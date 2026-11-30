@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bosun-mutant = { path = "../crates/bosun-mutant" }
 bosun-api = { path = "../crates/bosun-api" }
 cargo_metadata.workspace = true
 regex.workspace = true

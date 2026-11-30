@@ -102,7 +102,7 @@ impl<P: Provider> Core<P> {
     ) -> Result<(), Error> {
         // A rescan may join a pass still reading: the files found are those of the latest walk,
         // not the sum over walks.
-        if cfg!(mutant = "mutant_ingest_pass_files_summed") {
+        if bosun_mutant::mutant!("mutant_ingest_pass_files_summed") {
             self.report.files += found.len() as u64;
         } else {
             self.report.files = found.len() as u64;
@@ -180,13 +180,13 @@ impl<P: Provider> Core<P> {
 
     /// Starts tailers on queued files while the bounds allow: live files first.
     pub(crate) fn dispatch(&mut self) {
-        let cap = if cfg!(mutant = "mutant_ingest_unbounded") {
+        let cap = if bosun_mutant::mutant!("mutant_ingest_unbounded") {
             // Mutant: no cap on tailers, and so on open files.
             usize::MAX
         } else {
             self.ingest.options.max_open_files.max(1)
         };
-        let backfill_first = cfg!(mutant = "mutant_ingest_backfill_first");
+        let backfill_first = bosun_mutant::mutant!("mutant_ingest_backfill_first");
         // One tailer is kept for live files, unless there is only one.
         let backfill_cap = if backfill_first || cap < 2 {
             cap

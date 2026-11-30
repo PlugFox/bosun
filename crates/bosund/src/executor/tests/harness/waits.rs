@@ -35,7 +35,7 @@ pub(crate) fn scaled(limit: Duration) -> Duration {
 /// `limit` stretched by `factor`: every scene deadline ([`scaled`], [`wait_until`]) is one.
 pub(crate) fn scaled_by(limit: Duration, factor: u32) -> Duration {
     // Mutant (`mutant_test_slowdown_ignored`): the factor is ignored.
-    if cfg!(mutant = "mutant_test_slowdown_ignored") {
+    if bosun_mutant::mutant!("mutant_test_slowdown_ignored") {
         return limit;
     }
     limit * factor
@@ -95,7 +95,7 @@ pub(crate) async fn wait_by(
 ) {
     // Mutant (`mutant_test_wait_own_limit`): the wait has a fixed 200 ms of its own instead of
     // what is left of the scene's deadline.
-    let until = if cfg!(mutant = "mutant_test_wait_own_limit") {
+    let until = if bosun_mutant::mutant!("mutant_test_wait_own_limit") {
         Instant::now() + Duration::from_millis(200)
     } else {
         deadline.at

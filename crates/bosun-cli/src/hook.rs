@@ -146,7 +146,7 @@ pub(crate) fn reduce(payload: &Value) -> Option<Reduced> {
             let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
             // Mutant `mutant_hook_task_notification_is_a_prompt` (#208): a finished background
             // task's notice counts as a person's prompt.
-            if !cfg!(mutant = "mutant_hook_task_notification_is_a_prompt")
+            if !bosun_mutant::mutant!("mutant_hook_task_notification_is_a_prompt")
                 && prompt.trim_start().starts_with("<task-notification>")
             {
                 return None;
@@ -180,7 +180,7 @@ pub(crate) fn reduce(payload: &Value) -> Option<Reduced> {
                 });
             // Mutant `mutant_hook_one_shot_crons_ignored` (#208): a one-shot wakeup does not
             // count as work in the background.
-            let one_shot = if cfg!(mutant = "mutant_hook_one_shot_crons_ignored") {
+            let one_shot = if bosun_mutant::mutant!("mutant_hook_one_shot_crons_ignored") {
                 0
             } else {
                 one_shot
@@ -228,7 +228,7 @@ pub(crate) async fn forward(
     var: &dyn Fn(&str) -> Option<String>,
 ) -> Outcome {
     // Mutant `mutant_hook_runs_in_bosun_session` (#208): a run's own session is forwarded.
-    if !cfg!(mutant = "mutant_hook_runs_in_bosun_session")
+    if !bosun_mutant::mutant!("mutant_hook_runs_in_bosun_session")
         && var(ITEM_VAR).is_some_and(|v| !v.is_empty())
     {
         return Outcome::Skipped("inside one of bosun's runs".to_owned());
@@ -270,7 +270,8 @@ pub(crate) async fn forward(
 fn exit_code(outcome: &Outcome) -> u8 {
     // Mutant `mutant_hook_exits_nonzero_when_down` (#208): a failed forward exits 1, which
     // Claude Code shows the person, or with 2 would block their prompt.
-    if cfg!(mutant = "mutant_hook_exits_nonzero_when_down") && matches!(outcome, Outcome::Failed(_))
+    if bosun_mutant::mutant!("mutant_hook_exits_nonzero_when_down")
+        && matches!(outcome, Outcome::Failed(_))
     {
         return exit::FAILED;
     }
@@ -288,7 +289,7 @@ fn print(outcome: &Outcome, stdout: &mut dyn Write) {
     };
     // Mutant `mutant_hook_start_prints_plain_text` (#208): the message is printed bare, which
     // Claude Code adds to the model's context instead of showing the user.
-    let line = if cfg!(mutant = "mutant_hook_start_prints_plain_text") {
+    let line = if bosun_mutant::mutant!("mutant_hook_start_prints_plain_text") {
         message.clone()
     } else {
         json!({"systemMessage": message}).to_string()
@@ -405,7 +406,7 @@ fn hooks_of(settings: &mut Value) -> Result<&mut Map<String, Value>, String> {
 pub(crate) fn install(mut settings: Value, command: &str) -> Result<Value, String> {
     let hooks = hooks_of(&mut settings)?;
     // Mutant `mutant_hook_install_drops_other_hooks` (#208): the user's own hooks are lost.
-    if cfg!(mutant = "mutant_hook_install_drops_other_hooks") {
+    if bosun_mutant::mutant!("mutant_hook_install_drops_other_hooks") {
         hooks.clear();
     }
     for event in EVENTS {
@@ -440,7 +441,7 @@ pub(crate) fn uninstall(mut settings: Value) -> Result<Value, String> {
     let hooks = hooks_of(&mut settings)?;
     // Mutant `mutant_hook_uninstall_removes_others` (#208): bosun's events go whole, with the
     // user's own groups in them.
-    if cfg!(mutant = "mutant_hook_uninstall_removes_others") {
+    if bosun_mutant::mutant!("mutant_hook_uninstall_removes_others") {
         for event in EVENTS {
             hooks.remove(event);
         }

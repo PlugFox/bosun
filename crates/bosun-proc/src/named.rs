@@ -48,7 +48,7 @@ pub fn processes_named(name: &str) -> io::Result<Vec<Named>> {
 /// Whether the executable file name `file` is `name`: on Windows case-insensitively and with
 /// or without `.exe`, elsewhere byte for byte.
 pub(crate) fn file_name_is(file: &str, name: &str) -> bool {
-    if cfg!(mutant = "mutant_proc_named_matches_every_process") {
+    if bosun_mutant::mutant!("mutant_proc_named_matches_every_process") {
         // Mutant (`mutant_proc_named_matches_every_process`): the name comparison is skipped,
         // so every process of the user is listed.
         return true;

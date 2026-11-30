@@ -175,7 +175,7 @@ impl Reader {
                         && s.session.ended_ms >= c.ts_ms
                 })
                 .filter(|s| {
-                    cfg!(mutant = "mutant_commit_time_only") || s.repos.contains(&c.repo_id)
+                    bosun_mutant::mutant!("mutant_commit_time_only") || s.repos.contains(&c.repo_id)
                 })
                 .map(|s| s.session.clone())
                 .collect();

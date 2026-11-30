@@ -55,7 +55,7 @@ use crate::state::{Served, State};
 /// repository runs the Claude runner today ([`PROVIDER`]); when a repository names its runner,
 /// the repository's provider replaces the constant. Never looked up by provider alone.
 fn limit_of(limits: &BTreeMap<(String, String), i64>, identity: &str) -> Option<i64> {
-    if cfg!(mutant = "mutant_control_limit_by_provider") {
+    if bosun_mutant::mutant!("mutant_control_limit_by_provider") {
         // Mutant (`mutant_control_limit_by_provider`): the latest limit of the provider of any
         // identity.
         return limits
@@ -72,7 +72,7 @@ fn limit_of(limits: &BTreeMap<(String, String), i64>, identity: &str) -> Option<
 /// Whether the reserve of `identity`'s account holds its repositories: the entry of
 /// (`identity`, [`PROVIDER`]), as [`limit_of`]; never looked up by provider alone.
 fn reserve_held(reserves: &BTreeMap<(String, String), Reserve>, identity: &str) -> bool {
-    if cfg!(mutant = "mutant_control_reserve_of_any_identity") {
+    if bosun_mutant::mutant!("mutant_control_reserve_of_any_identity") {
         // Mutant (`mutant_control_reserve_of_any_identity`): any identity's held reserve of the
         // provider holds.
         return reserves
@@ -238,7 +238,7 @@ impl Control {
 
     /// Refuses a request whose operator token is not this daemon's.
     pub(crate) fn authorize(&self, token: &str) -> Result<(), ErrorObject> {
-        if cfg!(mutant = "mutant_control_no_operator_token") {
+        if bosun_mutant::mutant!("mutant_control_no_operator_token") {
             // Mutant: any caller may throw the switches.
             return Ok(());
         }
@@ -272,7 +272,7 @@ impl Control {
     /// Every board writer checks this before a write: while the kill switch is thrown nothing
     /// is written to any board. The outbox drainer (#65) must check it before each row.
     pub(crate) fn board_writes_stopped(&self) -> bool {
-        if cfg!(mutant = "mutant_control_kill_keeps_writing") {
+        if bosun_mutant::mutant!("mutant_control_kill_keeps_writing") {
             // Mutant: the kill switch leaves board writes going.
             return false;
         }
@@ -433,7 +433,7 @@ impl Control {
     /// else `None`. Never looked up by provider alone (#2 rule 3).
     pub(crate) fn limit_until(&self, identity: &str, provider: &str, now_ms: i64) -> Option<i64> {
         let flags = self.flags();
-        if cfg!(mutant = "mutant_overview_limit_of_any_identity") {
+        if bosun_mutant::mutant!("mutant_overview_limit_of_any_identity") {
             // Mutant (`mutant_overview_limit_of_any_identity`): the latest reset of the provider
             // of any identity.
             return flags
@@ -529,7 +529,7 @@ impl Control {
     /// Removes the operator token's file at a clean stop, when it still holds this daemon's
     /// token: a token another daemon has since written there is left alone. Best effort.
     pub(crate) fn withdraw(&self) {
-        if cfg!(mutant = "mutant_control_keep_operator_token") {
+        if bosun_mutant::mutant!("mutant_control_keep_operator_token") {
             // Mutant: the token is left behind.
             return;
         }

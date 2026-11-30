@@ -26,7 +26,7 @@ pub fn plans(config: &Config) -> Vec<Plan> {
         .identities
         .iter()
         .map(|(name, identity)| {
-            let dir = if cfg!(mutant = "mutant_ingest_cross_identity") {
+            let dir = if bosun_mutant::mutant!("mutant_ingest_cross_identity") {
                 // Mutant: every identity discovers the first identity's directory.
                 first.map_or(&identity.claude_config_dir, |f| &f.claude_config_dir)
             } else {

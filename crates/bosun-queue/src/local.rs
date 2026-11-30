@@ -107,8 +107,8 @@ pub struct LocalFile {
     write: Mutex<()>,
     /// The keyed comments this backend posted or found, for the deletion rules of #5.
     keyed: Keyed,
-    /// Mutant (#51): the file's length at the last poll and the cards read then.
-    #[cfg(mutant = "mutant_queue_stale_poll")]
+    /// Mutant `mutant_queue_stale_poll` (#51): the file's length at the last poll and the
+    /// cards read then. Never filled without the mutant.
     cache: Mutex<Option<(u64, Vec<Card>)>>,
 }
 
@@ -120,7 +120,6 @@ impl LocalFile {
             path: path.into(),
             write: Mutex::new(()),
             keyed: Keyed::default(),
-            #[cfg(mutant = "mutant_queue_stale_poll")]
             cache: Mutex::new(None),
         }
     }
@@ -326,7 +325,7 @@ author = {}",
                 set_str(existing, "body", body);
                 return true;
             }
-            let create = if cfg!(mutant = "mutant_queue_local_no_key") {
+            let create = if bosun_mutant::mutant!("mutant_queue_local_no_key") {
                 Some(false)
             } else {
                 self.keyed.create_missing(item, key, replace_existing)
@@ -361,10 +360,9 @@ author = {}",
 
 impl Queue for LocalFile {
     fn poll(&self, cursor: Option<&Cursor>) -> Result<Changes, QueueError> {
-        #[cfg(mutant = "mutant_queue_stale_poll")]
-        {
-            // Mutant (#51): an unchanged length is taken for an unchanged file, and a reorder
-            // keeps the length.
+        if bosun_mutant::mutant!("mutant_queue_stale_poll") {
+            // Mutant (`mutant_queue_stale_poll`, #51): an unchanged length is taken for an
+            // unchanged file, and a reorder keeps the length.
             let len = fs::metadata(&self.path)?.len();
             let mut cache = self.cache.lock().unwrap();
             if let Some((cached_len, cards)) = cache.as_ref()
@@ -376,7 +374,6 @@ impl Queue for LocalFile {
             *cache = Some((len, cards.clone()));
             return Ok(Changes::since(cursor, cards));
         }
-        #[cfg(not(mutant = "mutant_queue_stale_poll"))]
         Ok(Changes::since(cursor, self.cards()?))
     }
 
@@ -493,7 +490,7 @@ impl Queue for LocalFile {
 
 /// The card whose body starts with the marker of `key`.
 fn card_with_marker(document: &mut DocumentMut, key: &str) -> Option<ItemId> {
-    if cfg!(mutant = "mutant_queue_draft_lookup_skipped") {
+    if bosun_mutant::mutant!("mutant_queue_draft_lookup_skipped") {
         // Mutant (#251): no lookup by key, so every replay appends another draft.
         return None;
     }
@@ -522,7 +519,7 @@ fn last_position(document: &mut DocumentMut) -> Option<isize> {
 
 /// The comment table with `key` on a card.
 fn comment_by_key<'t>(card: &'t mut Table, key: &str) -> Option<&'t mut Table> {
-    if cfg!(mutant = "mutant_queue_local_no_key") {
+    if bosun_mutant::mutant!("mutant_queue_local_no_key") {
         // Mutant (#51): no lookup by key, so every replay posts again.
         return None;
     }

@@ -104,7 +104,7 @@ impl Health {
             return Check::Run;
         };
         // Mutant (`mutant_leases_probe_no_backoff`): a failing key is always due.
-        if streak.next_ms > now_ms && !cfg!(mutant = "mutant_leases_probe_no_backoff") {
+        if streak.next_ms > now_ms && !bosun_mutant::mutant!("mutant_leases_probe_no_backoff") {
             return Check::Failing(streak.clone());
         }
         streak.next_ms = now_ms.saturating_add(ms(backoff(streak.failures.saturating_add(1))));

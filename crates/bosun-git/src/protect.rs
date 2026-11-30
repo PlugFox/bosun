@@ -30,7 +30,7 @@ pub fn protected(
     protects: impl Fn(&str) -> bool,
     allowed: &[String],
 ) -> Result<Vec<Refusal>, Error> {
-    if cfg!(mutant = "mutant_git_skip_protected_paths") {
+    if bosun_mutant::mutant!("mutant_git_skip_protected_paths") {
         return Ok(Vec::new());
     }
     let range = format!("{}..HEAD", base.head);

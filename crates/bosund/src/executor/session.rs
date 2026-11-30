@@ -114,7 +114,7 @@ const SHIM_EXIT: Duration = Duration::from_secs(5);
 /// after the active time it has `used`; zero once it is spent. With no budget,
 /// [`SHIM_CAP_UNBUDGETED`].
 pub(crate) fn shim_cap(budget: Option<Duration>, used: Duration) -> Duration {
-    if cfg!(mutant = "mutant_loop_shim_cap_unbounded") {
+    if bosun_mutant::mutant!("mutant_loop_shim_cap_unbounded") {
         // Mutant (`mutant_loop_shim_cap_unbounded`): the shim is capped at a day, whatever
         // the budget.
         return SHIM_CAP_UNBUDGETED;
@@ -137,7 +137,7 @@ fn shim_name() -> String {
 /// When `found` cannot be read or the copy cannot be made.
 pub(crate) fn install_shim(found: &Path, daemon_dir: &Path) -> Result<PathBuf, String> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    if cfg!(mutant = "mutant_loop_shim_in_place") {
+    if bosun_mutant::mutant!("mutant_loop_shim_in_place") {
         // Mutant (`mutant_loop_shim_in_place`): the shim runs from where it was found.
         return Ok(found.to_owned());
     }
@@ -198,7 +198,7 @@ impl ShimRun {
     /// Writes the offsets `read` to the row, unless they are what it holds; `force`: whatever
     /// the time since the last write, else only [`OFFSETS_EVERY`] after it.
     async fn offsets(&mut self, shared: &Shared, read: (u64, u64), force: bool) {
-        if cfg!(mutant = "mutant_loop_drop_shim_offsets") {
+        if bosun_mutant::mutant!("mutant_loop_drop_shim_offsets") {
             // Mutant (`mutant_loop_drop_shim_offsets`): the offsets are never written.
             return;
         }
@@ -273,12 +273,12 @@ pub(crate) fn exit_of(exit: &bosun_runner::Exit, now_ms: i64) -> Exit {
     match *exit {
         bosun_runner::Exit::Ok => Exit::Ok,
         // Mutant: the loop reports a limit as a crash, which counts once retried (#7).
-        bosun_runner::Exit::Limit { .. } if cfg!(mutant = "mutant_loop_limit_counts") => {
+        bosun_runner::Exit::Limit { .. } if bosun_mutant::mutant!("mutant_loop_limit_counts") => {
             Exit::Crash
         }
         // Mutant (`mutant_loop_busy_parks_default_backoff`): they park for the default backoff.
         bosun_runner::Exit::Overloaded | bosun_runner::Exit::RateLimited
-            if cfg!(mutant = "mutant_loop_busy_parks_default_backoff") =>
+            if bosun_mutant::mutant!("mutant_loop_busy_parks_default_backoff") =>
         {
             Exit::Limit { reset_ms: None }
         }
@@ -291,7 +291,9 @@ pub(crate) fn exit_of(exit: &bosun_runner::Exit, now_ms: i64) -> Exit {
             reset_ms: reset.and_then(epoch_ms),
         },
         // Mutant: an expired authentication is retried like a crash.
-        bosun_runner::Exit::Auth if cfg!(mutant = "mutant_loop_auth_retries") => Exit::Crash,
+        bosun_runner::Exit::Auth if bosun_mutant::mutant!("mutant_loop_auth_retries") => {
+            Exit::Crash
+        }
         bosun_runner::Exit::Auth => Exit::Auth,
         // A runner never reads a question from output; it is an MCP call (#63).
         bosun_runner::Exit::Question | bosun_runner::Exit::Crash { .. } => Exit::Crash,
@@ -324,7 +326,7 @@ pub(crate) fn window_of(exit: &bosun_runner::Exit, now_ms: i64) -> Option<LimitW
         // Mutant (`mutant_loop_busy_is_window`): an overload or a short rate limit is a window
         // that resets with its backoff.
         bosun_runner::Exit::Overloaded | bosun_runner::Exit::RateLimited
-            if cfg!(mutant = "mutant_loop_busy_is_window") =>
+            if bosun_mutant::mutant!("mutant_loop_busy_is_window") =>
         {
             Some(LimitWindow {
                 provider: PROVIDER.to_owned(),
@@ -344,7 +346,7 @@ pub(crate) fn window_of(exit: &bosun_runner::Exit, now_ms: i64) -> Option<LimitW
 /// until the reset. Nothing is published; the item that hit it parks until the reset as before.
 pub(crate) fn hold_account(shared: &Shared, identity: &str, window: &LimitWindow, now_ms: i64) {
     // Mutant (`mutant_loop_limit_not_shared`): only the item that hit the limit parks.
-    if window.reset_ms <= now_ms || cfg!(mutant = "mutant_loop_limit_not_shared") {
+    if window.reset_ms <= now_ms || bosun_mutant::mutant!("mutant_loop_limit_not_shared") {
         return;
     }
     shared
@@ -461,7 +463,7 @@ struct ConflictNote {
 /// for the one session the machine starts in answer to it and for no later one. Only landing
 /// in worktree mode (E19) writes the note. A note that does not read is ignored and reported.
 async fn conflict_of(shared: &Shared, run: &Run) -> Option<prompt::Conflict> {
-    if cfg!(mutant = "mutant_loop_conflict_note_unread") {
+    if bosun_mutant::mutant!("mutant_loop_conflict_note_unread") {
         // Mutant (`mutant_loop_conflict_note_unread`): the note is never passed on.
         return None;
     }
@@ -712,7 +714,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 /// repository's default. The configuration refuses a repository with a queue and no model, so a
 /// spawned session always names one rather than running on the agent CLI's default of the day.
 pub(crate) fn session_model(contract: &bosun_queue::Contract, repo: &Repo) -> Option<String> {
-    if cfg!(mutant = "mutant_runner_no_default_model") {
+    if bosun_mutant::mutant!("mutant_runner_no_default_model") {
         // Mutant: the repository's default is not passed.
         return contract.model.clone();
     }
@@ -723,11 +725,11 @@ pub(crate) fn session_model(contract: &bosun_queue::Contract, repo: &Repo) -> Op
 /// else the repository's `repo.<name>.effort`, else `None`, and then no `--effort` is passed.
 /// Without a preset there is no default level: [`session_asked`] brings the presets' (#9).
 pub(crate) fn session_effort(contract: &bosun_queue::Contract, repo: &Repo) -> Option<String> {
-    if cfg!(mutant = "mutant_runner_card_effort_ignored") {
+    if bosun_mutant::mutant!("mutant_runner_card_effort_ignored") {
         // Mutant (`mutant_runner_card_effort_ignored`): the card's key is ignored.
         return repo.effort.clone();
     }
-    if cfg!(mutant = "mutant_runner_effort_default_medium") {
+    if bosun_mutant::mutant!("mutant_runner_effort_default_medium") {
         // Mutant (`mutant_runner_effort_default_medium`): `medium` when neither names one.
         return contract
             .effort
@@ -769,13 +771,13 @@ pub(crate) fn session_asked(
 ) -> Asked {
     let names: BTreeSet<String> = presets.keys().cloned().collect();
     // Mutant (`mutant_loop_preset_label_ignored`): the card's labels are never looked at.
-    let label = if cfg!(mutant = "mutant_loop_preset_label_ignored") {
+    let label = if bosun_mutant::mutant!("mutant_loop_preset_label_ignored") {
         None
     } else {
         bosun_queue::preset_label(labels, &names).ok().flatten()
     };
     // Mutant (`mutant_loop_preset_no_medium`): a card without a preset label gets none.
-    let fallback = if cfg!(mutant = "mutant_loop_preset_no_medium") {
+    let fallback = if bosun_mutant::mutant!("mutant_loop_preset_no_medium") {
         None
     } else {
         presets.get_key_value("medium")
@@ -791,7 +793,7 @@ pub(crate) fn session_asked(
         };
     };
     // Mutant (`mutant_loop_preset_card_key_ignored`): the preset's model wins over the card's.
-    let model = if cfg!(mutant = "mutant_loop_preset_card_key_ignored") {
+    let model = if bosun_mutant::mutant!("mutant_loop_preset_card_key_ignored") {
         Some(preset.model.clone())
     } else {
         contract
@@ -829,7 +831,7 @@ pub(crate) fn editable_protection(
     allowed: &[String],
     is_file: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    if cfg!(mutant = "mutant_loop_protected_ignores_allowance") {
+    if bosun_mutant::mutant!("mutant_loop_protected_ignores_allowance") {
         // Mutant (`mutant_loop_protected_ignores_allowance`): the card's allowance is ignored.
         return protected.iter().cloned().collect();
     }
@@ -846,7 +848,7 @@ pub(crate) fn editable_protection(
                         .any(|segment| segment.eq_ignore_ascii_case(entry))
                         // Mutant (`mutant_loop_bare_name_ignores_directory_allowance`): only a
                         // segment equal to the name lifts it.
-                        || (!cfg!(mutant = "mutant_loop_bare_name_ignores_directory_allowance")
+                        || (!bosun_mutant::mutant!("mutant_loop_bare_name_ignores_directory_allowance")
                             && !is_file(&allowance))
                 }
             })
@@ -876,7 +878,7 @@ fn covers(entry: &str, path: &str) -> bool {
 
 /// Where the session's MCP configuration goes: its directory, outside the working tree.
 fn mcp_path(dir: &Path, repo: &Repo) -> PathBuf {
-    if cfg!(mutant = "mutant_mcp_config_in_tree") {
+    if bosun_mutant::mutant!("mutant_mcp_config_in_tree") {
         // Mutant: the configuration, credential and all, lands in the working tree.
         return repo.path.join(".bosun-mcp.json");
     }
@@ -886,7 +888,7 @@ fn mcp_path(dir: &Path, repo: &Repo) -> PathBuf {
 /// How a session whose agent could not be started ended, for the fast-death breaker (#7): a
 /// crash by itself that lived no time at all.
 fn unstarted() -> Option<SessionEnd> {
-    if cfg!(mutant = "mutant_breaker_blind_to_spawn_failure") {
+    if bosun_mutant::mutant!("mutant_breaker_blind_to_spawn_failure") {
         // Mutant (`mutant_breaker_blind_to_spawn_failure`): the breaker never sees it.
         return None;
     }
@@ -949,7 +951,7 @@ pub(crate) async fn session(
     // kill withdraws the request. A later session holds them already and goes on at once, but
     // one after a park takes them again, all or nothing (E24).
     // Mutant (`mutant_loop_skip_leases`): the session starts without waiting for its lease.
-    if !cfg!(mutant = "mutant_loop_skip_leases") {
+    if !bosun_mutant::mutant!("mutant_loop_skip_leases") {
         match super::hold_leases(shared, repo, claimed, &run.item, &mut kill).await {
             Ok(()) => {}
             Err(None) => return crash,
@@ -958,7 +960,7 @@ pub(crate) async fn session(
                 shared.trouble(format!("{}: its leases: {e}", run.item));
                 // Mutant (`mutant_breaker_counts_a_refused_lease`): the refusal returns as an
                 // agent that could not be started, which the breaker counts.
-                if cfg!(mutant = "mutant_breaker_counts_a_refused_lease") {
+                if bosun_mutant::mutant!("mutant_breaker_counts_a_refused_lease") {
                     return unstarted;
                 }
                 return Some(refused(Event::ConfigChanged));
@@ -1024,7 +1026,7 @@ pub(crate) async fn session(
         // before the session starts. A failure is Needs you, not the session.
         // Mutant (`mutant_loop_reset_without_setup`): the session starts without it.
         if let Some(wt) = &claimed.worktree
-            && !cfg!(mutant = "mutant_loop_reset_without_setup")
+            && !bosun_mutant::mutant!("mutant_loop_reset_without_setup")
         {
             match wt
                 .workspace
@@ -1110,7 +1112,7 @@ pub(crate) async fn session(
     let runner = ClaudeRunner::new(&program);
     // Mutant (`mutant_loop_session_in_user_checkout`): in worktree mode the session runs in the
     // user's checkout.
-    let cwd = if cfg!(mutant = "mutant_loop_session_in_user_checkout") {
+    let cwd = if bosun_mutant::mutant!("mutant_loop_session_in_user_checkout") {
         repo.path.clone()
     } else {
         claimed.workdir.clone()
@@ -1213,13 +1215,13 @@ pub(crate) async fn session(
     // Worktree mode (E19): the agent runs under the session shim.
     // Mutant (`mutant_loop_sessions_without_shim`): it is a plain child of the daemon.
     let shim_dir = (claimed.worktree.is_some()
-        && !cfg!(mutant = "mutant_loop_sessions_without_shim"))
+        && !bosun_mutant::mutant!("mutant_loop_sessions_without_shim"))
     .then(|| session_dir.0.join(format!("shim-s{}", run.spawn)));
     // The shim's row before the spawn: a daemon that dies right after it leaves a row that
     // names the session's record, which recovery follows or reaps.
     // Mutant (`mutant_loop_process_row_after_spawn`): the row is written after the spawn.
     if let Some(dir) = &shim_dir
-        && !cfg!(mutant = "mutant_loop_process_row_after_spawn")
+        && !bosun_mutant::mutant!("mutant_loop_process_row_after_spawn")
     {
         let write = Write::Process(new_process(run, &session_id, &credential, dir, None));
         if let Err(e) = shared.deps.writer.write(vec![write]).await {
@@ -1464,7 +1466,7 @@ async fn follow(
     // The handshake (#64): `bosun-mcp` says hello within the timeout, or the session is killed.
     let handshake = tokio::time::sleep(shared.options.handshake);
     tokio::pin!(handshake);
-    let mut awaiting_hello = await_hello && !cfg!(mutant = "mutant_mcp_skip_handshake");
+    let mut awaiting_hello = await_hello && !bosun_mutant::mutant!("mutant_mcp_skip_handshake");
     let mut missed = false;
     // Offsets read just before the output goes quiet are written a second later all the same:
     // a daemon that dies while the agent is silent leaves them in the row (E18).
@@ -1524,7 +1526,7 @@ async fn follow(
     let detached = status.is_none()
         && !missed
         && *kill.borrow() == Signal::Detach
-        && !cfg!(mutant = "mutant_loop_stop_kills_shim_sessions");
+        && !bosun_mutant::mutant!("mutant_loop_stop_kills_shim_sessions");
     if detached && let Some(shim_run) = shim_run.as_mut() {
         drop((out, err));
         shim_run.offsets(shared, consumed, true).await;
@@ -1748,7 +1750,7 @@ pub(crate) async fn attach(
         return crash;
     };
     // The leases it holds already: granted again at once (E16).
-    if !cfg!(mutant = "mutant_loop_skip_leases") {
+    if !bosun_mutant::mutant!("mutant_loop_skip_leases") {
         match super::hold_leases(shared, repo, claimed, &run.item, &mut kill).await {
             Ok(()) => {}
             Err(None) => return crash,
@@ -1766,7 +1768,7 @@ pub(crate) async fn attach(
     if digest.is_some() {
         restore_calls(shared, run).await;
     }
-    let credential = if cfg!(mutant = "mutant_loop_reattach_without_credential") {
+    let credential = if bosun_mutant::mutant!("mutant_loop_reattach_without_credential") {
         // Mutant (`mutant_loop_reattach_without_credential`): the stored digest is not
         // re-admitted; the session's agent calls are refused.
         None
@@ -1810,7 +1812,7 @@ pub(crate) async fn attach(
     // The background tasks it started before the restart are still counted.
     // Mutant (`mutant_loop_background_lost_on_reattach`): the count starts from zero.
     let mut background = BackgroundTasks::default();
-    if !cfg!(mutant = "mutant_loop_background_lost_on_reattach") {
+    if !bosun_mutant::mutant!("mutant_loop_background_lost_on_reattach") {
         for line in kept.lines() {
             background.observe(runner.background(line));
         }
@@ -1820,7 +1822,7 @@ pub(crate) async fn attach(
     let recorded = run_row
         .start_sha
         .clone()
-        .filter(|_| !cfg!(mutant = "mutant_loop_attach_range_from_base"));
+        .filter(|_| !bosun_mutant::mutant!("mutant_loop_attach_range_from_base"));
     let start_head = match recorded {
         Some(sha) => Some(sha),
         // A run row from before `start_sha`: the end of the attempt's previous session, else
@@ -1874,7 +1876,7 @@ pub(crate) async fn attach(
 /// restart (#8). A store that cannot be read is trouble, and the caps start from zero.
 async fn restore_calls(shared: &Shared, run: &Run) {
     // Mutant (`mutant_agent_caps_reset_on_readmit`): the stored counts are not restored.
-    if cfg!(mutant = "mutant_agent_caps_reset_on_readmit") {
+    if bosun_mutant::mutant!("mutant_agent_caps_reset_on_readmit") {
         return;
     }
     match shared.deps.reader.agent_calls(&run.item).await {
@@ -1987,7 +1989,9 @@ impl Unspawned {
         match self {
             // Mutant (`mutant_breaker_counts_shim_install`): a shim the daemon cannot install
             // counts as the agent's fast death.
-            Self::Prepare(_) if cfg!(mutant = "mutant_breaker_counts_shim_install") => unstarted(),
+            Self::Prepare(_) if bosun_mutant::mutant!("mutant_breaker_counts_shim_install") => {
+                unstarted()
+            }
             Self::Prepare(_) => None,
             Self::Spawn(_) => unstarted(),
         }
@@ -2046,13 +2050,13 @@ async fn record_shim(
                 run.item,
                 path.display()
             ));
-            if !cfg!(mutant = "mutant_loop_process_row_after_spawn") {
+            if !bosun_mutant::mutant!("mutant_loop_process_row_after_spawn") {
                 process_gone(shared, run, &path).await;
             }
             return None;
         }
     };
-    let write = if cfg!(mutant = "mutant_loop_process_row_after_spawn") {
+    let write = if bosun_mutant::mutant!("mutant_loop_process_row_after_spawn") {
         Write::Process(new_process(
             run,
             session_id,
@@ -2125,7 +2129,7 @@ fn background_left(run: &Run, background: &BackgroundTasks) -> Option<u32> {
         );
     }
     // Mutant (`mutant_loop_background_not_written`): the count is not written.
-    (!cfg!(mutant = "mutant_loop_background_not_written")).then_some(out)
+    (!bosun_mutant::mutant!("mutant_loop_background_not_written")).then_some(out)
 }
 
 /// Records the end of a session: the run row's exit and HEAD, its commit range (#72), the tool
@@ -2179,7 +2183,7 @@ async fn end(
         }));
     }
     // Mutant (`mutant_loop_denials_not_written`): the session's denials are not stored.
-    if !denials.is_empty() && !cfg!(mutant = "mutant_loop_denials_not_written") {
+    if !denials.is_empty() && !bosun_mutant::mutant!("mutant_loop_denials_not_written") {
         writes.push(Write::RunDenials(RunDenials {
             item: run.item.clone(),
             attempt: run.attempt,
@@ -2196,7 +2200,9 @@ async fn end(
         }));
     }
     // Mutant (`mutant_loop_window_not_written`): the window is dropped.
-    if let Some(window) = window.filter(|_| !cfg!(mutant = "mutant_loop_window_not_written")) {
+    if let Some(window) =
+        window.filter(|_| !bosun_mutant::mutant!("mutant_loop_window_not_written"))
+    {
         writes.push(Write::LimitWindow(window));
     }
     if let Err(e) = shared.deps.writer.write(writes).await {

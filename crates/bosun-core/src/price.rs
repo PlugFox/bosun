@@ -32,7 +32,7 @@ impl Rates {
     /// The cost of `tokens` at these rates.
     #[must_use]
     pub fn cost(&self, tokens: &Tokens) -> Cost {
-        let cache_write_1h = if cfg!(mutant = "mutant_core_1h_as_5m") {
+        let cache_write_1h = if bosun_mutant::mutant!("mutant_core_1h_as_5m") {
             self.cache_write_5m
         } else {
             self.cache_write_1h
@@ -313,7 +313,7 @@ impl PriceTable {
     fn select_exact(&self, model: &str, ts_ms: i64, prompt_size: u64) -> Option<&PriceRow> {
         let applies = |row: &&PriceRow| match row.prompt_threshold {
             None => true,
-            Some(_) if cfg!(mutant = "mutant_core_no_threshold") => false,
+            Some(_) if bosun_mutant::mutant!("mutant_core_no_threshold") => false,
             Some(threshold) => prompt_size > threshold,
         };
         self.rows

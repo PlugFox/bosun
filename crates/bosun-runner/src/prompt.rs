@@ -169,7 +169,7 @@ needs is in it. If something you need is missing, call `ask_question` instead of
 
 /// Whether a comment is prompt input: not one of the daemon's, by node id or by hidden key.
 fn is_prompt_input(comment: &Comment, daemon_ids: &BTreeSet<String>) -> bool {
-    if cfg!(mutant = "mutant_runner_inline_daemon_comments") {
+    if bosun_mutant::mutant!("mutant_runner_inline_daemon_comments") {
         // Mutant: the daemon's comments are inlined like the user's.
         return true;
     }
@@ -244,7 +244,7 @@ fn unquotable(c: char) -> bool {
         return true;
     }
     // Mutant (`mutant_runner_conflict_files_keep_format_chars`): only Cc is dropped.
-    if cfg!(mutant = "mutant_runner_conflict_files_keep_format_chars") {
+    if bosun_mutant::mutant!("mutant_runner_conflict_files_keep_format_chars") {
         return false;
     }
     matches!(
@@ -279,7 +279,7 @@ fn unquotable(c: char) -> bool {
 /// A name quoted in the conflict section as inert data: the characters [`unquotable`] names
 /// removed, cut to [`CONFLICT_FILE_CHARS`] characters, inside backticks.
 fn inert(name: &str) -> String {
-    if cfg!(mutant = "mutant_runner_conflict_files_raw") {
+    if bosun_mutant::mutant!("mutant_runner_conflict_files_raw") {
         // Mutant (`mutant_runner_conflict_files_raw`): the name goes in as it is.
         return format!("`{name}`");
     }
@@ -328,7 +328,7 @@ fn conflict_section(conflict: &Conflict) -> String {
 pub fn build(input: &PromptInput) -> Prompt {
     let mut user = String::new();
     if let Some(conflict) = &input.conflict
-        && !cfg!(mutant = "mutant_runner_prompt_without_conflict")
+        && !bosun_mutant::mutant!("mutant_runner_prompt_without_conflict")
     {
         // Mutant (`mutant_runner_prompt_without_conflict`): the conflict is not mentioned.
         user.push_str(&conflict_section(conflict));
@@ -377,7 +377,7 @@ pub fn build(input: &PromptInput) -> Prompt {
     }
     // Mutant (`mutant_runner_prompt_without_background`): the sentence is left out.
     let background = input.previous_background_out;
-    if background > 0 && !cfg!(mutant = "mutant_runner_prompt_without_background") {
+    if background > 0 && !bosun_mutant::mutant!("mutant_runner_prompt_without_background") {
         let tasks = if background == 1 { "task" } else { "tasks" };
         let _ = write!(
             user,
@@ -397,11 +397,11 @@ pub fn build(input: &PromptInput) -> Prompt {
     }
     system.push_str(EXIT_PROTOCOL);
     // Mutant (`mutant_runner_prompt_without_provenance_rule`): the bullet is left out.
-    if !cfg!(mutant = "mutant_runner_prompt_without_provenance_rule") {
+    if !bosun_mutant::mutant!("mutant_runner_prompt_without_provenance_rule") {
         system.push_str(PROVENANCE_RULE);
     }
     // Mutant (`mutant_runner_prompt_without_item_section`): the section is left out.
-    if !cfg!(mutant = "mutant_runner_prompt_without_item_section") {
+    if !bosun_mutant::mutant!("mutant_runner_prompt_without_item_section") {
         system.push_str(&item_section(input));
     }
 
@@ -477,7 +477,7 @@ fn compaction(input: &PromptInput) -> String {
         input.attempt, input.max_attempts
     );
     // Mutant (`mutant_runner_compaction_without_silence`): the paragraph is left out.
-    if !cfg!(mutant = "mutant_runner_compaction_without_silence") {
+    if !bosun_mutant::mutant!("mutant_runner_compaction_without_silence") {
         let _ = write!(out, "\n{SILENCE}\n");
     }
     out

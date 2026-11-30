@@ -15,7 +15,7 @@ impl Loop {
         // The item left the loop: its session slot is given back (#9, #10).
         // Mutant (`mutant_loop_slot_kept`): the slot is never given back.
         if let Some(seat) = &self.seat
-            && !cfg!(mutant = "mutant_loop_slot_kept")
+            && !bosun_mutant::mutant!("mutant_loop_slot_kept")
         {
             seat.release();
         }
@@ -34,7 +34,7 @@ impl Loop {
         let done = matches!(cur.item.state, State::Done(_));
         // Mutant (`mutant_loop_release_before_teardown`): the leases go before the worktree's
         // teardown, which then runs under the shared build without them.
-        if cfg!(mutant = "mutant_loop_release_before_teardown")
+        if bosun_mutant::mutant!("mutant_loop_release_before_teardown")
             && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some())
         {
             self.release_leases(&cur.item.id, true).await;
@@ -47,7 +47,7 @@ impl Loop {
             let aside = (!done).then_some(&cur.item.id);
             // The clone's offer of a landed commit goes whatever the item's end: a landing
             // killed while deferred, or one a crashed daemon left (#8, E14).
-            if !cfg!(mutant = "mutant_loop_keep_landing_ref") {
+            if !bosun_mutant::mutant!("mutant_loop_keep_landing_ref") {
                 let (clone, offered) = (wt.workspace.clone_path(), git::landing_ref(&cur.item.id));
                 let dropped = blocking(move || {
                     bosun_git::Git::new(clone).run(&["update-ref", "-d", &offered], None)
@@ -63,7 +63,7 @@ impl Loop {
             self.close_worktree(wt, aside).await;
             // Its leases are held through its verdicts, its landing and its teardown (#8, E1):
             // until now.
-            if !cfg!(mutant = "mutant_loop_release_before_teardown") {
+            if !bosun_mutant::mutant!("mutant_loop_release_before_teardown") {
                 self.release_leases(&cur.item.id, true).await;
             }
         } else if !done && let Some(claimed) = &cur.claimed {
@@ -115,7 +115,7 @@ impl Loop {
         let known = self
             .known
             .as_ref()
-            .filter(|_| !cfg!(mutant = "mutant_loop_removed_repo_release_unwatched"))
+            .filter(|_| !bosun_mutant::mutant!("mutant_loop_removed_repo_release_unwatched"))
             .map(|(repo, identity)| (repo, identity));
         let Some((repo, identity)) = found.or(known).filter(|_| watch) else {
             leases.release(&holder).await;
@@ -151,7 +151,7 @@ impl Loop {
                 since_ms,
             );
             // Mutant (`mutant_leases_watch_inline`): the loop awaits the watch.
-            if cfg!(mutant = "mutant_leases_watch_inline") {
+            if bosun_mutant::mutant!("mutant_leases_watch_inline") {
                 task.await;
             } else {
                 tokio::spawn(task);
@@ -299,7 +299,7 @@ impl Loop {
                 {
                     // Mutant (`mutant_loop_slot_not_reseated`): the recovered item's seat is
                     // left idle, and another loop of the identity claims beside it.
-                    if cfg!(mutant = "mutant_loop_slot_not_reseated") {
+                    if bosun_mutant::mutant!("mutant_loop_slot_not_reseated") {
                         seat.polled(repo.priority, identity.sessions, false);
                     } else {
                         seat.recovered(identity.sessions);
@@ -315,7 +315,7 @@ impl Loop {
         let clock = &self.shared.deps.clock;
         let gap = self.gaps.observe(clock.wall_ms(), clock.mono());
         if let Some(gap) = gap
-            && !cfg!(mutant = "mutant_loop_skip_wake_check")
+            && !bosun_mutant::mutant!("mutant_loop_skip_wake_check")
         {
             // Mutant (`mutant_loop_skip_wake_check`): the child is not revalidated after a sleep.
             self.revalidate(gap).await;
@@ -334,7 +334,7 @@ impl Loop {
             // The user's commands on the item in flight, and a card gone from the board (#106),
             // at the board's active pace.
             let now = self.shared.deps.clock.mono();
-            if self.pace.due(now) && !cfg!(mutant = "mutant_loop_no_midrun_poll") {
+            if self.pace.due(now) && !bosun_mutant::mutant!("mutant_loop_no_midrun_poll") {
                 // Mutant (`mutant_loop_no_midrun_poll`): the board is not read while an item is
                 // in flight.
                 self.sync_board().await;

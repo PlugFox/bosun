@@ -88,11 +88,24 @@ pub(crate) struct AddArgs {
     /// The least time between two of its messages, in seconds.
     #[arg(long = "min-gap", value_name = "SECONDS", default_value_t = 60)]
     min_gap: u64,
-    /// Mutant `mutant_cli_notify_secret_argument` (#9): the secret as an option, where every
-    /// process list and shell history shows it.
-    #[cfg(mutant = "mutant_cli_notify_secret_argument")]
-    #[arg(long, value_name = "SECRET")]
+    /// Never given: the secret is read from standard input. Mutant
+    /// `mutant_cli_notify_secret_argument` (#9) takes it as this option, where every process
+    /// list and shell history shows it; without the mutant the option is hidden and refused.
+    #[arg(long, value_name = "SECRET", hide = !SECRET_OPTION, value_parser = secret_option)]
     secret: Option<String>,
+}
+
+/// Whether `--secret` is taken: only under the mutant.
+const SECRET_OPTION: bool = bosun_mutant::mutant!("mutant_cli_notify_secret_argument");
+
+/// The value of `--secret`, refused unless [`SECRET_OPTION`].
+fn secret_option(value: &str) -> Result<String, String> {
+    if SECRET_OPTION {
+        // Mutant (`mutant_cli_notify_secret_argument`): the secret is taken from the arguments.
+        Ok(value.to_owned())
+    } else {
+        Err("the secret is read from standard input, never from the arguments".to_owned())
+    }
 }
 
 #[derive(Debug, Args)]
@@ -130,15 +143,9 @@ pub(crate) fn read_secret(mut input: impl BufRead) -> Result<String, Failure> {
 }
 
 /// The secret given as an argument: never, but under the mutant.
-#[allow(clippy::unnecessary_wraps, reason = "the mutant gives one")]
 fn argument(args: &AddArgs) -> Option<String> {
-    #[cfg(mutant = "mutant_cli_notify_secret_argument")]
-    return args.secret.clone();
-    #[cfg(not(mutant = "mutant_cli_notify_secret_argument"))]
-    {
-        let _ = args;
-        None
-    }
+    // `--secret` parses only under the mutant (`secret_option`), so this is `None` without it.
+    args.secret.clone()
 }
 
 /// The identity a write names: `--identity`, required.

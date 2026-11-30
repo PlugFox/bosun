@@ -58,7 +58,7 @@ impl Default for Policy {
 impl Policy {
     /// The effective policy for the listed entries: [`ALWAYS_PROTECTED`] is added.
     pub(crate) fn new(mut protected: BTreeSet<String>, push: bool, census: Option<Census>) -> Self {
-        if !cfg!(mutant = "mutant_config_gitignore_unprotected") {
+        if !bosun_mutant::mutant!("mutant_config_gitignore_unprotected") {
             protected.insert(ALWAYS_PROTECTED.to_owned());
         }
         Self {

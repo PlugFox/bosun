@@ -340,6 +340,16 @@ enum Format {
     Md,
 }
 
+/// The name of the command `restart-item`.
+const RESTART_ITEM: &str = if bosun_mutant::mutant!("mutant_cli_action_without_command") {
+    // Mutant (`mutant_cli_action_without_command`): the action `item.restart` has no command
+    // `bosun restart-item`; a switch is an expression, so the variant stays, hidden and under
+    // another name.
+    "restart-item-under-a-mutant"
+} else {
+    "restart-item"
+};
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// The ingest of transcripts.
@@ -381,8 +391,7 @@ enum Command {
     #[command(after_help = EXIT_CODES)]
     Kill(control::KillArgs),
     /// Restarts an item in flight: kills its session, takes a new snapshot, starts again.
-    #[cfg(not(mutant = "mutant_cli_action_without_command"))]
-    #[command(after_help = EXIT_CODES)]
+    #[command(name = RESTART_ITEM, hide = RESTART_ITEM != "restart-item", after_help = EXIT_CODES)]
     RestartItem(control::RestartArgs),
     /// Per repository: its state, the item in flight, the last verdict and the hold.
     #[command(after_help = EXIT_CODES)]
@@ -627,9 +636,24 @@ impl Tokens {
         }
     }
 
+    /// The sections of `all`, one an identity: `all` itself, but under the mutant.
+    fn sections(all: Vec<Self>) -> Vec<Self> {
+        if bosun_mutant::mutant!("mutant_cli_sum_identities") {
+            // Mutant (`mutant_cli_sum_identities`): one section for every identity.
+            all.into_iter()
+                .reduce(|mut first, next| {
+                    first.absorb(next);
+                    first
+                })
+                .into_iter()
+                .collect()
+        } else {
+            all
+        }
+    }
+
     /// Mutant `mutant_cli_sum_identities` (#25): the next identity's rows and sums are added
     /// to this section instead of getting one of their own.
-    #[cfg(mutant = "mutant_cli_sum_identities")]
     fn absorb(&mut self, next: Self) {
         let (a, b) = (&mut self.summary.total, &next.summary.total);
         a.messages += b.messages;
@@ -789,7 +813,6 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Pause(args) => control::pause(global, args, true).await,
         Command::Resume(args) => control::pause(global, args, false).await,
         Command::Kill(args) => control::kill(global, args).await,
-        #[cfg(not(mutant = "mutant_cli_action_without_command"))]
         Command::RestartItem(args) => control::restart_item(global, args).await,
         Command::Status => work::status(global).await,
         Command::Queue(args) => work::queue(global, args).await,
@@ -911,16 +934,7 @@ async fn run(cli: Cli, now_ms: i64) -> Result<String, Failure> {
             for name in &names {
                 all.push(tokens(&mut client, name, args, global.format, now_ms).await?);
             }
-            #[cfg(mutant = "mutant_cli_sum_identities")]
-            let all: Vec<Tokens> = all
-                .into_iter()
-                .reduce(|mut first, next| {
-                    first.absorb(next);
-                    first
-                })
-                .into_iter()
-                .collect();
-            for section in all {
+            for section in Tokens::sections(all) {
                 let mut text = String::new();
                 section.text(&mut text);
                 sections.push(Section {
@@ -1002,7 +1016,9 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         // Mutant (`mutant_cli_hook_parse_error_exits_usage`): the hook's parse error is not
         // swallowed, so it exits 2 as any other command's.
-        Err(_) if claude_hook && !cfg!(mutant = "mutant_cli_hook_parse_error_exits_usage") => {
+        Err(_)
+            if claude_hook && !bosun_mutant::mutant!("mutant_cli_hook_parse_error_exits_usage") =>
+        {
             return ExitCode::SUCCESS;
         }
         Err(e) => {

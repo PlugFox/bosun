@@ -249,7 +249,7 @@ impl<'a> Providers<'a> {
         let first = *self.first.get_or_insert(provider);
         // Mutant (`mutant_heat_metrics_mix_providers`): every row is filed under the first
         // provider seen, so two providers' rows are folded together.
-        if cfg!(mutant = "mutant_heat_metrics_mix_providers") {
+        if bosun_mutant::mutant!("mutant_heat_metrics_mix_providers") {
             first
         } else {
             provider
@@ -355,7 +355,7 @@ impl<'a> Folds<'a> {
             group.calls += 1;
             // Mutant (`mutant_heat_error_rate_counts_all_calls`): every call counts as an error.
             group.errors += u64::from(
-                j.call.is_error || cfg!(mutant = "mutant_heat_error_rate_counts_all_calls"),
+                j.call.is_error || bosun_mutant::mutant!("mutant_heat_error_rate_counts_all_calls"),
             );
             let session = group.sessions.entry(&j.message.session).or_default();
             for path in j.reads() {
@@ -467,7 +467,7 @@ fn session_metrics(out: &mut Vec<Metric>, key: Key<'_>, group: &Group<'_>) {
         let mut row = metric(key, &FINDING_TOKENS, tokens, sessions, tokens / sessions);
         // Mutant (`mutant_heat_metric_estimate_as_exact`): the tokens guessed from bytes are
         // labelled exact.
-        if !cfg!(mutant = "mutant_heat_metric_estimate_as_exact") {
+        if !bosun_mutant::mutant!("mutant_heat_metric_estimate_as_exact") {
             row.exactness = Exactness::Estimate;
             row.bytes_per_token = Some(BYTES_PER_TOKEN);
         }

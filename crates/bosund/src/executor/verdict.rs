@@ -70,7 +70,7 @@ impl Spawner for Reporting<'_> {
 
 /// The verdict command the run executes: the snapshot's (#5).
 fn command(shared: &Shared, claimed: &Claimed, item: &ItemId) -> String {
-    if cfg!(mutant = "mutant_loop_live_verdict") {
+    if bosun_mutant::mutant!("mutant_loop_live_verdict") {
         // Mutant: the verdict is read from the live card, not from the snapshot.
         let live = item
             .0
@@ -91,7 +91,7 @@ pub(crate) fn run_result(outcome: Outcome) -> RunResult {
         Outcome::Fail => RunResult::Fail,
         Outcome::Timeout => RunResult::Timeout,
         // Mutant (`mutant_loop_unready_counts`): the not-ready code counts as a failure.
-        Outcome::Unready if cfg!(mutant = "mutant_loop_unready_counts") => RunResult::Fail,
+        Outcome::Unready if bosun_mutant::mutant!("mutant_loop_unready_counts") => RunResult::Fail,
         Outcome::Unready => RunResult::Unready,
     }
 }
@@ -144,7 +144,7 @@ pub(crate) async fn verdict(
             shared.trouble(format!("the verdict of {}: its leases: {e}", run.item));
             // Mutant (`mutant_loop_lease_refusal_fails_verdict`): the refusal is a failed run,
             // which counts an attempt.
-            if cfg!(mutant = "mutant_loop_lease_refusal_fails_verdict") {
+            if bosun_mutant::mutant!("mutant_loop_lease_refusal_fails_verdict") {
                 return fail();
             }
             return (Event::ConfigChanged, Vec::new());
@@ -169,14 +169,14 @@ pub(crate) async fn verdict(
     };
     // Mutant (`mutant_loop_verdict_in_item_worktree`): the verdict runs among what the session
     // left in the item's worktree.
-    let cwd = if cfg!(mutant = "mutant_loop_verdict_in_item_worktree") {
+    let cwd = if bosun_mutant::mutant!("mutant_loop_verdict_in_item_worktree") {
         claimed.workdir.as_path()
     } else {
         checkout.path()
     };
     let ran = run_in(shared, config, claimed, run, kill.clone(), cwd).await;
     // Mutant (`mutant_loop_keep_verdict_checkout`): the checkout is left behind.
-    if !cfg!(mutant = "mutant_loop_keep_verdict_checkout") {
+    if !bosun_mutant::mutant!("mutant_loop_keep_verdict_checkout") {
         // A quarantine is reported by the workspace; the run's result stands. A kill of the run
         // ends its teardown too.
         checkout.close(shared, identity, Some(&mut kill)).await;
@@ -225,7 +225,7 @@ async fn make_checkout(
             // Mutant (`mutant_loop_floor_is_setup_failure`): it is a setup failure.
             Err(Unopened::Error(workspace::Error::Worktree(
                 bosun_git::worktree::Error::BelowFloor { free, floor, .. },
-            ))) if !cfg!(mutant = "mutant_loop_floor_is_setup_failure") => {
+            ))) if !bosun_mutant::mutant!("mutant_loop_floor_is_setup_failure") => {
                 if !waiting {
                     waiting = true;
                     shared.trouble(format!(
@@ -343,7 +343,7 @@ async fn run_in(
         env.iter().map(|(k, v)| (k.into(), v.to_owned())).collect();
     // The shared build directory (E1), and the checkout's files made newer than its last build.
     // Mutant (`mutant_loop_no_build_env`): the directory is not injected into the run.
-    let inject = !cfg!(mutant = "mutant_loop_no_build_env");
+    let inject = !bosun_mutant::mutant!("mutant_loop_no_build_env");
     if let Err(e) = workspace::shared_build(repo, cwd, &mut vars, inject).await {
         shared.trouble(format!("the verdict of {}: {e}", run.item));
         return (fail(RunResult::Fail), Vec::new());
@@ -428,7 +428,7 @@ async fn run_in(
         let mut writes = killed_in_check(run, &verdict, key);
         // Mutant (`mutant_verdict_kill_in_device_check_records_at_call_site`): the call site
         // records the killed run as not ready whatever the helper decided.
-        if cfg!(mutant = "mutant_verdict_kill_in_device_check_records_at_call_site") {
+        if bosun_mutant::mutant!("mutant_verdict_kill_in_device_check_records_at_call_site") {
             writes.extend(ended_writes(run, &verdict, RunResult::Unready));
         }
         if !writes.is_empty()
@@ -510,7 +510,7 @@ const KILLED: RunResult = RunResult::Fail;
 fn killed_in_check(run: &Run, verdict: &VerdictRun, child: Option<ProcessKey>) -> Vec<Write> {
     // Mutant (`mutant_verdict_kill_in_device_check_recorded`): the killed run is recorded as not
     // ready again.
-    if cfg!(mutant = "mutant_verdict_kill_in_device_check_recorded") {
+    if bosun_mutant::mutant!("mutant_verdict_kill_in_device_check_recorded") {
         return ended_writes(run, verdict, RunResult::Unready);
     }
     child

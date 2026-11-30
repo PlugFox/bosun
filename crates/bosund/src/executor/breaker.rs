@@ -54,10 +54,11 @@ impl Streak {
     /// the streak then starts again from zero.
     pub(super) fn observe(&mut self, end: SessionEnd, (sessions, within): (u32, Duration)) -> bool {
         // Mutant (`mutant_loop_fast_death_counts_kills`): a session the daemon killed counts.
-        let by_itself = end.by_itself || cfg!(mutant = "mutant_loop_fast_death_counts_kills");
+        let by_itself =
+            end.by_itself || bosun_mutant::mutant!("mutant_loop_fast_death_counts_kills");
         if end.crashed && by_itself && end.lived < within {
             self.count += 1;
-        } else if !cfg!(mutant = "mutant_loop_fast_death_streak_never_resets") {
+        } else if !bosun_mutant::mutant!("mutant_loop_fast_death_streak_never_resets") {
             // Mutant (`mutant_loop_fast_death_streak_never_resets`): an end that should reset
             // the streak leaves it.
             self.count = 0;
@@ -104,7 +105,7 @@ impl Loop {
     /// breaker, which then pauses the repository and says so.
     async fn fast_death(&mut self, item: &ItemId, event: Event, end: SessionEnd) -> Event {
         // Mutant (`mutant_loop_no_fast_death_breaker`): nothing is observed.
-        if cfg!(mutant = "mutant_loop_no_fast_death_breaker") {
+        if bosun_mutant::mutant!("mutant_loop_no_fast_death_breaker") {
             return event;
         }
         let daemon = &self.config().daemon;
@@ -160,7 +161,7 @@ impl Loop {
         at_ms: i64,
     ) {
         // Mutant (`mutant_loop_no_breaker_notice`): the breaker's pause queues nothing.
-        if cfg!(mutant = "mutant_loop_no_breaker_notice") {
+        if bosun_mutant::mutant!("mutant_loop_no_breaker_notice") {
             return;
         }
         let notice = bosun_store::NewNotice {

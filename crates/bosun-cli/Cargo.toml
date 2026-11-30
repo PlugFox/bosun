@@ -15,6 +15,7 @@ path = "src/main.rs"
 # A client (#12): bosun-client, bosun-api and bosun-config only, plus bosun-tui for `bosun tui`
 # (#73), itself a client under the same rule; `cargo xtask check-deps` enforces it.
 [dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
 bosun-api = { path = "../bosun-api" }
 bosun-client = { path = "../bosun-client" }
 bosun-config = { path = "../bosun-config" }

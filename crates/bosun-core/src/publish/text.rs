@@ -163,13 +163,10 @@ fn longest_backtick_run(s: &str) -> usize {
 /// The length of a backtick fence around `content`: longer than any backtick run in it, and at
 /// least `min`.
 pub(super) fn fence_len(content: &str, min: usize) -> usize {
-    #[cfg(mutant = "mutant_publish_short_fence")]
-    {
-        let _ = content;
+    if bosun_mutant::mutant!("mutant_publish_short_fence") {
+        // Mutant (`mutant_publish_short_fence`): the fence ignores the backticks inside.
         min
-    }
-    #[cfg(not(mutant = "mutant_publish_short_fence"))]
-    {
+    } else {
         min.max(longest_backtick_run(content) + 1)
     }
 }

@@ -21,6 +21,7 @@ projects_v2 = ["dep:serde_json"]
 testsuite = []
 
 [dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
 # The hidden key marker of the daemon's comments (`bosun_core::publish`, #56): one format for
 # every backend and for the prompt builder.
 bosun-core = { path = "../bosun-core" }

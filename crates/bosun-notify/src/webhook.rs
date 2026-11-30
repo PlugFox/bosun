@@ -87,7 +87,7 @@ const VERSION: u64 = 1;
 #[must_use]
 pub fn redacted_url(url: &str) -> String {
     // Mutant (`mutant_webhook_query_shown`): the URL is returned as it is.
-    if cfg!(mutant = "mutant_webhook_query_shown") {
+    if bosun_mutant::mutant!("mutant_webhook_query_shown") {
         return url.to_owned();
     }
     match url.split_once('?') {
@@ -138,7 +138,7 @@ fn check_url(url: &str) -> Result<Uri, String> {
         ));
     }
     // Mutant (`mutant_webhook_http_anywhere`): http to any host is accepted.
-    if scheme == "http" && !cfg!(mutant = "mutant_webhook_http_anywhere") {
+    if scheme == "http" && !bosun_mutant::mutant!("mutant_webhook_http_anywhere") {
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         let loopback = bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
         if !loopback {
@@ -226,7 +226,7 @@ impl Webhook {
     fn post(&self, post: &Post, left: Duration) -> Result<(), SendError> {
         // Mutant (`mutant_webhook_signs_other_bytes`): the signature is over
         // `serde_json::to_string_pretty` of the body while the compact body is sent.
-        let signed = if cfg!(mutant = "mutant_webhook_signs_other_bytes") {
+        let signed = if bosun_mutant::mutant!("mutant_webhook_signs_other_bytes") {
             serde_json::from_str::<Value>(&post.body)
                 .and_then(|v| serde_json::to_string_pretty(&v))
                 .unwrap_or_default()
@@ -274,7 +274,7 @@ impl Webhook {
     fn notice(batch: &Batch<'_>, queued: &crate::Queued) -> Post {
         // Mutant (`mutant_webhook_delivery_random`): each POST gets a fresh random delivery id
         // (`crate::entry_id()`).
-        let delivery = if cfg!(mutant = "mutant_webhook_delivery_random") {
+        let delivery = if bosun_mutant::mutant!("mutant_webhook_delivery_random") {
             format!(
                 "{}-{}",
                 batch.identity,
@@ -310,7 +310,7 @@ fn answer(request: &str, status: u16, retry_after: Option<Duration>) -> Result<(
         200..=299 => Ok(()),
         429 => {
             // Mutant (`mutant_webhook_ignore_retry_after`): the header is ignored.
-            let after = if cfg!(mutant = "mutant_webhook_ignore_retry_after") {
+            let after = if bosun_mutant::mutant!("mutant_webhook_ignore_retry_after") {
                 None
             } else {
                 retry_after

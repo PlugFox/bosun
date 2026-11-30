@@ -62,14 +62,14 @@ pub(crate) fn may_end(
     now_ms: i64,
 ) -> bool {
     // Mutant (`mutant_reload_removed_loop_runs_on`): the loop never stops.
-    if cfg!(mutant = "mutant_reload_removed_loop_runs_on") {
+    if bosun_mutant::mutant!("mutant_reload_removed_loop_runs_on") {
         return false;
     }
     let Some(since) = gone_since_ms else {
         return false;
     };
     // Mutant (`mutant_reload_removed_outbox_dropped`): the pending writes are not looked at.
-    let sent = pending_writes == 0 || cfg!(mutant = "mutant_reload_removed_outbox_dropped");
+    let sent = pending_writes == 0 || bosun_mutant::mutant!("mutant_reload_removed_outbox_dropped");
     !in_flight && (sent || now_ms.saturating_sub(since) >= REMOVED_GRACE_MS)
 }
 
@@ -165,7 +165,7 @@ impl Make for Kit {
             failpoint: None,
         };
         // Mutant (`mutant_loops_live_per_repo`): each loop gets a set of its own.
-        let live = if cfg!(mutant = "mutant_loops_live_per_repo") {
+        let live = if bosun_mutant::mutant!("mutant_loops_live_per_repo") {
             Arc::new(executor::Live::default())
         } else {
             self.live.clone()
@@ -269,7 +269,8 @@ pub(crate) fn steps(
     running: &BTreeSet<String>,
 ) -> Vec<Step> {
     // Mutant (`mutant_reload_removed_stays_listed`): nothing is dropped.
-    let dropped: BTreeSet<&String> = if cfg!(mutant = "mutant_reload_removed_stays_listed") {
+    let dropped: BTreeSet<&String> = if bosun_mutant::mutant!("mutant_reload_removed_stays_listed")
+    {
         BTreeSet::new()
     } else {
         listed
@@ -283,7 +284,8 @@ pub(crate) fn steps(
             continue;
         }
         // Mutant (`mutant_reload_add_unserved_identity`): the identity is not looked at.
-        if !served.contains(&repo.identity) && !cfg!(mutant = "mutant_reload_add_unserved_identity")
+        if !served.contains(&repo.identity)
+            && !bosun_mutant::mutant!("mutant_reload_add_unserved_identity")
         {
             continue;
         }
@@ -295,14 +297,14 @@ pub(crate) fn steps(
             .map(|(other, _)| other.clone());
         match behind {
             // Mutant (`mutant_reload_add_beside_running`): a rename runs beside the old loop.
-            Some(behind) if !cfg!(mutant = "mutant_reload_add_beside_running") => {
+            Some(behind) if !bosun_mutant::mutant!("mutant_reload_add_beside_running") => {
                 steps.push(Step::Wait {
                     name: name.clone(),
                     behind,
                 });
             }
             // Mutant (`mutant_reload_add_not_started`): nothing is added.
-            _ if cfg!(mutant = "mutant_reload_add_not_started") => {}
+            _ if bosun_mutant::mutant!("mutant_reload_add_not_started") => {}
             _ => steps.push(Step::Add(name.clone())),
         }
     }
@@ -313,7 +315,7 @@ pub(crate) fn steps(
 /// daemon's start makes of every checkout (`control::issue`), for this one.
 pub(crate) fn admit(operator_file: &Path, repo: &Repo) -> Result<(), String> {
     // Mutant (`mutant_reload_add_token_inside`): every checkout is admitted.
-    if cfg!(mutant = "mutant_reload_add_token_inside") {
+    if bosun_mutant::mutant!("mutant_reload_add_token_inside") {
         return Ok(());
     }
     crate::control::outside_checkouts(operator_file, &[repo.path.as_path()])
@@ -394,7 +396,7 @@ impl Loops {
     pub(crate) fn start(&mut self, name: &str, repo: &Repo, served: &Served) -> bool {
         let board = match served.repos.snapshot().boards.get(name) {
             // Mutant (`mutant_loops_board_rebuilt`): the loop builds a board of its own.
-            Some(Ok(_)) if cfg!(mutant = "mutant_loops_board_rebuilt") => {
+            Some(Ok(_)) if bosun_mutant::mutant!("mutant_loops_board_rebuilt") => {
                 match executor::board::Board::of(&self.config.borrow(), repo) {
                     Ok(board) => board,
                     Err(_) => return false,
@@ -464,7 +466,7 @@ impl Loops {
             // Mutant (`mutant_loops_readded_not_restarted`): an end for removal is handled as
             // any other end, and a repository configured again meanwhile stays without a loop.
             if let Some((name, executor::End::Removed)) = ended.take()
-                && !cfg!(mutant = "mutant_loops_readded_not_restarted")
+                && !bosun_mutant::mutant!("mutant_loops_readded_not_restarted")
             {
                 self.restart(&state, &now, &name);
             }

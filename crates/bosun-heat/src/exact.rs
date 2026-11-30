@@ -69,9 +69,9 @@ pub async fn exact(
     for row in &in_scope {
         sections.add(&table, row);
     }
-    #[cfg(mutant = "mutant_report_merge_estimates")]
-    {
-        // Mutant: the estimated cost of tool results folded into the exact total.
+    if bosun_mutant::mutant!("mutant_report_merge_estimates") {
+        // Mutant (`mutant_report_merge_estimates`): the estimated cost of tool results folded
+        // into the exact total.
         let calls = reader.tool_calls(scope.from_ms, scope.to_ms).await?;
         sections.total.cost =
             sections.total.cost + crate::estimate::total_cost(&table, &in_scope, &calls);
@@ -449,11 +449,11 @@ fn agreement(
     // Main transcript plus every sub-agent: the provider's totals include sub-agents (#3).
     let mut transcripts: BTreeMap<(&str, &str), Transcripts> = BTreeMap::new();
     for window in windows {
-        if cfg!(mutant = "mutant_report_main_only") && window.agent.is_some() {
+        if bosun_mutant::mutant!("mutant_report_main_only") && window.agent.is_some() {
             // Mutant: the agreement sees the main transcript only.
             continue;
         }
-        if !window.in_window && !cfg!(mutant = "mutant_report_no_window") {
+        if !window.in_window && !bosun_mutant::mutant!("mutant_report_no_window") {
             // Mutant `mutant_report_no_window`: every message of the session is compared.
             continue;
         }

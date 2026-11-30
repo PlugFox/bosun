@@ -235,7 +235,7 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, bool)>) -> Result<(), String> {
 
 /// Every problem under `dir`, one line each. Empty means the fixtures are synthetic.
 pub(crate) fn lint(dir: &Path) -> Result<Vec<String>, String> {
-    if cfg!(mutant = "mutant_fixture_lint_off") {
+    if bosun_mutant::mutant!("mutant_fixture_lint_off") {
         // Mutant: the lint accepts everything.
         return Ok(Vec::new());
     }

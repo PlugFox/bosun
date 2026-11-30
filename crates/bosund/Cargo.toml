@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
 bosun-api = { path = "../bosun-api" }
 bosun-client = { path = "../bosun-client" }
 bosun-config = { path = "../bosun-config" }

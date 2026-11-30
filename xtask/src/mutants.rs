@@ -1,20 +1,31 @@
 //! The mutant job of #12, with the runner rules of #15.
 //!
-//! A mutant is a check that must go red when a mechanism is disabled. Each one is a value of
-//! the one cfg key `mutant` (`--cfg mutant="mutant_<name>"`, never a cargo feature; the code
-//! tests it with `cfg!(mutant = "mutant_<name>")` or `#[cfg(mutant = "mutant_<name>")]`), the
-//! package whose code it changes, and the check that must go red. For each mutant the runner, both without and with the cfg:
+//! A mutant is a check that must go red when a mechanism is disabled. Each one is a name, whose
+//! build-time variable `BOSUN_MUTANT_<name>` switches it on (never a cargo feature; the code
+//! tests it with `bosun_mutant::mutant!("mutant_<name>")`, see the crate `bosun-mutant`), the
+//! package whose code it changes, and the check that must go red. For each mutant the runner,
+//! both without and with the switch:
 //!
 //! 1. builds the package's tests (`cargo test -p <package> --no-run`), which must succeed: a
 //!    mutant that merely breaks the build is not red, it is broken;
-//! 2. runs the check, which must pass without the cfg and fail with it.
+//! 2. runs the check, which must pass without the switch and fail with it.
 //!
-//! Each mutant builds in a target directory of its own, `target/mutants/<name>`, so the changed
-//! `RUSTFLAGS` do not invalidate the main cache; the unmutated steps share
-//! `target/mutants/baseline`. Once a mutant is judged its directory is deleted (#264), so a shard
-//! holds the baseline and one mutant's build at a time; `--keep` keeps them, for a session that
-//! reruns one mutant while it fixes its check. A build that failed because the disk is full says
-//! so (`no space left on device`) rather than calling the mutant broken.
+//! Every step removes the `BOSUN_MUTANT_*` variables it inherits, so none reaches the baseline;
+//! the mutated steps then set their own (to `1`). Only the crates that switch that mutant read
+//! the variable (rustc records the read in their dep-info), so every step shares one target
+//! directory, `target/mutants/shared`: the dependencies are built once, and a mutant rebuilds
+//! only the crates that switch it and those that depend on them (and the same again for the next
+//! baseline). `RUSTFLAGS` from the environment passes through unchanged. Before #298 the switch
+//! was a `--cfg` in `RUSTFLAGS`, which rebuilt every dependency for every mutant in a directory
+//! of its own.
+//!
+//! One kind of mutant still needs a cfg: a switch in a manifest (a target-specific dependency,
+//! `[target.'cfg(manifest_mutant = "mutant_<name>")'.dependencies]`), which no variable can
+//! reach. Its mutated steps add `--cfg manifest_mutant="<name>"` to `RUSTFLAGS` and build in a
+//! directory of their own, `target/mutants/<name>`, so the shared one is not rebuilt; once the
+//! mutant is judged that directory is deleted (#264), unless `--keep`. A build that failed
+//! because the disk is full says so (`no space left on device`) rather than calling the mutant
+//! broken.
 //!
 //! # The registry
 //!
@@ -41,10 +52,11 @@
 //! check) twice; the same name with another package or check is allowed.
 //! `cargo xtask mutants --list` prints the registry, one line an entry.
 //!
-//! The workspace's `unexpected_cfgs` lint declares the key once, `cfg(mutant, values(any()))`,
-//! and is never edited for a mutant. A test asserts that the registry and the values used in the
-//! source are the same set, so a misspelt name fails `cargo test -p xtask`; another refuses a
-//! bare `mutant_<name>` cfg, which would compile with its mutant never switched on.
+//! The workspace's `unexpected_cfgs` lint declares the manifest key once,
+//! `cfg(manifest_mutant, values(any()))`, and is never edited for a mutant. A test asserts that
+//! the registry and the names switched in the source are the same set, so a misspelt name fails
+//! `cargo test -p xtask`; others refuse a bare `mutant_<name>` cfg and a leftover
+//! `cfg!(mutant = "mutant_<name>")`, which would compile with their mutant never switched on.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -163,7 +175,9 @@ fn load(dir: &Path) -> Result<Vec<Mutant>, String> {
                 mutant.check.clone(),
             );
             // Mutant (`mutant_xtask_registry_duplicate_allowed`): the same entry twice passes.
-            if !seen.insert(key) && !cfg!(mutant = "mutant_xtask_registry_duplicate_allowed") {
+            if !seen.insert(key)
+                && !bosun_mutant::mutant!("mutant_xtask_registry_duplicate_allowed")
+            {
                 return Err(format!(
                     "{}: {}: the same entry (name, package and check) is registered twice",
                     path.display(),
@@ -208,7 +222,7 @@ fn read_file(issue: u32, text: &str) -> Result<Vec<Mutant>, String> {
             for (key, _) in table {
                 // Mutant (`mutant_xtask_registry_unknown_key_allowed`): an unknown key is ignored.
                 if !KEYS.contains(&key)
-                    && !cfg!(mutant = "mutant_xtask_registry_unknown_key_allowed")
+                    && !bosun_mutant::mutant!("mutant_xtask_registry_unknown_key_allowed")
                 {
                     return Err(format!("{label}: unknown key {key:?}"));
                 }
@@ -343,7 +357,9 @@ impl Outcome {
 
 fn judge(baseline: Step, mutated: Step) -> Outcome {
     match (baseline, mutated) {
-        (Step::Unbuilt { .. }, _) if cfg!(mutant = "mutant_xtask_baseline_disk_full_unnamed") => {
+        (Step::Unbuilt { .. }, _)
+            if bosun_mutant::mutant!("mutant_xtask_baseline_disk_full_unnamed") =>
+        {
             // Mutant (`mutant_xtask_baseline_disk_full_unnamed`): an unbuilt baseline never
             // names a full disk.
             Outcome::BaselineBuildFailed { disk_full: false }
@@ -352,7 +368,7 @@ fn judge(baseline: Step, mutated: Step) -> Outcome {
         (Step::Red, _) => Outcome::BaselineRed,
         (Step::Green, Step::Green) => Outcome::StaysGreen,
         (Step::Green, Step::Unbuilt { disk_full })
-            if !cfg!(mutant = "mutant_xtask_no_build_step") =>
+            if !bosun_mutant::mutant!("mutant_xtask_no_build_step") =>
         {
             Outcome::BuildFailed { disk_full }
         }
@@ -365,7 +381,7 @@ const DISK_FULL: &str = "No space left on device";
 
 /// The last line of `output` that says the disk is full, if any.
 fn disk_full_line(output: &str) -> Option<&str> {
-    if cfg!(mutant = "mutant_xtask_disk_full_unnamed") {
+    if bosun_mutant::mutant!("mutant_xtask_disk_full_unnamed") {
         // Mutant (`mutant_xtask_disk_full_unnamed`): the reason is never found.
         return None;
     }
@@ -441,7 +457,7 @@ fn tee(mut command: Command) -> Result<Ran, String> {
     let status = child
         .wait()
         .map_err(|e| format!("cannot run {}: {e}", command.get_program().display()))?;
-    if cfg!(mutant = "mutant_xtask_stderr_awaited") {
+    if bosun_mutant::mutant!("mutant_xtask_stderr_awaited") {
         // Mutant (`mutant_xtask_stderr_awaited`): the runner waits for the pipe to close, which
         // a helper the child left running holds open.
         let _ = reader.join();
@@ -462,10 +478,10 @@ fn tee(mut command: Command) -> Result<Ran, String> {
 }
 
 /// Deletes the target directory of the judged mutant `name` under the workspace `root`, unless
-/// `keep`. The baseline's directory and the empty git config stay. Returns the warning of a
-/// failed delete.
+/// `keep`: only a manifest mutant has one. The shared directory and the empty git config stay.
+/// Returns the warning of a failed delete.
 fn cleanup(root: &Path, name: &str, keep: bool) -> Option<String> {
-    if keep || name == "baseline" || cfg!(mutant = "mutant_xtask_mutant_dir_kept") {
+    if keep || name == SHARED || bosun_mutant::mutant!("mutant_xtask_mutant_dir_kept") {
         // Mutant (`mutant_xtask_mutant_dir_kept`): the cleanup deletes nothing.
         return None;
     }
@@ -481,39 +497,103 @@ fn cleanup(root: &Path, name: &str, keep: bool) -> Option<String> {
 /// git configuration and no system one, so that a developer's `filter.lfs.process` or colour
 /// cannot do the work a mutated line no longer does and keep its check green.
 fn command(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<Command, String> {
-    let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
-    let label = if mutated {
-        // `RUSTFLAGS` is split on spaces and never passes through a shell: the quotes are part
-        // of the argument rustc reads.
-        if cfg!(mutant = "mutant_xtask_runner_bare_cfg") {
-            // Mutant (`mutant_xtask_runner_bare_cfg`): the runner passes the bare name, which
-            // no source tests any more.
-            flags.push_str(" --cfg ");
-            flags.push_str(&mutant.name);
-        } else {
-            flags.push_str(" --cfg mutant=\"");
-            flags.push_str(&mutant.name);
-            flags.push('"');
-        }
-        mutant.name.as_str()
-    } else {
-        "baseline"
-    };
-    // One target directory per cfg, so that the changed RUSTFLAGS do not invalidate the main
-    // build cache.
-    let mutants = workspace_root().join("target").join("mutants");
-    let target_dir = mutants.join(label);
+    let root = workspace_root();
+    let mutants = root.join("target").join("mutants");
     let git_config = empty_git_config(&mutants)?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut command = Command::new(cargo);
     command
         .args(args)
-        .current_dir(workspace_root())
-        .env("RUSTFLAGS", flags.trim())
-        .env("CARGO_TARGET_DIR", target_dir)
+        .current_dir(&root)
         .env("GIT_CONFIG_GLOBAL", git_config)
         .env("GIT_CONFIG_NOSYSTEM", "1");
+    let own = switch(&mutant.name);
+    if !bosun_mutant::mutant!("mutant_xtask_baseline_inherits_mutant") {
+        // Mutant (`mutant_xtask_baseline_inherits_mutant`): the steps keep every mutant's
+        // variable inherited from the runner's environment, so the baseline builds with that
+        // mutant switched on.
+        command.env_remove(&own);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with(bosun_mutant::PREFIX) {
+                command.env_remove(key);
+            }
+        }
+    }
+    let mut target_dir = mutants.join(SHARED);
+    if mutated {
+        if bosun_mutant::mutant!("mutant_xtask_runner_bare_cfg") {
+            // Mutant (`mutant_xtask_runner_bare_cfg`): the runner sets the variable of the name
+            // without its `mutant_` prefix, which no switch reads.
+            command.env(switch(mutant.name.trim_start_matches("mutant_")), "1");
+        } else {
+            command.env(&own, "1");
+        }
+        if in_manifest(&root, &mutant.name) {
+            // `RUSTFLAGS` is split on spaces and never passes through a shell: the quotes are
+            // part of the argument rustc reads. A changed `RUSTFLAGS` rebuilds every crate, so
+            // these steps build in a directory of their own and leave the shared one as it is.
+            let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
+            flags.push_str(" --cfg manifest_mutant=\"");
+            flags.push_str(&mutant.name);
+            flags.push('"');
+            command.env("RUSTFLAGS", flags.trim());
+            target_dir = mutants.join(&mutant.name);
+        }
+    }
+    command.env("CARGO_TARGET_DIR", target_dir);
     Ok(command)
+}
+
+/// The build-time variable that switches the mutant `name` on, `BOSUN_MUTANT_<name>` (the
+/// crate `bosun-mutant`).
+fn switch(name: &str) -> String {
+    format!("{}{name}", bosun_mutant::PREFIX)
+}
+
+/// The target directory under `target/mutants` that every step shares, but a manifest mutant's.
+const SHARED: &str = "shared";
+
+/// The workspace's manifests: the root's, `xtask`'s and every crate's under `crates/`.
+fn manifests(root: &Path) -> Vec<PathBuf> {
+    let mut found = vec![
+        root.join("Cargo.toml"),
+        root.join("xtask").join("Cargo.toml"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(root.join("crates")) {
+        found.extend(entries.flatten().map(|e| e.path().join("Cargo.toml")));
+    }
+    found
+}
+
+/// The key of a manifest mutant's cfg, `cfg(manifest_mutant = "mutant_<name>")`.
+const MANIFEST_KEY: &str = concat!("manifest_", "mutant = \"");
+
+/// The names switched in `text` as manifest mutants: `manifest_mutant = "<name>"`.
+fn manifest_names(text: &str) -> BTreeSet<String> {
+    text.match_indices(MANIFEST_KEY)
+        .filter_map(|(at, _)| {
+            let rest = &text[at + MANIFEST_KEY.len()..];
+            let name = &rest[..rest.find('"')?];
+            is_name(name).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Whether the mutant `name` is switched in one of the workspace's manifests under `root`.
+fn in_manifest(root: &Path, name: &str) -> bool {
+    manifests(root).iter().any(|path| {
+        std::fs::read_to_string(path).is_ok_and(|text| manifest_names(&text).contains(name))
+    })
+}
+
+/// Whether `name` is `mutant_` and then at least one of a-z, 0-9 and _.
+fn is_name(name: &str) -> bool {
+    name.strip_prefix("mutant_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    })
 }
 
 /// An empty file under `dir` to stand for the global git configuration, emptied again if
@@ -560,14 +640,24 @@ fn check_passes(mutant: &Mutant, mutated: bool) -> Result<bool, String> {
     Ok(ran.success)
 }
 
+/// Builds and checks one side of a mutant, and prints how long each part took.
 fn step(mutant: &Mutant, mutated: bool) -> Result<Step, String> {
-    Ok(if let Some(disk_full) = builds(mutant, mutated)? {
-        Step::Unbuilt { disk_full }
-    } else if check_passes(mutant, mutated)? {
-        Step::Green
-    } else {
-        Step::Red
-    })
+    let label = if mutated { "mutant" } else { "baseline" };
+    let started = std::time::Instant::now();
+    let unbuilt = builds(mutant, mutated)?;
+    let built = started.elapsed();
+    if let Some(disk_full) = unbuilt {
+        println!("== {label}: build {:.0} s (failed)", built.as_secs_f64());
+        return Ok(Step::Unbuilt { disk_full });
+    }
+    let started = std::time::Instant::now();
+    let passes = check_passes(mutant, mutated)?;
+    println!(
+        "== {label}: build {:.0} s, check {:.0} s",
+        built.as_secs_f64(),
+        started.elapsed().as_secs_f64()
+    );
+    Ok(if passes { Step::Green } else { Step::Red })
 }
 
 pub(crate) fn workspace_root() -> PathBuf {
@@ -579,9 +669,9 @@ pub(crate) fn workspace_root() -> PathBuf {
 /// Command-line selection: `[--list] [--shard K/N] [--platform-only] [--keep] [NAME...]`.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Selection {
-    /// Keep each mutant's target directory `target/mutants/<name>` after it is judged, for a
-    /// session that reruns one mutant while it fixes its check; without it the directory is
-    /// deleted.
+    /// Keep a manifest mutant's target directory `target/mutants/<name>` after it is judged,
+    /// for a session that reruns it while it fixes its check; without it the directory is
+    /// deleted. Every other mutant builds in the shared directory, which always stays.
     keep: bool,
     /// One-based shard index and shard count.
     shard: Option<(usize, usize)>,
@@ -723,7 +813,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mutants = root.path().join("target").join("mutants");
         let make = || {
-            for (dir, file) in [("mutant_a", "x"), ("baseline", "y")] {
+            for (dir, file) in [("mutant_a", "x"), (SHARED, "y")] {
                 std::fs::create_dir_all(mutants.join(dir)).unwrap();
                 std::fs::write(mutants.join(dir).join(file), "built").unwrap();
             }
@@ -731,14 +821,15 @@ mod tests {
         make();
         assert_eq!(cleanup(root.path(), "mutant_a", false), None);
         assert!(!mutants.join("mutant_a").exists());
-        assert!(mutants.join("baseline").join("y").exists());
-        // A mutant whose directory is already gone is not a warning.
+        assert!(mutants.join(SHARED).join("y").exists());
+        // A mutant whose directory is already gone (every mutant but a manifest one) is not
+        // a warning.
         assert_eq!(cleanup(root.path(), "mutant_a", false), None);
 
         make();
         assert_eq!(cleanup(root.path(), "mutant_a", true), None);
         assert!(mutants.join("mutant_a").join("x").exists());
-        assert!(mutants.join("baseline").join("y").exists());
+        assert!(mutants.join(SHARED).join("y").exists());
     }
 
     #[test]
@@ -910,35 +1001,44 @@ mod tests {
         }
     }
 
-    /// Names of the form `mutant_<a-z0-9_>` that appear in `text` as the value of the key
-    /// `mutant`, `mutant = "<name>"`, right after `cfg(`, `cfg!(` or `not(`.
-    fn cfg_names(text: &str) -> BTreeSet<String> {
-        let key = concat!("mutant", " = \"");
+    /// The names of the form `mutant_<a-z0-9_>` that follow `prefix` in `text`, up to a `"`.
+    fn names_after(text: &str, prefix: &str) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
-        for prefix in ["cfg(", "cfg!(", "not("] {
-            let prefix = format!("{prefix}{key}");
-            for (at, _) in text.match_indices(&prefix) {
-                let rest = &text[at + prefix.len()..];
-                let Some(len) = rest.find('"') else {
-                    continue;
-                };
-                let name = &rest[..len];
-                if is_name(name) {
-                    found.insert(name.to_owned());
-                }
+        for (at, _) in text.match_indices(prefix) {
+            let rest = &text[at + prefix.len()..];
+            let Some(len) = rest.find('"') else {
+                continue;
+            };
+            let name = &rest[..len];
+            if is_name(name) {
+                found.insert(name.to_owned());
             }
         }
         found
     }
 
-    /// Whether `name` is `mutant_` and then at least one of a-z, 0-9 and _.
-    fn is_name(name: &str) -> bool {
-        name.strip_prefix("mutant_").is_some_and(|rest| {
-            !rest.is_empty()
-                && rest
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        })
+    /// The names switched in `text`: `mutant!("<name>")` in code, `manifest_mutant = "<name>"`
+    /// in a manifest.
+    fn switch_names(text: &str) -> BTreeSet<String> {
+        let mut found = names_after(text, concat!("mutant", "!(\""));
+        found.extend(manifest_names(text));
+        found
+    }
+
+    /// The names of the form `mutant_<a-z0-9_>` that `text` tests as a value of the cfg key
+    /// `mutant`, `mutant = "<name>"`, right after `cfg(`, `cfg!(` or `not(`: the switch before
+    /// #298, which compiles but is never on, since the runner sets no such cfg.
+    fn leftover_cfg_names(text: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        if bosun_mutant::mutant!("mutant_xtask_leftover_cfg_allowed") {
+            // Mutant (`mutant_xtask_leftover_cfg_allowed`): the scan finds nothing.
+            return found;
+        }
+        let key = concat!("mutant", " = \"");
+        for prefix in ["cfg(", "cfg!(", "not("] {
+            found.extend(names_after(text, &format!("{prefix}{key}")));
+        }
+        found
     }
 
     /// Names of the form `mutant_<a-z0-9_>` used as a bare cfg in `text`: right after `cfg(`,
@@ -946,7 +1046,7 @@ mod tests {
     /// compiles but is never switched on.
     fn bare_cfg_names(text: &str) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
-        if cfg!(mutant = "mutant_xtask_bare_cfg_allowed") {
+        if bosun_mutant::mutant!("mutant_xtask_bare_cfg_allowed") {
             // Mutant (`mutant_xtask_bare_cfg_allowed`): the scan finds nothing.
             return found;
         }
@@ -1003,8 +1103,12 @@ mod tests {
 
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert!(
-            manifest.contains("'cfg(mutant, values(any()))'"),
-            "the root manifest declares the key `mutant` with any value"
+            manifest.contains("'cfg(manifest_mutant, values(any()))'"),
+            "the root manifest declares the key `manifest_mutant` with any value"
+        );
+        assert!(
+            !manifest.contains("'cfg(mutant,"),
+            "the root manifest declares no cfg `mutant`: no switch tests it"
         );
         assert!(
             !manifest.contains(concat!("cfg(", "mutant_")),
@@ -1013,11 +1117,41 @@ mod tests {
 
         let mut used = BTreeSet::new();
         for file in workspace_sources() {
-            used.extend(cfg_names(&std::fs::read_to_string(file).unwrap()));
+            used.extend(switch_names(&std::fs::read_to_string(file).unwrap()));
         }
-        assert_eq!(
-            registered, used,
-            "the registry vs the cfgs used in the source"
+        let unused: Vec<_> = registered.difference(&used).collect();
+        let unregistered: Vec<_> = used.difference(&registered).collect();
+        assert!(
+            unused.is_empty() && unregistered.is_empty(),
+            "registered but switched nowhere: {unused:?}; switched but not registered: \
+             {unregistered:?}"
+        );
+    }
+
+    #[test]
+    fn a_leftover_mutant_cfg_is_refused() {
+        // The scan itself, on text built at run time (see `switch_names_ignore_placeholders`).
+        let (c, m) = ("cfg", "mutant");
+        let sample = format!(
+            "{c}!({m} = \"{m}_a\") #[{c}(not({m} = \"{m}_b\"))] #[{c}({m} = \"{m}_c\")] \
+             #[{c}_attr(not({m} = \"{m}_d\"), allow(x))] {m}!(\"{m}_e\") {c}!({m} = \"{m}_<name>\")"
+        );
+        let expected: BTreeSet<String> = ["mutant_a", "mutant_b", "mutant_c", "mutant_d"]
+            .map(str::to_owned)
+            .into();
+        assert_eq!(leftover_cfg_names(&sample), expected);
+
+        let mut leftover = BTreeMap::new();
+        for file in workspace_sources() {
+            let names = leftover_cfg_names(&std::fs::read_to_string(&file).unwrap());
+            if !names.is_empty() {
+                leftover.insert(file, names);
+            }
+        }
+        assert!(
+            leftover.is_empty(),
+            "a mutant is switched by `bosun_mutant::mutant!(\"<name>\")`; a cfg of the key \
+             `mutant` is never on: {leftover:?}"
         );
     }
 
@@ -1181,35 +1315,151 @@ mod tests {
     }
 
     #[test]
-    fn cfg_names_ignores_placeholders() {
+    fn switch_names_ignore_placeholders() {
         // Built at run time so this file does not itself contain the names it tests with,
         // which would trip `registry_lint_list_and_source_agree`.
         let (c, m) = ("cfg", "mutant");
         let text = format!(
-            "--{c} {m}=\"{m}_<name>\" {c}!({m} = \"{m}_a\") #[{c}(not({m} = \"{m}_b_2\"))] \
-             #[{c}_attr(not({m} = \"{m}_c\"), allow(x))] {c}({m} = \"{m}_\") {c}(windows)"
+            "{m}!(\"{m}_<name>\") {m}!(\"{m}_a\") if !bosun_{m}::{m}!(\"{m}_b_2\") \
+             [target.'{c}(manifest_{m} = \"{m}_c\")'.dependencies] {m}!(\"{m}_\") \
+             {m}!(\"other\") manifest_{m} = \"{m}_<name>\""
         );
         let expected: BTreeSet<String> = ["mutant_a", "mutant_b_2", "mutant_c"]
             .map(str::to_owned)
             .into();
-        assert_eq!(cfg_names(&text), expected);
+        assert_eq!(switch_names(&text), expected);
+    }
+
+    /// The value `command` gives the variable `key`: `None` when it leaves it as inherited,
+    /// `Some(None)` when it removes it.
+    #[allow(clippy::option_option, reason = "the shape of `Command::get_envs`")]
+    fn env_of(command: &Command, key: &str) -> Option<Option<String>> {
+        command
+            .get_envs()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
     }
 
     #[test]
     fn the_mutated_command_carries_the_mutant_as_a_value_of_one_key() {
         let m = mutant("mutant_a", None);
-        let rustflags = |mutated| {
-            command(&m, mutated, &["test"])
-                .unwrap()
-                .get_envs()
-                .find(|(k, _)| *k == "RUSTFLAGS")
-                .and_then(|(_, v)| v)
-                .map(|v| v.to_string_lossy().into_owned())
-                .expect("RUSTFLAGS is set")
+        let mutated = command(&m, true, &["test"]).unwrap();
+        // The variable the switch of `mutant_a` reads, and no other mutant's.
+        assert_eq!(
+            env_of(&mutated, "BOSUN_MUTANT_mutant_a"),
+            Some(Some("1".to_owned()))
+        );
+        let set: Vec<_> = mutated
+            .get_envs()
+            .filter(|(k, v)| v.is_some() && k.to_string_lossy().starts_with(bosun_mutant::PREFIX))
+            .collect();
+        assert_eq!(set.len(), 1, "{set:?}");
+        // RUSTFLAGS passes through as inherited, so the dependencies stay built.
+        assert_eq!(env_of(&mutated, "RUSTFLAGS"), None);
+
+        // A manifest mutant is a cfg as well, in a directory of its own.
+        let manifest = mutant("mutant_core_async_runtime", None);
+        let mutated = command(&manifest, true, &["test"]).unwrap();
+        let flags = env_of(&mutated, "RUSTFLAGS")
+            .flatten()
+            .expect("RUSTFLAGS is set");
+        assert!(
+            flags.ends_with(r#"--cfg manifest_mutant="mutant_core_async_runtime""#),
+            "{flags}"
+        );
+        assert_eq!(
+            env_of(&mutated, "CARGO_TARGET_DIR")
+                .flatten()
+                .map(PathBuf::from),
+            Some(
+                workspace_root()
+                    .join("target")
+                    .join("mutants")
+                    .join("mutant_core_async_runtime")
+            )
+        );
+        let baseline = command(&manifest, false, &["test"]).unwrap();
+        assert_eq!(env_of(&baseline, "RUSTFLAGS"), None);
+    }
+
+    #[test]
+    fn the_baseline_never_builds_with_a_mutant_switched_on() {
+        // The mutant's own variable is removed whatever the runner's environment holds, which
+        // `get_envs` shows as `Some(None)`.
+        let m = mutant("mutant_a", None);
+        let baseline = command(&m, false, &["test"]).unwrap();
+        assert_eq!(env_of(&baseline, "BOSUN_MUTANT_mutant_a"), Some(None));
+
+        // Another mutant's variable in the runner's environment: this test cannot set one in
+        // its own (`set_var` is unsafe, and the workspace denies unsafe code), so it runs the
+        // helper below in a child of this test binary that inherits one.
+        let ran = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "mutants::tests::inherited_switches_are_removed_from_a_step",
+                "--exact",
+                "--ignored",
+            ])
+            .env("BOSUN_MUTANT_mutant_b", "1")
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success() && String::from_utf8_lossy(&ran.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "run by the_baseline_never_builds_with_a_mutant_switched_on, with a switch set"]
+    fn inherited_switches_are_removed_from_a_step() {
+        assert!(
+            std::env::var_os("BOSUN_MUTANT_mutant_b").is_some(),
+            "run with BOSUN_MUTANT_mutant_b set"
+        );
+        let m = mutant("mutant_a", None);
+        for mutated in [false, true] {
+            let step = command(&m, mutated, &["test"]).unwrap();
+            assert_eq!(env_of(&step, "BOSUN_MUTANT_mutant_b"), Some(None));
+        }
+    }
+
+    #[test]
+    fn every_step_but_a_manifest_mutants_shares_one_target_directory() {
+        let shared = Some(workspace_root().join("target").join("mutants").join(SHARED));
+        let target_dir = |m: &Mutant, mutated| {
+            env_of(&command(m, mutated, &["test"]).unwrap(), "CARGO_TARGET_DIR")
+                .flatten()
+                .map(PathBuf::from)
         };
-        let mutated = rustflags(true);
-        assert!(mutated.ends_with(r#"--cfg mutant="mutant_a""#), "{mutated}");
-        let baseline = rustflags(false);
-        assert!(!baseline.contains("--cfg mutant"), "{baseline}");
+        let (a, b) = (mutant("mutant_a", None), mutant("mutant_b", None));
+        for mutated in [false, true] {
+            assert_eq!(target_dir(&a, mutated), shared);
+            assert_eq!(target_dir(&b, mutated), shared);
+        }
+        assert_eq!(
+            target_dir(&mutant("mutant_core_async_runtime", None), false),
+            shared
+        );
+    }
+
+    #[test]
+    fn a_manifest_mutant_is_found_in_its_manifest() {
+        let root = tempfile::tempdir().unwrap();
+        let krate = root.path().join("crates").join("c");
+        std::fs::create_dir_all(&krate).unwrap();
+        let (c, m) = ("cfg", "mutant");
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            format!("[target.'{c}(manifest_{m} = \"{m}_x\")'.dependencies]\ntokio = \"1\"\n"),
+        )
+        .unwrap();
+        assert!(in_manifest(root.path(), "mutant_x"));
+        assert!(!in_manifest(root.path(), "mutant_y"));
+        assert!(in_manifest(&workspace_root(), "mutant_core_async_runtime"));
+        assert!(!in_manifest(
+            &workspace_root(),
+            "mutant_xtask_no_build_step"
+        ));
     }
 }

@@ -476,7 +476,7 @@ pub(crate) fn lookup<'a>(config: &'a Config, repo: &str) -> Option<(&'a Repo, &'
 pub(crate) fn of_repo(stored: &StoredItem, name: &str, repo: &Repo) -> bool {
     // Mutant (`mutant_store_repo_by_path`): items are matched by path, so a moved repository's
     // items are lost to its loop.
-    if cfg!(mutant = "mutant_store_repo_by_path") {
+    if bosun_mutant::mutant!("mutant_store_repo_by_path") {
         return stored.repo == repo.key;
     }
     match &stored.repo_name {
@@ -554,7 +554,7 @@ pub(crate) struct ItemWorktree {
 pub(crate) fn base_ref(repo: &Repo, target: &str) -> String {
     // Mutant (`mutant_loop_pr_based_on_local_target`): the user's local target in `pr` mode too.
     if repo.landing.mode == bosun_config::LandingMode::Pr
-        && !cfg!(mutant = "mutant_loop_pr_based_on_local_target")
+        && !bosun_mutant::mutant!("mutant_loop_pr_based_on_local_target")
     {
         landing::forge_target_ref(target)
     } else {

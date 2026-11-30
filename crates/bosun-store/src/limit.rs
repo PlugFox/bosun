@@ -93,7 +93,7 @@ pub(crate) async fn store(conn: &mut SqliteConnection, window: &LimitWindow) -> 
     let kind = stored_kind(&window.kind);
     let source = window.source.as_str();
     // Mutant (`mutant_store_window_keeps_last_sighting`): a sighting again replaces the start.
-    if cfg!(mutant = "mutant_store_window_keeps_last_sighting") {
+    if bosun_mutant::mutant!("mutant_store_window_keeps_last_sighting") {
         sqlx::query!(
             "INSERT INTO limit_window (provider, kind, start_ms, reset_ms, source)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -138,7 +138,7 @@ impl Reader {
     /// A database error, or a stored source this binary does not know.
     pub async fn limit_windows(&self, after_ms: i64) -> Result<Vec<LimitWindow>, Error> {
         // Mutant (`mutant_store_windows_unfiltered`): every window is read, reset or not.
-        let after_ms = if cfg!(mutant = "mutant_store_windows_unfiltered") {
+        let after_ms = if bosun_mutant::mutant!("mutant_store_windows_unfiltered") {
             i64::MIN
         } else {
             after_ms
@@ -208,7 +208,7 @@ impl Reader {
                 continue;
             };
             // Mutant (`mutant_store_spend_kind_ignored`): every message counts as interactive.
-            if row.kind == "run" && !cfg!(mutant = "mutant_store_spend_kind_ignored") {
+            if row.kind == "run" && !bosun_mutant::mutant!("mutant_store_spend_kind_ignored") {
                 run = run + cost;
             } else {
                 interactive = interactive + cost;

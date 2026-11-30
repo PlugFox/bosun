@@ -529,7 +529,7 @@ fn result_bytes(content: Option<&Value>) -> (u64, u64) {
                         .and_then(Value::as_str)
                         .map_or(0, |data| len64(data.len()));
                     // Mutant `mutant_ingest_media_as_text`: an image counts as text only.
-                    let media = if cfg!(mutant = "mutant_ingest_media_as_text") {
+                    let media = if bosun_mutant::mutant!("mutant_ingest_media_as_text") {
                         0
                     } else {
                         data
@@ -556,7 +556,9 @@ fn result_bytes(content: Option<&Value>) -> (u64, u64) {
 /// replace (#46), so it yields nothing.
 fn cost_state(source: &Source, offset: u64, object: &Object) -> Result<Vec<Record>, Reason> {
     check_window(source, object)?;
-    if source.window.agent_id.is_some() && !cfg!(mutant = "mutant_ingest_subagent_cost_state") {
+    if source.window.agent_id.is_some()
+        && !bosun_mutant::mutant!("mutant_ingest_subagent_cost_state")
+    {
         // Mutant `mutant_ingest_subagent_cost_state`: a sub-agent's line is the session's check.
         return Ok(Vec::new());
     }

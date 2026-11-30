@@ -11,6 +11,7 @@ publish.workspace = true
 # A client (#12): bosun-client, bosun-api and bosun-config only; `cargo xtask check-deps`
 # enforces it.
 [dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
 bosun-api = { path = "../bosun-api" }
 bosun-client = { path = "../bosun-client" }
 serde_json.workspace = true

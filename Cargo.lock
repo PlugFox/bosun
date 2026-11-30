@@ -262,6 +262,7 @@ dependencies = [
 name = "bosun-api"
 version = "0.0.0"
 dependencies = [
+ "bosun-mutant",
  "schemars",
  "serde",
  "serde_json",
@@ -274,6 +275,7 @@ dependencies = [
  "bosun-api",
  "bosun-client",
  "bosun-config",
+ "bosun-mutant",
  "bosun-tui",
  "clap",
  "serde",
@@ -297,6 +299,7 @@ name = "bosun-config"
 version = "0.0.0"
 dependencies = [
  "bosun-core",
+ "bosun-mutant",
  "serde_json",
  "sha2",
  "tempfile",
@@ -307,6 +310,7 @@ dependencies = [
 name = "bosun-core"
 version = "0.0.0"
 dependencies = [
+ "bosun-mutant",
  "proptest",
  "pulldown-cmark",
  "regex",
@@ -318,6 +322,7 @@ dependencies = [
 name = "bosun-git"
 version = "0.0.0"
 dependencies = [
+ "bosun-mutant",
  "regex",
  "sha2",
  "tempfile",
@@ -330,6 +335,7 @@ dependencies = [
  "bosun-api",
  "bosun-core",
  "bosun-ingest",
+ "bosun-mutant",
  "bosun-store",
  "serde_json",
  "tempfile",
@@ -340,6 +346,7 @@ dependencies = [
 name = "bosun-identity"
 version = "0.0.0"
 dependencies = [
+ "bosun-mutant",
  "tempfile",
 ]
 
@@ -350,6 +357,7 @@ dependencies = [
  "bosun-config",
  "bosun-core",
  "bosun-git",
+ "bosun-mutant",
  "bosun-store",
  "file-id",
  "notify",
@@ -366,9 +374,14 @@ version = "0.0.0"
 dependencies = [
  "bosun-api",
  "bosun-client",
+ "bosun-mutant",
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "bosun-mutant"
+version = "0.0.0"
 
 [[package]]
 name = "bosun-notify"
@@ -376,6 +389,7 @@ version = "0.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "bosun-core",
+ "bosun-mutant",
  "getrandom 0.4.3",
  "hmac",
  "keyring-core",
@@ -391,6 +405,7 @@ dependencies = [
 name = "bosun-proc"
 version = "0.0.0"
 dependencies = [
+ "bosun-mutant",
  "libc",
  "tempfile",
  "tokio",
@@ -402,6 +417,7 @@ name = "bosun-queue"
 version = "0.0.0"
 dependencies = [
  "bosun-core",
+ "bosun-mutant",
  "serde_json",
  "sha2",
  "tempfile",
@@ -412,6 +428,7 @@ dependencies = [
 name = "bosun-runner"
 version = "0.0.0"
 dependencies = [
+ "bosun-mutant",
  "bosun-proc",
  "serde_json",
  "tokio",
@@ -422,6 +439,7 @@ name = "bosun-store"
 version = "0.0.0"
 dependencies = [
  "bosun-core",
+ "bosun-mutant",
  "serde_json",
  "sqlx",
  "tempfile",
@@ -434,6 +452,7 @@ version = "0.0.0"
 dependencies = [
  "bosun-api",
  "bosun-client",
+ "bosun-mutant",
  "ratatui",
  "serde_json",
  "tempfile",
@@ -452,6 +471,7 @@ dependencies = [
  "bosun-heat",
  "bosun-identity",
  "bosun-ingest",
+ "bosun-mutant",
  "bosun-notify",
  "bosun-proc",
  "bosun-queue",
@@ -2101,6 +2121,7 @@ dependencies = [
 name = "recount"
 version = "0.0.0"
 dependencies = [
+ "bosun-mutant",
  "serde_json",
 ]
 
@@ -3479,6 +3500,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "bosun-api",
+ "bosun-mutant",
  "cargo_metadata",
  "regex",
  "serde_json",

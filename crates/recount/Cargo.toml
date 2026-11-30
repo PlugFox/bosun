@@ -9,8 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 # No workspace crate, ever (#12, #16): it must share no code with the parser it checks.
-# `cargo xtask check-deps` enforces it.
+# `cargo xtask check-deps` enforces it. The one exception is `bosun-mutant`, the switch of the
+# mutants (#298), which holds no code of bosun's.
 [dependencies]
+bosun-mutant = { path = "../bosun-mutant" }
 serde_json.workspace = true
 
 [lints]

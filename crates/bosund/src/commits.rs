@@ -78,7 +78,7 @@ impl Commits {
         let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
         // Mutant (`mutant_commits_scan_after_forget_kept`): the outcome is kept whatever the
         // set holds, and a dropped repository has a scan state again.
-        let served = cfg!(mutant = "mutant_commits_scan_after_forget_kept")
+        let served = bosun_mutant::mutant!("mutant_commits_scan_after_forget_kept")
             || self
                 .repos
                 .snapshot()

@@ -191,7 +191,7 @@ pub fn create(
         source,
     })?;
     // Mutant (`mutant_git_worktree_skip_disk_floor`): the floor is not checked.
-    if free < floor.bytes && !cfg!(mutant = "mutant_git_worktree_skip_disk_floor") {
+    if free < floor.bytes && !bosun_mutant::mutant!("mutant_git_worktree_skip_disk_floor") {
         return Err(Error::BelowFloor {
             root: root.to_owned(),
             free,
@@ -258,7 +258,7 @@ pub fn remove(repo: &Git, root: &Path, worktree: &Worktree) -> Result<Removal, E
     // and then nothing else is touched either.
     // Mutant (`mutant_git_worktree_remove_any_branch`): the branch's prefix is not checked.
     if !worktree.branch.starts_with(BRANCH_PREFIX)
-        && !cfg!(mutant = "mutant_git_worktree_remove_any_branch")
+        && !bosun_mutant::mutant!("mutant_git_worktree_remove_any_branch")
     {
         return Err(Error::Refused {
             path: worktree.path.clone(),
@@ -317,7 +317,7 @@ pub fn remove(repo: &Git, root: &Path, worktree: &Worktree) -> Result<Removal, E
     };
     // Mutant (`mutant_git_worktree_unremoved_is_removed`): a failed removal is reported as
     // removed.
-    if cfg!(mutant = "mutant_git_worktree_unremoved_is_removed") {
+    if bosun_mutant::mutant!("mutant_git_worktree_unremoved_is_removed") {
         return Ok(Removal::Removed);
     }
     // The branch goes when git no longer counts it as checked out; otherwise it stays, and
@@ -395,7 +395,7 @@ pub fn retry_quarantine(root: &Path, path: &Path) -> Result<Removal, Error> {
         }
     };
     // Mutant (`mutant_git_retry_quarantine_anywhere`): the root is not checked.
-    if !cfg!(mutant = "mutant_git_retry_quarantine_anywhere") {
+    if !bosun_mutant::mutant!("mutant_git_retry_quarantine_anywhere") {
         let root = canonical(root)?;
         if real == root || !real.starts_with(&root) {
             return refuse("it is not inside the worktree root");
@@ -439,7 +439,7 @@ fn guard(repo: &Git, root: &Path, path: &Path) -> Result<bool, Error> {
         }
     };
     // Mutant (`mutant_git_worktree_clear_unlisted`): any directory is deleted.
-    if cfg!(mutant = "mutant_git_worktree_clear_unlisted") {
+    if bosun_mutant::mutant!("mutant_git_worktree_clear_unlisted") {
         return Ok(true);
     }
     let refuse = |reason| {

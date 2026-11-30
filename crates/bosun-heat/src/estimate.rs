@@ -137,7 +137,7 @@ fn carry(table: &PriceTable, bytes: u64, carriers: &[&UsageRow]) -> Carry {
         };
     };
     // Mutant: a result costed once, by its first write, as if nothing carried it.
-    let rest = if cfg!(mutant = "mutant_report_no_carry") {
+    let rest = if bosun_mutant::mutant!("mutant_report_no_carry") {
         &[]
     } else {
         rest
@@ -163,7 +163,6 @@ fn carry(table: &PriceTable, bytes: u64, carriers: &[&UsageRow]) -> Carry {
 
 /// The estimated cost of every result of `calls` in the scope of `rows`: what the mutant
 /// `mutant_report_merge_estimates` folds into the exact total.
-#[cfg(mutant = "mutant_report_merge_estimates")]
 pub(crate) fn total_cost(table: &PriceTable, rows: &[&UsageRow], calls: &[ToolRow]) -> Cost {
     price(table, rows, calls)
         .iter()

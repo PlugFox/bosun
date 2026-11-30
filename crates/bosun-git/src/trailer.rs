@@ -322,7 +322,7 @@ impl Located {
 
 /// The script of hook `name`: POSIX `sh`, which Git for Windows runs hooks with too.
 fn script(name: &str) -> String {
-    let fast = if cfg!(mutant = "mutant_git_hook_looks_up_own_hooks") {
+    let fast = if bosun_mutant::mutant!("mutant_git_hook_looks_up_own_hooks") {
         // Mutant (`mutant_git_hook_looks_up_own_hooks`): every hook takes the full lookup.
         String::new()
     } else {
@@ -336,13 +336,13 @@ if [ -n "${{{OWN_HOOKS_VAR}:-}}" ] && [ -n "${{{CHECKOUT_VAR}:-}}" ] &&
 fi"#
         )
     };
-    let marker = if cfg!(mutant = "mutant_git_trailer_all_commits") {
+    let marker = if bosun_mutant::mutant!("mutant_git_trailer_all_commits") {
         // Mutant: the trailers go on every commit through these hooks, marker or not.
         "true".to_owned()
     } else {
         format!("[ -n \"${{{MARKER_VAR}:-}}\" ]")
     };
-    let checkout = if cfg!(mutant = "mutant_git_trailers_everywhere") {
+    let checkout = if bosun_mutant::mutant!("mutant_git_trailers_everywhere") {
         // Mutant (`mutant_git_trailers_everywhere`): every repository is the item's checkout.
         "true".to_owned()
     } else {

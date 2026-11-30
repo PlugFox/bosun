@@ -1,0 +1,13 @@
+# An inherited BOSUN_MUTANT would switch a mutant on in the baseline, which then judges nothing.
+[[mutant]]
+name = "mutant_xtask_baseline_inherits_mutant"
+breaks = "the baseline step keeps a BOSUN_MUTANT_* variable inherited from the runner's environment"
+package = "xtask"
+test = "mutants::tests::the_baseline_never_builds_with_a_mutant_switched_on"
+
+# A switch left in the cfg form compiles and is never on: its check would stay green unseen.
+[[mutant]]
+name = "mutant_xtask_leftover_cfg_allowed"
+breaks = "the source scan accepts a leftover cfg of the key `mutant`"
+package = "xtask"
+test = "mutants::tests::a_leftover_mutant_cfg_is_refused"

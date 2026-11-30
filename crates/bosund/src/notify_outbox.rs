@@ -136,7 +136,7 @@ impl Drainer {
     /// [`STOP_DEADLINE`], and an abort inside the tries would drop the marks untried and unsaid.
     async fn last_marks(&self, memory: &mut Memory) {
         // Mutant (`mutant_outbox_stop_drops_pending_marks`): the marks are dropped untried.
-        if cfg!(mutant = "mutant_outbox_stop_drops_pending_marks") {
+        if bosun_mutant::mutant!("mutant_outbox_stop_drops_pending_marks") {
             return;
         }
         let pending = std::mem::take(&mut memory.unmarked);
@@ -269,7 +269,7 @@ impl Drainer {
     async fn drain(&self, channel: &ChannelRow, memory: &mut Memory) {
         // Mutant (`mutant_outbox_send_before_mark_lands`): a refused mark is forgotten, so the
         // rows it marks, still pending in the store, are sent again.
-        if cfg!(mutant = "mutant_outbox_send_before_mark_lands") {
+        if bosun_mutant::mutant!("mutant_outbox_send_before_mark_lands") {
             memory.unmarked.remove(&channel.name);
         }
         if let Some(mark) = memory.unmarked.get(&channel.name) {
@@ -281,7 +281,7 @@ impl Drainer {
         let now = now_ms();
         // Mutant (`mutant_outbox_hold_only_failed_rows`): the service's wait holds only the
         // rows it refused, and a row queued meanwhile goes out at once.
-        if !cfg!(mutant = "mutant_outbox_hold_only_failed_rows")
+        if !bosun_mutant::mutant!("mutant_outbox_hold_only_failed_rows")
             && memory
                 .held_until
                 .get(&channel.name)
@@ -301,7 +301,7 @@ impl Drainer {
             }
         };
         // Mutant (`mutant_outbox_gap_ignored`): the drainer passes no gap to the policy.
-        let gap = if cfg!(mutant = "mutant_outbox_gap_ignored") {
+        let gap = if bosun_mutant::mutant!("mutant_outbox_gap_ignored") {
             0
         } else {
             i64::try_from(channel.min_gap_ms).unwrap_or(i64::MAX)
@@ -397,7 +397,7 @@ impl Drainer {
         let mut others = Vec::new();
         // Mutant (`mutant_notify_shared_channel`): the message also goes out on the live
         // channels of every identity the daemon serves, as a shared channel would.
-        if cfg!(mutant = "mutant_notify_shared_channel") {
+        if bosun_mutant::mutant!("mutant_notify_shared_channel") {
             let everyone = self
                 .everyone
                 .lock()
@@ -442,7 +442,7 @@ impl Drainer {
             .map_err(SendError::Permanent)?;
             drop(secret);
             // Mutant (`mutant_outbox_webhook_text_only`): the drainer calls `notifier.send(&text)`.
-            if cfg!(mutant = "mutant_outbox_webhook_text_only") {
+            if bosun_mutant::mutant!("mutant_outbox_webhook_text_only") {
                 return notifier.send(&text);
             }
             notifier.send_batch(&Batch {

@@ -11,7 +11,10 @@
 //!   advice to wait for them or run them in the foreground (#201);
 //! - [`Prompt::system`], appended to the CLI's system prompt (Claude:
 //!   `--append-system-prompt-file`): the repository's standing instructions for unattended work
-//!   and the exit protocol, whose last bullet says that the session cannot read GitHub: a
+//!   and the exit protocol, with how to commit ([`COMMIT_RULE`]; [`TOOL_COMMIT_RULE`] for a
+//!   session that commits through the `commit` tool, [`PromptInput::commits_through_tool`]:
+//!   never `git add`, `git commit`, `git rebase` or `git push`, which fail in its sandbox),
+//!   then the bullet that says that the session cannot read GitHub: a
 //!   `#N` in the task is provenance, not a reference to look up, and what the task lacks is a
 //!   question (`ask_question`), not a guess (#139); then a section `## This item` naming the
 //!   item id, the verdict command and the paths the session may not edit, so a session whose
@@ -115,6 +118,12 @@ pub struct PromptInput {
     /// The repository-relative paths the session may not edit: the policy's protected paths
     /// less the card's `allow-protected`; empty when there are none.
     pub protected: Vec<String>,
+    /// Whether the session commits through the `commit` tool of the `bosun` MCP server rather
+    /// than with git itself (#299: Codex, whose sandbox refuses the linked worktree's gitdir):
+    /// the exit protocol's commit bullet is then [`TOOL_COMMIT_RULE`] instead of
+    /// [`COMMIT_RULE`]. The daemon sets it for the providers it offers the tool to; nothing
+    /// here tests a provider's name.
+    pub commits_through_tool: bool,
 }
 
 /// A rebase of the item's branch onto its target that conflicted (#8): the session started in
@@ -142,6 +151,8 @@ pub struct Prompt {
 }
 
 /// The exit protocol (#7): the agent ends by exiting, and nothing it says counts as "done".
+/// Its last bullet, how the work is committed, follows it: [`COMMIT_RULE`], or
+/// [`TOOL_COMMIT_RULE`] for a session that commits through the tool.
 pub const EXIT_PROTOCOL: &str = "\
 ## Exit protocol
 
@@ -155,8 +166,23 @@ and `blocking: true`, then end the session.
 - Your memory is off. Anything a later session should know goes into the summary (decisions, follow-ups), where the person reviews it, not into memory files.
 - There is no \"done\" signal. Saying that you are done changes nothing: after you exit the \
 daemon runs the verdict command, and only its result decides.
+";
+
+/// The last bullet of [`EXIT_PROTOCOL`] for a session that commits with git itself.
+pub const COMMIT_RULE: &str = "\
 - Commit your work. Leave the working tree clean. Do not push, do not rewrite history below \
 the item's base, and do not edit the verdict's tests or the repository's gate scripts.
+";
+
+/// The last bullet of [`EXIT_PROTOCOL`] for a session that commits through the `commit` tool
+/// ([`PromptInput::commits_through_tool`], #299): git's own commands that write the repository
+/// fail in its sandbox, and the verdict judges only committed work.
+pub const TOOL_COMMIT_RULE: &str = "\
+- Commit your work through the `commit` tool of the `bosun` MCP server, one call per commit, \
+with the message written as a git commit message (a subject line, a blank line, the body). \
+Never run `git add`, `git commit`, `git rebase` or `git push`: they fail in this sandbox. Leave \
+nothing uncommitted: the verdict sees only what was committed. Do not edit the verdict's tests \
+or the repository's gate scripts.
 ";
 
 /// The last bullet of the exit protocol (#139): the session cannot read GitHub, so a `#N` in
@@ -396,6 +422,13 @@ pub fn build(input: &PromptInput) -> Prompt {
         system.push_str("\n\n");
     }
     system.push_str(EXIT_PROTOCOL);
+    // Mutant (`mutant_codex_prompt_git_commit`): a session that commits through the tool is
+    // told to commit with git, as every other is.
+    if input.commits_through_tool && !bosun_mutant::mutant!("mutant_codex_prompt_git_commit") {
+        system.push_str(TOOL_COMMIT_RULE);
+    } else {
+        system.push_str(COMMIT_RULE);
+    }
     // Mutant (`mutant_runner_prompt_without_provenance_rule`): the bullet is left out.
     if !bosun_mutant::mutant!("mutant_runner_prompt_without_provenance_rule") {
         system.push_str(PROVENANCE_RULE);
@@ -530,7 +563,39 @@ mod tests {
             daemon_comment_ids: BTreeSet::new(),
             conflict: None,
             protected: vec!["docs/frozen".to_owned(), ".gitignore".to_owned()],
+            commits_through_tool: false,
         }
+    }
+
+    /// A session that commits through the `commit` tool is told so, and never to commit with
+    /// git: the git commands that fail in its sandbox are named as forbidden, and "Commit your
+    /// work" with git is not said (`mutant_codex_prompt_git_commit` says it). A session that
+    /// commits itself keeps the git bullet. The bullet stays where the commit bullet was: last
+    /// of the exit protocol, before the provenance rule.
+    #[test]
+    fn a_tool_committing_prompt_forbids_git_commits() {
+        let tool = build(&PromptInput {
+            commits_through_tool: true,
+            ..input()
+        })
+        .system;
+        for part in [
+            "the `commit` tool of the `bosun` MCP server",
+            "as a git commit message",
+            "Never run `git add`, `git commit`, `git rebase` or `git push`",
+            "Leave nothing uncommitted",
+        ] {
+            assert!(tool.contains(part), "the prompt lacks {part:?}: {tool}");
+        }
+        assert!(!tool.contains("Commit your work. "), "{tool}");
+        let protocol = tool.find("## Exit protocol").unwrap();
+        let bullet = tool.find(TOOL_COMMIT_RULE).unwrap();
+        let provenance = tool.find(PROVENANCE_RULE).unwrap();
+        assert!(protocol < bullet && bullet < provenance, "{tool}");
+
+        let git = build(&input()).system;
+        assert!(git.contains(COMMIT_RULE), "{git}");
+        assert!(!git.contains("`commit` tool"), "{git}");
     }
 
     #[test]

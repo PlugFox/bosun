@@ -322,6 +322,11 @@ impl ShimSessions for ThroughShim {
     }
 }
 
+/// The providers whose sessions commit through the `commit` tool in the daemon
+/// ([`Options::commit_tool`], #299): Codex, whose sandbox refuses git's writes in the linked
+/// worktree. Never `claude`.
+pub(crate) const DAEMON_COMMIT_TOOL: &[&str] = &[provider::CODEX];
+
 /// The fixed parts of one repository's loop.
 pub(crate) struct Options {
     /// The repository's name in the configuration.
@@ -331,10 +336,14 @@ pub(crate) struct Options {
     /// The agent CLI (`claude`, resolved on `PATH`); `None` refuses every claim. The program of
     /// the provider `claude` ([`provider::agent_of`]).
     pub(crate) agent: Option<PathBuf>,
-    /// The programs of providers other than `claude` whose sessions the Claude runner runs and
-    /// reads, as a runner that does not assign session ids ([`provider::agent_of`],
-    /// [`provider::AgentRunner`]): empty in the daemon, which has no runner but Claude's yet
-    /// (#299); the scene harness serves a second provider with the fake agent here.
+    /// The Codex CLI (`codex`, resolved on `PATH` when the daemon started): the program of the
+    /// provider `codex` ([`provider::agent_of`], #299). `None`: a Codex card is refused at
+    /// lint, and a stored Codex claim's session dies at spawn as a missing `claude` does.
+    pub(crate) codex: Option<PathBuf>,
+    /// Test only in effect: the programs of providers other than `claude` whose sessions the
+    /// Claude runner runs and reads, as a runner that does not assign session ids
+    /// ([`provider::agent_of`], [`provider::AgentRunner`]), winning over the provider's own
+    /// runner. Empty in the daemon; the scene harness serves `codex` with the fake agent here.
     pub(crate) providers: BTreeMap<String, PathBuf>,
     /// The identity's directory for session files (system prompt, MCP configuration) and the
     /// empty `gh` configuration of agent sessions.
@@ -354,9 +363,9 @@ pub(crate) struct Options {
     /// The MCP server every session's configuration starts ([`find_mcp`]).
     pub(crate) mcp: PathBuf,
     /// The providers whose sessions' `bosun-mcp` offers the `commit` tool (`--commit-tool`,
-    /// #299): those whose agent cannot commit itself. Empty in the daemon until the Codex
-    /// runner comes; never `claude`, whose sessions commit themselves. The scene harness sets
-    /// it for a scene that commits through the tool.
+    /// #299): those whose agent cannot commit itself. `codex` in the daemon
+    /// ([`DAEMON_COMMIT_TOOL`]); never `claude`, whose sessions commit themselves. The scene
+    /// harness sets it for a scene that commits through the tool.
     pub(crate) commit_tool: BTreeSet<String>,
     /// The session shim as found ([`find_shim`]); worktree-mode sessions run a copy of it.
     pub(crate) shim: PathBuf,
@@ -679,12 +688,15 @@ struct Current {
     census_logged: bool,
 }
 
-/// A lint result, cached per card body and labels.
+/// A lint result, cached per card body and labels and per configuration.
 #[derive(Debug, Clone)]
 struct Linted {
     body: String,
     /// The card's labels: a label edit alone may make or end two preset labels (#9).
     labels: Vec<String>,
+    /// The configuration it was linted under: a reload sends a new one, and a provider's
+    /// refusal reads the repository and its identity (#299).
+    config: Arc<Config>,
     claimable: bool,
     findings: Vec<String>,
     blockers: Vec<bosun_queue::ItemId>,

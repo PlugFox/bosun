@@ -1618,6 +1618,7 @@ mod tests {
                 repo: "demo".to_owned(),
                 daemon_id: "test-host/test-user".to_owned(),
                 agent: None,
+                codex: None,
                 providers: std::collections::BTreeMap::new(),
                 work_dir: d.join("work"),
                 poll: Duration::from_millis(50),

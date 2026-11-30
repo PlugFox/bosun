@@ -25,7 +25,11 @@
 //!    the preconditions do the same before the verdict): HEAD would be a partial pick of the
 //!    item's commits. An abort that fails is [`Event::LandingRefused`]. Then a target that is
 //!    not an ancestor of the worktree's head is rebased onto; a conflict is stored as the
-//!    item's `conflict` note and reported as [`Event::Conflict`].
+//!    item's `conflict` note and reported as [`Event::Conflict`]. A claim whose sessions
+//!    commit through the `commit` tool (#299: Codex, whose sandbox refuses git's writes in
+//!    the worktree) could not finish a rebase: its conflict is [`Event::LandingRefused`]
+//!    instead, with the conflicting files in the item's `landing` note, which the Needs-you
+//!    comment names.
 //! 4. A head the row does not name as verified, rebased now or before a crash, is
 //!    [`Event::Rebased`]: the machine runs the verdict on it, and a pass emits `Land` again. A
 //!    verdict that passed before the rebase is never a verdict on the target.
@@ -354,6 +358,23 @@ impl Task<'_> {
         .await;
         let h = match rebased {
             Ok(Ok(h)) => h,
+            // A session that commits through the tool cannot rebase (#299: git fails in its
+            // sandbox): no conflict session, Needs you with the files named.
+            Ok(Err(files))
+                if super::session::commits_through_tool(
+                    self.shared,
+                    &self.claimed.asked.provider,
+                ) =>
+            {
+                let why = format!(
+                    "the rebase onto {target} at {t} conflicts in {}, and the sessions of the \
+                     provider `{}` commit through the `commit` tool and cannot rebase: resolve \
+                     it by hand",
+                    listed(&files),
+                    self.claimed.asked.provider
+                );
+                return Pass::Done(Some(self.noted_refusal(&why, why.clone()).await));
+            }
             Ok(Err(files)) => return Pass::Done(Some(self.conflict(&target, &t, files).await)),
             Err(e) => {
                 return self.refuse(format!("the rebase onto {target} at {t}: {e}"));
@@ -795,6 +816,13 @@ impl Task<'_> {
     /// A push or pull request the service refused: the item's `landing` note and
     /// [`Event::LandingRefused`], not a failed attempt.
     async fn pr_refused(&self, why: &str) -> Event {
+        self.noted_refusal(why, format!("the pull request: {why}"))
+            .await
+    }
+
+    /// A refusal whose reason `why` the Needs-you comment names: the item's `landing` note and
+    /// [`Event::LandingRefused`], logged as `logged`.
+    async fn noted_refusal(&self, why: &str, logged: String) -> Event {
         let item = &self.spec.item;
         let at_ms = now_ms();
         let note = Write::ItemNote {
@@ -810,7 +838,7 @@ impl Task<'_> {
             self.shared
                 .trouble(format!("the landing note of {item} cannot be stored: {e}"));
         }
-        self.refused(format!("the pull request: {why}"))
+        self.refused(logged)
     }
 
     /// Step 2: the target fetched into the clone, and the claim following it.

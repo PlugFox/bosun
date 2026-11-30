@@ -571,6 +571,9 @@ impl Scene {
             repo: self.name.clone(),
             daemon_id: "test-host/test-user".to_owned(),
             agent: Some(self.agent_program.clone().unwrap_or_else(|| self.agent())),
+            // The scenes never run the real `codex`: a Codex card's sessions are served by
+            // `providers` ([`Scene::providers`]), and without it Codex has no program.
+            codex: None,
             providers: self
                 .providers
                 .iter()

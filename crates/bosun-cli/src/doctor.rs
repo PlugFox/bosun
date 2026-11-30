@@ -1065,8 +1065,22 @@ enum Ran {
     Failed(String),
 }
 
+/// Reads `pipe` to its end on a thread of its own, so a child that writes more than a pipe
+/// holds never blocks on it while it is waited for.
+fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut out);
+        }
+        out
+    })
+}
+
 /// Runs `command` (stdin closed, output piped) and waits for it, at most `limit` when given:
-/// past it, the process tree it spawned is killed. Returns how it ended and how long it took.
+/// past it, the process tree it spawned is killed. Both pipes are drained while it runs
+/// ([`drain`]), so a chatty child ends when it is done, not at the limit. Returns how it ended
+/// and how long it took.
 fn run_bounded(mut command: Command, limit: Option<Duration>) -> (Ran, Duration) {
     let started = Instant::now();
     command
@@ -1082,35 +1096,38 @@ fn run_bounded(mut command: Command, limit: Option<Duration>) -> (Ran, Duration)
             );
         }
     };
-    if let Some(limit) = limit {
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if started.elapsed() >= limit => {
-                    // Only the tree this run spawned: by its pid, never by name.
-                    if crate::with::kill_tree(child.id()).is_err() {
-                        let _ = child.kill();
-                    }
-                    let _ = child.wait();
-                    return (Ran::TimedOut, started.elapsed());
+    let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if limit.is_some_and(|limit| started.elapsed() >= limit) => {
+                // Only the tree this run spawned: by its pid, never by name.
+                if crate::with::kill_tree(child.id()).is_err() {
+                    let _ = child.kill();
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => return (Ran::Failed(format!("cannot wait: {e}")), started.elapsed()),
+                let _ = child.wait();
+                // A grandchild that kept a pipe open is gone with the tree; the readers end.
+                return (Ran::TimedOut, started.elapsed());
             }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return (Ran::Failed(format!("cannot wait: {e}")), started.elapsed()),
         }
-    }
-    let ran = match child.wait_with_output() {
-        Ok(output) => Ran::Exited {
-            success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("")
-                .trim()
-                .to_owned(),
-        },
-        Err(e) => Ran::Failed(format!("cannot read its output: {e}")),
+    };
+    let (Ok(stdout), Ok(stderr)) = (stdout.join(), stderr.join()) else {
+        return (
+            Ran::Failed("cannot read its output".to_owned()),
+            started.elapsed(),
+        );
+    };
+    let ran = Ran::Exited {
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&stdout).trim().to_owned(),
+        stderr: String::from_utf8_lossy(&stderr)
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
     };
     (ran, started.elapsed())
 }
@@ -1174,7 +1191,9 @@ fn codex(config: &Config, only: Option<&str>, path: &DaemonPath, limit: Duration
                 "the macOS and Linux sandboxes have no one-time setup",
             ),
             (None, _) => Check::skip("codex_sandbox", "no codex on the daemon's PATH"),
-            (Some(codex), Some(dir)) if dir.is_dir() => sandbox_probe(codex, dir, path, limit),
+            (Some(codex), Some(dir)) if dir.is_dir() => {
+                sandbox_probe(codex, dir, &work_dir(name, identity), path, limit)
+            }
             _ => Check::skip("codex_sandbox", "no codex_home directory"),
         };
         checks.push(sandbox.of(name));
@@ -1267,15 +1286,34 @@ fn codex_home(name: &str, home: Option<&Path>) -> Check {
     }
 }
 
+/// The directory of identity `name`'s session files, as the daemon makes it (`bosund`'s
+/// `loops::Kit`): `bosun-work/<name>` next to the identity's database.
+fn work_dir(name: &str, identity: &bosun_config::Identity) -> PathBuf {
+    identity
+        .database
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("bosun-work")
+        .join(name)
+}
+
 /// `codex_sandbox` (Windows): runs one sandboxed command with a writable root in a new
-/// temporary directory, under the identity's `CODEX_HOME`, for at most `limit`. The first such command sets the sandbox
-/// up once (granting ACLs over the user profile, measured at 11 minutes, #299); later ones
-/// start at once. Over the limit the probe's process tree is killed and the check warns.
-fn sandbox_probe(codex: &Path, codex_home: &Path, path: &DaemonPath, limit: Duration) -> Check {
+/// directory under `work_dir` (the identity's work directory, where its sessions' files are,
+/// so the probe's root is where a session's would be, not the system's temporary directory),
+/// under the identity's `CODEX_HOME`, for at most `limit`. The first such command sets the
+/// sandbox up once (granting ACLs over the user profile, measured at 11 minutes, #299); later
+/// ones start at once. Over the limit the probe's process tree is killed and the check warns.
+fn sandbox_probe(
+    codex: &Path,
+    codex_home: &Path,
+    work_dir: &Path,
+    path: &DaemonPath,
+    limit: Duration,
+) -> Check {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
-    let dir = std::env::temp_dir().join(format!(
+    let dir = work_dir.join(format!(
         "bosun-doctor-sandbox-{}-{nanos}",
         std::process::id()
     ));
@@ -2512,6 +2550,55 @@ mod tests {
         assert_eq!(codex_version(&codex, tested).status, Status::Ok);
     }
 
+    /// A child that writes far more than a pipe holds ends when it is done: its pipes are read
+    /// while it runs, so it never blocks on a full one until the limit kills it.
+    #[test]
+    fn a_chatty_child_is_drained_and_ends_before_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = "0123456789".repeat(10);
+        let program = if cfg!(windows) {
+            let file = dir.path().join("chatty.cmd");
+            std::fs::write(
+                &file,
+                format!(
+                    "@echo off\r\nfor /L %%i in (1,1,4000) do (\r\n  echo {line}\r\n  \
+                     echo {line} 1>&2\r\n)\r\nexit /b 0\r\n"
+                ),
+            )
+            .unwrap();
+            file
+        } else {
+            let file = dir.path().join("chatty");
+            std::fs::write(
+                &file,
+                format!(
+                    "#!/bin/sh\ni=0\nwhile [ $i -lt 4000 ]; do echo {line}; echo {line} >&2; \
+                     i=$((i+1)); done\n"
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            file
+        };
+        #[allow(clippy::disallowed_methods, reason = "a test's own child")]
+        let command = Command::new(&program);
+        let limit = Duration::from_secs(60);
+        let (ran, took) = run_bounded(command, Some(limit));
+        let Ran::Exited {
+            success, stdout, ..
+        } = ran
+        else {
+            panic!("the child did not exit: {ran:?} after {took:?}");
+        };
+        assert!(success);
+        assert_eq!(stdout.lines().count(), 4000);
+        assert!(took < limit, "{took:?}");
+    }
+
     /// `mutant_doctor_codex_probe_unbounded` waits for the double's whole sleep, which then
     /// ends well and makes the check ok.
     #[test]
@@ -2523,7 +2610,8 @@ mod tests {
         let codex = codex_double(&tools, CODEX_TESTED_VERSION, 20);
 
         let started = Instant::now();
-        let check = sandbox_probe(&codex, &home, &on(&tools), Duration::from_secs(1));
+        let work = dir.path().join("bosun-work").join("test");
+        let check = sandbox_probe(&codex, &home, &work, &on(&tools), Duration::from_secs(1));
         let took = started.elapsed();
         assert_eq!(check.status, Status::Warn, "{check:?}");
         assert!(check.detail.contains("one-time setup"), "{check:?}");

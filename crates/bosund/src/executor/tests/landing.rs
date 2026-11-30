@@ -38,7 +38,7 @@ fn configure(scene: &Scene) {
 }
 
 /// Shell lines that commit `file` on the user's target, in the user's repository.
-fn commit_on_target(scene: &Scene, file: &str, subject: &str) -> String {
+pub(super) fn commit_on_target(scene: &Scene, file: &str, subject: &str) -> String {
     format!(
         "cd '{}' && echo {file} > {file} && git add {file} && \
          git -c commit.gpgSign=false commit -q -m '{subject}'",

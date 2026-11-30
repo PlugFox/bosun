@@ -2,12 +2,19 @@
 //! else `claude`), with that provider's runner and program, under that provider's account
 //! holds, and a recovered claim keeps it.
 //!
-//! The daemon has no runner but Claude's yet, so these scenes serve a second provider, `codex`,
-//! through the harness's own mapping ([`Scene::providers`], [`Scene::agent_of`]): the same fake
-//! agent read by the Claude runner, behind a shim of the provider's name that passes
-//! `--fake-provider codex`, so the argv a script writes shows which program ran. Nothing in
-//! the daemon registers it. A scene that leaves the mapping out has a `codex` provider with no
-//! runner.
+//! The scenes never run the real `codex`: they serve the provider `codex` through the
+//! harness's own mapping ([`Scene::providers`], [`Scene::agent_of`]), which wins over the
+//! daemon's `CodexRunner`: the same fake agent read by the Claude runner, behind a shim of the
+//! provider's name that passes `--fake-provider codex`, so the argv a script writes shows which
+//! program ran. A Codex-shaped fake (one that reads `codex exec`'s argv, starts the MCP servers
+//! of its `-c mcp_servers` entries and writes the `codex-stream` events) would be a second fake
+//! agent; what a Codex card does in the daemon (its refusals at lint, the `commit` tool, its
+//! prompt, its landing conflict) hangs on the provider's name and the daemon's options, not on
+//! the runner, and `CodexRunner` itself is tested over the captured streams in `bosun-runner`.
+//! A scene that leaves the mapping out has a `codex` provider with no program.
+//!
+//! A Codex card runs only in worktree mode (#299), so these scenes are in worktree mode but
+//! for the one that checks the refusal without it.
 //!
 //! The `codex` provider's runner does not assign session ids, as Codex's CLI does not
 //! ([`crate::executor::provider::AgentRunner`]): the id its session reports (the fixtures'
@@ -53,7 +60,7 @@ fn labelled(n: u64, labels: &[&str]) -> Card {
 /// (`mutant_loop_runner_of_default` spawns card 2 with the Claude program).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_card_runs_under_its_presets_provider() {
-    let mut scene = Scene::new().await;
+    let mut scene = Scene::with_worktrees(None).await;
     with_codex(&mut scene, true);
     scene.write_board(&[labelled(1, &[]), labelled(2, &["fast"])]);
     run_to_done(&scene, &[1, 2]).await;
@@ -80,7 +87,7 @@ async fn a_card_runs_under_its_presets_provider() {
 /// run).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_held_provider_leaves_the_other_providers_card_eligible() {
-    let mut scene = Scene::new().await;
+    let mut scene = Scene::with_worktrees(None).await;
     with_codex(&mut scene, true);
     let until = scene.clock.wall_ms() + 24 * 3_600_000;
     scene.control.set_limit("test", "codex", until);
@@ -209,33 +216,44 @@ async fn a_recovered_claim_reattaches_with_its_provider() {
     assert_eq!(runs[0].provider, "codex");
 }
 
-/// No runner serves `codex` here. Card 1 is labelled `fast`, a Codex preset: it is refused,
-/// with a reason that names the provider. Card 2 has no label, so it gets `medium` (Claude),
-/// and names `runner = "agy"`: the preset and the `runner` disagree, and it is refused naming
-/// both. Each goes where a lint refusal goes (Needs you, lint), and nothing is ever spawned.
+/// No runner serves `codex` here (no test provider, no `codex` program). Card 1 is labelled
+/// `fast`, a Codex preset: it is refused, with a reason that names the provider and its
+/// missing program. Card 2 has no label, so it gets `medium` (Claude), and names
+/// `runner = "agy"`: the preset and the `runner` disagree, and it is refused naming both.
+/// Card 3 names `runner = "codex"` and no label: it gets the Claude fallback `medium` too, and
+/// is refused naming the identity's Codex preset `fast` to label it with, never run under
+/// Claude. Each goes where a lint refusal goes (Needs you, lint), and nothing is ever spawned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_card_of_a_provider_without_a_runner_is_refused_with_the_reason() {
-    let mut scene = Scene::new().await;
+    let mut scene = Scene::with_worktrees(None).await;
     with_codex(&mut scene, false);
-    let mut agy = labelled(2, &[]);
-    agy.body = agy
-        .body
-        .replace("verdict = ", "runner = \"agy\"\nverdict = ");
-    scene.write_board(&[labelled(1, &["fast"]), agy]);
-    for n in [1, 2] {
+    let with_runner = |n: u64, runner: &str| {
+        let mut card = labelled(n, &[]);
+        card.body = card
+            .body
+            .replace("verdict = ", &format!("runner = \"{runner}\"\nverdict = "));
+        card
+    };
+    scene.write_board(&[
+        labelled(1, &["fast"]),
+        with_runner(2, "agy"),
+        with_runner(3, "codex"),
+    ]);
+    for n in [1, 2, 3] {
         scene.script(n, &[format!("commit file{n}.txt x")]);
     }
     let (task, watcher) = scene.start(None);
     let states = [
         ended(&scene, 1, Duration::from_secs(60)).await,
         ended(&scene, 2, Duration::from_secs(60)).await,
+        ended(&scene, 3, Duration::from_secs(60)).await,
     ];
     drained(&scene).await;
     task.abort();
     watcher.abort();
 
-    assert_eq!(states, [State::NeedsYou(Reason::Lint); 2]);
-    for n in [1, 2] {
+    assert_eq!(states, [State::NeedsYou(Reason::Lint); 3]);
+    for n in [1, 2, 3] {
         // The run row is written before every spawn.
         assert_eq!(scene.runs(n).await, Vec::new(), "item {n} never spawned");
     }
@@ -253,7 +271,7 @@ async fn a_card_of_a_provider_without_a_runner_is_refused_with_the_reason() {
     };
     let one = said(1);
     assert!(
-        one.contains("provider \\`codex\\`") && one.contains("no runner"),
+        one.contains("provider \\`codex\\`") && one.contains("not found on PATH"),
         "{one}"
     );
     let two = said(2);
@@ -262,6 +280,220 @@ async fn a_card_of_a_provider_without_a_runner_is_refused_with_the_reason() {
             && two.contains("provider \\`claude\\`")
             && two.contains("names \\`agy\\`"),
         "{two}"
+    );
+    let three = said(3);
+    assert!(
+        three.contains("preset \\`medium\\`")
+            && three.contains("names \\`codex\\`")
+            && three.contains("presets of \\`codex\\`, by label: \\`fast\\`"),
+        "{three}"
+    );
+}
+
+/// The comments on card `n`, joined.
+fn said(scene: &Scene, n: u64) -> String {
+    scene
+        .cards()
+        .iter()
+        .find(|c| c.id.0 == n)
+        .unwrap()
+        .comments
+        .iter()
+        .map(|c| c.body.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Card 1 labelled `fast` (Codex) runs to its lint refusal in `scene`: Needs you (lint), never
+/// spawned, its comment saying all of `parts`.
+async fn refused_saying(scene: &Scene, parts: &[&str]) {
+    scene.write_board(&[labelled(1, &["fast"])]);
+    scene.script(1, &["commit file1.txt x".to_owned()]);
+    let (task, watcher) = scene.start(None);
+    let state = ended(scene, 1, Duration::from_secs(60)).await;
+    drained(scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::NeedsYou(Reason::Lint));
+    assert_eq!(scene.runs(1).await, Vec::new(), "never spawned");
+    let one = said(scene, 1);
+    for part in parts {
+        assert!(one.contains(part), "{part:?}: {one}");
+    }
+}
+
+/// A Codex card of a repository without `worktree` is refused at lint, naming the repository
+/// and the missing worktree mode: Codex's sandbox would write the user's own checkout, and it
+/// is never spawned there (`mutant_codex_without_worktree` runs it in the checkout).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codex_card_without_a_worktree_is_refused() {
+    let mut scene = Scene::new().await;
+    with_codex(&mut scene, true);
+    refused_saying(&scene, &["provider \\`codex\\`", "not in worktree mode"]).await;
+}
+
+/// A Codex card of a repository whose policy sets `push = true` is refused at lint, saying
+/// so (`mutant_codex_push_allowed` accepts it, and it runs).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codex_card_with_push_is_refused() {
+    let mut scene = Scene::with_worktrees(None).await;
+    scene.config_more = "push = true\n".to_owned();
+    with_codex(&mut scene, true);
+    refused_saying(&scene, &["provider \\`codex\\`", "\\`push = true\\`"]).await;
+}
+
+/// A Codex card under an identity without `codex_home` is refused at lint, naming the
+/// identity, even with a runner for `codex` here. The configuration refuses a Codex preset
+/// without `codex_home`, so the identity has no preset and the card names `runner = "codex"`
+/// and its `model`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codex_card_under_an_identity_without_codex_home_is_refused() {
+    let mut scene = Scene::with_worktrees(None).await;
+    scene.providers = vec!["codex".to_owned()];
+    let mut card = labelled(1, &[]);
+    card.body = card.body.replace(
+        "verdict = ",
+        "runner = \"codex\"\nmodel = \"gpt\"\nverdict = ",
+    );
+    scene.write_board(&[card]);
+    scene.script(1, &["commit file1.txt x".to_owned()]);
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, Duration::from_secs(60)).await;
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::NeedsYou(Reason::Lint));
+    assert_eq!(scene.runs(1).await, Vec::new(), "never spawned");
+    let one = said(&scene, 1);
+    assert!(
+        one.contains("identity \\`test\\` has no \\`codex\\_home\\`"),
+        "{one}"
+    );
+}
+
+/// One daemon, two cards: card 1 (Claude, the fallback `medium`) commits itself, card 2
+/// (labelled `fast`, Codex) writes `b.txt` and commits it through the `commit` tool, which the
+/// daemon offers Codex's sessions only. Both reach Done. Card 2's commit is the tool's, with the
+/// attempt's trailers, and landed on the user's target; card 1's commit is its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codex_card_and_a_claude_card_both_reach_done() {
+    let mut scene = Scene::with_worktrees(None).await;
+    with_codex(&mut scene, true);
+    scene.commit_tool = crate::executor::DAEMON_COMMIT_TOOL
+        .iter()
+        .map(|&p| p.to_owned())
+        .collect();
+    let result = scene.path("result.json");
+    let mut codex = card(
+        2,
+        "Through the tool",
+        "grep -q from-codex b.txt",
+        "Item two.",
+    );
+    codex.labels = vec!["fast".to_owned()];
+    scene.write_board(&[card(1, "By itself", "test -f a.txt", "Item one."), codex]);
+    scene.script(1, &["commit a.txt a".to_owned()]);
+    scene.script(
+        2,
+        &[
+            "write b.txt from-codex".to_owned(),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Add b.txt through the tool\n\nCodex cannot commit itself."}}"#,
+                result.display()
+            ),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    let states = [
+        ended(&scene, 1, Duration::from_secs(120)).await,
+        ended(&scene, 2, Duration::from_secs(120)).await,
+    ];
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert!(
+        states.iter().all(|s| matches!(s, State::Done(_))),
+        "{states:?}"
+    );
+    for (n, provider) in [(1, "claude"), (2, "codex")] {
+        let runs = scene.runs(n).await;
+        assert!(
+            !runs.is_empty() && runs.iter().all(|r| r.provider == provider),
+            "item {n}: {runs:?}"
+        );
+    }
+    let calls = |n: u64| {
+        let item = ItemId::new(format!("demo#{n}"));
+        let store = scene.store.reader().clone();
+        async move {
+            store
+                .agent_calls(&item)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|c| matches!(c.kind, bosun_store::AgentCallKind::Commit { .. }))
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(calls(1).await, Vec::new(), "Claude commits itself");
+    let tool = calls(2).await;
+    assert_eq!(tool.len(), 1, "{tool:?}");
+    let bosun_store::AgentCallKind::Commit { sha: Some(sha) } = &tool[0].kind else {
+        panic!("no commit made: {tool:?}");
+    };
+    assert_eq!(
+        scene.git(&["log", "-1", "--format=%s", sha]),
+        "Add b.txt through the tool"
+    );
+    let runs = scene.runs(2).await;
+    assert_eq!(trailer(&scene, sha, "Item"), ["demo#2"]);
+    assert_eq!(
+        trailer(&scene, sha, "Session"),
+        [runs[0].session_key.clone()]
+    );
+    // Both landed on the user's target.
+    assert!(scene.repo.join("a.txt").is_file());
+    assert_eq!(
+        std::fs::read_to_string(scene.repo.join("b.txt"))
+            .unwrap()
+            .trim(),
+        "from-codex"
+    );
+}
+
+/// A Codex card's work conflicts with a commit on the target at landing: its sessions commit
+/// through the tool and cannot rebase, so no conflict session starts. The item is Needs you
+/// (landing refused) after one session, with no conflict counted, and the Needs-you comment
+/// names the conflicting file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codex_landing_conflict_is_needs_you() {
+    let mut scene = Scene::with_worktrees(None).await;
+    let then = super::landing::commit_on_target(&scene, "a.txt", "Add a on the target");
+    // The setup rewrites the configuration: the Codex one comes after it.
+    super::landing::setup_once(&mut scene, &then);
+    with_codex(&mut scene, true);
+    scene.commit_tool = vec![crate::executor::provider::CODEX.to_owned()];
+    let mut codex = card(1, "Conflicting", "test -f a.txt", "Item one.");
+    codex.labels = vec!["fast".to_owned()];
+    scene.write_board(&[codex]);
+    scene.script(1, &["commit a.txt a".to_owned()]);
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, Duration::from_secs(120)).await;
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::NeedsYou(Reason::LandingRefused));
+    let it = scene.item(1).await.unwrap();
+    assert_eq!(it.conflicts, 0, "{it:?}");
+    assert_eq!(scene.runs(1).await.len(), 1, "no conflict session");
+    let one = said(&scene, 1);
+    assert!(
+        one.contains("conflicts in a.txt") && one.contains("cannot rebase"),
+        "{one}"
     );
 }
 
@@ -323,7 +555,7 @@ fn trouble_events(scene: &Scene) -> crate::events::Subscriber {
 /// none and starts fresh).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_provider_assigned_id_is_persisted_and_used_to_resume() {
-    let mut scene = Scene::new().await;
+    let mut scene = Scene::with_worktrees(None).await;
     with_codex(&mut scene, true);
     let p = |name: &str| scene.path(name).display().to_string();
     let limit = limit_stream(&scene, "limit.jsonl", Some(REPORTED));
@@ -455,7 +687,7 @@ async fn a_restart_before_the_id_is_stored_keeps_the_association() {
 /// id: nothing is refused).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_resumed_session_reporting_another_id_is_refused() {
-    let mut scene = Scene::new().await;
+    let mut scene = Scene::with_worktrees(None).await;
     with_codex(&mut scene, true);
     let p = |name: &str| scene.path(name).display().to_string();
     let limit = limit_stream(&scene, "limit.jsonl", Some(REPORTED));
@@ -507,7 +739,7 @@ async fn a_resumed_session_reporting_another_id_is_refused() {
 /// uncounted, as after a failed resume.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_that_never_reported_an_id_starts_fresh_instead_of_resuming() {
-    let mut scene = Scene::new().await;
+    let mut scene = Scene::with_worktrees(None).await;
     with_codex(&mut scene, true);
     let p = |name: &str| scene.path(name).display().to_string();
     let limit = limit_stream(&scene, "limit.jsonl", None);

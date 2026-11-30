@@ -470,7 +470,16 @@ async fn prompt_of(
         daemon_comment_ids: daemon,
         conflict: conflict_of(shared, run).await,
         protected: protected.to_vec(),
+        // The sessions offered the `commit` tool commit through it (#299).
+        commits_through_tool: commits_through_tool(shared, &claimed.asked.provider),
     })
+}
+
+/// Whether the sessions of `provider` commit through the `commit` tool (#299): their
+/// `bosun-mcp` offers it, their prompt says so, and a landing conflict of theirs goes to Needs
+/// you rather than to a conflict session they could not finish ([`super::landing`]).
+pub(crate) fn commits_through_tool(shared: &Shared, provider: &str) -> bool {
+    shared.options.commit_tool.contains(provider)
 }
 
 /// The `conflict` note of the item as it was stored at landing (#8).
@@ -1010,10 +1019,14 @@ pub(crate) async fn session(
     } else {
         claimed.asked.provider.as_str()
     };
-    let runner = match super::provider::agent_of(&shared.options, provider) {
+    let runner = match super::provider::agent_of(
+        &shared.options,
+        provider,
+        identity.codex_home.as_deref(),
+    ) {
         Ok(found) => found,
         Err(None) => {
-            shared.trouble("the agent CLI `claude` was not found on PATH");
+            shared.trouble(format!("the agent CLI `{provider}` was not found on PATH"));
             return unstarted;
         }
         // Refused before the claim; a stored claim of a provider this daemon has no runner for.
@@ -1197,7 +1210,7 @@ pub(crate) async fn session(
                 &run.item,
                 &session_id,
                 credential.token(),
-                shared.options.commit_tool.contains(&claimed.asked.provider),
+                commits_through_tool(shared, &claimed.asked.provider),
             )?,
         )
         .map_err(|e| format!("{}: {e}", mcp.display()))?;
@@ -2009,7 +2022,7 @@ pub(crate) async fn attach(
     recovering: Option<Recovering>,
 ) -> Ended {
     let crash = Some((run.exited(Exit::Crash), None));
-    let Some((repo, _)) = lookup(config, &shared.options.repo) else {
+    let Some((repo, identity)) = lookup(config, &shared.options.repo) else {
         return crash;
     };
     let Attached {
@@ -2026,10 +2039,14 @@ pub(crate) async fn attach(
         return crash;
     };
     // Read by the runner of the provider the claim started with (#299).
-    let Some(runner) = super::provider::reader_of(&shared.options, &claimed.asked.provider) else {
+    let Some(runner) = super::provider::reader_of(
+        &shared.options,
+        &claimed.asked.provider,
+        identity.codex_home.as_deref(),
+    ) else {
         shared.trouble(format!(
             "{}: session {session_id} runs under the provider `{}`, which has no runner in this \
-             daemon",
+             daemon or no `codex_home`",
             run.item, claimed.asked.provider
         ));
         return crash;

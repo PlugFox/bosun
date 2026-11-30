@@ -63,7 +63,16 @@
 //!
 //! [`crate::ToolPolicy`] is Claude rule syntax. Codex has no flag for a denied push or for the
 //! protected paths yet (#299 decisions 1 and 2), so the command takes none of the policy: the
-//! guard before the verdict is the enforcement, as it is for every provider.
+//! guard before the verdict is the enforcement, as it is for every provider. The daemon runs a
+//! Codex card only in worktree mode and never where the policy lets a session push (#309).
+//!
+//! # What the sandbox does not keep from a session
+//!
+//! Codex's sandbox on Windows has no read deny list: a Codex session can read whatever the
+//! sandbox's user can read. Claude's settings deny a session the operator token file and the
+//! identity's `gh_config_dir`; nothing here can deny them to Codex. The sandbox's user is
+//! another Windows account, so the real smoke checks whether it can read the identity's
+//! `gh_config_dir`; bosun does not enforce it.
 //!
 //! # The stream
 //!

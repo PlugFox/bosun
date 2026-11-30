@@ -1,0 +1,19 @@
+# #309: Codex cards in the daemon: refused at lint without a worktree or with `push`, and told to
+# commit through the `commit` tool.
+[[mutant]]
+name = "mutant_codex_without_worktree"
+breaks = "a Codex card of a repository without worktree mode is accepted: Codex's workspace-write sandbox runs in the user's own checkout"
+package = "bosund"
+test = "executor::tests::providers::a_codex_card_without_a_worktree_is_refused"
+
+[[mutant]]
+name = "mutant_codex_push_allowed"
+breaks = "a Codex card of a repository whose policy sets push = true is accepted"
+package = "bosund"
+test = "executor::tests::providers::a_codex_card_with_push_is_refused"
+
+[[mutant]]
+name = "mutant_codex_prompt_git_commit"
+breaks = "a session that commits through the commit tool is told to commit with git"
+package = "bosun-runner"
+test = "prompt::tests::a_tool_committing_prompt_forbids_git_commits"

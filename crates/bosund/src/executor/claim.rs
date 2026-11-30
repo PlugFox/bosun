@@ -175,9 +175,18 @@ pub(crate) async fn claim(
     // refused two preset labels, so at most one names a preset.
     let asked =
         super::session::session_asked(&snapshot.contract, &card.labels, &shared.presets, repo);
-    // Its provider has a runner here, and its preset and `runner` agree (#299): refused where
-    // a lint refusal goes, never spawned.
-    if let Some(reason) = super::provider::refusal(&asked, &snapshot.contract, &shared.options) {
+    // Its provider has a runner here, its preset and `runner` agree, and a Codex card's
+    // repository and identity can run it (#299): refused where a lint refusal goes, never
+    // spawned, so Codex never runs in the user's own checkout.
+    let place = super::provider::Place {
+        repo_name: &shared.options.repo,
+        repo,
+        identity_name: &repo.identity,
+        identity,
+    };
+    if let Some(reason) =
+        super::provider::refusal(&asked, &snapshot.contract, &shared.options, place)
+    {
         return ClaimOutcome::Lint(vec![reason]);
     }
 

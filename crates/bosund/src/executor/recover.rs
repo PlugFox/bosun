@@ -737,7 +737,14 @@ impl Loop {
         let now = self.shared.deps.clock.wall_ms();
         let seen = written.unwrap_or(run.started_ms).min(now);
         // Read by the runner of the provider the session ran under (#299).
-        let (exit, window) = match super::provider::reader_of(&self.shared.options, &run.provider) {
+        let config = self.config();
+        let codex_home = lookup(&config, &self.shared.options.repo)
+            .and_then(|(_, identity)| identity.codex_home.clone());
+        let (exit, window) = match super::provider::reader_of(
+            &self.shared.options,
+            &run.provider,
+            codex_home.as_deref(),
+        ) {
             Some(runner) => {
                 self.bind_lost(item, run, &runner, &text).await;
                 read_tail(&runner, &run.provider, &text, now, seen)

@@ -90,6 +90,8 @@ pub(crate) trait Make: Send + Sync {
 pub(crate) struct Kit {
     /// The agent CLI, `claude` on `PATH`.
     agent: Option<PathBuf>,
+    /// The Codex CLI, `codex` on `PATH` (#299).
+    codex: Option<PathBuf>,
     mcp: PathBuf,
     shim: PathBuf,
     daemon_id: String,
@@ -110,6 +112,7 @@ impl Kit {
     pub(crate) fn new(state: &State, endpoint: &Endpoint, daemon_dir: &Path) -> Self {
         Self {
             agent: bosun_config::tools::find_program("claude", std::env::var_os("PATH").as_deref()),
+            codex: bosun_config::tools::find_program("codex", std::env::var_os("PATH").as_deref()),
             mcp: executor::find_mcp(),
             shim: executor::find_shim(),
             daemon_id: daemon_id(),
@@ -148,7 +151,8 @@ impl Make for Kit {
             repo: name.to_owned(),
             daemon_id: self.daemon_id.clone(),
             agent: self.agent.clone(),
-            // No runner but Claude's yet (#299).
+            codex: self.codex.clone(),
+            // Test providers only (#299): the daemon's runners are its own.
             providers: std::collections::BTreeMap::new(),
             work_dir,
             poll,
@@ -157,7 +161,10 @@ impl Make for Kit {
             question_grace: executor::QUESTION_GRACE,
             pr_poll: executor::PR_POLL,
             mcp: self.mcp.clone(),
-            commit_tool: std::collections::BTreeSet::new(),
+            commit_tool: executor::DAEMON_COMMIT_TOOL
+                .iter()
+                .map(|&p| p.to_owned())
+                .collect(),
             shim: self.shim.clone(),
             daemon_dir: self.daemon_dir.clone(),
             endpoint: self.endpoint.clone(),

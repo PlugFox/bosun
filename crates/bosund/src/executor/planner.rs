@@ -1,8 +1,8 @@
 //! The poll (#7, #9): the plan, the slots, the lint and the claim of the next card.
 
 use super::{
-    Arc, BTreeMap, BTreeSet, Card, Column, Current, Event, EventBody, Identity, Instant, Item,
-    ItemId, Linted, Loop, NewItem, Repo, State, StoredItem, Write, blocking, claim, commands,
+    Arc, BTreeMap, BTreeSet, Card, Column, Config, Current, Event, EventBody, Identity, Instant,
+    Item, ItemId, Linted, Loop, NewItem, Repo, State, StoredItem, Write, blocking, claim, commands,
     health, identity, item_id, lint_resources, lookup, now_ms, outbox, park, probe_names, pulls,
     timing,
 };
@@ -120,7 +120,7 @@ impl Loop {
             // A closed issue is never claimed (#111).
             let ready = card.column == Column::Ready && free && !card.closed;
             let linted = if ready {
-                Some(self.lint(card, repo, &on_board).await)
+                Some(self.lint(card, (&config, repo, identity), &on_board).await)
             } else {
                 None
             };
@@ -485,15 +485,19 @@ impl Loop {
             .collect()
     }
 
-    /// The static lint of a Ready card, cached until its body or its labels change.
+    /// The static lint of a Ready card, cached until its body or its labels change or the
+    /// configuration is reloaded: a provider's refusal reads the repository and its identity
+    /// (an identity that gains `codex_home` makes a refused Codex card claimable, #299).
     pub(super) async fn lint(
         &mut self,
         card: &Card,
-        repo: &Repo,
+        (config, repo, identity): (&Arc<Config>, &Repo, &Identity),
         on_board: &BTreeSet<u64>,
     ) -> Linted {
         if let Some(cached) = self.lints.get(&card.id.0)
             && cached.body == card.body
+            // The configuration the lint read: a reload sends a new one.
+            && Arc::ptr_eq(&cached.config, config)
             // Mutant (`mutant_loop_lint_cache_ignores_labels`): the cache compares the body
             // only, so a label edit alone keeps a stale lint.
             && (cached.labels == card.labels
@@ -525,7 +529,14 @@ impl Loop {
                     &self.shared.presets,
                     repo,
                 );
-                let refusal = super::provider::refusal(&asked, contract, &self.shared.options);
+                let place = super::provider::Place {
+                    repo_name: &self.shared.options.repo,
+                    repo,
+                    identity_name: &repo.identity,
+                    identity,
+                };
+                let refusal =
+                    super::provider::refusal(&asked, contract, &self.shared.options, place);
                 (asked.provider, refusal)
             }
             None => (super::DEFAULT_PROVIDER.to_owned(), None),
@@ -535,6 +546,7 @@ impl Loop {
         let linted = Linted {
             body: card.body.clone(),
             labels: card.labels.clone(),
+            config: config.clone(),
             claimable: lint.claimable() && refusal.is_none(),
             findings,
             provider,

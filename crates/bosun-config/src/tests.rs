@@ -992,6 +992,93 @@ fn a_sampled_device_has_a_serial_a_period_and_a_probe() {
     );
 }
 
+/// #11 B: `[resource.<name>.adb.limit.<metric>]` reads a metric, a `hold` and a `hysteresis` in
+/// tenths, in the file's order, with the metric's default hysteresis; a value with two
+/// decimals, out of range, a hysteresis not below the hold, an unknown metric and `suspend`
+/// (not available yet) are each refused at their line.
+#[test]
+fn a_device_limit_has_a_metric_a_threshold_and_a_hysteresis() {
+    let device = |limits: &str| {
+        format!(
+            "[resource.phone]\nkind = 'device'\nprobe = 'adb get-state'\n[resource.phone.adb]\n\
+             serial = 'FIXTURE0001'\n{limits}"
+        )
+    };
+    let config = parse(
+        &device(
+            "[resource.phone.adb.limit.battery_c]\nhold = 42\n\
+             [resource.phone.adb.limit.zone_c]\nhold = 45.5\nhysteresis = 3\n\
+             [resource.phone.adb.limit.thermal_status]\nhold = 3\n",
+        ),
+        &Local,
+    )
+    .unwrap();
+    assert_eq!(config.notices, []);
+    let adb = config.resources["phone"].adb.as_ref().unwrap();
+    assert_eq!(
+        adb.limits,
+        [
+            Limit {
+                metric: Metric::BatteryC,
+                hold_tenths: 420,
+                hysteresis_tenths: 20
+            },
+            Limit {
+                metric: Metric::ZoneC,
+                hold_tenths: 455,
+                hysteresis_tenths: 30
+            },
+            Limit {
+                metric: Metric::ThermalStatus,
+                hold_tenths: 30,
+                hysteresis_tenths: 10
+            },
+        ]
+    );
+    let plain = parse(&device(""), &Local).unwrap();
+    assert_eq!(plain.resources["phone"].adb.as_ref().unwrap().limits, []);
+
+    for (limit, expected) in [
+        (
+            "[resource.phone.adb.limit.battery_c]\nhold = 42.25\n",
+            "line 7, column 8: `resource.phone.adb.limit.battery_c.hold` must be a number with \
+             at most one decimal",
+        ),
+        (
+            "[resource.phone.adb.limit.battery_c]\nhold = 101\n",
+            "line 7, column 1: `resource.phone.adb.limit.battery_c.hold` is out of range: from \
+             20 C to 100 C",
+        ),
+        (
+            "[resource.phone.adb.limit.thermal_status]\nhold = 7\n",
+            "line 7, column 1: `resource.phone.adb.limit.thermal_status.hold` is out of range: \
+             from 1 to 6",
+        ),
+        (
+            "[resource.phone.adb.limit.battery_c]\nhold = 42\nhysteresis = 50\n",
+            "line 8, column 1: `resource.phone.adb.limit.battery_c.hysteresis` is not less than \
+             `resource.phone.adb.limit.battery_c.hold`",
+        ),
+        (
+            "[resource.phone.adb.limit.cpu_c]\nhold = 42\n",
+            "line 6, column 27: unknown metric `resource.phone.adb.limit.cpu_c`",
+        ),
+        (
+            "[resource.phone.adb.limit.battery_c]\nhold = 42\nsuspend = 48\n",
+            "line 8, column 1: `resource.phone.adb.limit.battery_c.suspend` is not available \
+             yet: whether a suspended session survives its network timeouts is open (#11)",
+        ),
+    ] {
+        let found = problems(&device(limit));
+        assert_eq!(found.len(), 1, "{limit}: {found:#?}");
+        assert!(
+            found[0].starts_with(expected),
+            "{limit}: {:?} is not {expected:?}",
+            found[0]
+        );
+    }
+}
+
 #[test]
 fn a_worktree_root_inside_the_repository_is_refused() {
     // The repository is `git/bosun`; on Windows the root is matched whatever its case.

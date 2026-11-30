@@ -13,9 +13,9 @@ use crate::error::{Location, Notice, Problem};
 use crate::policy::{Census, Policy, relative_entry};
 use crate::{
     ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
-    DEFAULT_DEVICE_SAMPLES, Daemon, Landing, LandingMode, McpServer, PRESET_PROVIDERS,
-    PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE, QUARANTINE_GRACE_MAX,
-    Queue, Resource, Sweep, Verdict,
+    DEFAULT_DEVICE_SAMPLES, Daemon, Landing, LandingMode, Limit, McpServer, Metric,
+    PRESET_PROVIDERS, PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE,
+    QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, Verdict,
 };
 
 /// Sections of #4 that this version accepts and does not read.
@@ -1148,6 +1148,7 @@ impl Reader<'_> {
     ) -> Option<AdbDevice> {
         let mut serial = None;
         let mut every = ADB_EVERY;
+        let mut out_limits = Vec::new();
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
             let what = format!("{path}.{key}");
@@ -1186,10 +1187,40 @@ impl Reader<'_> {
                         );
                     }
                 }
+                "limit" => {
+                    let Some(limits) = self.table(item, &what, key_at) else {
+                        continue;
+                    };
+                    for (name, item) in limits.iter() {
+                        let at = self.key_at(limits, name, item);
+                        let what = format!("{what}.{name}");
+                        let metric = match name {
+                            "battery_c" => Metric::BatteryC,
+                            "zone_c" => Metric::ZoneC,
+                            "thermal_status" => Metric::ThermalStatus,
+                            other => {
+                                self.problem(
+                                    at,
+                                    format!(
+                                        "unknown metric `{what}`: `{other}`; a limit is on \
+                                         `battery_c`, `zone_c` or `thermal_status`"
+                                    ),
+                                );
+                                continue;
+                            }
+                        };
+                        if let Some(table) = self.table(item, &what, at)
+                            && let Some(limit) = self.limit(&what, metric, table, at)
+                        {
+                            out_limits.push(limit);
+                        }
+                    }
+                }
                 other => self.problem(
                     key_at,
                     format!(
-                        "unknown key `{path}.{other}`; a sampled device has `serial` and `every`"
+                        "unknown key `{path}.{other}`; a sampled device has `serial`, `every` \
+                         and `limit`"
                     ),
                 ),
             }
@@ -1200,7 +1231,130 @@ impl Reader<'_> {
         Some(AdbDevice {
             serial: serial?,
             every,
+            limits: out_limits,
         })
+    }
+
+    /// Reads `[resource.<name>.adb.limit.<metric>]` (#11 B): `hold` and `hysteresis`. An
+    /// unknown key is refused, and `suspend` with the reason it is not available yet.
+    fn limit(
+        &mut self,
+        path: &str,
+        metric: Metric,
+        table: &dyn TableLike,
+        at: Option<Location>,
+    ) -> Option<Limit> {
+        let (min, max, unit) = if metric.is_temperature() {
+            (200, 1000, " C")
+        } else {
+            (10, 60, "")
+        };
+        let mut hold = None;
+        let mut hysteresis = if metric.is_temperature() { 20 } else { 10 };
+        let mut hysteresis_at = None;
+        let mut failed = false;
+        for (key, item) in table.iter() {
+            let key_at = self.key_at(table, key, item);
+            let what = format!("{path}.{key}");
+            match key {
+                "hold" => match self.tenths(item, &what) {
+                    Some(value) if (min..=max).contains(&value) => hold = Some(value),
+                    Some(_) => {
+                        self.problem(
+                            key_at,
+                            format!(
+                                "`{what}` is out of range: from {}{unit} to {}{unit}",
+                                min / 10,
+                                max / 10
+                            ),
+                        );
+                        failed = true;
+                    }
+                    None => failed = true,
+                },
+                "hysteresis" => {
+                    hysteresis_at = Some(key_at);
+                    match self.tenths(item, &what) {
+                        Some(value) if value >= 0 => hysteresis = value,
+                        Some(_) => {
+                            self.problem(key_at, format!("`{what}` is negative"));
+                            failed = true;
+                        }
+                        None => failed = true,
+                    }
+                }
+                "suspend" => {
+                    self.problem(
+                        key_at,
+                        format!(
+                            "`{what}` is not available yet: whether a suspended session survives \
+                             its network timeouts is open (#11)"
+                        ),
+                    );
+                    failed = true;
+                }
+                other => {
+                    self.problem(
+                        key_at,
+                        format!(
+                            "unknown key `{path}.{other}`; a limit has `hold` and `hysteresis`"
+                        ),
+                    );
+                    failed = true;
+                }
+            }
+        }
+        if table.get("hold").is_none() {
+            self.problem(at, format!("`{path}` has no `hold`"));
+            return None;
+        }
+        let hold = hold?;
+        match hysteresis_at {
+            Some(at) if hysteresis >= hold => {
+                self.problem(
+                    at,
+                    format!("`{path}.hysteresis` is not less than `{path}.hold`"),
+                );
+                return None;
+            }
+            // The default is kept below a `thermal_status` hold of 1: it clears at status 0.
+            None => hysteresis = hysteresis.min(hold - 1),
+            Some(_) => {}
+        }
+        if failed {
+            return None;
+        }
+        Some(Limit {
+            metric,
+            hold_tenths: hold,
+            hysteresis_tenths: hysteresis,
+        })
+    }
+
+    /// A TOML integer or float with at most one decimal, in tenths.
+    fn tenths(&mut self, item: &Item, what: &str) -> Option<i32> {
+        let at = self.at(item.span());
+        let value = if let Some(n) = item.as_integer() {
+            n.checked_mul(10).and_then(|n| i32::try_from(n).ok())
+        } else if let Some(f) = item.as_float() {
+            let scaled = f * 10.0;
+            let rounded = scaled.round();
+            if f.is_finite() && (scaled - rounded).abs() < 1e-6 && rounded.abs() < 1e9 {
+                #[expect(clippy::cast_possible_truncation, reason = "rounded and bounded above")]
+                Some(rounded as i32)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if value.is_none() {
+            self.problem(
+                at,
+                format!("`{what}` must be a number with at most one decimal, such as 42 or 41.5"),
+            );
+        }
+        value
     }
 
     /// Reads `[identity.<name>.budget]` (#10); returns its `reserve`. An unknown key is

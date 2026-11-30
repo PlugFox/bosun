@@ -112,6 +112,10 @@
 //! serial = "FIXTURE0001"        # passed to `adb -s`
 //! every = "30s"                 # the sample period; default 30s, from 5s to 10m
 //!
+//! [resource.phone.adb.limit.battery_c] # no new lease at or above 42 C
+//! hold = 42                     # degrees; "zone_c" too; "thermal_status" is a level, 1 to 6
+//! hysteresis = 2                # cleared below 40 C; default 2 (1 for "thermal_status")
+//!
 //! [resource.phone.artifact.app] # a file the verdict builds and pushes to the device (#44 C)
 //! local = "out/app"             # absolute, or relative to the verdict's working directory
 //! device = "/data/local/tmp/app"
@@ -281,6 +285,17 @@
 //!     guards the device's claims), on a `scope` other than `machine` (a device is one thing on
 //!     this machine), and with an unknown key. The samples are kept for `[retention]
 //!     device_samples` (default `7d`, whole hours, days or weeks).
+//!   - `adb.limit.<metric>` (#11 B): `<metric>` is `battery_c` (the battery's temperature),
+//!     `zone_c` (the hottest thermal zone) or `thermal_status` (the thermal service's level, 0
+//!     to 6); anything else is refused. While a reading is at or above `hold` (required, an
+//!     integer or a float with at most one decimal: from 20 to 100 degrees, or a level from 1
+//!     to 6) the device is held: no new lease is granted on it (a card that needs it waits in
+//!     Ready, a waiting request waits), and its holder in flight keeps it. A device released
+//!     hot is sampled until it cools. The hold clears only once the metric that set it is
+//!     below `hold - hysteresis` and no other limit is at or above its own `hold`;
+//!     `hysteresis` (default 2 degrees, or 1 level) is at least 0 and less than `hold`. An
+//!     unavailable metric changes nothing. `suspend` is refused (not available yet), as is any
+//!     other key.
 //! - `notify`, and every other key of #4 that a later stage reads (`repo.<name>.report`,
 //!   `daemon.http_port`, ...), is accepted and ignored with a [`Notice`]. Any other section is
 //!   an error.
@@ -578,6 +593,54 @@ pub struct AdbDevice {
     /// `every`: the sample period. Default [`ADB_EVERY`], from [`ADB_EVERY_MIN`] to
     /// [`ADB_EVERY_MAX`].
     pub every: Duration,
+    /// `[resource.<name>.adb.limit.<metric>]`: the device's limits, in the file's order. Empty:
+    /// the device is never held for its heat.
+    pub limits: Vec<Limit>,
+}
+
+/// `[resource.<name>.adb.limit.<metric>]` (#11 B): at or above [`Limit::hold_tenths`] no new
+/// lease is granted on the device; the hold clears only below `hold - hysteresis`. Values are in
+/// tenths of the metric's unit (a degree Celsius, or one level of the thermal status), so that
+/// [`Config`] keeps `Eq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    /// The metric limited.
+    pub metric: Metric,
+    /// `hold`, in tenths: at or above it no new lease is granted.
+    pub hold_tenths: i32,
+    /// `hysteresis`, in tenths: the hold clears only below `hold - hysteresis`. At least 0 and
+    /// less than `hold`.
+    pub hysteresis_tenths: i32,
+}
+
+/// A metric a device limit reads (#11 B).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Metric {
+    /// `battery_c`: the battery's temperature, in degrees Celsius.
+    BatteryC,
+    /// `zone_c`: the hottest thermal zone's temperature, in degrees Celsius.
+    ZoneC,
+    /// `thermal_status`: the thermal service's level, 0 (none) to 6 (shutdown).
+    ThermalStatus,
+}
+
+impl Metric {
+    /// The metric's key in `[resource.<name>.adb.limit.<metric>]`.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::BatteryC => "battery_c",
+            Self::ZoneC => "zone_c",
+            Self::ThermalStatus => "thermal_status",
+        }
+    }
+
+    /// Whether the metric is a temperature in degrees Celsius.
+    #[must_use]
+    pub fn is_temperature(self) -> bool {
+        matches!(self, Self::BatteryC | Self::ZoneC)
+    }
 }
 
 /// `[resource.<name>.adb] every`'s default.

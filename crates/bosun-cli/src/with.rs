@@ -545,7 +545,7 @@ async fn run_under_lease(command: &[String], timeout: Option<&Span>) -> Result<i
 /// Kills the process tree of `pid`: on Windows `taskkill /T /F` (from `%SystemRoot%`, not
 /// `PATH`), which follows parent pids and so misses a descendant whose parent already ended;
 /// on Unix `SIGKILL` to `pid` alone, through `kill`.
-fn kill_tree(pid: u32) -> Result<(), String> {
+pub(crate) fn kill_tree(pid: u32) -> Result<(), String> {
     #[cfg(windows)]
     let mut kill = {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());

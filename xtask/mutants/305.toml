@@ -1,0 +1,13 @@
+# A Codex identity that never logged in passes the doctor, and its first card fails instead.
+[[mutant]]
+name = "mutant_doctor_codex_login_ignored"
+breaks = "a Codex home without auth.json is reported ok"
+package = "bosun-cli"
+test = "doctor::tests::a_codex_identity_without_auth_json_fails_with_the_login_fix"
+
+# An unbounded probe hangs the doctor for the whole one-time sandbox setup (minutes).
+[[mutant]]
+name = "mutant_doctor_codex_probe_unbounded"
+breaks = "the sandbox probe is waited for however long it takes"
+package = "bosun-cli"
+test = "doctor::tests::a_sandbox_probe_over_the_limit_warns_and_is_killed"

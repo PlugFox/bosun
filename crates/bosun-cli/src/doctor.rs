@@ -23,6 +23,10 @@
 //! | `claude` | the agent CLI is not on the daemon's `PATH` (fail; warn when no repository has a queue) |
 //! | `gh` | `gh` is not on the daemon's `PATH` (fail when a repository has a queue or an identity a `github_login`, else warn) |
 //! | `github_login` | an identity's `gh` (its `gh_config_dir`) is not logged in, or answers as another login than `github_login` (fail) |
+//! | `codex` | an identity runs Codex (it names a `codex_home` or has a preset of provider `codex`) and `codex` is not on the daemon's `PATH` (fail); no Codex check runs when no identity runs Codex |
+//! | `codex_version` | `codex --version` names another version than the one bosun is tested with, `0.172.0` (#299), or does not answer (warn) |
+//! | `codex_home` | per Codex identity: its `codex_home` is not set, is not a directory, or holds no `auth.json` (fail; fix `CODEX_HOME=<dir> codex login`). Two identities naming one `codex_home` is already the `config` check's failure (#2) |
+//! | `codex_sandbox` | Windows, per Codex identity: a sandboxed command (`codex sandbox -P :workspace -C <a new temporary directory> -- cmd /c exit 0`, under the identity's `CODEX_HOME`) does not finish within 30 s: the sandbox's one-time setup is pending, and a session's MCP server would miss its one-minute hello (warn, the probe's process tree is killed; the fix names the command to run once by hand). Skipped on macOS and Linux, whose sandboxes have no such setup |
 //! | `registration` | no logon registration (fail); its daemon is missing (fail); it is not loaded or enabled (warn) |
 //! | `endpoint` | nothing listens at the endpoint (fail) |
 //! | `endpoint_acl` | Unix: the socket's mode is not 0600 (fail). Windows: skipped, see below |
@@ -207,6 +211,14 @@ pub(crate) async fn run(inputs: &Inputs) -> Vec<Check> {
         if let (Some(config), Some(gh)) = (&config, gh) {
             logins(inputs, config, &gh, &path, &mut checks);
         }
+    }
+    if let Some(config) = &config {
+        checks.extend(codex(
+            config,
+            inputs.identity.as_deref(),
+            &path,
+            SANDBOX_PROBE_LIMIT,
+        ));
     }
     checks.push(match (platform, registration) {
         (Err(why), _) | (_, Some(Err(why))) => Check::skip("registration", why),
@@ -1024,6 +1036,300 @@ fn logins(inputs: &Inputs, config: &Config, gh: &Path, path: &DaemonPath, checks
             }
         };
         checks.push(check.of(name));
+    }
+}
+
+/// The Codex CLI version bosun's Codex sessions were measured with (#299): another version is
+/// a warning, since its sandbox, flags or output may have moved.
+const CODEX_TESTED_VERSION: &str = "0.172.0";
+
+/// How long `codex --version` has to answer.
+const CODEX_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the sandbox probe may take before its one-time setup is reported as pending
+/// (#299): the daemon gives a session's MCP server one minute (`HANDSHAKE`) to say hello.
+const SANDBOX_PROBE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How a bounded program run ended.
+#[derive(Debug)]
+enum Ran {
+    /// It exited: whether it succeeded, its trimmed stdout and the first line of its stderr.
+    Exited {
+        success: bool,
+        stdout: String,
+        stderr: String,
+    },
+    /// It ran past its limit; its process tree was killed.
+    TimedOut,
+    /// It could not be started or waited for.
+    Failed(String),
+}
+
+/// Runs `command` (stdin closed, output piped) and waits for it, at most `limit` when given:
+/// past it, the process tree it spawned is killed. Returns how it ended and how long it took.
+fn run_bounded(mut command: Command, limit: Option<Duration>) -> (Ran, Duration) {
+    let started = Instant::now();
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return (
+                Ran::Failed(format!("cannot start it: {e}")),
+                started.elapsed(),
+            );
+        }
+    };
+    if let Some(limit) = limit {
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if started.elapsed() >= limit => {
+                    // Only the tree this run spawned: by its pid, never by name.
+                    if crate::with::kill_tree(child.id()).is_err() {
+                        let _ = child.kill();
+                    }
+                    let _ = child.wait();
+                    return (Ran::TimedOut, started.elapsed());
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => return (Ran::Failed(format!("cannot wait: {e}")), started.elapsed()),
+            }
+        }
+    }
+    let ran = match child.wait_with_output() {
+        Ok(output) => Ran::Exited {
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_owned(),
+        },
+        Err(e) => Ran::Failed(format!("cannot read its output: {e}")),
+    };
+    (ran, started.elapsed())
+}
+
+/// A command of `program` that sees the daemon's `PATH`.
+fn program_command(program: &Path, path: &DaemonPath) -> Command {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the CLI's children share the user's console on purpose"
+    )]
+    let mut command = Command::new(program);
+    if let Some(dirs) = &path.path {
+        command.env("PATH", dirs);
+    }
+    command
+}
+
+/// Whether `identity` runs Codex: it names a `codex_home` or has a preset of provider `codex`.
+fn runs_codex(identity: &bosun_config::Identity) -> bool {
+    identity.codex_home.is_some() || identity.presets.values().any(|p| p.provider == "codex")
+}
+
+/// The Codex checks (#299, #302) of each identity that runs Codex (of `only`, when given):
+/// `codex` on the daemon's `PATH`, its `codex_version`, and per identity `codex_home` and
+/// `codex_sandbox`. Nothing when no identity runs Codex.
+fn codex(config: &Config, only: Option<&str>, path: &DaemonPath, limit: Duration) -> Vec<Check> {
+    let identities: Vec<_> = config
+        .identities
+        .iter()
+        .filter(|(name, identity)| only.is_none_or(|o| o == name.as_str()) && runs_codex(identity))
+        .collect();
+    if identities.is_empty() {
+        return Vec::new();
+    }
+    let mut checks = Vec::new();
+    let program = path.find("codex");
+    match &program {
+        Some(codex) => {
+            checks.push(Check::ok(
+                "codex",
+                format!("{} on {}", codex.display(), path.source),
+            ));
+            let mut command = program_command(codex, path);
+            command.arg("--version");
+            checks.push(codex_version(
+                codex,
+                run_bounded(command, Some(CODEX_VERSION_TIMEOUT)).0,
+            ));
+        }
+        None => checks.push(Check::fail(
+            "codex",
+            format!("no {} (the Codex CLI) on {}", exe("codex"), path.source),
+            on_path_fix("the Codex CLI (codex)"),
+        )),
+    }
+    for (name, identity) in identities {
+        checks.push(codex_home(name, identity.codex_home.as_deref()).of(name));
+        let sandbox = match (&program, &identity.codex_home) {
+            _ if !cfg!(windows) => Check::skip(
+                "codex_sandbox",
+                "the macOS and Linux sandboxes have no one-time setup",
+            ),
+            (None, _) => Check::skip("codex_sandbox", "no codex on the daemon's PATH"),
+            (Some(codex), Some(dir)) if dir.is_dir() => sandbox_probe(codex, dir, path, limit),
+            _ => Check::skip("codex_sandbox", "no codex_home directory"),
+        };
+        checks.push(sandbox.of(name));
+    }
+    checks
+}
+
+/// `codex_version`, from what `codex --version` answered (`codex-cli 0.172.0`).
+fn codex_version(codex: &Path, ran: Ran) -> Check {
+    let fix = format!(
+        "install Codex CLI {CODEX_TESTED_VERSION} (npm install -g @openai/codex@{CODEX_TESTED_VERSION}), \
+         or watch the first Codex sessions under this version"
+    );
+    match ran {
+        Ran::Exited {
+            success: true,
+            stdout,
+            ..
+        } => {
+            let first = stdout.lines().next().unwrap_or("").trim();
+            match first.split_whitespace().last() {
+                Some(version) if version == CODEX_TESTED_VERSION => {
+                    Check::ok("codex_version", first.to_owned())
+                }
+                Some(version) => Check::warn(
+                    "codex_version",
+                    format!(
+                        "{first}: bosun is tested with Codex CLI {CODEX_TESTED_VERSION} (#299), \
+                         not {version}"
+                    ),
+                    fix,
+                ),
+                None => Check::warn(
+                    "codex_version",
+                    format!("{} --version printed nothing", codex.display()),
+                    fix,
+                ),
+            }
+        }
+        Ran::Exited { stderr, .. } => Check::warn(
+            "codex_version",
+            format!("{} --version failed: {stderr}", codex.display()),
+            fix,
+        ),
+        Ran::TimedOut => Check::warn(
+            "codex_version",
+            format!(
+                "{} --version did not answer within {} s",
+                codex.display(),
+                CODEX_VERSION_TIMEOUT.as_secs()
+            ),
+            fix,
+        ),
+        Ran::Failed(why) => Check::warn(
+            "codex_version",
+            format!("{} --version: {why}", codex.display()),
+            fix,
+        ),
+    }
+}
+
+/// `codex_home` of identity `name`: the directory exists and holds the login (`auth.json`).
+/// That no other identity names the same directory is the configuration's own check (#2).
+fn codex_home(name: &str, home: Option<&Path>) -> Check {
+    let Some(dir) = home else {
+        return Check::fail(
+            "codex_home",
+            format!("identity.{name} has a Codex preset and no codex_home"),
+            format!("set identity.{name}.codex_home to the CODEX_HOME of its Codex account"),
+        );
+    };
+    let login = format!("log in: CODEX_HOME={} codex login", dir.display());
+    if !dir.is_dir() {
+        return Check::fail(
+            "codex_home",
+            format!("{} is not a directory", dir.display()),
+            format!("{login}, or correct identity.{name}.codex_home"),
+        );
+    }
+    let auth = dir.join("auth.json");
+    // Mutant (`mutant_doctor_codex_login_ignored`): a Codex home without its login is ok.
+    if auth.is_file() || bosun_mutant::mutant!("mutant_doctor_codex_login_ignored") {
+        Check::ok("codex_home", format!("{} is logged in", dir.display()))
+    } else {
+        Check::fail(
+            "codex_home",
+            format!("{} has no auth.json: Codex is not logged in", dir.display()),
+            login,
+        )
+    }
+}
+
+/// `codex_sandbox` (Windows): runs one sandboxed command with a writable root in a new
+/// temporary directory, under the identity's `CODEX_HOME`, for at most `limit`. The first such command sets the sandbox
+/// up once (granting ACLs over the user profile, measured at 11 minutes, #299); later ones
+/// start at once. Over the limit the probe's process tree is killed and the check warns.
+fn sandbox_probe(codex: &Path, codex_home: &Path, path: &DaemonPath, limit: Duration) -> Check {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "bosun-doctor-sandbox-{}-{nanos}",
+        std::process::id()
+    ));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Check::skip(
+            "codex_sandbox",
+            format!("cannot create {}: {e}", dir.display()),
+        );
+    }
+    let args = ["sandbox", "-P", ":workspace", "-C"];
+    let tail = ["--", "cmd", "/c", "exit", "0"];
+    let mut command = program_command(codex, path);
+    command
+        .args(args)
+        .arg(&dir)
+        .args(tail)
+        .env("CODEX_HOME", codex_home);
+    // Mutant (`mutant_doctor_codex_probe_unbounded`): the probe is waited for, however long.
+    let bound = (!bosun_mutant::mutant!("mutant_doctor_codex_probe_unbounded")).then_some(limit);
+    let (ran, took) = run_bounded(command, bound);
+    let _ = std::fs::remove_dir_all(&dir);
+    let by_hand = format!(
+        "CODEX_HOME={} codex {} <a new directory> {}",
+        codex_home.display(),
+        args.join(" "),
+        tail.join(" ")
+    );
+    match ran {
+        Ran::Exited { success: true, .. } => Check::ok(
+            "codex_sandbox",
+            format!("a sandboxed command started in {} ms", took.as_millis()),
+        ),
+        Ran::Exited { stderr, .. } => Check::warn(
+            "codex_sandbox",
+            format!("the sandbox probe failed: {stderr}"),
+            format!("run it by hand to see why: {by_hand}"),
+        ),
+        Ran::TimedOut => Check::warn(
+            "codex_sandbox",
+            format!(
+                "the sandbox probe ran past {} s and was killed: the sandbox's one-time setup \
+                 is not done, and a card's session would time out on it",
+                limit.as_secs()
+            ),
+            format!(
+                "run once by hand and let it finish (it may take many minutes), before any \
+                 Codex card: {by_hand}"
+            ),
+        ),
+        Ran::Failed(why) => Check::warn(
+            "codex_sandbox",
+            format!("the sandbox probe: {why}"),
+            format!("run it by hand to see why: {by_hand}"),
+        ),
     }
 }
 
@@ -2069,5 +2375,176 @@ mod tests {
         assert_eq!(overall(&[ok.clone(), skip.clone()]), Status::Ok);
         assert_eq!(overall(&[ok.clone(), warn.clone()]), Status::Warn);
         assert_eq!(overall(&[warn, fail, ok, skip]), Status::Fail);
+    }
+
+    /// A configuration of identity `test`, with `extra` lines (`codex_home = ...`) in its table.
+    fn codex_config(d: &Path, extra: &str) -> Config {
+        std::fs::create_dir_all(d.join("claude")).unwrap();
+        let text = format!(
+            "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\n{extra}\n",
+            d.join("claude").display(),
+            d.join("test.db").display(),
+        );
+        bosun_config::parse(&text, &NoProbe).unwrap()
+    }
+
+    /// A double of `codex` in `dir`: `--version` prints `codex-cli <version>`, anything else
+    /// sleeps `seconds` (finite, so a test that waits for it ends) and exits 0. Never the real
+    /// `codex`.
+    fn codex_double(dir: &Path, version: &str, seconds: u32) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        if cfg!(windows) {
+            let file = dir.join("codex.cmd");
+            let pings = seconds + 1;
+            std::fs::write(
+                &file,
+                format!(
+                    "@echo off\r\nif \"%~1\"==\"--version\" (\r\n  echo codex-cli {version}\r\n  \
+                     exit /b 0\r\n)\r\n\"%SystemRoot%\\System32\\PING.EXE\" -n {pings} \
+                     127.0.0.1 >nul\r\nexit /b 0\r\n"
+                ),
+            )
+            .unwrap();
+            file
+        } else {
+            let file = dir.join("codex");
+            std::fs::write(
+                &file,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli {version}\"; \
+                     exit 0; fi\n/bin/sleep {seconds}\n"
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            file
+        }
+    }
+
+    fn on(dir: &Path) -> DaemonPath {
+        DaemonPath {
+            path: Some(dir.as_os_str().to_owned()),
+            source: "a test",
+        }
+    }
+
+    fn named<'a>(checks: &'a [Check], name: &str) -> &'a Check {
+        checks
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no {name} in {checks:?}"))
+    }
+
+    /// `mutant_doctor_codex_login_ignored` makes a Codex home without `auth.json` ok.
+    #[test]
+    fn a_codex_identity_without_auth_json_fails_with_the_login_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = codex_config(dir.path(), &format!("codex_home = '{}'", home.display()));
+        let tools = dir.path().join("tools");
+        codex_double(&tools, CODEX_TESTED_VERSION, 0);
+
+        let checks = codex(&config, None, &on(&tools), Duration::from_secs(30));
+        let login = named(&checks, "codex_home");
+        assert_eq!(login.status, Status::Fail, "{login:?}");
+        assert_eq!(login.identity.as_deref(), Some("test"));
+        let fix = login.fix.as_deref().unwrap();
+        assert!(
+            fix.contains(&format!("CODEX_HOME={} codex login", home.display())),
+            "{login:?}"
+        );
+
+        std::fs::write(home.join("auth.json"), "{}").unwrap();
+        let checks = codex(&config, None, &on(&tools), Duration::from_secs(30));
+        assert_eq!(
+            named(&checks, "codex_home").status,
+            Status::Ok,
+            "{checks:?}"
+        );
+        assert_eq!(named(&checks, "codex").status, Status::Ok, "{checks:?}");
+        assert_eq!(
+            named(&checks, "codex_version").status,
+            Status::Ok,
+            "{checks:?}"
+        );
+        let sandbox = named(&checks, "codex_sandbox");
+        let expected = if cfg!(windows) {
+            Status::Ok
+        } else {
+            Status::Skip
+        };
+        assert_eq!(sandbox.status, expected, "{sandbox:?}");
+
+        // Without codex on the PATH the program fails, and the probe is skipped.
+        let checks = codex(
+            &config,
+            None,
+            &on(&dir.path().join("none")),
+            Duration::from_secs(1),
+        );
+        assert_eq!(named(&checks, "codex").status, Status::Fail, "{checks:?}");
+        assert_eq!(named(&checks, "codex_sandbox").status, Status::Skip);
+    }
+
+    #[test]
+    fn an_unexpected_codex_version_warns() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        let codex = codex_double(&tools, "0.171.0", 0);
+        let mut command = program_command(&codex, &on(&tools));
+        command.arg("--version");
+        let check = codex_version(&codex, run_bounded(command, Some(CODEX_VERSION_TIMEOUT)).0);
+        assert_eq!(check.status, Status::Warn, "{check:?}");
+        assert!(check.detail.contains("0.171.0"), "{check:?}");
+        assert!(check.detail.contains(CODEX_TESTED_VERSION), "{check:?}");
+        assert!(check.fix.is_some());
+
+        let tested = Ran::Exited {
+            success: true,
+            stdout: format!("codex-cli {CODEX_TESTED_VERSION}"),
+            stderr: String::new(),
+        };
+        assert_eq!(codex_version(&codex, tested).status, Status::Ok);
+    }
+
+    /// `mutant_doctor_codex_probe_unbounded` waits for the double's whole sleep, which then
+    /// ends well and makes the check ok.
+    #[test]
+    fn a_sandbox_probe_over_the_limit_warns_and_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let tools = dir.path().join("tools");
+        let codex = codex_double(&tools, CODEX_TESTED_VERSION, 20);
+
+        let started = Instant::now();
+        let check = sandbox_probe(&codex, &home, &on(&tools), Duration::from_secs(1));
+        let took = started.elapsed();
+        assert_eq!(check.status, Status::Warn, "{check:?}");
+        assert!(check.detail.contains("one-time setup"), "{check:?}");
+        let fix = check.fix.as_deref().unwrap();
+        assert!(
+            fix.contains("codex sandbox -P :workspace -C") && fix.contains("by hand"),
+            "{check:?}"
+        );
+        assert!(
+            took < Duration::from_secs(15),
+            "the probe was not stopped at its limit: {took:?}"
+        );
+    }
+
+    #[test]
+    fn an_identity_without_codex_gets_no_codex_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = codex_config(dir.path(), "");
+        let tools = dir.path().join("tools");
+        codex_double(&tools, CODEX_TESTED_VERSION, 0);
+        let checks = codex(&config, None, &on(&tools), Duration::from_secs(1));
+        assert!(checks.is_empty(), "{checks:?}");
     }
 }

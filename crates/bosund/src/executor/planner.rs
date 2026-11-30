@@ -1,0 +1,528 @@
+//! The poll (#7, #9): the plan, the slots, the lint and the claim of the next card.
+
+use super::{
+    Arc, BTreeMap, BTreeSet, Card, Column, Current, Event, EventBody, Identity, Instant, Item,
+    ItemId, Linted, Loop, NewItem, Repo, State, StoredItem, Write, blocking, claim, commands,
+    health, identity, item_id, lint_resources, lookup, now_ms, outbox, park, probe_names, pulls,
+    timing,
+};
+
+impl Loop {
+    /// One poll: [`Loop::plan_and_claim`], then its end told to the session slots (#9, #10):
+    /// every return of it ends the poll, and only a claim the slots alone refused leaves the
+    /// loop wanting one.
+    pub(super) async fn schedule(&mut self) {
+        self.slot_wanted = false;
+        self.plan_and_claim().await;
+        // Mutant (`mutant_loop_want_forgotten`): a poll the slots refused does not want one,
+        // and a lower loop claims the next free slot first.
+        let wanted = self.slot_wanted && !cfg!(mutant = "mutant_loop_want_forgotten");
+        self.end_poll(wanted);
+    }
+
+    /// Tells the session slots a poll ended, wanting a slot or not. When the repository is no
+    /// longer configured (#10), the seat is told idle ([`crate::slots::Seat::idle`]): a seat
+    /// `Starting` (released by an item that went to Needs you) or `Wanting` becomes `Idle`, with
+    /// the priority and limit it last had, so the loop holds none of its identity's other
+    /// repositories back while it waits to end; a `Held` seat keeps its slot until its item
+    /// leaves the loop (`finish`). Configured again, the next poll sets it as usual.
+    pub(super) fn end_poll(&mut self, wanted: bool) {
+        if !wanted {
+            self.slot_said = false;
+        }
+        let Some(seat) = &self.seat else {
+            return;
+        };
+        if let Some((repo, identity)) = lookup(&self.config(), &self.shared.options.repo) {
+            seat.polled(repo.priority, identity.sessions, wanted);
+        } else if !cfg!(mutant = "mutant_loop_removed_seat_frozen") {
+            // Mutant (`mutant_loop_removed_seat_frozen`): the seat keeps the state it had, and
+            // a released one holds every other loop of the identity back until this one ends.
+            seat.idle();
+        }
+    }
+
+    /// Asks for a session slot for a claim (#9, #10): `false` when the slots refuse, logged
+    /// once per wait.
+    pub(super) fn take_slot(&mut self, repo: &Repo, identity: &Identity) -> bool {
+        let Some(seat) = &self.seat else {
+            // A loop that started unconfigured has no seat: nothing of the identity to wait for.
+            return true;
+        };
+        // Mutant (`mutant_loop_slot_ungated`): the loop claims without a slot.
+        if cfg!(mutant = "mutant_loop_slot_ungated") {
+            return true;
+        }
+        // Mutant (`mutant_loop_limit_fixed_at_one`): the configured limit is ignored.
+        let limit = if cfg!(mutant = "mutant_loop_limit_fixed_at_one") {
+            1
+        } else {
+            identity.sessions
+        };
+        if seat.take(repo.priority, limit) {
+            self.slot_said = false;
+            return true;
+        }
+        self.slot_wanted = true;
+        if !self.slot_said {
+            self.slot_said = true;
+            let (held, limit) = self
+                .shared
+                .deps
+                .control
+                .slots_of(&repo.identity)
+                .map_or((0, limit), |v| (v.held, v.limit));
+            crate::log::log!(
+                "bosund: repository {}: waits for a session slot of identity {} ({held} of \
+                 {limit} in use)",
+                self.shared.options.repo,
+                repo.identity
+            );
+        }
+        false
+    }
+
+    /// Polls the board and claims the next card, bouncing those that fail lint.
+    #[allow(clippy::too_many_lines)]
+    pub(super) async fn plan_and_claim(&mut self) {
+        let config = self.config();
+        let repo_name = self.shared.options.repo.clone();
+        // A repository removed from the configuration claims nothing new (#186): its item in
+        // flight went to Needs you (`hashes_changed`), and its loop stops once that item has
+        // left it and its board writes are sent (`check_removed`, #10).
+        let Some((repo, identity)) = lookup(&config, &repo_name) else {
+            return;
+        };
+        self.known = Some((repo.clone(), identity.clone()));
+        let Some(commands::Synced { changes, stored }) = self.sync_board().await else {
+            return;
+        };
+        if stored.values().any(|s| s.item.state.is_active()) {
+            // Recovery made the item in flight current; another one is not the loop's to guess.
+            self.waiting = true;
+            self.no_probe_this_poll();
+            self.shared.trouble(
+                "an item is in flight that the loop does not run; the repository waits for the \
+                 user",
+            );
+            return;
+        }
+
+        let on_board: BTreeSet<u64> = changes.cards.iter().map(|c| c.id.0).collect();
+        let mut cards = Vec::new();
+        let mut bounced = Vec::new();
+        for card in &changes.cards {
+            let id = item_id(&repo_name, card.id);
+            let free = stored.get(&id).is_none_or(|s| s.item.state == State::Ready);
+            // A closed issue is never claimed (#111).
+            let ready = card.column == Column::Ready && free && !card.closed;
+            let linted = if ready {
+                Some(self.lint(card, repo, &on_board).await)
+            } else {
+                None
+            };
+            if let Some(linted) = &linted
+                && !linted.claimable
+            {
+                bounced.push((card.clone(), linted.findings.clone()));
+                continue;
+            }
+            let blockers = linted.map_or_else(|| card.blocked_by.clone(), |l| l.blockers);
+            cards.push(bosun_core::Card {
+                item: id,
+                repo: repo_name.clone(),
+                ready,
+                blocked_by: blockers
+                    .into_iter()
+                    .map(|b| item_id(&repo_name, b))
+                    .collect(),
+            });
+        }
+        let Some(unmerged) = self.unmerged(repo).await else {
+            return;
+        };
+        let satisfied: BTreeSet<ItemId> = stored
+            .values()
+            .filter(|s| matches!(s.item.state, State::Done(_)))
+            .filter(|s| !pulls::waits_for_merge(s.item.state, unmerged.contains(&s.item.id)))
+            .map(|s| s.item.id.clone())
+            .collect();
+        let now = self.shared.deps.clock.wall_ms();
+        let plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
+        // Published before the bounces below are written, so a Needs-you comment rendered for
+        // one of them already names the cards waiting on it (the bounces change no blocker's
+        // `satisfied`).
+        // Mutant (`mutant_loop_blockers_unpublished`): the plan's waiting cards are ignored.
+        if !cfg!(mutant = "mutant_loop_blockers_unpublished") {
+            self.shared
+                .deps
+                .blockers
+                .set(&repo_name, plan.blocked.clone());
+        }
+        // A waiting card gets its row, so `item.get` answers for it.
+        for waiting in &plan.blocked {
+            if stored.contains_key(&waiting.item) {
+                continue;
+            }
+            let Some(card) = changes
+                .cards
+                .iter()
+                .find(|c| item_id(&repo_name, c.id) == waiting.item)
+            else {
+                continue;
+            };
+            if !self.register(repo, card, &waiting.item).await {
+                return;
+            }
+        }
+        for (card, findings) in bounced {
+            let id = item_id(&repo_name, card.id);
+            if !self.register(repo, &card, &id).await {
+                return;
+            }
+            // Stored before the bounce queues its comment: a comment still pending when the
+            // daemon restarts is posted with them (#111).
+            if let Err(e) = outbox::note_findings(&self.shared.deps.writer, &id, &findings).await {
+                self.halt("the lint findings", &e);
+                return;
+            }
+            self.shared.publish(EventBody::LintFindings {
+                repo: repo_name.clone(),
+                card: id.to_string(),
+                findings,
+            });
+            let item = stored
+                .get(&id)
+                .map_or_else(|| Item::new(id.clone()), |s| s.item.clone());
+            self.bounce(&item, &Event::LintFailed).await;
+        }
+        for id in &plan.cycles {
+            let Some(card) = changes
+                .cards
+                .iter()
+                .find(|c| item_id(&repo_name, c.id) == *id)
+            else {
+                continue;
+            };
+            if !self.register(repo, card, id).await {
+                return;
+            }
+            let item = stored
+                .get(id)
+                .map_or_else(|| Item::new(id.clone()), |s| s.item.clone());
+            self.bounce(&item, &Event::Cycle).await;
+        }
+        let Some(next) = plan.claim.first() else {
+            self.shared
+                .deps
+                .blockers
+                .set_probing(&repo_name, Vec::new());
+            if self.gates(now).hold(&repo_name, now).is_none() {
+                self.ready_drained().await;
+            }
+            return;
+        };
+        let Some(card) = changes
+            .cards
+            .iter()
+            .find(|c| item_id(&repo_name, c.id) == *next)
+        else {
+            self.no_probe_this_poll();
+            return;
+        };
+        let ready = {
+            let shared = self.shared.clone();
+            let _t = shared
+                .deps
+                .timings
+                .span(next, 0, timing::Step::ReadyToClaim);
+            self.ready_to_claim(repo, identity).await
+        };
+        match ready {
+            Err(e) => {
+                // Cleared before the refusal is told: no probe runs while the claim is refused.
+                self.no_probe_this_poll();
+                // Mutant (`mutant_loop_claim_refusal_every_poll`): every refusal is logged.
+                if self.refused.first(&e) || cfg!(mutant = "mutant_loop_claim_refusal_every_poll") {
+                    self.shared.trouble(e);
+                }
+                return;
+            }
+            // Mutant (`mutant_loop_refusal_kept_after_a_pass`): the last refusal is kept across
+            // a claim that passed, so the same refusal later is not said.
+            Ok(()) if cfg!(mutant = "mutant_loop_refusal_kept_after_a_pass") => {}
+            Ok(()) => self.refused.clear(),
+        }
+        // The probes of what the card would lease (#8): a failing one keeps it in Ready, and
+        // the next claimable card of a new plan is tried the same way.
+        let (mut next, mut card) = (next.clone(), card);
+        let mut probing = Vec::new();
+        // Mutant (`mutant_loop_skip_probe`): the loop claims without probing.
+        while !cfg!(mutant = "mutant_loop_skip_probe") {
+            let needs = self
+                .lints
+                .get(&card.id.0)
+                .map_or_else(Vec::new, |l| l.needs.clone());
+            let names = probe_names(&needs, repo);
+            let Some(failing) = health::check(&self.shared, repo, identity, &names, &next).await
+            else {
+                break;
+            };
+            health::tell(&self.shared, repo, &next, &failing).await;
+            probing.push(crate::blockers::ProbeWait {
+                item: next.clone(),
+                resource: failing.resource,
+                streak: failing.streak,
+            });
+            if let Some(waits) = cards.iter_mut().find(|c| c.item == next) {
+                waits.ready = false;
+            }
+            // Mutant (`mutant_loop_probe_holds_the_repository`): the poll ends at the first
+            // failing probe, so no other card is claimed while it fails.
+            let again = if cfg!(mutant = "mutant_loop_probe_holds_the_repository") {
+                None
+            } else {
+                let plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
+                plan.claim.first().and_then(|n| {
+                    changes
+                        .cards
+                        .iter()
+                        .find(|c| item_id(&repo_name, c.id) == *n)
+                        .map(|c| (n.clone(), c))
+                })
+            };
+            let Some((n, c)) = again else {
+                // Not drained: the cards that wait on a probe are still Ready.
+                self.wait_on_probes(repo, &changes.cards, &stored, probing)
+                    .await;
+                return;
+            };
+            (next, card) = (n, c);
+        }
+        if !self
+            .wait_on_probes(repo, &changes.cards, &stored, probing)
+            .await
+        {
+            return;
+        }
+        // The session slots of the identity (#9, #10): refused, the card stays in Ready with
+        // nothing written, and the loop wants the next free slot.
+        if !self.take_slot(repo, identity) {
+            return;
+        }
+        let next = &next;
+        if !self.register(repo, card, next).await {
+            return;
+        }
+        let item = stored
+            .get(next)
+            .map_or_else(|| Item::new(next.clone()), |s| s.item.clone());
+        self.current = Some(Current {
+            item,
+            card: card.clone(),
+            claimed: None,
+            task: None,
+            power: None,
+            failing: Vec::new(),
+            child: park::ChildSlot::default(),
+            ignored: None,
+            rebased: Arc::default(),
+            census_logged: false,
+        });
+        self.claimed_since_drained = Some((next.clone(), now_ms()));
+        self.apply(Event::Claim).await;
+    }
+
+    /// Nothing is claimable: queues the `ready_drained` notice (#9) if the loop claimed an item
+    /// since it last queued one, keyed by the last item it claimed and the time of that claim:
+    /// the same item claimed again (back in Ready) drains the column again, and that is a new
+    /// notice. A loop that never claimed, and every idle poll after the first, queues nothing.
+    pub(super) async fn ready_drained(&mut self) {
+        // Mutant (`mutant_loop_no_drained_notice`): a drained Ready column queues nothing.
+        if cfg!(mutant = "mutant_loop_no_drained_notice") {
+            return;
+        }
+        let Some((last, claimed_ms)) = self.claimed_since_drained.take() else {
+            return;
+        };
+        let repo = self.shared.options.repo.clone();
+        // Mutant (`mutant_loop_drained_key_per_item`): the key names the item only, so a second
+        // drain after the same item's claim is deduplicated away.
+        let key = if cfg!(mutant = "mutant_loop_drained_key_per_item") {
+            format!("ready_drained:{repo}/{last}")
+        } else {
+            format!("ready_drained:{repo}/{last}/{claimed_ms}")
+        };
+        let notice = bosun_store::NewNotice {
+            key,
+            event: "ready_drained".to_owned(),
+            repo,
+            item: Some(last.to_string()),
+            facts: std::collections::BTreeMap::from([("item".to_owned(), last.to_string())]),
+            at_ms: now_ms(),
+        };
+        if let Err(e) = self
+            .shared
+            .deps
+            .writer
+            .write(vec![Write::NoticeQueued(notice)])
+            .await
+        {
+            self.shared.trouble(format!(
+                "the notice of the drained Ready column cannot be queued: {e}"
+            ));
+        }
+    }
+
+    /// A poll that read the board but returns before its probes (an item the loop does not run
+    /// is in flight, the card to claim is not on the board, the check before a claim refused):
+    /// the list of cards waiting on a probe
+    /// (#221) is cleared, since no probe of this poll keeps it current and the one it names may
+    /// have recovered. A poll that read nothing (the board or the pull requests unreadable)
+    /// keeps the last list, as it keeps every other fact of the last poll.
+    pub(super) fn no_probe_this_poll(&self) {
+        // Mutant (`mutant_loop_probing_kept_on_early_return`): the early returns keep the list.
+        if cfg!(mutant = "mutant_loop_probing_kept_on_early_return") {
+            return;
+        }
+        self.shared
+            .deps
+            .blockers
+            .set_probing(&self.shared.options.repo, Vec::new());
+    }
+
+    /// Publishes `probing`, the cards of the repository that wait on a failing probe, and
+    /// gives each one not stored yet its row, so `item.get` answers for it; `false` when the
+    /// store refused (the loop halts).
+    pub(super) async fn wait_on_probes(
+        &mut self,
+        repo: &Repo,
+        on_board: &[Card],
+        stored: &BTreeMap<ItemId, StoredItem>,
+        probing: Vec<crate::blockers::ProbeWait>,
+    ) -> bool {
+        let name = self.shared.options.repo.clone();
+        let items: Vec<ItemId> = probing.iter().map(|w| w.item.clone()).collect();
+        self.shared.deps.blockers.set_probing(&name, probing);
+        for id in &items {
+            if stored.contains_key(id) {
+                continue;
+            }
+            let Some(card) = on_board.iter().find(|c| item_id(&name, c.id) == *id) else {
+                continue;
+            };
+            if !self.register(repo, card, id).await {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Records the item of `card`; `false` when the store refused (the loop halts).
+    pub(super) async fn register(&mut self, repo: &Repo, card: &Card, id: &ItemId) -> bool {
+        let write = Write::Item(NewItem {
+            item: id.clone(),
+            name: self.shared.options.repo.clone(),
+            repo: repo.key.clone(),
+            card_key: Some(card.id.to_string()),
+            at_ms: now_ms(),
+        });
+        if let Err(e) = self.shared.deps.writer.write(vec![write]).await {
+            self.halt("the item's row", &e.to_string());
+            return false;
+        }
+        true
+    }
+
+    /// The static lint of a Ready card, cached until its body or its labels change.
+    pub(super) async fn lint(
+        &mut self,
+        card: &Card,
+        repo: &Repo,
+        on_board: &BTreeSet<u64>,
+    ) -> Linted {
+        if let Some(cached) = self.lints.get(&card.id.0)
+            && cached.body == card.body
+            // Mutant (`mutant_loop_lint_cache_ignores_labels`): the cache compares the body
+            // only, so a label edit alone keeps a stale lint.
+            && (cached.labels == card.labels
+                || cfg!(mutant = "mutant_loop_lint_cache_ignores_labels"))
+        {
+            return cached.clone();
+        }
+        let shared = self.shared.clone();
+        let _t = shared.deps.timings.span(
+            &item_id(&self.shared.options.repo, card.id),
+            0,
+            timing::Step::Lint,
+        );
+        let card_owned = card.clone();
+        let resources = lint_resources(repo, &self.shared.deps.leases.names());
+        let presets = self.shared.preset_names();
+        let repo = repo.clone();
+        let on_board = on_board.clone();
+        let lint = blocking(move || {
+            claim::static_lint(&card_owned, &repo, &on_board, &resources, &presets)
+        })
+        .await;
+        let linted = Linted {
+            body: card.body.clone(),
+            labels: card.labels.clone(),
+            claimable: lint.claimable(),
+            findings: lint.findings.iter().map(ToString::to_string).collect(),
+            blockers: lint
+                .contract
+                .as_ref()
+                .map_or_else(|| card.blocked_by.clone(), |c| card.blockers(c)),
+            needs: lint
+                .contract
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.needs.clone()),
+        };
+        self.lints.insert(card.id.0, linted.clone());
+        linted
+    }
+
+    /// Before a claim: the checkout is clean, and the identity checks pass (#2, rule 2). A
+    /// refusal holds the repository, not the card.
+    pub(super) async fn ready_to_claim(
+        &mut self,
+        repo: &Repo,
+        identity: &Identity,
+    ) -> Result<(), String> {
+        if self.shared.options.agent.is_none() {
+            return Err("the agent CLI `claude` was not found on PATH".to_owned());
+        }
+        // Worktree mode: the item runs off the daemon's clone, and the user may be working in
+        // the checkout (E21); only stage 1 needs it clean.
+        if repo.worktree.is_none() {
+            let path = repo.path.clone();
+            let dirty = blocking(move || bosun_git::clean_tree(&bosun_git::Git::new(path))).await;
+            match dirty {
+                Ok(reasons) if reasons.is_empty() => {}
+                Ok(_) => {
+                    return Err(
+                        "the checkout has uncommitted changes; no item is claimed".to_owned()
+                    );
+                }
+                Err(e) => return Err(format!("the checkout cannot be read: {e}")),
+            }
+        }
+        if let Some((at, result)) = &self.checked
+            && at.elapsed() < self.shared.options.recheck
+        {
+            return result.clone();
+        }
+        let shared = self.shared.clone();
+        let repo = repo.clone();
+        let name = repo.identity.clone();
+        let identity = identity.clone();
+        let result = blocking(move || {
+            let bundle = identity::bundle(&name, &identity, &repo.path)?;
+            identity::check(&bundle, &repo.path, shared.deps.logins.as_ref())
+        })
+        .await;
+        self.checked = Some((Instant::now(), result.clone()));
+        result
+    }
+}

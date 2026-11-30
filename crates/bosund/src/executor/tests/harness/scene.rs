@@ -87,6 +87,64 @@ pub(crate) struct Scene {
     pub(crate) blockers: Arc<crate::blockers::Blockers>,
     /// The timing of the loop's steps (#255).
     pub(crate) timings: Arc<crate::executor::timing::Timings>,
+    /// The scene's place among those running in this process ([`SceneSlot`]).
+    pub(crate) _slot: SceneSlot,
+}
+
+/// How many scenes run at once in one test process: the bound nextest's group `scenes` sets
+/// across processes (`.config/nextest.toml`), for a plain `cargo test`, which runs one test
+/// per logical CPU in one process and whose scenes then time out on their waits (measured on
+/// the 24-thread development machine: 9 of the 15 `executor::tests::worktrees` scenes).
+const SCENES_AT_ONCE: usize = 4;
+
+/// The scenes running in this process, bounded by [`SCENES_AT_ONCE`].
+static SCENES_RUNNING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static SCENE_FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+thread_local! {
+    /// Whether a scene of this test's thread holds a slot: a test's second scene shares it, so
+    /// a test of two scenes never waits for itself.
+    static HOLDS_SLOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A scene's slot among the [`SCENES_AT_ONCE`] of the process, taken when the scene is built
+/// (before any of its deadlines starts) and given back when it is dropped.
+pub(crate) struct SceneSlot {
+    owner: bool,
+}
+
+impl SceneSlot {
+    /// Waits for a free slot, unless this thread's test already holds one.
+    fn take() -> Self {
+        if HOLDS_SLOT.with(std::cell::Cell::get) {
+            return Self { owner: false };
+        }
+        let mut running = SCENES_RUNNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *running >= SCENES_AT_ONCE {
+            running = SCENE_FREED
+                .wait(running)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *running += 1;
+        HOLDS_SLOT.with(|h| h.set(true));
+        Self { owner: true }
+    }
+}
+
+impl Drop for SceneSlot {
+    fn drop(&mut self) {
+        if !self.owner {
+            return;
+        }
+        HOLDS_SLOT.with(|h| h.set(false));
+        let mut running = SCENES_RUNNING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *running -= 1;
+        SCENE_FREED.notify_one();
+    }
 }
 
 impl Scene {
@@ -236,6 +294,7 @@ impl Scene {
     }
 
     pub(crate) async fn build(dir: Root, projects: Option<Arc<FakeGitHub>>) -> Self {
+        let slot = SceneSlot::take();
         let d = dir.path();
         for sub in ["claude", "db", "gh", "repo", "scripts", "bin", "work"] {
             std::fs::create_dir_all(d.join(sub)).unwrap();
@@ -304,6 +363,7 @@ impl Scene {
             live: Arc::default(),
             blockers: Arc::default(),
             timings: Arc::default(),
+            _slot: slot,
             dir,
         }
     }

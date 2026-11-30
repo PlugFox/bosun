@@ -1,0 +1,31 @@
+# #311: the commit tool runs no configured command and stays in the recorded repository; bosun
+# refuses an unreadable Codex system prompt itself; `bosun doctor` bounds its pipe readers.
+[[mutant]]
+name = "mutant_agent_commit_runs_filters"
+breaks = "the commit tool stages with the configured filter drivers on: `git add` runs a clean filter the session selected"
+package = "bosund"
+test = "executor::tests::commit_tool::a_filter_driver_is_not_run_by_the_commit_tool"
+
+[[mutant]]
+name = "mutant_agent_commit_runs_config_commands"
+breaks = "the commit tool leaves signing and trailer commands to the configuration: gpg.program and trailer.<t>.cmd run"
+package = "bosund"
+test = "executor::tests::commit_tool::signing_and_trailer_commands_are_not_run_by_the_commit_tool"
+
+[[mutant]]
+name = "mutant_agent_commit_rediscovers_gitdir"
+breaks = "the commit tool's commands after the check find the repository through the checkout's .git, rewritten after the check"
+package = "bosund"
+test = "executor::tests::commit_tool::a_git_directory_rewritten_after_the_check_is_not_used"
+
+[[mutant]]
+name = "mutant_codex_prompt_left_to_codex"
+breaks = "an unreadable system prompt file is passed through to Codex, which is started and left to fail on it"
+package = "bosun-runner"
+test = "codex::tests::an_unreadable_system_prompt_never_spawns_codex"
+
+[[mutant]]
+name = "mutant_doctor_unbounded_join"
+breaks = "bosun doctor waits for its pipe readers however long: a grandchild holding the pipes hangs it"
+package = "bosun-cli"
+test = "doctor::tests::a_grandchild_holding_the_pipes_does_not_hang_the_doctor"

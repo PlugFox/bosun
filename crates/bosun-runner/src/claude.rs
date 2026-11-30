@@ -341,6 +341,7 @@ impl ClaudeRunner {
             env,
             cwd: ctx.cwd.clone(),
             stdin: Some(stdin),
+            refusal: None,
         }
     }
 }

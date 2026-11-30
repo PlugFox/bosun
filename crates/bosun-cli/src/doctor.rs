@@ -1065,22 +1065,69 @@ enum Ran {
     Failed(String),
 }
 
+/// A pipe read to its end on a thread of its own ([`drain`]): what it read so far, and the
+/// thread.
+struct Drained {
+    read: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Drained {
+    /// What was read so far.
+    fn bytes(&self) -> Vec<u8> {
+        self.read
+            .lock()
+            .map_or_else(|_| Vec::new(), |read| read.clone())
+    }
+}
+
 /// Reads `pipe` to its end on a thread of its own, so a child that writes more than a pipe
-/// holds never blocks on it while it is waited for.
-fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut out = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut out);
+/// holds never blocks on it while it is waited for. What is read is kept as it comes, so a
+/// pipe that never ends (a grandchild holds it open, #311) still yields what came before.
+fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> Drained {
+    let read = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = read.clone();
+    let thread = std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else {
+            return;
+        };
+        let mut buffer = [0u8; 8192];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => match into.lock() {
+                    Ok(mut into) => into.extend_from_slice(&buffer[..n]),
+                    Err(_) => return,
+                },
+            }
         }
-        out
-    })
+    });
+    Drained { read, thread }
+}
+
+/// How long the pipes may stay open after the child exited, at least, when its bound is near.
+const PIPES_GRACE: Duration = Duration::from_millis(500);
+
+/// Waits for both readers to end, until `deadline` when given. Whether they ended; when not,
+/// the threads are left reading (a process the child left holds the pipes) and what they read
+/// so far is what the run returns.
+fn join_drained(readers: [&Drained; 2], deadline: Option<Instant>) -> bool {
+    loop {
+        if readers.iter().all(|r| r.thread.is_finished()) {
+            return true;
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Runs `command` (stdin closed, output piped) and waits for it, at most `limit` when given:
 /// past it, the process tree it spawned is killed. Both pipes are drained while it runs
-/// ([`drain`]), so a chatty child ends when it is done, not at the limit. Returns how it ended
-/// and how long it took.
+/// ([`drain`]), so a chatty child ends when it is done, not at the limit; after its exit they
+/// are read within the same limit, so a process it left holding them does not hold the run.
+/// Returns how it ended and how long it took.
 fn run_bounded(mut command: Command, limit: Option<Duration>) -> (Ran, Duration) {
     let started = Instant::now();
     command
@@ -1113,12 +1160,15 @@ fn run_bounded(mut command: Command, limit: Option<Duration>) -> (Ran, Duration)
             Err(e) => return (Ran::Failed(format!("cannot wait: {e}")), started.elapsed()),
         }
     };
-    let (Ok(stdout), Ok(stderr)) = (stdout.join(), stderr.join()) else {
-        return (
-            Ran::Failed("cannot read its output".to_owned()),
-            started.elapsed(),
-        );
-    };
+    // The readers end when every holder of the pipes closed them: a grandchild that inherited
+    // them may never (#311), so they are waited for within the same bound, and at least a
+    // moment after the exit.
+    // Mutant (`mutant_doctor_unbounded_join`): the readers are waited for, however long.
+    let deadline = limit
+        .filter(|_| !bosun_mutant::mutant!("mutant_doctor_unbounded_join"))
+        .map(|limit| (started + limit).max(Instant::now() + PIPES_GRACE));
+    join_drained([&stdout, &stderr], deadline);
+    let (stdout, stderr) = (stdout.bytes(), stderr.bytes());
     let ran = Ran::Exited {
         success: status.success(),
         stdout: String::from_utf8_lossy(&stdout).trim().to_owned(),
@@ -2548,6 +2598,54 @@ mod tests {
             stderr: String::new(),
         };
         assert_eq!(codex_version(&codex, tested).status, Status::Ok);
+    }
+
+    /// A child that starts a grandchild, which inherits its pipes and outlives it by far, then
+    /// exits: the run ends within its limit with what the child wrote, not when the grandchild
+    /// lets go of the pipes (#311; `mutant_doctor_unbounded_join` waits for the readers however
+    /// long: the grandchild's whole 20 seconds).
+    #[test]
+    fn a_grandchild_holding_the_pipes_does_not_hang_the_doctor() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = if cfg!(windows) {
+            let file = dir.path().join("leaves.cmd");
+            std::fs::write(
+                &file,
+                "@echo off\r\nstart \"\" /b \"%SystemRoot%\\System32\\PING.EXE\" -n 21 \
+                 127.0.0.1\r\necho from-the-child\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            file
+        } else {
+            let file = dir.path().join("leaves");
+            std::fs::write(
+                &file,
+                "#!/bin/sh\n/bin/sleep 20 &\necho from-the-child\nexit 0\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            file
+        };
+        #[allow(clippy::disallowed_methods, reason = "a test's own child")]
+        let command = Command::new(&program);
+        let limit = Duration::from_secs(3);
+        let (ran, took) = run_bounded(command, Some(limit));
+        assert!(
+            took < Duration::from_secs(10),
+            "the run waited for the grandchild: {took:?}"
+        );
+        let Ran::Exited {
+            success, stdout, ..
+        } = ran
+        else {
+            panic!("the child did not exit: {ran:?} after {took:?}");
+        };
+        assert!(success);
+        assert!(stdout.contains("from-the-child"), "{stdout}");
     }
 
     /// A child that writes far more than a pipe holds ends when it is done: its pipes are read

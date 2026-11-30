@@ -76,6 +76,11 @@ pub struct Worktree {
     pub branch: String,
     /// The commit the branch was made at: the head of the base ref at creation.
     pub base: String,
+    /// Its administrative directory in the repository (`<common>/worktrees/<name>`, absolute),
+    /// as git made it at creation, before anything ran in the worktree (#311): the git
+    /// directory a commit made for the item must use. `None` for a worktree rebuilt from a
+    /// record, which does not keep it.
+    pub admin: Option<PathBuf>,
 }
 
 /// What [`remove`] did.
@@ -242,7 +247,20 @@ pub fn create(
         &["worktree", "add", "--quiet", "-b", &branch, &target, &base],
         None,
     )?;
-    Ok(Worktree { path, branch, base })
+    // Read at once, while nothing but git has written the worktree's `.git`.
+    let admin = Git::new(&path)
+        .run(
+            &["rev-parse", "--path-format=absolute", "--absolute-git-dir"],
+            None,
+        )?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    Ok(Worktree {
+        path,
+        branch,
+        base,
+        admin: Some(PathBuf::from(admin)),
+    })
 }
 
 /// Removes `worktree` of `repo`, made under `root`, and its branch, or quarantines it (see the
@@ -722,6 +740,17 @@ mod tests {
         assert!(made.path.join("b.txt").is_file());
         assert!(!made.path.join("c.txt").exists());
         assert_eq!(worktrees(&repo), 2);
+        // Its administrative directory, under the repository's own, names its `.git`.
+        let admin = made.admin.clone().expect("the administrative directory");
+        assert_eq!(
+            std::fs::canonicalize(admin.parent().unwrap()).unwrap(),
+            std::fs::canonicalize(repo.join(".git").join("worktrees")).unwrap()
+        );
+        let named = std::fs::read_to_string(admin.join("gitdir")).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(named.trim()).unwrap(),
+            std::fs::canonicalize(made.path.join(".git")).unwrap()
+        );
 
         assert_eq!(remove(&git_repo, &root, &made).unwrap(), Removal::Removed);
         assert!(!made.path.exists());
@@ -780,6 +809,7 @@ mod tests {
             path: path.to_owned(),
             branch: made.branch.clone(),
             base: made.base.clone(),
+            admin: None,
         };
         let refused = |root: &Path, path: &Path| {
             let error = remove(&git_repo, root, &as_worktree(path)).unwrap_err();

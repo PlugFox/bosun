@@ -950,6 +950,8 @@ impl Loop {
             path: path.clone(),
             branch: row.branch,
             base: row.base_sha,
+            // Not recorded: a commit through the tool is refused for a recovered item (#311).
+            admin: None,
         };
         let base_ref = super::base_ref(repo, &target);
         Ok((

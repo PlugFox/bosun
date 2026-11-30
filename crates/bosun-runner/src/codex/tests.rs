@@ -216,6 +216,7 @@ fn an_unreadable_system_prompt_fails_the_session_at_startup() {
     let id = SessionId::parse("00000000-0000-4000-8000-002000000002").unwrap();
     for spawn in [runner.command(&ctx), runner.resume_command(&id, &ctx)] {
         let args = args_of(&spawn);
+        assert!(spawn.refusal.is_some(), "{spawn:?}");
         assert!(has_pair(&args, ["-c", &entry]), "{args:?}");
         assert!(
             !args.iter().any(|a| a.starts_with("developer_instructions")),
@@ -231,6 +232,30 @@ fn an_unreadable_system_prompt_fails_the_session_at_startup() {
     match runner.classify_exit(ProcessExit { code: Some(1) }, &Tail::from_text(&said)) {
         Exit::Crash { reason } => assert!(reason.contains("missing-system.md"), "{reason}"),
         other => panic!("{other:?}"),
+    }
+}
+
+/// A system prompt file that cannot be read is refused by bosun while the command is built,
+/// fresh or resumed: the command carries a refusal naming the file, which the daemon ends the
+/// session with as a crash before anything is started (#311). The caller here starts only what
+/// carries no refusal: nothing is (`mutant_codex_prompt_left_to_codex` leaves the refusal out:
+/// Codex would be started and left to fail on the file itself). A readable prompt is no refusal.
+#[test]
+fn an_unreadable_system_prompt_never_spawns_codex() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ctx(dir.path());
+    assert_eq!(runner(dir.path()).command(&ctx).refusal, None);
+    ctx.system_prompt_file = dir.path().join("missing-system.md");
+    let runner = runner(dir.path());
+    let id = SessionId::parse("00000000-0000-4000-8000-002000000003").unwrap();
+    for spawn in [runner.command(&ctx), runner.resume_command(&id, &ctx)] {
+        // What the daemon does with a command: a refusal is the session's end, a crash with
+        // the refusal as its reason; a command without one is started.
+        let Some(reason) = &spawn.refusal else {
+            panic!("Codex would be started: {spawn:?}");
+        };
+        assert!(reason.contains("missing-system.md"), "{reason}");
+        assert!(reason.contains("not started"), "{reason}");
     }
 }
 

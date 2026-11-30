@@ -1373,9 +1373,12 @@ pub(crate) async fn session(
     }
     let spawning = Instant::now();
     drop(prepare);
-    let spawned = match &shim_dir {
-        Some(dir) => spawn_under_shim(shared, run, &spec, dir).await,
-        None => shared
+    // A command its runner refused while building it (#311: Codex's unreadable system prompt)
+    // starts nothing, not even the shim: the session ends as a crash with the refusal.
+    let spawned = match (&command.refusal, &shim_dir) {
+        (Some(refusal), _) => Err(Unspawned::Spawn(refusal.clone())),
+        (None, Some(dir)) => spawn_under_shim(shared, run, &spec, dir).await,
+        (None, None) => shared
             .deps
             .spawner
             .spawn(&spec)
@@ -2258,7 +2261,13 @@ fn binding(
         session: id.to_string(),
         repo: repo.path.clone(),
         checkout: claimed.workdir.clone(),
-        clone: claimed.worktree.as_ref().map(|w| w.workspace.clone_path()),
+        worktree: claimed
+            .worktree
+            .as_ref()
+            .map(|w| crate::agent::OwnWorktree {
+                clone: w.workspace.clone_path(),
+                admin: w.worktree.admin.clone(),
+            }),
         commit_env,
         policy: repo.policy.clone(),
         allow_protected: claimed.snapshot.contract.allow_protected.clone(),

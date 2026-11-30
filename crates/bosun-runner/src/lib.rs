@@ -127,6 +127,10 @@ pub struct Spawn {
     /// Written to the child's standard input, which is then closed. The prompt goes here rather
     /// than in argv: it can exceed the Windows command-line limit (32 767 characters).
     pub stdin: Option<String>,
+    /// Why the command must not be started at all, decided by the runner while building it (a
+    /// system prompt file it cannot read, #311). The caller then starts nothing and ends the
+    /// session as [`Exit::Crash`] with this reason; the rest of the command is not meant to run.
+    pub refusal: Option<String>,
 }
 
 /// The tool permissions of a session, from the repository's permission policy (#7).

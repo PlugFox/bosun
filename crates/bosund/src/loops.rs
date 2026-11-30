@@ -828,6 +828,24 @@ mod tests {
         world.close().await;
     }
 
+    /// #311: the options the daemon builds a loop with offer the `commit` tool to Codex's
+    /// sessions, and to no other provider's: the scenes set the set themselves, so only this
+    /// test sees an empty or wider set in [`Kit::parts`].
+    #[tokio::test]
+    async fn the_daemon_offers_the_commit_tool_to_codex_only() {
+        let world = World::new().await;
+        let snapshot = world.served().repos.snapshot();
+        let board = snapshot.boards["demo"].as_ref().unwrap();
+        let (options, deps) = world.kit.parts("demo", world.served(), board);
+        assert_eq!(
+            options.commit_tool,
+            BTreeSet::from([executor::provider::CODEX.to_owned()])
+        );
+        assert!(!options.commit_tool.contains("claude"));
+        drop((options, deps, snapshot));
+        world.close().await;
+    }
+
     /// #10: a loop started on its own, as the reload will start one, is built as the same
     /// loop started at boot, in the same `Live` set; a repository without a queue starts none.
     #[tokio::test]

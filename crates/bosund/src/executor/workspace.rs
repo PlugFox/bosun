@@ -1076,6 +1076,7 @@ impl Workspace {
             path: PathBuf::from(&row.path),
             branch: row.branch.clone(),
             base: row.base_sha.clone(),
+            admin: None,
         };
         let what = match row.kind {
             WorktreeKind::Item => "the worktree",
@@ -1418,6 +1419,7 @@ fn unrecorded(git: &Git, root: &Path, recorded: &[PathBuf]) -> Result<Vec<Worktr
             path: root.join(real.file_name().unwrap_or_default()),
             branch,
             base: head,
+            admin: None,
         });
     }
     Ok(found)

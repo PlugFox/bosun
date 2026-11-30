@@ -50,8 +50,8 @@
 //! worktree work. The verdict judges only committed work, so such a session could never pass
 //! without it. Claude sessions commit themselves and keep the three tools.
 //!
-//! The daemon commits as the session would have: in the attempt's own checkout (the worktree
-//! in worktree mode), under the session's own git environment (the identity's agent
+//! The daemon commits as the session would have: in the attempt's own checkout (the item's
+//! worktree), under the session's own git environment (the identity's agent
 //! environment and the trailer values). Every git command of the tool (the check of the git
 //! directory, `add`, the staged listing, the protected check, `reset`, `commit` and the read
 //! of the new HEAD) runs under that one environment and nothing of the daemon's, so all of
@@ -67,18 +67,44 @@
 //!   repository's own hooks (`pre-commit`, `commit-msg`, `prepare-commit-msg`, `post-commit`,
 //!   `post-index-change`, ...) never run for the tool's commit, and the injected trailer hooks
 //!   stay only for the commits an agent makes itself. The daemon adds the trailers instead: it
-//!   writes `Item:`, `Run:` and `Session:` into the message with the same `git
-//!   interpret-trailers` rule the injected `prepare-commit-msg` applies (`--where end
-//!   --if-exists replace`), from the session's values, so the commit carries what a commit the
-//!   session made would. What a repository's `pre-commit` would have checked is enforced for a
-//!   sandboxed agent by the verdict and the guards before it, not by the hook.
-//! - **Only the attempt's own repository.** Before anything is staged, the checkout's `git
-//!   rev-parse --absolute-git-dir` and `--git-common-dir` must be the attempt's: the clone's
-//!   git directory (the daemon's clone in worktree mode, the repository's checkout else), read
-//!   in the clone, and in worktree mode the clone's administrative directory of this worktree
-//!   (`<common>/worktrees/<name>`, the one whose `gitdir` file names the worktree's `.git`),
-//!   read from the clone, never from the checkout. A worktree whose `.git` file the session
-//!   rewrote to name another repository is refused with both paths, nothing staged.
+//!   appends `Item:`, `Run:` and `Session:` to the message itself, in Rust ([`trailed`]), by
+//!   the rule the injected `prepare-commit-msg` applies with `git interpret-trailers` (`--where
+//!   end --if-exists replace --if-missing add`), from the session's values, so the commit
+//!   carries what a commit the session made would. What a repository's `pre-commit` would
+//!   have checked is enforced for a sandboxed agent by the verdict and the guards before it,
+//!   not by the hook.
+//! - **No command from the configuration** (#311). Git runs programs the configuration names;
+//!   the configuration the tool's git reads may come from an `include.path` or `includeIf`
+//!   naming a file the session can write. So every command after the check also gets
+//!   `commit.gpgSign=false` (and the commit `--no-gpg-sign`: no `gpg.program`, no
+//!   `gpg.ssh.defaultKeyCommand`), `gc.auto=0` and `maintenance.auto=false`, and no
+//!   `interpret-trailers` runs (no `trailer.<t>.cmd`). A command-line `-c` is read after every
+//!   configuration file and every file those include, so it wins whatever an include says.
+//!   Filters: before staging, the tool lists every driver the configuration (with its
+//!   includes) names (`git config --name-only --get-regexp '^filter\.'`) and gives every
+//!   later command, for each one, an empty `clean`, `smudge` and `process` and
+//!   `required=false`: git then applies no driver (an empty command is no command), while the
+//!   built-in `text`/`eol` conversions still apply. So a path whose attribute names a driver
+//!   (a `.gitattributes` line the session wrote, or Git LFS's `filter=lfs`) is staged as the
+//!   working file is, unfiltered: a file Git LFS tracks is committed as its full content, not
+//!   as a pointer. The overriding was chosen over staging through `hash-object --no-filters`
+//!   and `update-index` because it keeps git's own `add -A` (the index's stat cache,
+//!   deletions, modes, submodules, line endings). What it leaves: a driver first defined
+//!   between the listing and the staging (an included file rewritten by a process the session
+//!   left, in that window) is not overridden. In worktree mode the repository's
+//!   configuration is the daemon's clone's, which includes no file of the checkout.
+//! - **Only the attempt's own repository, bound.** The tool commits only in an item's
+//!   worktree: a session without one (the repository's own checkout) is refused, naming it,
+//!   as is a worktree rebuilt from its record after a restart (its administrative directory is
+//!   not recorded). The worktree's administrative directory (`<common>/worktrees/<name>`) is
+//!   recorded when the worktree is made, before anything runs in it
+//!   ([`bosun_git::worktree::Worktree::admin`]). Before anything is staged, the checkout's
+//!   `git rev-parse --absolute-git-dir` and `--git-common-dir` must be that directory and the
+//!   clone's common directory (read in the clone, never in the checkout); a worktree whose
+//!   `.git` file the session rewrote to name another repository is refused with both paths,
+//!   nothing staged. Every command after the check runs with `GIT_DIR` and `GIT_WORK_TREE`
+//!   set to the checked directories, so none of them finds the repository again through the
+//!   checkout's `.git`, which a process the session left could rewrite after the check.
 //!
 //! It stages everything (`git add -A`); nothing staged is an error; a staged path the
 //! repository protects and the snapshot's `allow-protected` does not list refuses the commit,
@@ -155,10 +181,9 @@ pub(crate) struct Binding {
     /// The attempt's own checkout, where `agent.commit` commits: the item's worktree in
     /// worktree mode, else the repository's checkout.
     pub(crate) checkout: PathBuf,
-    /// The daemon's clone the worktree is made off, in worktree mode: where `agent.commit`
-    /// reads the git directories the checkout must have. `None` when the checkout is the
-    /// repository's own (`repo`).
-    pub(crate) clone: Option<PathBuf>,
+    /// The item's worktree, in worktree mode: the repository `agent.commit` commits to. `None`
+    /// when the checkout is the repository's own (`repo`): the tool then refuses (#311).
+    pub(crate) worktree: Option<OwnWorktree>,
     /// The session's git environment, for `agent.commit`; unset (the call is refused) until the
     /// session has one, and for a session re-attached after a daemon restart.
     pub(crate) commit_env: CommitEnv,
@@ -174,6 +199,17 @@ pub(crate) struct Binding {
     pub(crate) reader: Reader,
     /// Hands a recorded blocking question to the repository's loop.
     pub(crate) on_blocking: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The item's worktree as the daemon made it, for `agent.commit` (#308, #311).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OwnWorktree {
+    /// The daemon's clone the worktree is made off: its common directory is read from here.
+    pub(crate) clone: PathBuf,
+    /// The worktree's administrative directory (`<common>/worktrees/<name>`), recorded when
+    /// the worktree was made; `None` for a worktree rebuilt from its record after a restart,
+    /// for which the tool refuses.
+    pub(crate) admin: Option<PathBuf>,
 }
 
 impl fmt::Debug for Binding {
@@ -501,26 +537,75 @@ async fn asked_already(binding: &Binding, text: &str) -> Option<AgentAck> {
         })
 }
 
-/// Runs `git args` in `dir` for the session's commit (#299, #308): under the session's
-/// environment `env` and nothing of the daemon's, with no hook and no fsmonitor (the null
-/// device as `core.hooksPath`, after the session's injected one, so it wins). `stdin` is fed
-/// to it.
+/// The variables that would point git at another repository, index or object store than the
+/// bound one: removed from a bound command's environment.
+const REDIRECTING_VARS: [&str; 5] = [
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+];
+
+/// How the commit tool's git runs (#299, #308, #311): in `dir`, under the session's environment
+/// `env` and nothing of the daemon's, with no hook and no fsmonitor (the null device as
+/// `core.hooksPath`, after the session's injected one, so it wins), then `config` as `-c`
+/// entries; once the git directory is checked, `bound` to it.
+struct ToolGit<'a> {
+    dir: &'a Path,
+    env: &'a [(OsString, OsString)],
+    /// The checked git directory and work tree, as `GIT_DIR` and `GIT_WORK_TREE`: nothing is
+    /// found through the checkout's `.git`.
+    bound: Option<(PathBuf, PathBuf)>,
+    /// `-c` entries (`key=value`), after the hook and fsmonitor ones.
+    config: Vec<String>,
+}
+
+impl ToolGit<'_> {
+    /// Runs `git args`, `stdin` fed to it: its standard output, or an error with what it said.
+    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+        self.exec(args, stdin, None)
+    }
+
+    /// [`Self::run`] where exit code `also_ok` is a success too (with its output).
+    fn exec(
+        &self,
+        args: &[&str],
+        stdin: Option<&str>,
+        also_ok: Option<i32>,
+    ) -> Result<String, String> {
+        session_git(self, args, stdin, also_ok)
+    }
+}
+
+/// Runs `git args` as `how` says ([`ToolGit`]); `stdin` is fed to it.
 fn session_git(
-    dir: &Path,
-    env: &[(OsString, OsString)],
+    how: &ToolGit<'_>,
     args: &[&str],
     stdin: Option<&str>,
+    also_ok: Option<i32>,
 ) -> Result<String, String> {
     let mut command = crate::child::command("git");
-    command.current_dir(dir).env_clear();
-    command.envs(env.iter().map(|(name, value)| (name, value)));
+    command.current_dir(how.dir).env_clear();
+    command.envs(how.env.iter().map(|(name, value)| (name, value)));
+    if let Some((git_dir, work_tree)) = &how.bound {
+        for name in REDIRECTING_VARS {
+            command.env_remove(name);
+        }
+        command
+            .env("GIT_DIR", git_dir)
+            .env("GIT_WORK_TREE", work_tree);
+    }
     // Mutant (`mutant_agent_commit_runs_checkout_hooks`): the session's hooks stay on, so the
     // injected hooks chain to the repository's own, which the session may have written.
     if !bosun_mutant::mutant!("mutant_agent_commit_runs_checkout_hooks") {
         command.args(["-c", &format!("core.hooksPath={}", bosun_git::NO_HOOKS)]);
     }
+    command.args(["-c", "core.fsmonitor=false"]);
+    for entry in &how.config {
+        command.args(["-c", entry]);
+    }
     command
-        .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .stdin(if stdin.is_some() {
             std::process::Stdio::piped()
@@ -540,7 +625,7 @@ fn session_git(
     let out = child
         .wait_with_output()
         .map_err(|e| format!("{what}: {e}"))?;
-    if out.status.success() {
+    if out.status.success() || (also_ok.is_some() && out.status.code() == also_ok) {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         let said = String::from_utf8_lossy(&out.stderr);
@@ -572,65 +657,71 @@ fn path_line(out: &str) -> PathBuf {
     PathBuf::from(out.trim_end_matches(['\r', '\n']))
 }
 
-/// The git directory and the common directory `binding`'s checkout must have (#308), read
-/// from the clone, never from the checkout: the clone's git directory, and in worktree mode
-/// the clone's administrative directory of this worktree (`<common>/worktrees/<name>`, the
-/// one whose `gitdir` file names the worktree's `.git`).
+/// The git directory and the common directory the item's worktree must have (#308, #311),
+/// never read from the checkout: the administrative directory recorded when the worktree was
+/// made, which must be one of the clone's (`<common>/worktrees/<name>`), and the clone's
+/// common directory, read in the clone.
 fn own_git_dirs(
-    binding: &Binding,
+    worktree: &OwnWorktree,
     env: &[(OsString, OsString)],
 ) -> Result<(PathBuf, PathBuf), String> {
-    let clone = binding.clone.as_deref().unwrap_or(&binding.repo);
-    let common = session_git(
-        clone,
+    let Some(admin) = &worktree.admin else {
+        return Err(
+            "the worktree's administrative directory was not recorded (a worktree \
+                    rebuilt from its record after a daemon restart)"
+                .to_owned(),
+        );
+    };
+    let in_clone = ToolGit {
+        dir: &worktree.clone,
         env,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        None,
-    )
-    .map_err(|e| format!("the clone's git directory: {e}"))?;
+        bound: None,
+        config: Vec::new(),
+    };
+    let common = in_clone
+        .run(
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            None,
+        )
+        .map_err(|e| format!("the clone's git directory: {e}"))?;
     let common = path_line(&common);
-    if binding.clone.is_none() {
-        return Ok((common.clone(), common));
-    }
-    let dot_git = canonical(&binding.checkout.join(".git"));
     let worktrees = common.join("worktrees");
-    let entries = std::fs::read_dir(&worktrees)
-        .map_err(|e| format!("the clone's worktrees {}: {e}", worktrees.display()))?;
-    for entry in entries.flatten() {
-        let admin = entry.path();
-        let Ok(named) = std::fs::read_to_string(admin.join("gitdir")) else {
-            continue;
-        };
-        // A relative `gitdir` (`worktree.useRelativePaths`) is relative to the directory.
-        if canonical(&admin.join(named.trim_end_matches(['\r', '\n']))) == dot_git {
-            return Ok((admin, common));
-        }
+    if admin.parent().map(canonical) != Some(canonical(&worktrees)) {
+        return Err(format!(
+            "the worktree's recorded administrative directory {} is not one of the clone's {}",
+            admin.display(),
+            worktrees.display()
+        ));
     }
-    Err(format!(
-        "the clone {} has no worktree at {}",
-        clone.display(),
-        binding.checkout.display()
-    ))
+    Ok((admin.clone(), common))
 }
 
-/// Refuses a checkout whose git directory or common directory is not the attempt's own
-/// ([`own_git_dirs`]): a worktree whose `.git` file the session rewrote would have `add` and
-/// `commit` land in another repository (#308).
-fn check_git_dir(binding: &Binding, env: &[(OsString, OsString)]) -> Result<(), String> {
-    let (own_dir, own_common) = own_git_dirs(binding, env)
-        .map_err(|e| format!("refused: {e}; nothing was staged or committed"))?;
-    let out = session_git(
-        &binding.checkout,
+/// Refuses a checkout whose git directory or common directory is not `own_dir` and
+/// `own_common` ([`own_git_dirs`]): a worktree whose `.git` file the session rewrote would have
+/// `add` and `commit` land in another repository (#308).
+fn check_git_dir(
+    checkout: &Path,
+    env: &[(OsString, OsString)],
+    own_dir: &Path,
+    own_common: &Path,
+) -> Result<(), String> {
+    let in_checkout = ToolGit {
+        dir: checkout,
         env,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--absolute-git-dir",
-            "--git-common-dir",
-        ],
-        None,
-    )
-    .map_err(|e| format!("refused: the checkout's git directory: {e}; nothing was staged"))?;
+        bound: None,
+        config: Vec::new(),
+    };
+    let out = in_checkout
+        .run(
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--absolute-git-dir",
+                "--git-common-dir",
+            ],
+            None,
+        )
+        .map_err(|e| format!("refused: the checkout's git directory: {e}; nothing was staged"))?;
     let mut lines = out.lines();
     let (Some(dir), Some(common)) = (lines.next(), lines.next()) else {
         return Err(format!(
@@ -638,7 +729,7 @@ fn check_git_dir(binding: &Binding, env: &[(OsString, OsString)]) -> Result<(), 
         ));
     };
     let (dir, common) = (path_line(dir), path_line(common));
-    if canonical(&dir) != canonical(&own_dir) || canonical(&common) != canonical(&own_common) {
+    if canonical(&dir) != canonical(own_dir) || canonical(&common) != canonical(own_common) {
         return Err(format!(
             "refused: the checkout's git directory is {} (common {}), not the attempt's own {} \
              (common {}); nothing was staged or committed",
@@ -651,19 +742,15 @@ fn check_git_dir(binding: &Binding, env: &[(OsString, OsString)]) -> Result<(), 
     Ok(())
 }
 
-/// `message` with the session's `Item:`, `Run:` and `Session:` trailers, added by the rule of
-/// the injected `prepare-commit-msg` (`bosun_git::trailer`): only when the session's
-/// environment sets the marker, each value only when it is not empty, at the end, replacing a
-/// trailer of the same key. The tool's commit runs no hook, so the daemon adds them (#308).
-fn with_trailers(
-    dir: &Path,
-    env: &[(OsString, OsString)],
-    message: &str,
-) -> Result<String, String> {
+/// The session's `Item:`, `Run:` and `Session:` trailers, by the rule of the injected
+/// `prepare-commit-msg` (`bosun_git::trailer`): none unless the session's environment sets the
+/// marker, each only when its value is not empty. The tool's commit runs no hook, so the
+/// daemon adds them (#308).
+fn session_trailers(env: &[(OsString, OsString)]) -> Vec<(&'static str, String)> {
     if env_value(env, bosun_git::MARKER_VAR).is_none_or(str::is_empty) {
-        return Ok(message.to_owned());
+        return Vec::new();
     }
-    let trailers: Vec<String> = [
+    [
         ("Item", bosun_git::ITEM_VAR),
         ("Run", bosun_git::RUN_VAR),
         ("Session", bosun_git::SESSION_VAR),
@@ -672,12 +759,107 @@ fn with_trailers(
     .filter_map(|(key, var)| {
         env_value(env, var)
             .filter(|value| !value.is_empty())
-            .map(|value| format!("{key}: {value}"))
+            .map(|value| (key, value.to_owned()))
     })
-    .collect();
+    .collect()
+}
+
+/// The key of trailer line `line` (`Key: value`, git's `trailer.separators=:`: letters, digits
+/// and `-`, then optional blanks, then the separator), or `None` when it is not one.
+fn trailer_key(line: &str) -> Option<&str> {
+    let (key, _) = line.split_once(':')?;
+    let token = key.trim_end_matches([' ', '\t']);
+    (!token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then_some(token)
+}
+
+/// `message` with `trailers` appended the way `git interpret-trailers --where end --if-exists
+/// replace --if-missing add` (separator `:`) appends them, computed here so no configured
+/// `trailer.<t>.cmd` runs (#311). The message's trailer block is its last paragraph, never its
+/// first, when every line of it is a trailer or a continuation (a line starting with a blank),
+/// or when it holds a `Signed-off-by: ` or `(cherry picked from commit ` line and at least a
+/// quarter of its lines are trailers (git's rule). For each trailer in turn, the last one of the
+/// block with its key (compared without case) is removed, and it is added at the end; with no
+/// block, the trailers are a new paragraph.
+fn trailed(message: &str, trailers: &[(&str, String)]) -> String {
+    if trailers.is_empty() {
+        return message.to_owned();
+    }
+    let body = message.trim_end();
+    let lines: Vec<&str> = body.lines().map(|l| l.trim_end_matches('\r')).collect();
+    // The last paragraph: after the last blank line; the first paragraph is the subject.
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim().is_empty())
+        .map(|blank| blank + 1);
+    // The block's entries: a line with its continuation lines, and its key when a trailer.
+    let mut block: Vec<(Option<String>, String)> = Vec::new();
+    // What comes before the block, its blank line included, when there is one.
+    let mut head = None;
+    if let Some(start) = start {
+        let paragraph = &lines[start..];
+        let (mut trailer_lines, mut others, mut recognised) = (0usize, 0usize, false);
+        for line in paragraph {
+            if line.starts_with(' ') || line.starts_with('\t') {
+                if block.is_empty() {
+                    others += 1;
+                    block.push((None, (*line).to_owned()));
+                } else if let Some(last) = block.last_mut() {
+                    last.1.push('\n');
+                    last.1.push_str(line);
+                }
+                continue;
+            }
+            if line.starts_with("Signed-off-by: ")
+                || line.starts_with("(cherry picked from commit ")
+            {
+                recognised = true;
+            }
+            let key = trailer_key(line).map(str::to_owned);
+            if key.is_some() {
+                trailer_lines += 1;
+            } else {
+                others += 1;
+            }
+            block.push((key, (*line).to_owned()));
+        }
+        if trailer_lines > 0 && (others == 0 || (recognised && trailer_lines * 3 >= others)) {
+            head = Some(lines[..start].join("\n"));
+        } else {
+            block.clear();
+        }
+    }
+    for (key, value) in trailers {
+        if let Some(found) = block
+            .iter()
+            .rposition(|(k, _)| k.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(key)))
+        {
+            block.remove(found);
+        }
+        block.push((Some((*key).to_owned()), format!("{key}: {value}")));
+    }
+    let block: Vec<&str> = block.iter().map(|(_, text)| text.as_str()).collect();
+    match head {
+        // `head` ends with the block's blank line.
+        Some(head) => format!("{head}\n{}\n", block.join("\n")),
+        None => format!("{body}\n\n{}\n", block.join("\n")),
+    }
+}
+
+/// `message` with `trailers` added by `git interpret-trailers`, which runs every configured
+/// `trailer.<t>.cmd`: what the tool did before #311, kept for its mutant only.
+fn trailed_by_git(
+    git: &ToolGit<'_>,
+    message: &str,
+    trailers: &[(&str, String)],
+) -> Result<String, String> {
     if trailers.is_empty() {
         return Ok(message.to_owned());
     }
+    let trailers: Vec<String> = trailers
+        .iter()
+        .map(|(key, value)| format!("{key}: {value}"))
+        .collect();
     let mut args = vec![
         "-c",
         "trailer.separators=:",
@@ -692,16 +874,150 @@ fn with_trailers(
     for trailer in &trailers {
         args.extend(["--trailer", trailer.as_str()]);
     }
-    session_git(dir, env, &args, Some(message)).map_err(|e| format!("the trailers: {e}"))
+    git.run(&args, Some(message))
+        .map_err(|e| format!("the trailers: {e}"))
 }
 
-/// Commits everything changed in `binding`'s checkout with `message`, for the session (#299):
+/// The `-c` entries that keep every git command of the tool after the check from running a
+/// program the configuration names, besides hooks and fsmonitor (#311): no signing, no
+/// automatic `gc` or maintenance.
+const NO_CONFIGURED_COMMANDS: [&str; 3] = [
+    "commit.gpgSign=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
+];
+
+/// The `-c` entries that turn off every filter driver `git`'s configuration names (#311): for
+/// each, an empty `clean`, `smudge` and `process` (git runs no empty command) and
+/// `required=false` (so that no filter applied is no error). A driver whose name `-c` cannot
+/// carry (it holds `=` or a line break) is refused, naming it.
+fn filters_off(git: &ToolGit<'_>) -> Result<Vec<String>, String> {
+    // Exit code 1: no key matches.
+    let keys = git
+        .exec(
+            &["config", "--name-only", "-z", "--get-regexp", r"^filter\."],
+            None,
+            Some(1),
+        )
+        .map_err(|e| format!("the filter drivers: {e}"))?;
+    let mut drivers: Vec<&str> = keys
+        .split('\0')
+        .filter_map(|key| key.strip_prefix("filter."))
+        .filter_map(|rest| rest.rsplit_once('.').map(|(name, _)| name))
+        .collect();
+    drivers.sort_unstable();
+    drivers.dedup();
+    let mut entries = Vec::new();
+    for name in drivers {
+        if name.contains(['=', '\n', '\r']) {
+            return Err(format!(
+                "refused: the filter driver {name:?} cannot be turned off for the commit; \
+                 nothing was staged or committed"
+            ));
+        }
+        for var in ["clean=", "smudge=", "process=", "required=false"] {
+            entries.push(format!("filter.{name}.{var}"));
+        }
+    }
+    Ok(entries)
+}
+
+/// Test seams of the commit tool.
+#[cfg(test)]
+pub(crate) mod seam {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// An action run once by the tool's commit in a checkout.
+    type Action = Box<dyn FnOnce() + Send>;
+
+    /// The actions to run right after the git directory is checked, by checkout.
+    static AFTER_CHECK: Mutex<Vec<(PathBuf, Action)>> = Mutex::new(Vec::new());
+
+    /// Runs `action` once, right after the tool's next check of `checkout`'s git directory and
+    /// before anything is staged: what a process the session left could do in between.
+    pub(crate) fn after_check(checkout: &Path, action: impl FnOnce() + Send + 'static) {
+        AFTER_CHECK
+            .lock()
+            .unwrap()
+            .push((checkout.to_owned(), Box::new(action)));
+    }
+
+    /// Runs the actions registered for `checkout` (compared as canonical paths: the checkout
+    /// may not exist yet when an action is registered).
+    pub(super) fn checked(checkout: &Path) {
+        let checkout = super::canonical(checkout);
+        let actions: Vec<Action> = {
+            let mut all = AFTER_CHECK.lock().unwrap();
+            let (mine, rest): (Vec<_>, Vec<_>) = all
+                .drain(..)
+                .partition(|(path, _)| super::canonical(path) == checkout);
+            *all = rest;
+            mine.into_iter().map(|(_, action)| action).collect()
+        };
+        for action in actions {
+            action();
+        }
+    }
+}
+
+/// Checks `binding`'s git directory against `worktree`'s recorded one ([`check_git_dir`]), then
+/// returns how every later command of the tool runs: bound to the checked directories, with
+/// every filter driver off and, when `commands_off`, no signing or other configured command
+/// (#311).
+fn checked_git<'a>(
+    binding: &'a Binding,
+    worktree: &OwnWorktree,
+    env: &'a [(OsString, OsString)],
+    commands_off: bool,
+) -> Result<ToolGit<'a>, String> {
+    let (own_dir, own_common) = own_git_dirs(worktree, env)
+        .map_err(|e| format!("refused: {e}; nothing was staged or committed"))?;
+    let dir = binding.checkout.as_path();
+    // Mutant (`mutant_agent_commit_any_gitdir`): the checkout's git directory is not checked.
+    if !bosun_mutant::mutant!("mutant_agent_commit_any_gitdir") {
+        check_git_dir(dir, env, &own_dir, &own_common)?;
+    }
+    #[cfg(test)]
+    seam::checked(dir);
+    // Mutant (`mutant_agent_commit_rediscovers_gitdir`): the commands after the check find the
+    // repository again through the checkout's `.git`.
+    let bound = (!bosun_mutant::mutant!("mutant_agent_commit_rediscovers_gitdir"))
+        .then(|| (own_dir, binding.checkout.clone()));
+    let mut git = ToolGit {
+        dir,
+        env,
+        bound,
+        config: if commands_off {
+            NO_CONFIGURED_COMMANDS.map(str::to_owned).to_vec()
+        } else {
+            Vec::new()
+        },
+    };
+    // Mutant (`mutant_agent_commit_runs_filters`): staging runs the configured filter drivers.
+    if !bosun_mutant::mutant!("mutant_agent_commit_runs_filters") {
+        let off = filters_off(&git)?;
+        git.config.extend(off);
+    }
+    Ok(git)
+}
+
+/// Commits everything changed in `binding`'s worktree with `message`, for the session (#299):
 /// after the git directory is checked, `git add -A`, then `git commit --no-verify -F -` of the
-/// message with the session's trailers, every command under the session's environment and
-/// with no hook (#308). Nothing is committed (and nothing is left staged) when the git
+/// message with the session's trailers, every command under the session's environment, with
+/// no hook (#308), no configured command and bound to the checked git directory (#311).
+/// Nothing is committed (and nothing is left staged) when the session has no worktree, the git
 /// directory is not the attempt's, nothing is staged or a staged path is protected and not in
 /// the snapshot's `allow-protected`; the error says why. The new commit's sha.
 fn commit_for(binding: &Binding, message: &str) -> Result<String, String> {
+    let Some(worktree) = &binding.worktree else {
+        return Err(format!(
+            "refused: the session has no worktree of its own (it runs in the repository's \
+             checkout {}, not in worktree mode), and the commit tool commits only in an item's \
+             worktree; nothing was committed",
+            binding.checkout.display()
+        ));
+    };
     let Some(env) = binding.commit_env.get() else {
         return Err(
             "the session's git environment is not known to this daemon (a session re-attached \
@@ -726,32 +1042,30 @@ fn commit_for(binding: &Binding, message: &str) -> Result<String, String> {
         .cloned()
         .collect();
     let env = env.as_slice();
-    // Mutant (`mutant_agent_commit_any_gitdir`): the checkout's git directory is not checked.
-    if !bosun_mutant::mutant!("mutant_agent_commit_any_gitdir") {
-        check_git_dir(binding, env)?;
-    }
-    let dir = binding.checkout.as_path();
+    // Mutant (`mutant_agent_commit_runs_config_commands`): signing and the trailers' commands
+    // are left to the configuration.
+    let commands_off = !bosun_mutant::mutant!("mutant_agent_commit_runs_config_commands");
+    let git = checked_git(binding, worktree, env, commands_off)?;
     let unstage = |why: String| -> String {
-        match session_git(dir, env, &["reset", "-q"], None) {
+        match git.run(&["reset", "-q"], None) {
             Ok(_) => why,
             Err(e) => format!("{why}; and the index could not be reset: {e}"),
         }
     };
-    session_git(dir, env, &["add", "-A"], None).map_err(unstage)?;
-    let staged = session_git(
-        dir,
-        env,
-        &[
-            "diff",
-            "--cached",
-            "-z",
-            "--name-only",
-            "--no-renames",
-            "--",
-        ],
-        None,
-    )
-    .map_err(|e| unstage(format!("the staged paths: {e}")))?;
+    git.run(&["add", "-A"], None).map_err(unstage)?;
+    let staged = git
+        .run(
+            &[
+                "diff",
+                "--cached",
+                "-z",
+                "--name-only",
+                "--no-renames",
+                "--",
+            ],
+            None,
+        )
+        .map_err(|e| unstage(format!("the staged paths: {e}")))?;
     if staged.split('\0').all(str::is_empty) {
         return Err("nothing to commit: the working tree has no change".to_owned());
     }
@@ -770,16 +1084,21 @@ fn commit_for(binding: &Binding, message: &str) -> Result<String, String> {
             )));
         }
     }
-    let message = with_trailers(dir, env, message)
+    let trailers = session_trailers(env);
+    let message = if commands_off {
+        trailed(message, &trailers)
+    } else {
+        trailed_by_git(&git, message, &trailers)
+            .map_err(|e| unstage(format!("nothing was committed: {e}")))?
+    };
+    let mut commit = vec!["commit", "-q", "--no-verify"];
+    if commands_off {
+        commit.push("--no-gpg-sign");
+    }
+    commit.extend(["-F", "-"]);
+    git.run(&commit, Some(&message))
         .map_err(|e| unstage(format!("nothing was committed: {e}")))?;
-    session_git(
-        dir,
-        env,
-        &["commit", "-q", "--no-verify", "-F", "-"],
-        Some(&message),
-    )
-    .map_err(|e| unstage(format!("nothing was committed: {e}")))?;
-    session_git(dir, env, &["rev-parse", "--verify", "HEAD^{commit}"], None)
+    git.run(&["rev-parse", "--verify", "HEAD^{commit}"], None)
         .map(|sha| sha.trim().to_owned())
         .map_err(|e| format!("committed, but HEAD cannot be read: {e}"))
 }
@@ -961,5 +1280,82 @@ mod tests {
         assert_eq!(note(&credentials).await, code::RECOVERING);
         drop(second);
         assert_eq!(note(&credentials).await, code::UNAUTHORIZED);
+    }
+
+    fn session(item: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("Item", item.to_owned()),
+            ("Run", "a1s1".to_owned()),
+            ("Session", "s-1".to_owned()),
+        ]
+    }
+
+    /// The tool's trailers in Rust (#311) as `git interpret-trailers --where end --if-exists
+    /// replace --if-missing add` puts them: a new paragraph after a message without trailers,
+    /// a subject alone included; appended to the message's trailer block; a trailer of the
+    /// same key (any case) replaced; a last paragraph that is not a trailer block left alone.
+    #[test]
+    fn the_trailers_are_appended_as_interpret_trailers_appends_them() {
+        let ours = "Item: demo#1\nRun: a1s1\nSession: s-1\n";
+        assert_eq!(
+            trailed("Add a.txt", &session("demo#1")),
+            format!("Add a.txt\n\n{ours}")
+        );
+        assert_eq!(
+            trailed("Add a.txt\n\nThe body.\n\n\n", &session("demo#1")),
+            format!("Add a.txt\n\nThe body.\n\n{ours}")
+        );
+        assert_eq!(
+            trailed(
+                "Add a.txt\n\nCo-authored-by: A <a@example.com>",
+                &session("demo#1")
+            ),
+            format!("Add a.txt\n\nCo-authored-by: A <a@example.com>\n{ours}")
+        );
+        assert_eq!(
+            trailed(
+                "Add a.txt\n\nitem: other#9\nSee-also: x\n  continued",
+                &session("demo#1")
+            ),
+            format!("Add a.txt\n\nSee-also: x\n  continued\n{ours}")
+        );
+        // A body paragraph with a colon in prose is no trailer block.
+        assert_eq!(
+            trailed(
+                "Add a.txt\n\nNote: this is prose.\nAnd more.",
+                &session("demo#1")
+            ),
+            format!("Add a.txt\n\nNote: this is prose.\nAnd more.\n\n{ours}")
+        );
+        // A subject that looks like a trailer is still the subject.
+        assert_eq!(
+            trailed("Fix: the build", &session("demo#1")),
+            format!("Fix: the build\n\n{ours}")
+        );
+        // No values (the marker unset): the message as given.
+        assert_eq!(trailed("Add a.txt", &[]), "Add a.txt");
+    }
+
+    /// The trailers are the session's values, only with the marker set and only non-empty.
+    #[test]
+    fn the_session_trailers_come_from_its_environment() {
+        let env = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+            pairs
+                .iter()
+                .map(|(n, v)| (OsString::from(n), OsString::from(v)))
+                .collect()
+        };
+        let values = [
+            (bosun_git::ITEM_VAR, "demo#1"),
+            (bosun_git::RUN_VAR, ""),
+            (bosun_git::SESSION_VAR, "s-1"),
+        ];
+        assert_eq!(session_trailers(&env(&values)), []);
+        let mut marked = values.to_vec();
+        marked.push((bosun_git::MARKER_VAR, "1"));
+        assert_eq!(
+            session_trailers(&env(&marked)),
+            [("Item", "demo#1".to_owned()), ("Session", "s-1".to_owned())]
+        );
     }
 }

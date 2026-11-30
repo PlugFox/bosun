@@ -221,6 +221,7 @@ impl CodexRunner {
             );
         }
         let mut stdin = stdin;
+        let mut refusal = None;
         match std::fs::read_to_string(&ctx.system_prompt_file) {
             Ok(system) => {
                 let entry = format!("developer_instructions={}", toml_string(&system));
@@ -232,17 +233,27 @@ impl CodexRunner {
             }
             // Mutant (`mutant_codex_prompt_optional`): the session runs without the prompt.
             Err(_) if bosun_mutant::mutant!("mutant_codex_prompt_optional") => {}
-            // Fail closed: Codex reads `model_instructions_file` when it loads its
-            // configuration, so a file it cannot read ends the session at startup, naming the
-            // file, before any turn. Were the file readable by then, it would replace Codex's
-            // base instructions: the session still never runs without the prompt.
-            Err(_) => config(
-                &mut args,
-                &format!(
-                    "model_instructions_file={}",
-                    toml_string(&ctx.system_prompt_file.to_string_lossy())
-                ),
-            ),
+            // Fail closed, decided here (#311): the command carries a refusal naming the file,
+            // and the daemon starts nothing. The file is also named as
+            // `model_instructions_file`, which Codex reads when it loads its configuration: a
+            // second guard only, should a caller start the command anyway.
+            Err(e) => {
+                // Mutant (`mutant_codex_prompt_left_to_codex`): no refusal; Codex is started
+                // and left to fail on the file itself.
+                if !bosun_mutant::mutant!("mutant_codex_prompt_left_to_codex") {
+                    refusal = Some(format!(
+                        "the system prompt file {} cannot be read ({e}): Codex is not started",
+                        ctx.system_prompt_file.display()
+                    ));
+                }
+                config(
+                    &mut args,
+                    &format!(
+                        "model_instructions_file={}",
+                        toml_string(&ctx.system_prompt_file.to_string_lossy())
+                    ),
+                );
+            }
         }
         let mut env: Vec<(OsString, OsString)> =
             vec![("CODEX_HOME".into(), self.codex_home.clone().into())];
@@ -277,6 +288,7 @@ impl CodexRunner {
             env,
             cwd: ctx.cwd.clone(),
             stdin: Some(stdin),
+            refusal,
         }
     }
 

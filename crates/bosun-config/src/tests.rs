@@ -1079,6 +1079,58 @@ fn a_device_limit_has_a_metric_a_threshold_and_a_hysteresis() {
     }
 }
 
+/// #11 B: the thermal status is an integer level, so its `hold` and `hysteresis` take whole
+/// levels: a fraction is refused; a whole hold gets a hysteresis of 1 level (3 clears below
+/// 2), and a hold of 1 one that clears at status 0. `mutant_config_thermal_status_fraction`
+/// reads tenths, so `hold = 3.5` passes.
+#[test]
+fn a_thermal_status_limit_takes_whole_levels_only() {
+    let device = |limits: &str| {
+        format!(
+            "[resource.phone]\nkind = 'device'\nprobe = 'adb get-state'\n[resource.phone.adb]\n\
+             serial = 'FIXTURE0001'\n[resource.phone.adb.limit.thermal_status]\n{limits}"
+        )
+    };
+    let limits = |text: &str| {
+        let config = parse(&device(text), &Local).unwrap();
+        assert_eq!(config.notices, []);
+        config.resources["phone"]
+            .adb
+            .as_ref()
+            .unwrap()
+            .limits
+            .clone()
+    };
+    let status = |hold_tenths, hysteresis_tenths| Limit {
+        metric: Metric::ThermalStatus,
+        hold_tenths,
+        hysteresis_tenths,
+    };
+    for (limit, expected) in [
+        (
+            "hold = 3.5\n",
+            "line 7, column 1: `resource.phone.adb.limit.thermal_status.hold`: the thermal \
+             status is a whole level 0-6",
+        ),
+        (
+            "hold = 3\nhysteresis = 0.5\n",
+            "line 8, column 1: `resource.phone.adb.limit.thermal_status.hysteresis`: the \
+             thermal status is a whole level 0-6",
+        ),
+    ] {
+        let found = problems(&device(limit));
+        assert_eq!(found.len(), 1, "{limit}: {found:#?}");
+        assert!(
+            found[0].starts_with(expected),
+            "{limit}: {:?} is not {expected:?}",
+            found[0]
+        );
+    }
+    assert_eq!(limits("hold = 3\n"), [status(30, 10)]);
+    assert_eq!(limits("hold = 1\n"), [status(10, 0)]);
+    assert_eq!(limits("hold = 4\nhysteresis = 2\n"), [status(40, 20)]);
+}
+
 #[test]
 fn a_worktree_root_inside_the_repository_is_refused() {
     // The repository is `git/bosun`; on Windows the root is matched whatever its case.

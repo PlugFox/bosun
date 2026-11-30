@@ -288,12 +288,14 @@
 //!   - `adb.limit.<metric>` (#11 B): `<metric>` is `battery_c` (the battery's temperature),
 //!     `zone_c` (the hottest thermal zone) or `thermal_status` (the thermal service's level, 0
 //!     to 6); anything else is refused. While a reading is at or above `hold` (required, an
-//!     integer or a float with at most one decimal: from 20 to 100 degrees, or a level from 1
-//!     to 6) the device is held: no new lease is granted on it (a card that needs it waits in
+//!     integer or a float with at most one decimal: from 20 to 100 degrees; for
+//!     `thermal_status` a whole level from 1 to 6, its `hysteresis` whole levels too, a
+//!     fraction refused) the device is held: no new lease is granted on it (a card that needs it waits in
 //!     Ready, a waiting request waits), and its holder in flight keeps it. A device released
 //!     hot is sampled until it cools. The hold clears only once the metric that set it is
 //!     below `hold - hysteresis` and no other limit is at or above its own `hold`;
-//!     `hysteresis` (default 2 degrees, or 1 level) is at least 0 and less than `hold`. An
+//!     `hysteresis` (default 2 degrees, or 1 level; less when the hold is lower, so a
+//!     `thermal_status` hold of 1 clears at status 0) is at least 0 and less than `hold`. An
 //!     unavailable metric changes nothing. `suspend` is refused (not available yet), as is any
 //!     other key.
 //! - `notify`, and every other key of #4 that a later stage reads (`repo.<name>.report`,

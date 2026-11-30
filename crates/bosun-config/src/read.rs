@@ -1253,11 +1253,27 @@ impl Reader<'_> {
         let mut hysteresis = if metric.is_temperature() { 20 } else { 10 };
         let mut hysteresis_at = None;
         let mut failed = false;
+        // The thermal status is a level: its `hold` and `hysteresis` take no fraction.
+        // Mutant (`mutant_config_thermal_status_fraction`): they are read in tenths as the
+        // temperatures are.
+        let whole = metric == Metric::ThermalStatus
+            && !cfg!(mutant = "mutant_config_thermal_status_fraction");
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
             let what = format!("{path}.{key}");
+            let read = |this: &mut Self| {
+                let value = this.tenths(item, &what)?;
+                if whole && value % 10 != 0 {
+                    this.problem(
+                        key_at,
+                        format!("`{what}`: the thermal status is a whole level 0-6"),
+                    );
+                    return None;
+                }
+                Some(value)
+            };
             match key {
-                "hold" => match self.tenths(item, &what) {
+                "hold" => match read(self) {
                     Some(value) if (min..=max).contains(&value) => hold = Some(value),
                     Some(_) => {
                         self.problem(
@@ -1274,7 +1290,7 @@ impl Reader<'_> {
                 },
                 "hysteresis" => {
                     hysteresis_at = Some(key_at);
-                    match self.tenths(item, &what) {
+                    match read(self) {
                         Some(value) if value >= 0 => hysteresis = value,
                         Some(_) => {
                             self.problem(key_at, format!("`{what}` is negative"));
@@ -1317,7 +1333,9 @@ impl Reader<'_> {
                 );
                 return None;
             }
-            // The default is kept below a `thermal_status` hold of 1: it clears at status 0.
+            // The default is kept below the hold, so the hold clears at the lowest value: a
+            // `thermal_status` hold of 1 (whole levels) clears below 1, at status 0.
+            None if whole => hysteresis = hysteresis.min(hold - 10),
             None => hysteresis = hysteresis.min(hold - 1),
             Some(_) => {}
         }

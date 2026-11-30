@@ -109,6 +109,31 @@ fn a_device_that_does_not_answer_is_lost_with_what_adb_said() {
     ));
 }
 
+/// #11 B: adb follows an unauthorized device's error with hints; the error names the loss,
+/// with LF or CRLF line ends. `mutant_adb_detail_last_line` names it by the last hint.
+#[test]
+fn an_unauthorized_device_is_named_by_adbs_error_line_not_its_hint() {
+    let lines = [
+        "error: device unauthorized.",
+        "This adb server's $ADB_VENDOR_KEYS is not set",
+        "Try 'adb kill-server' if that seems wrong.",
+        "Otherwise check for a confirmation dialog on your device.",
+    ];
+    for end in ["\n", "\r\n"] {
+        let unauthorized = Answer {
+            status: Some(1),
+            stdout: String::new(),
+            stderr: format!("{}{end}", lines.join(end)),
+            took_ms: 20,
+        };
+        assert_eq!(
+            read(&unauthorized),
+            Reading::Lost("error: device unauthorized.".to_owned()),
+            "line end {end:?}"
+        );
+    }
+}
+
 /// #11 B: one `adb -s <serial> shell <script>`, the script one argument with each section once.
 #[test]
 fn the_shell_command_names_the_serial_and_one_script() {

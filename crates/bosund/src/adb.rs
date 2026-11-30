@@ -248,13 +248,17 @@ fn sections(stdout: &str) -> BTreeMap<&str, Vec<&str>> {
     sections
 }
 
-/// What a lost answer says: stderr's last non-empty line, else its exit status.
+/// What a lost answer says: stderr's last line that is adb's own error (`error: ...`), else
+/// its last non-empty line (adb's hints, such as an unauthorized device's, follow the error),
+/// else its exit status.
 fn lost_detail(answer: &Answer) -> String {
-    let detail = answer
-        .stderr
-        .lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty())
+    let lines = || answer.stderr.lines().map(str::trim);
+    // Mutant (`mutant_adb_detail_last_line`): the last non-empty line, a hint, names it.
+    let error = lines()
+        .rfind(|line| line.starts_with("error:"))
+        .filter(|_| !cfg!(mutant = "mutant_adb_detail_last_line"));
+    let detail = error
+        .or_else(|| lines().rfind(|line| !line.is_empty()))
         .map_or_else(
             || match answer.status {
                 Some(code) => format!("exit {code}: the answer has no battery section"),

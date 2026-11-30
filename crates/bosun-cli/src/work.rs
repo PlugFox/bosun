@@ -139,6 +139,12 @@ fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
                 let _ = writeln!(out, "account {}: not held", account.provider);
             }
         }
+        // Mutant (`mutant_cli_status_reserve_unshown`): no reserve line is printed.
+        if let Some(r) = &account.reserve
+            && !cfg!(mutant = "mutant_cli_status_reserve_unshown")
+        {
+            render_reserve(r, out);
+        }
         for w in &account.windows {
             let _ = writeln!(
                 out,
@@ -147,6 +153,36 @@ fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
                 w.source,
                 time::format(w.start_ms),
                 time::format(w.reset_ms)
+            );
+        }
+    }
+}
+
+/// An account's reserve (#10): its share, and once the window's size is learned, the spend of
+/// every session against what runs may use.
+fn render_reserve(r: &bosun_api::ReserveView, out: &mut String) {
+    match (&r.kind, r.size_eqv) {
+        (Some(kind), Some(size)) => {
+            let _ = writeln!(
+                out,
+                "  reserve {}% of the {kind} window: {} of {} eqv used by every session (size {} \
+                 eqv, learned); {}",
+                r.share_pct,
+                r.used_eqv.0,
+                r.limit_eqv.0,
+                size.0,
+                if r.held {
+                    "runs wait until it frees"
+                } else {
+                    "runs go on"
+                }
+            );
+        }
+        _ => {
+            let _ = writeln!(
+                out,
+                "  reserve {}%: the window's size is not learned yet; the daily cap is the limit",
+                r.share_pct
             );
         }
     }
@@ -950,6 +986,72 @@ waits on demo#1 (needs_you)
         value.as_object_mut().unwrap().remove("accounts");
         let out = render(&value);
         assert!(!out.lines().any(|l| l.starts_with("account")), "{out}");
+    }
+
+    /// #10: an account's reserve names its share, the learned size, the spend of every session
+    /// and whether runs wait; before a size is learned, that the daily cap is the limit.
+    #[test]
+    fn the_status_names_an_accounts_reserve_and_whether_it_holds_runs() {
+        let render = |reserve: serde_json::Value| {
+            let value = serde_json::json!({
+                "identity": "personal",
+                "daemon_version": "0.0.0",
+                "started_ms": 0,
+                "now_ms": 0,
+                "killed": false,
+                "paused": false,
+                "accounts": [{"provider": "claude", "reserve": reserve}],
+                "events": {"epoch": "1-1", "head": 0, "subscribers": 0},
+                "repos": [],
+            });
+            let overview: Overview = serde_json::from_value(value).unwrap();
+            let mut out = String::new();
+            render_status(&overview, &mut out);
+            out
+        };
+        let held = serde_json::json!({
+            "share_pct": 20,
+            "kind": "five_hour",
+            "size_eqv": "10000000",
+            "used_eqv": "8500000",
+            "limit_eqv": "8000000",
+            "held": true,
+        });
+        let out = render(held.clone());
+        assert!(
+            out.contains(
+                "account claude: not held\n  reserve 20% of the five_hour window: 8500000 of \
+                 8000000 eqv used by every session (size 10000000 eqv, learned); runs wait \
+                 until it frees\n"
+            ),
+            "{out}"
+        );
+
+        let mut free = held;
+        free["used_eqv"] = "7000000".into();
+        free["held"] = false.into();
+        let out = render(free);
+        assert!(
+            out.contains(
+                "  reserve 20% of the five_hour window: 7000000 of 8000000 eqv used by every \
+                 session (size 10000000 eqv, learned); runs go on\n"
+            ),
+            "{out}"
+        );
+
+        let unknown = serde_json::json!({
+            "share_pct": 20,
+            "used_eqv": "0",
+            "limit_eqv": "0",
+            "held": false,
+        });
+        let out = render(unknown);
+        assert!(
+            out.contains(
+                "  reserve 20%: the window's size is not learned yet; the daily cap is the limit\n"
+            ),
+            "{out}"
+        );
     }
 
     /// #7: a repository the fast-death breaker paused says why on its line.

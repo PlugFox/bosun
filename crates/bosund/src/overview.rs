@@ -6,7 +6,7 @@
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     AccountLimit, CurrentItem, LastVerdict, LimitWindowView, Method, Overview, RepoOverview,
-    SessionSlots, StreamStatus, method,
+    ReserveView, SessionSlots, StreamStatus, Wide, method,
 };
 use bosun_config::Queue;
 use bosun_store::StoredItem;
@@ -134,8 +134,9 @@ async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObjec
 }
 
 /// The accounts of `served`'s identity: its windows ahead of `now` from its own store, grouped
-/// by provider in the store's order, each with the identity's own hold of that provider; and a
-/// held provider with no window. Nothing of another identity is read (#2).
+/// by provider in the store's order, each with the identity's own hold of that provider and its
+/// reserve; and a held provider or one with a reserve, with no window. Nothing of another
+/// identity is read (#2).
 async fn accounts(
     state: &State,
     served: &Served,
@@ -162,6 +163,7 @@ async fn accounts(
                 provider: row.provider,
                 held_until_ms,
                 windows: Vec::new(),
+                reserve: None,
             });
         }
         let Some(account) = accounts.last_mut() else {
@@ -179,8 +181,33 @@ async fn accounts(
                 provider,
                 held_until_ms: Some(until),
                 windows: Vec::new(),
+                reserve: None,
             });
         }
+    }
+    for provider in state.control.reserves_of(&served.name) {
+        if !accounts.iter().any(|a| a.provider == provider) {
+            accounts.push(AccountLimit {
+                provider,
+                held_until_ms: None,
+                windows: Vec::new(),
+                reserve: None,
+            });
+        }
+    }
+    // Only the identity's own figure (#2).
+    for account in &mut accounts {
+        account.reserve = state
+            .control
+            .reserve_of(&served.name, &account.provider)
+            .map(|r| ReserveView {
+                share_pct: r.share_pct,
+                kind: r.kind,
+                size_eqv: r.size_eqv.map(Wide),
+                used_eqv: Wide(r.used_eqv),
+                limit_eqv: Wide(r.limit_eqv),
+                held: r.held,
+            });
     }
     accounts.sort_by(|a, b| a.provider.cmp(&b.provider));
     Ok(accounts)

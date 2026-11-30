@@ -388,13 +388,6 @@ impl Control {
     /// Stores the reserve figure of the account (`identity`, `provider`); `None` removes it
     /// (#10). Bumps and returns `true` only when whether it holds changed: a figure that moves
     /// without changing that is stored quietly, since the loop writes it at every usage read.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the loop writes the reserve from the next card (#10)"
-        )
-    )]
     pub(crate) fn set_reserve(
         &self,
         identity: &str,
@@ -417,14 +410,18 @@ impl Control {
         changed
     }
 
+    /// The providers of `identity`'s accounts with a stored reserve figure; never another
+    /// identity's (#2 rule 3).
+    pub(crate) fn reserves_of(&self, identity: &str) -> Vec<String> {
+        self.flags()
+            .reserves
+            .keys()
+            .filter(|(who, _)| who == identity)
+            .map(|(_, provider)| provider.clone())
+            .collect()
+    }
+
     /// The reserve figure of the account (`identity`, `provider`), if one is stored.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the status and the loop read it from the next card (#10)"
-        )
-    )]
     pub(crate) fn reserve_of(&self, identity: &str, provider: &str) -> Option<Reserve> {
         self.flags()
             .reserves

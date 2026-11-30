@@ -9,7 +9,8 @@
 //! - Every few ticks ([`Watch::due`]) the loop reads the store: the interactive sessions in the
 //!   repository's checkout (the automatic pause), the identity's eqv since local midnight (the
 //!   daily cap, less the reserve), and the item's own eqv and active wall-clock time against its
-//!   caps (the card's, else `[budget]`). An item over a cap is killed and goes to Needs you; the
+//!   caps (the card's, else `[budget]`), and the account's window spend against its reserve
+//!   (`super::reserve`). An item over a cap is killed and goes to Needs you; the
 //!   figure is the `budget_exceeded` event, the daemon's log, and the item's note, which its
 //!   Needs-you comment and sticky report show (#111).
 //! - A window limit is the account's (identity and provider, #10, #2 rule 3): a session that
@@ -82,7 +83,7 @@ impl Watch {
 
 /// Input-equivalent tokens, rounded down.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn whole(eqv: f64) -> u64 {
+pub(super) fn whole(eqv: f64) -> u64 {
     eqv.max(0.0) as u64
 }
 
@@ -221,6 +222,7 @@ impl Loop {
         }
         self.auto_pause(now).await;
         self.daily_cap(now).await;
+        self.reserve(now).await;
         self.item_caps(now).await;
     }
 

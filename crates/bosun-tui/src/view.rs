@@ -875,6 +875,7 @@ pub(crate) mod tests {
                 reset_ms: NOW + 3_600_000,
                 source: "reported".to_owned(),
             }],
+            reserve: None,
         }];
         assert_eq!(control(&o), "claude limit five_hour for 1h00m");
         o.paused = true;

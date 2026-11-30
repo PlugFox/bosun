@@ -1,0 +1,24 @@
+# #291 (#10, #2): the account's reserve, learned and checked by the loop.
+[[mutant]]
+name = "mutant_loop_reserve_runs_only"
+breaks = "only run sessions count toward the window's reserve"
+package = "bosund"
+test = "executor::tests::control::a_spent_reserve_holds_runs_and_counts_interactive_work"
+
+[[mutant]]
+name = "mutant_loop_reserve_trailing_only"
+breaks = "the current window is always the trailing length, a reset within it ignored"
+package = "bosund"
+test = "executor::reserve::tests::the_current_window_starts_at_the_last_reset_within_its_length"
+
+[[mutant]]
+name = "mutant_loop_reserve_unknown_size_holds"
+breaks = "a reserve with no learned window size holds every run"
+package = "bosund"
+test = "executor::reserve::tests::an_unknown_size_holds_nothing_and_leaves_the_day_budget"
+
+[[mutant]]
+name = "mutant_cli_status_reserve_unshown"
+breaks = "bosun status prints no reserve line"
+package = "bosun-cli"
+test = "work::tests::the_status_names_an_accounts_reserve_and_whether_it_holds_runs"

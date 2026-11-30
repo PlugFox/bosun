@@ -266,10 +266,12 @@ pub enum EventBody {
         detail: Option<String>,
     },
     /// A budget cap was reached (#7, #67): an item's eqv or wall-clock cap (the item is killed
-    /// and goes to Needs you), or the identity's daily eqv cap (the queue parks until
-    /// `until_ms`, local midnight).
+    /// and goes to Needs you), the identity's daily eqv cap (the queue parks until `until_ms`,
+    /// local midnight), or an account's window reserve (#10: every session of the account has
+    /// used the window's learned size less the reserve; nothing new starts until the spend
+    /// leaves the window or it resets, which bosun cannot date, so `until_ms` is absent).
     BudgetExceeded {
-        /// `item_eqv`, `item_wall_clock` or `daily_eqv`.
+        /// `item_eqv`, `item_wall_clock`, `daily_eqv` or `window_reserve`.
         cap: String,
         /// The item, for a per-item cap.
         #[serde(default, skip_serializing_if = "Option::is_none")]

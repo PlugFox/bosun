@@ -509,6 +509,100 @@ async fn a_window_limit_holds_every_repository_of_the_identity_until_its_reset()
     );
 }
 
+/// #10: with `reserve = "20%"` and a window size learned from the spend between a window's
+/// start and the provider's refusal (10 M eqv), a run's 5 M plus the morning's interactive 3.5 M
+/// in the current window reach the 8 M runs may use: nothing is claimed, with no `until_ms`.
+/// Once the spend leaves the window the item runs, no attempt counted
+/// (`mutant_loop_reserve_runs_only`: the run's 5 M alone is under the limit, card 1 is claimed).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spent_reserve_holds_runs_and_counts_interactive_work() {
+    let scene = Scene::new().await;
+    // The interactive usage is in the checkout, which would pause the repository otherwise.
+    scene.configure("[daemon]\nauto_pause = false\n[identity.test.budget]\nreserve = '20%'\n");
+    scene.write_board(&[card(1, "One", "test -f one.txt", "Item one.")]);
+    scene.script(1, &["commit one.txt one".to_owned()]);
+    scene.register_root().await;
+    let now = scene.clock.wall_ms();
+    let min = 60_000;
+    let mut writes = vec![
+        Write::LimitWindow(bosun_store::LimitWindow {
+            provider: "claude".to_owned(),
+            kind: "five_hour".to_owned(),
+            start_ms: now - 90 * min,
+            reset_ms: now - 60 * min,
+            source: bosun_store::WindowSource::Reported,
+        }),
+        Write::Session {
+            provider: "claude".to_owned(),
+            meta: bosun_core::WindowMeta {
+                window: bosun_core::ContextWindow {
+                    key: WindowKey {
+                        session_id: "overnight".to_owned(),
+                        agent_id: None,
+                    },
+                    parent: None,
+                    kind: bosun_core::WindowKind::Run,
+                },
+                agent_type: None,
+                spawn_depth: None,
+                spawned_by: None,
+            },
+        },
+    ];
+    // Inside the learned span [now - 6 h, now - 90 min): the window's size.
+    writes.extend(message(
+        1,
+        "earlier",
+        now - 180 * min,
+        10_000_000,
+        &scene.repo,
+    ));
+    writes.extend(message(
+        2,
+        "overnight",
+        now - 30 * min,
+        5_000_000,
+        &scene.repo,
+    ));
+    writes.extend(message(
+        3,
+        "morning",
+        now - 20 * min,
+        3_500_000,
+        &scene.repo,
+    ));
+    scene.store.writer().write(writes).await.unwrap();
+    let mut events = scene.subscribe("budget_exceeded");
+    let (task, watcher) = scene.start(None);
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(scene.state(1).await.unwrap_or(State::Ready), State::Ready);
+    assert_eq!(scene.spawner.spawns.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        scene.control.hold("test", "demo", scene.clock.wall_ms()),
+        Some(bosun_core::Hold::Reserve)
+    );
+    let figures = bodies(&mut events);
+    assert_eq!(figures.len(), 1, "{figures:?}");
+    assert_eq!(figures[0]["cap"], "window_reserve");
+    assert_eq!(figures[0]["used"], "8500000");
+    assert_eq!(figures[0]["limit"], "8000000");
+    assert!(figures[0].get("until_ms").is_none(), "{figures:?}");
+
+    // The current window now starts after every message: the reserve frees.
+    scene.clock.advance(Duration::from_mins(5 * 60 + 1));
+    let one = ended(&scene, 1, Duration::from_secs(60)).await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(one, State::Done(Outcome::Pass));
+    let item = scene.item(1).await.unwrap();
+    assert_eq!((item.attempts, item.failed), (1, 0), "no attempt counted");
+    assert_eq!(
+        scene.control.hold("test", "demo", scene.clock.wall_ms()),
+        None
+    );
+}
+
 /// The daily-cap scene, started at `start_minutes` past local midnight: 1.6 M eqv of
 /// interactive work parks the queue under the daily cap; a jump to one minute past the next
 /// local midnight releases it, and item 1 is Done.

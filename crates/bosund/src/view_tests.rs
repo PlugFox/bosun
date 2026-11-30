@@ -450,6 +450,45 @@ async fn the_overview_shows_an_accounts_windows_and_hold_to_its_own_identity_onl
     world.close().await;
 }
 
+/// An account's reserve figure appears in its own identity's overview, the account listed with
+/// no window, and nowhere in another identity's (#10, #2).
+#[tokio::test]
+async fn the_overview_shows_an_accounts_reserve_to_its_own_identity_only() {
+    let world = World::new().await;
+    let held = crate::control::Reserve {
+        share_pct: 20,
+        kind: Some("five_hour".to_owned()),
+        size_eqv: Some(10_000_000),
+        used_eqv: 8_500_000,
+        limit_eqv: 8_000_000,
+        held: true,
+    };
+    world.state.control.set_reserve("a", "claude", Some(held));
+
+    let overview = world.ok("status.overview", json!({"identity": "a"})).await;
+    assert_eq!(
+        overview["accounts"],
+        json!([{
+            "provider": "claude",
+            "reserve": {
+                "share_pct": 20,
+                "kind": "five_hour",
+                "size_eqv": "10000000",
+                "used_eqv": "8500000",
+                "limit_eqv": "8000000",
+                "held": true,
+            },
+        }]),
+        "{overview}"
+    );
+    assert_eq!(overview["repos"][0]["hold"], "reserve");
+
+    let beta = world.ok("status.overview", json!({"identity": "b"})).await;
+    assert!(beta.get("accounts").is_none(), "{beta}");
+    assert!(beta["repos"][0].get("hold").is_none(), "{beta}");
+    world.close().await;
+}
+
 fn labels(path: &Path, card: u64) -> Vec<String> {
     LocalFile::new(path)
         .lint_target(bosun_queue::ItemId(card))

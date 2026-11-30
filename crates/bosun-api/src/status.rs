@@ -3,6 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::Wide;
+
 /// Result of `status.overview`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Overview {
@@ -67,6 +69,32 @@ pub struct AccountLimit {
     /// Its windows seen at their limit that reset after `now_ms`, by reset, then kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<LimitWindowView>,
+    /// The account's reserve (#10), when the identity configures one: the share of its window
+    /// runs leave for interactive work; absent without a reserve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<ReserveView>,
+}
+
+/// The reserve of an account (#10): runs stop once every session of the account has used the
+/// window's size less the share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReserveView {
+    /// The share of the window, in percent, that runs may not consume, as configured.
+    pub share_pct: u8,
+    /// The kind of the window the figure is of (`five_hour`, `seven_day`); absent while no
+    /// window's size is learned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The window's size in eqv, learned by bosun from the spend between a window's start and
+    /// the provider's refusal; absent: not learned yet, and the daily cap is the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_eqv: Option<Wide>,
+    /// The eqv of every session of the account (run and interactive) in the current window.
+    pub used_eqv: Wide,
+    /// What runs may reach: the size less the share; 0 while the size is not learned.
+    pub limit_eqv: Wide,
+    /// The reserve holds every repository of the identity that runs this provider.
+    pub held: bool,
 }
 
 /// A provider window seen at its limit (#10).

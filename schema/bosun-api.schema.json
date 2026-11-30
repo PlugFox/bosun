@@ -42,6 +42,17 @@
           "description": "The runner's provider: `claude`.",
           "type": "string"
         },
+        "reserve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReserveView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The account's reserve (#10), when the identity configures one: the share of its window\nruns leave for interactive work; absent without a reserve."
+        },
         "windows": {
           "description": "Its windows seen at their limit that reset after `now_ms`, by reset, then kind.",
           "items": {
@@ -1976,10 +1987,10 @@
           "type": "object"
         },
         {
-          "description": "A budget cap was reached (#7, #67): an item's eqv or wall-clock cap (the item is killed\nand goes to Needs you), or the identity's daily eqv cap (the queue parks until\n`until_ms`, local midnight).",
+          "description": "A budget cap was reached (#7, #67): an item's eqv or wall-clock cap (the item is killed\nand goes to Needs you), the identity's daily eqv cap (the queue parks until `until_ms`,\nlocal midnight), or an account's window reserve (#10: every session of the account has\nused the window's learned size less the reserve; nothing new starts until the spend\nleaves the window or it resets, which bosun cannot date, so `until_ms` is absent).",
           "properties": {
             "cap": {
-              "description": "`item_eqv`, `item_wall_clock` or `daily_eqv`.",
+              "description": "`item_eqv`, `item_wall_clock`, `daily_eqv` or `window_reserve`.",
               "type": "string"
             },
             "item": {
@@ -5070,6 +5081,55 @@
         "identity",
         "from_ms",
         "to_ms"
+      ],
+      "type": "object"
+    },
+    "ReserveView": {
+      "description": "The reserve of an account (#10): runs stop once every session of the account has used the\nwindow's size less the share.",
+      "properties": {
+        "held": {
+          "description": "The reserve holds every repository of the identity that runs this provider.",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "The kind of the window the figure is of (`five_hour`, `seven_day`); absent while no\nwindow's size is learned.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit_eqv": {
+          "$ref": "#/$defs/Wide",
+          "description": "What runs may reach: the size less the share; 0 while the size is not learned."
+        },
+        "share_pct": {
+          "description": "The share of the window, in percent, that runs may not consume, as configured.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "size_eqv": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The window's size in eqv, learned by bosun from the spend between a window's start and\nthe provider's refusal; absent: not learned yet, and the daily cap is the limit."
+        },
+        "used_eqv": {
+          "$ref": "#/$defs/Wide",
+          "description": "The eqv of every session of the account (run and interactive) in the current window."
+        }
+      },
+      "required": [
+        "share_pct",
+        "used_eqv",
+        "limit_eqv",
+        "held"
       ],
       "type": "object"
     },

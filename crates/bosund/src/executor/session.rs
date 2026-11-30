@@ -48,6 +48,28 @@
 //! shim calls the follower through [`attach`] (#8, E3): what it needs is rebuilt from the store
 //! and the disk, never a new run row or session id, and there is no handshake to wait for.
 //!
+//! # Session ids (#299)
+//!
+//! bosun gives every session its own id ([`new_session_id`]; a resume keeps its last run's):
+//! it names the session's directory, its credential's binding, its tail file, the run row's
+//! `session_key` and the `Session:` trailer, whatever the runner. A runner that takes it
+//! ([`Runner::assigns_session_id`], Claude) makes it the provider's id too: a resume names it,
+//! and an id the stream reports otherwise is only logged. A runner whose CLI assigns its own
+//! (Codex's thread id) is bound to the id its session reports ([`ProviderBinding`]): stored on
+//! the run row (`provider_session`) the first time a line reports it, read again from the whole
+//! tail when a restarted daemon re-attaches the session or classifies a lost one, and the id a
+//! resume names ([`resumed_ids`]); the resume's own row is bound to it before the spawn. A
+//! resume whose last run never reported one is no resume: the machine gets `resume_failed` and
+//! starts a fresh session, uncounted, nothing spawned. A session that reports another id than
+//! the one it is bound to is killed, and its end is a crash whose reason names both: a provider
+//! session is never re-bound.
+//!
+//! One provider session is never driven by two spawns at once: its id is read only from the
+//! item's own runs, and an item has at most one session task at a time: a repository's loop
+//! holds one current item with one task (`Loop::current`), its machine emits a `Spawn` only
+//! after the previous session's end, and a re-attach after a restart takes the place of the
+//! spawn. No further check is needed.
+//!
 //! [`Options::handshake`]: super::Options::handshake
 //! [`Deps::spawner`]: super::Deps::spawner
 
@@ -66,7 +88,7 @@ use bosun_core::{Event, Exit, ItemId, Rules, SpawnMode};
 use bosun_git::{Git, Hooks, Trailers};
 use bosun_proc::ChildSpec;
 use bosun_proc::shim::{Record, ShimSpawner, session_record};
-use bosun_runner::claude::{ClaudeRunner, mcp_config, session_settings};
+use bosun_runner::claude::{mcp_config, session_settings};
 use bosun_runner::{
     BackgroundTasks, Denial, LiveEntry, McpServer, ProcessExit, Runner, SessionContext, SessionId,
     Tail, ToolPolicy, prompt,
@@ -924,11 +946,29 @@ fn refused(event: Event) -> (Event, Option<SessionEnd>) {
     (event, None)
 }
 
-/// The id a resumed session continues: the attempt's last run's.
-async fn resumed_id(shared: &Shared, run: &Run) -> Option<SessionId> {
+/// The session a resume continues: the attempt's last run.
+async fn resumed_run(shared: &Shared, run: &Run) -> Option<RunRow> {
     let runs = shared.deps.reader.runs(&run.item).await.ok()?;
-    let last = runs.iter().rev().find(|r| r.attempt == run.attempt)?;
-    SessionId::parse(&last.session_key).ok()
+    runs.into_iter().rev().find(|r| r.attempt == run.attempt)
+}
+
+/// The ids a resumed session continues (#299): bosun's (`.0`, the last run's `session_key`,
+/// which keeps naming its directory, credential, tail and trailer) and the provider's (`.1`, the
+/// one [`Runner::resume_command`] names): bosun's too for a runner that assigns, else the last
+/// run's `provider_session`. `None`: there is nothing to resume by (a runner that does not
+/// assign, whose last session never reported an id).
+fn resumed_ids(last: Option<&RunRow>, assigns: bool, run: &Run) -> Option<(SessionId, SessionId)> {
+    let bosun = last
+        .and_then(|last| SessionId::parse(&last.session_key).ok())
+        .unwrap_or_else(|| new_session_id(run));
+    if assigns {
+        return Some((bosun.clone(), bosun));
+    }
+    let provider = last?
+        .provider_session
+        .as_deref()
+        .and_then(|id| SessionId::parse(id).ok())?;
+    Some((bosun, provider))
 }
 
 /// Runs one session to its end and records it. Returns the machine's event: its exit as the
@@ -1034,12 +1074,28 @@ pub(crate) async fn session(
         .deps
         .timings
         .span(&run.item, run.attempt, Step::SessionPrepare);
-    let session_id = match run.mode {
-        SpawnMode::Resume => match resumed_id(shared, run).await {
-            Some(id) => id,
-            None => new_session_id(run),
-        },
-        SpawnMode::Fresh | SpawnMode::Reset => new_session_id(run),
+    // bosun's id, and for a resume the provider's id it continues (#299).
+    let assigns = runner.assigns_session_id();
+    let (session_id, resumed) = match run.mode {
+        SpawnMode::Resume => {
+            let last = resumed_run(shared, run).await;
+            let Some((id, provider)) = resumed_ids(last.as_ref(), assigns, run) else {
+                // Not a resume: the tree is reset and a fresh session starts, uncounted, as
+                // after a resume that failed. Nothing was spawned.
+                crate::log::log!(
+                    "bosund: {}: the last session never reported its provider's id; a fresh \
+                     session follows instead of a resume",
+                    run.item
+                );
+                let event = Event::ResumeFailed {
+                    attempt: run.attempt,
+                    spawn: run.spawn,
+                };
+                return Some((event, None));
+            };
+            (id, Some(provider))
+        }
+        SpawnMode::Fresh | SpawnMode::Reset => (new_session_id(run), None),
     };
     // Where the item's files are: its worktree in worktree mode (#8).
     let git_repo = Git::new(&claimed.workdir);
@@ -1181,9 +1237,9 @@ pub(crate) async fn session(
         model: claimed.asked.model.clone(),
         effort: claimed.asked.effort.clone(),
     };
-    let command = match run.mode {
-        SpawnMode::Resume => runner.resume_command(&session_id, &ctx),
-        SpawnMode::Fresh | SpawnMode::Reset => runner.command(&ctx),
+    let command = match &resumed {
+        Some(provider_id) => runner.resume_command(provider_id, &ctx),
+        None => runner.command(&ctx),
     };
     let mut env = match identity::agent_env(&bundle, &shared.options.work_dir) {
         Ok(env) => env,
@@ -1247,7 +1303,19 @@ pub(crate) async fn session(
         effort: ctx.effort.clone(),
         preset: claimed.asked.preset.clone(),
     });
-    if let Err(e) = shared.deps.writer.write(vec![start]).await {
+    let mut writes = vec![start];
+    // A resume of a runner that does not assign continues the provider's session it names: the
+    // run is bound to it from the start, so a resume of this run names it too (#299).
+    let bound = resumed.filter(|_| !assigns);
+    if let Some(provider_id) = &bound {
+        writes.push(Write::RunProviderSession {
+            item: run.item.clone(),
+            attempt: run.attempt,
+            spawn: run.spawn,
+            provider_session: provider_id.to_string(),
+        });
+    }
+    if let Err(e) = shared.deps.writer.write(writes).await {
         shared.trouble(format!("{}: the run cannot be recorded: {e}", run.item));
         return crash;
     }
@@ -1359,8 +1427,100 @@ pub(crate) async fn session(
         spawning,
         identity: repo.identity.clone(),
         provider: claimed.asked.provider.clone(),
+        bound: ProviderBinding::new(assigns, bound),
     };
     follow(shared, run, following, spawned, kill).await
+}
+
+/// The provider's own id of a session whose runner does not assign one (#299): the id the
+/// session is bound to (stored on its run row, or about to be), and another id it reported
+/// since, which refuses it: one session, one provider session, never re-bound.
+#[derive(Debug, Default)]
+struct ProviderBinding {
+    /// The runner takes bosun's id: nothing to bind (its reports are only checked and logged).
+    assigns: bool,
+    /// The provider's id the session is bound to.
+    id: Option<SessionId>,
+    /// `id` is on the run row.
+    stored: bool,
+    /// Another id than `id` that the session reported.
+    other: Option<SessionId>,
+}
+
+impl ProviderBinding {
+    /// A binding for a runner that assigns ids (`assigns`) or does not, bound to `stored`, an
+    /// id already on the run row (a resume's, a re-attached session's).
+    fn new(assigns: bool, stored: Option<SessionId>) -> Self {
+        Self {
+            assigns,
+            stored: stored.is_some(),
+            id: stored,
+            other: None,
+        }
+    }
+
+    /// The session reported `reported`: the first id binds it; the same id again is nothing;
+    /// another is kept as the refusal's.
+    fn report(&mut self, reported: SessionId) {
+        if self.assigns || self.other.is_some() {
+            return;
+        }
+        match &self.id {
+            None => self.id = Some(reported),
+            Some(id) if *id == reported => {}
+            // Mutant (`mutant_loop_resume_other_thread`): another id is accepted, the session
+            // goes on bound to the first.
+            Some(_) if bosun_mutant::mutant!("mutant_loop_resume_other_thread") => {}
+            Some(_) => self.other = Some(reported),
+        }
+    }
+
+    /// The id to store on the run row now, once.
+    fn unstored(&mut self) -> Option<SessionId> {
+        if self.stored || self.id.is_none() {
+            return None;
+        }
+        self.stored = true;
+        self.id.clone()
+    }
+
+    /// Why the session is refused: it reported `other` while bound to `id`.
+    fn refusal(&self, item: &ItemId) -> Option<String> {
+        let (Some(id), Some(other)) = (&self.id, &self.other) else {
+            return None;
+        };
+        Some(format!(
+            "{item}: the session bound to the provider's session {id} reported another one, \
+             {other}; it was killed, never re-bound"
+        ))
+    }
+}
+
+/// Stores the provider's id `binding` holds and has not stored yet on `run`'s row (#299).
+async fn store_binding(shared: &Shared, run: &Run, binding: &std::sync::Mutex<ProviderBinding>) {
+    let unstored = binding
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unstored();
+    let Some(id) = unstored else {
+        return;
+    };
+    // Mutant (`mutant_loop_provider_session_not_stored`): the reported id is never written.
+    if bosun_mutant::mutant!("mutant_loop_provider_session_not_stored") {
+        return;
+    }
+    let write = Write::RunProviderSession {
+        item: run.item.clone(),
+        attempt: run.attempt,
+        spawn: run.spawn,
+        provider_session: id.to_string(),
+    };
+    if let Err(e) = shared.deps.writer.write(vec![write]).await {
+        shared.trouble(format!(
+            "{}: the provider's session id {id} cannot be recorded: {e}",
+            run.item
+        ));
+    }
 }
 
 /// Records `key` as the session's child on its attempt, for crash recovery's reaping (#68).
@@ -1379,7 +1539,7 @@ async fn record_child(shared: &Shared, run: &Run, key: bosun_proc::ProcessKey) {
 /// What following a session to its end needs: of one just spawned, or of one a previous daemon
 /// left running under its shim ([`attach`]).
 struct Following {
-    runner: ClaudeRunner,
+    runner: super::provider::AgentRunner,
     session_id: SessionId,
     /// The session's credential, revoked when the session's process is gone; `None` when it
     /// could not be re-admitted after a restart.
@@ -1411,6 +1571,8 @@ struct Following {
     identity: String,
     /// The claim's provider (#299): the window a limit holds is this provider's.
     provider: String,
+    /// The provider's own id of the session, for a runner that does not assign (#299).
+    bound: ProviderBinding,
 }
 
 /// Follows a running session to its end: reads both streams (the live entries, the tail, the
@@ -1442,7 +1604,10 @@ async fn follow(
         spawning,
         identity,
         provider,
+        bound,
     } = following;
+    let bound = std::sync::Mutex::new(bound);
+    let assigns = runner.assigns_session_id();
     let session_span = shared
         .deps
         .timings
@@ -1488,14 +1653,20 @@ async fn follow(
                             (entry_text(e), tool)
                         })
                         .collect();
-                    if let Some(reported) = runner.session_id(&line)
-                        && reported != session_id
-                        && !mismatch.swap(true, Ordering::Relaxed)
-                    {
-                        crate::log::log!(
-                            "bosund: {}: the session reports id {reported}, not {session_id}",
-                            run.item
-                        );
+                    if let Some(reported) = runner.session_id(&line) {
+                        if !assigns {
+                            // The provider's own id (#299), stored and checked by the loop.
+                            bound
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .report(reported);
+                        } else if reported != session_id && !mismatch.swap(true, Ordering::Relaxed)
+                        {
+                            crate::log::log!(
+                                "bosund: {}: the session reports id {reported}, not {session_id}",
+                                run.item
+                            );
+                        }
                     }
                     background.observe(runner.background(&line));
                     tail_file.push(&line);
@@ -1520,6 +1691,14 @@ async fn follow(
     tokio::pin!(handshake);
     let mut awaiting_hello = await_hello && !bosun_mutant::mutant!("mutant_mcp_skip_handshake");
     let mut missed = false;
+    // Why the session was killed for reporting another provider's session than its own (#299).
+    let mut rebound: Option<String> = None;
+    let refusal = |bound: &std::sync::Mutex<ProviderBinding>| {
+        bound
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .refusal(&run.item)
+    };
     // Offsets read just before the output goes quiet are written a second later all the same:
     // a daemon that dies while the agent is silent leaves them in the row (E18).
     let mut flush = tokio::time::interval(OFFSETS_EVERY);
@@ -1527,6 +1706,14 @@ async fn follow(
     let status = {
         let mut wait = tree.wait();
         loop {
+            // The provider's id as soon as it is reported (#299): stored, or refused when it is
+            // not the one the session is bound to. Checked first too, for what a re-attached
+            // session reported before the restart.
+            store_binding(shared, run, &bound).await;
+            if let Some(reason) = refusal(&bound) {
+                rebound = Some(reason);
+                break None;
+            }
             tokio::select! {
                 _ = flush.tick(), if shim_run.is_some() => {}
                 () = &mut handshake, if awaiting_hello => {
@@ -1577,6 +1764,7 @@ async fn follow(
     // Mutant (`mutant_loop_stop_kills_shim_sessions`): `Detach` is taken for `Kill`.
     let detached = status.is_none()
         && !missed
+        && rebound.is_none()
         && *kill.borrow() == Signal::Detach
         && !bosun_mutant::mutant!("mutant_loop_stop_kills_shim_sessions");
     if detached && let Some(shim_run) = shim_run.as_mut() {
@@ -1644,6 +1832,9 @@ async fn follow(
     }
     // The output files are closed before the shim's directory goes.
     drop((out, err));
+    // What the last lines reported (#299).
+    store_binding(shared, run, &bound).await;
+    let rebound = rebound.or_else(|| refusal(&bound));
     let capped = match shim_run.as_mut() {
         Some(shim_run) => {
             shim_run.offsets(shared, consumed, true).await;
@@ -1692,6 +1883,32 @@ async fn follow(
             spawn: run.spawn,
         };
         return Some((event, Some(end_of(Exit::Crash))));
+    }
+    // A session that reported another provider's session than the one it is bound to (a
+    // resume that continued another thread): killed, and a crash whose reason names both
+    // (#299).
+    if let Some(reason) = rebound {
+        shared.trouble(reason);
+        let denials = runner.denials(&tail);
+        let background_out = background_left(run, &background);
+        end(
+            shared,
+            run,
+            Exit::Crash,
+            start_head.as_deref(),
+            &git_repo,
+            &denials,
+            background_out,
+            None,
+        )
+        .await;
+        shared.publish(EventBody::SessionEnded {
+            item: run.item.to_string(),
+            attempt: run.attempt,
+            spawn: run.spawn,
+            exit: events::exit_name(Some(Exit::Crash)).to_owned(),
+        });
+        return Some((run.exited(Exit::Crash), Some(end_of(Exit::Crash))));
     }
     let (exit, published, window) = match status {
         Some(status) => {
@@ -1874,6 +2091,22 @@ pub(crate) async fn attach(
             .iter()
             .any(|e| matches!(e, LiveEntry::Started { .. }))
     });
+    // The provider's id of a runner that does not assign (#299): the one on the run row, and
+    // what the tail kept from the start reports, which a daemon that died before storing it
+    // read already. The follower stores it, or refuses another.
+    let assigns = runner.assigns_session_id();
+    let mut bound = ProviderBinding::new(
+        assigns,
+        run_row
+            .provider_session
+            .as_deref()
+            .and_then(|id| SessionId::parse(id).ok()),
+    );
+    for line in kept.lines() {
+        if let Some(reported) = runner.session_id(line) {
+            bound.report(reported);
+        }
+    }
     // The background tasks it started before the restart are still counted.
     // Mutant (`mutant_loop_background_lost_on_reattach`): the count starts from zero.
     let mut background = BackgroundTasks::default();
@@ -1933,6 +2166,7 @@ pub(crate) async fn attach(
         spawning: Instant::now(),
         identity: repo.identity.clone(),
         provider: claimed.asked.provider.clone(),
+        bound,
     };
     follow(shared, run, following, spawned, kill).await
 }
@@ -2516,6 +2750,40 @@ mod tests {
                 lived: Duration::ZERO,
             })
         );
+    }
+
+    /// #299: a session of a runner that does not assign is bound to the first id it reports,
+    /// stored once; the same id again is nothing, another is the refusal, naming both. One
+    /// bound by its row (a resume, a re-attach) is not stored again. A runner that assigns binds
+    /// nothing.
+    #[test]
+    fn a_session_is_bound_to_the_first_provider_id_it_reports() {
+        let id =
+            |n: u8| SessionId::parse(&format!("00000000-0000-4000-8000-00000000000{n}")).unwrap();
+        let item = ItemId::new("local:demo#1");
+        let mut fresh = ProviderBinding::new(false, None);
+        assert_eq!(fresh.unstored(), None);
+        fresh.report(id(1));
+        assert_eq!(fresh.unstored(), Some(id(1)));
+        assert_eq!(fresh.unstored(), None, "stored once");
+        fresh.report(id(1));
+        assert_eq!(fresh.refusal(&item), None);
+        fresh.report(id(2));
+        let refusal = fresh.refusal(&item).unwrap();
+        assert!(
+            refusal.contains(id(1).as_str()) && refusal.contains(id(2).as_str()),
+            "{refusal}"
+        );
+
+        let mut resumed = ProviderBinding::new(false, Some(id(3)));
+        assert_eq!(resumed.unstored(), None, "on its row already");
+        resumed.report(id(4));
+        assert!(resumed.refusal(&item).is_some());
+
+        let mut claude = ProviderBinding::new(true, None);
+        claude.report(id(5));
+        claude.report(id(6));
+        assert_eq!((claude.unstored(), claude.refusal(&item)), (None, None));
     }
 
     /// #7: a refused lease and an identity refusal end the session with their own events and

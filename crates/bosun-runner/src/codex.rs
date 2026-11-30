@@ -466,6 +466,11 @@ fn contains_any(text: &str, needles: &[&str]) -> bool {
 }
 
 impl Runner for CodexRunner {
+    /// `codex exec` assigns its own thread id (`thread.started`), and resumes by it.
+    fn assigns_session_id(&self) -> bool {
+        false
+    }
+
     fn command(&self, ctx: &SessionContext) -> Spawn {
         self.spawn(ctx, &["-"], ctx.prompt.clone())
     }

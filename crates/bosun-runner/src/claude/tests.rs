@@ -241,7 +241,8 @@ fn the_command_uses_the_pre_assigned_session_id_and_resume_names_it() {
     assert_eq!(resume.stdin.as_deref(), Some(RESUME_PROMPT));
     assert!(argv.iter().any(|a| a == "--strict-mcp-config"));
 
-    // The stream reports the pre-assigned id back.
+    // The stream reports the pre-assigned id back: Claude takes the daemon's id (#299).
+    assert!(runner.assigns_session_id());
     let first = fixture("normal-end");
     let line = first.lines().next().unwrap();
     assert_eq!(

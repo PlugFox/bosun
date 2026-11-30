@@ -220,6 +220,8 @@ fn the_resume_command_names_the_thread_after_the_options() {
 #[test]
 fn the_thread_id_is_the_session_id() {
     let runner = runner(Path::new("C:\\fixture\\codex-home"));
+    // Codex assigns it: the daemon persists the reported one and resumes by it (#299).
+    assert!(!runner.assigns_session_id());
     let ids: Vec<SessionId> = stream("resume.jsonl")
         .lines()
         .filter_map(|line| runner.session_id(line))

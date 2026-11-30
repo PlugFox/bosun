@@ -534,6 +534,11 @@ pub fn session_settings(instructions_file: &Path) -> Result<String, SettingsErro
 }
 
 impl Runner for ClaudeRunner {
+    /// `--session-id` takes the daemon's id.
+    fn assigns_session_id(&self) -> bool {
+        true
+    }
+
     fn command(&self, ctx: &SessionContext) -> Spawn {
         self.spawn(
             ["--session-id", ctx.session_id.as_str()],

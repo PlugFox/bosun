@@ -421,7 +421,16 @@ impl BackgroundTasks {
 
 /// A coding-agent CLI driven unattended (#7).
 pub trait Runner {
-    /// The command of a new session under the pre-assigned [`SessionContext::session_id`].
+    /// Whether the CLI takes the daemon's id for a new session (#299). `true` (Claude,
+    /// `--session-id`): the provider's id is [`SessionContext::session_id`], and a resume names
+    /// it. `false` (Codex, whose CLI assigns its own thread id): [`SessionContext::session_id`]
+    /// is bosun's id only (the session's directory, credential, tail and `Session:` trailer);
+    /// the provider's id is the one [`Runner::session_id`] reads from the output, which the
+    /// daemon persists when first reported and passes to [`Runner::resume_command`].
+    fn assigns_session_id(&self) -> bool;
+
+    /// The command of a new session under the daemon's [`SessionContext::session_id`] (which
+    /// the CLI takes only when [`Runner::assigns_session_id`]).
     fn command(&self, ctx: &SessionContext) -> Spawn;
 
     /// The session id one line of output reports, if it reports one. The daemon persists it as
@@ -444,7 +453,9 @@ pub trait Runner {
     /// read from the session's tail; none when the tail says nothing about refusals.
     fn denials(&self, tail: &Tail) -> Vec<Denial>;
 
-    /// The command that resumes session `id` (after a limit, a sleep, a crash).
+    /// The command that resumes session `id` (after a limit, a sleep, a crash): the provider's
+    /// id, which is bosun's when [`Runner::assigns_session_id`], else the one the session
+    /// reported.
     fn resume_command(&self, id: &SessionId, ctx: &SessionContext) -> Spawn;
 }
 

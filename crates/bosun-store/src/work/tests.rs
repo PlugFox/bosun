@@ -1755,13 +1755,20 @@ async fn a_run_keeps_the_provider_session_it_was_first_given() {
         ])
         .await
         .unwrap();
-    store.writer().write(vec![bind(spawn, "thread-1")]).await.unwrap();
+    store
+        .writer()
+        .write(vec![bind(spawn, "thread-1")])
+        .await
+        .unwrap();
     let other = store.writer().write(vec![bind(spawn, "thread-2")]).await;
     assert!(
         matches!(&other, Err(crate::Error::Refused(m)) if m.contains("thread-1") && m.contains("thread-2")),
         "{other:?}"
     );
-    let unknown = store.writer().write(vec![bind(spawn + 5, "thread-3")]).await;
+    let unknown = store
+        .writer()
+        .write(vec![bind(spawn + 5, "thread-3")])
+        .await;
     assert!(
         matches!(unknown, Err(crate::Error::UnknownRow(_))),
         "{unknown:?}"

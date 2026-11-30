@@ -598,9 +598,7 @@ pub(crate) async fn run_provider_session(
     )
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or_else(|| {
-        Error::UnknownRow(format!("session {spawn} of attempt {attempt} of {item}"))
-    })?;
+    .ok_or_else(|| Error::UnknownRow(format!("session {spawn} of attempt {attempt} of {item}")))?;
     match stored {
         Some(stored) if stored == provider_session => Ok(()),
         Some(stored) => Err(Error::Refused(format!(

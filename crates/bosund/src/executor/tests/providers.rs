@@ -8,6 +8,11 @@
 //! `--fake-provider codex`, so the argv a script writes shows which program ran. Nothing in
 //! the daemon registers it. A scene that leaves the mapping out has a `codex` provider with no
 //! runner.
+//!
+//! The `codex` provider's runner does not assign session ids, as Codex's CLI does not
+//! ([`crate::executor::provider::AgentRunner`]): the id its session reports (the fixtures'
+//! `session_id`, [`REPORTED`] in the scene's own lines) is the provider's, kept on the run row
+//! and resumed by, while bosun's own id names the session's files and trailer.
 
 use super::effort::{flag_of, run_to_done};
 use super::shim::{LIMIT, Reap, causes, processes};
@@ -258,4 +263,273 @@ async fn a_card_of_a_provider_without_a_runner_is_refused_with_the_reason() {
             && two.contains("names \\`agy\\`"),
         "{two}"
     );
+}
+
+/// The provider's session id the scenes' Codex sessions report: the one of the stream the
+/// harness replays at the end of every script (`normal-end.jsonl`), so that replay reports the
+/// same thread.
+const REPORTED: &str = "00000000-0000-4000-8000-052100000000";
+
+/// Another thread than [`REPORTED`]: the one `limit-reset.jsonl` reports as it is.
+const OTHER: &str = "00000000-0000-4000-8000-052200000000";
+
+/// The init line of a session that reports `id`.
+fn init_line(id: &str) -> String {
+    format!(r#"print {{"type":"system","subtype":"init","session_id":"{id}","model":"gpt"}}"#)
+}
+
+/// The window-limit stream, written to the scene as `name`: its reset a second before the
+/// scene's clock (the park ends at once, nothing stays held), its session id `id` (`None`: an
+/// id that does not parse, so the stream reports none). Returns its path.
+fn limit_stream(scene: &Scene, name: &str, id: Option<&str>) -> String {
+    let reset_s = scene.clock.wall_ms() / 1000 - 1;
+    let fixture = std::fs::read_to_string(Scene::stream("limit-reset.jsonl"))
+        .unwrap()
+        .replace("946706400", &reset_s.to_string())
+        .replace(OTHER, id.unwrap_or("not-an-id"));
+    let path = scene.path(name);
+    std::fs::write(&path, fixture).unwrap();
+    path.display().to_string()
+}
+
+/// The `board_sync_error` texts `sub` has received so far.
+fn troubles(sub: &mut crate::events::Subscriber) -> Vec<String> {
+    match sub.take(10_000) {
+        crate::events::Batch::Events(events) => events
+            .iter()
+            .filter_map(|e| {
+                let v: serde_json::Value = serde_json::from_slice(&e.line).unwrap();
+                v["params"]["body"]["error"].as_str().map(str::to_owned)
+            })
+            .collect(),
+        crate::events::Batch::Lagged(_) => panic!("the subscription lagged"),
+    }
+}
+
+fn trouble_events(scene: &Scene) -> crate::events::Subscriber {
+    let filter = bosun_api::EventFilter {
+        kinds: Some(vec!["board_sync_error".to_owned()]),
+        tail: Some(bosun_api::Tail::default()),
+    };
+    scene.events.subscribe("test", None, None, filter).1
+}
+
+/// A Codex card's first session reports its own id ([`REPORTED`]) and ends at a window limit;
+/// the item parks and its session is resumed. The id is on the first run's row as soon as it
+/// is reported, the resume names it (`--resume`), and its row is bound to it too; bosun's own
+/// id stays the run's `session_key` across the resume, and it, not the provider's, is the
+/// `Session:` trailer of the resumed session's commit
+/// (`mutant_loop_provider_session_not_stored` never writes the reported id: the resume finds
+/// none and starts fresh).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_assigned_id_is_persisted_and_used_to_resume() {
+    let mut scene = Scene::new().await;
+    with_codex(&mut scene, true);
+    let p = |name: &str| scene.path(name).display().to_string();
+    let limit = limit_stream(&scene, "limit.jsonl", Some(REPORTED));
+    scene.write_board(&[labelled(1, &["fast"])]);
+    scene.script(
+        1,
+        &[
+            format!("argv {}", p("argv1")),
+            init_line(REPORTED),
+            format!("once {} replay {limit}", p("limited")),
+            format!("once {} exit 1", p("exited")),
+            "commit file1.txt resumed-commit".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, Duration::from_secs(120)).await;
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let runs = scene.runs(1).await;
+    assert_eq!(
+        runs.iter().map(|r| r.mode).collect::<Vec<_>>(),
+        [SpawnMode::Fresh, SpawnMode::Resume],
+        "{runs:?}"
+    );
+    assert!(
+        runs.iter()
+            .all(|r| r.provider_session.as_deref() == Some(REPORTED)),
+        "{runs:?}"
+    );
+    assert_eq!(flag_of(&scene, 1, "--resume").as_deref(), Some(REPORTED));
+    let bosun = &runs[0].session_key;
+    assert_ne!(bosun, REPORTED, "bosun's id is its own");
+    assert_eq!(&runs[1].session_key, bosun, "{runs:?}");
+    assert_eq!(
+        trailer(&scene, ":/resumed-commit", "Session"),
+        std::slice::from_ref(bosun)
+    );
+    assert_eq!(trailer(&scene, ":/resumed-commit", "Run"), ["a1s2"]);
+}
+
+/// A Codex card in worktree mode: its session starts and waits; the loop stops gracefully
+/// (the session goes on under its shim) and only then does the session report its id. A new
+/// loop re-attaches it and reads the line it missed: the row gets the id before the run ends.
+/// The session then ends at a window limit, and the resume names the id kept across the
+/// restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_before_the_id_is_stored_keeps_the_association() {
+    let mut scene = Scene::with_worktrees(None).await;
+    with_codex(&mut scene, true);
+    let p = |name: &str| scene.path(name).display().to_string();
+    let limit = limit_stream(&scene, "limit.jsonl", Some(REPORTED));
+    scene.write_board(&[labelled(1, &["fast"])]);
+    scene.script(
+        1,
+        &[
+            format!("argv {}", p("argv1")),
+            format!("once {} write {} started", p("m-started"), p("started")),
+            format!("once {} wait {}", p("m-stopped"), p("stopped")),
+            format!("once {} {}", p("m-init"), init_line(REPORTED)),
+            format!("once {} write {} reported", p("m-reported"), p("reported")),
+            format!("once {} wait {}", p("m-release"), p("release")),
+            format!("once {} replay {limit}", p("m-limited")),
+            format!("once {} exit 1", p("m-exited")),
+            "commit file1.txt resumed-commit".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&scene.path("started")).await;
+    let mut row = None;
+    wait_for("the shim's row with its pid", LIMIT, async || {
+        row = processes(&scene, 1).await.into_iter().next();
+        row.as_ref().is_some_and(|r| r.pid != 0)
+    })
+    .await;
+    let record = bosun_proc::shim::Record::read(Path::new(&row.unwrap().record_path)).unwrap();
+    let _reap = Reap(record.child);
+
+    // The graceful stop; the session reports its id while no daemon reads it.
+    watcher.abort();
+    let _ = watcher.await;
+    tokio::time::timeout(LIMIT, task)
+        .await
+        .expect("the loop ends at the stop")
+        .unwrap();
+    std::fs::write(scene.path("stopped"), "").unwrap();
+    wait_file(&scene.path("reported")).await;
+    let before = scene.runs(1).await;
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(
+        before[0].provider_session, None,
+        "not stored before the restart"
+    );
+
+    let (task, watcher) = scene.start(None);
+    wait_for("the re-attach", LIMIT, async || {
+        causes(&scene, 1).await.iter().any(|c| c == "reattached")
+    })
+    .await;
+    let mut stored = None;
+    wait_for("the reported id on the run row", LIMIT, async || {
+        stored = scene.runs(1).await[0].provider_session.clone();
+        stored.is_some()
+    })
+    .await;
+    std::fs::write(scene.path("release"), "").unwrap();
+    let state = ended(&scene, 1, Duration::from_secs(120)).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(stored.as_deref(), Some(REPORTED));
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let runs = scene.runs(1).await;
+    assert_eq!(
+        runs.iter().map(|r| r.mode).collect::<Vec<_>>(),
+        [SpawnMode::Fresh, SpawnMode::Resume],
+        "{runs:?}"
+    );
+    assert_eq!(flag_of(&scene, 1, "--resume").as_deref(), Some(REPORTED));
+    assert_eq!(runs[1].session_key, runs[0].session_key);
+}
+
+/// A Codex card's first session reports [`REPORTED`] and ends at a window limit. Its resume
+/// reports another thread ([`OTHER`]) and waits: it is killed, its end is a crash whose reason
+/// names both ids, and its row stays bound to the first. The crash is resumed by the first id
+/// again and that session ends the item (`mutant_loop_resume_other_thread` accepts the other
+/// id: nothing is refused).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resumed_session_reporting_another_id_is_refused() {
+    let mut scene = Scene::new().await;
+    with_codex(&mut scene, true);
+    let p = |name: &str| scene.path(name).display().to_string();
+    let limit = limit_stream(&scene, "limit.jsonl", Some(REPORTED));
+    scene.write_board(&[labelled(1, &["fast"])]);
+    scene.script(
+        1,
+        &[
+            format!("once {} {}", p("m-init"), init_line(REPORTED)),
+            format!("once {} replay {limit}", p("m-limited")),
+            format!("once {} exit 1", p("m-exited")),
+            format!("once {} {}", p("m-other"), init_line(OTHER)),
+            format!("once {} wait {}", p("m-wait"), p("never")),
+            "commit file1.txt x".to_owned(),
+        ],
+    );
+    let mut sub = trouble_events(&scene);
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, Duration::from_secs(120)).await;
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let said = troubles(&mut sub);
+    assert!(
+        said.iter()
+            .any(|t| t.contains(REPORTED) && t.contains(OTHER)),
+        "no refusal naming both ids: {said:?}"
+    );
+    let runs = scene.runs(1).await;
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert_eq!(runs[1].mode, SpawnMode::Resume);
+    assert_eq!(runs[1].exit, Some(bosun_core::Exit::Crash), "{runs:?}");
+    assert!(
+        runs.iter()
+            .all(|r| r.provider_session.as_deref() == Some(REPORTED)),
+        "never re-bound: {runs:?}"
+    );
+}
+
+/// A Codex card's first session ends at a window limit without ever reporting an id: there is
+/// nothing to resume by, so no resume is spawned; the tree is reset and a fresh session starts,
+/// uncounted, as after a failed resume.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_that_never_reported_an_id_starts_fresh_instead_of_resuming() {
+    let mut scene = Scene::new().await;
+    with_codex(&mut scene, true);
+    let p = |name: &str| scene.path(name).display().to_string();
+    let limit = limit_stream(&scene, "limit.jsonl", None);
+    scene.write_board(&[labelled(1, &["fast"])]);
+    scene.script(
+        1,
+        &[
+            format!("argv {}", p("argv1")),
+            format!("once {} replay {limit}", p("m-limited")),
+            format!("once {} exit 1", p("m-exited")),
+            "commit file1.txt x".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, Duration::from_secs(120)).await;
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let runs = scene.runs(1).await;
+    assert_eq!(
+        runs.iter().map(|r| r.mode).collect::<Vec<_>>(),
+        [SpawnMode::Fresh, SpawnMode::Reset],
+        "{runs:?}"
+    );
+    assert_eq!(runs[0].provider_session, None, "{runs:?}");
+    assert_eq!(flag_of(&scene, 1, "--resume"), None, "never resumed");
+    let item = scene.item(1).await.unwrap();
+    assert_eq!(item.attempts, 1, "uncounted: {item:?}");
 }

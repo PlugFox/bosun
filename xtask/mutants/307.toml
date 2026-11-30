@@ -1,0 +1,13 @@
+# #307: run identity and recovery for a runner that assigns its own session ids (#299, card 3):
+# the provider's id is kept on the run row and resumed by, and never re-bound.
+[[mutant]]
+name = "mutant_loop_provider_session_not_stored"
+breaks = "the id a session of a runner that does not assign reports is never written: its resume starts fresh"
+package = "bosund"
+test = "executor::tests::providers::a_provider_assigned_id_is_persisted_and_used_to_resume"
+
+[[mutant]]
+name = "mutant_loop_resume_other_thread"
+breaks = "a resumed session that reports another provider session than its own goes on, bound to the first"
+package = "bosund"
+test = "executor::tests::providers::a_resumed_session_reporting_another_id_is_refused"

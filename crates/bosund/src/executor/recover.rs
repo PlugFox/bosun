@@ -118,7 +118,7 @@ pub(crate) fn classify_tail(text: &str, now_ms: i64) -> Exit {
 /// overload's short backoff runs; `seen_ms` is when the tail was last written, the window's
 /// start: when bosun first saw the window at its limit, not the time of the recovery.
 pub(crate) fn read_tail(
-    runner: &bosun_runner::claude::ClaudeRunner,
+    runner: &impl Runner,
     provider: &str,
     text: &str,
     now_ms: i64,
@@ -738,7 +738,10 @@ impl Loop {
         let seen = written.unwrap_or(run.started_ms).min(now);
         // Read by the runner of the provider the session ran under (#299).
         let (exit, window) = match super::provider::reader_of(&self.shared.options, &run.provider) {
-            Some(runner) => read_tail(&runner, &run.provider, &text, now, seen),
+            Some(runner) => {
+                self.bind_lost(item, run, &runner, &text).await;
+                read_tail(&runner, &run.provider, &text, now, seen)
+            }
             None => (Exit::Crash, None),
         };
         if let Some(window) = window {
@@ -765,6 +768,36 @@ impl Loop {
             }
         }
         Some(exit)
+    }
+
+    /// The provider's id the lost session `run` reported in `text`, its kept output, stored on
+    /// its row when its runner does not assign and the daemon died before storing it (#299): a
+    /// resume of it continues that id. A row that holds one already keeps it.
+    async fn bind_lost(
+        &self,
+        item: &bosun_core::Item,
+        run: &bosun_store::RunRow,
+        runner: &impl Runner,
+        text: &str,
+    ) {
+        if runner.assigns_session_id() || run.provider_session.is_some() {
+            return;
+        }
+        let Some(reported) = text.lines().find_map(|line| runner.session_id(line)) else {
+            return;
+        };
+        let write = Write::RunProviderSession {
+            item: item.id.clone(),
+            attempt: run.attempt,
+            spawn: run.spawn,
+            provider_session: reported.to_string(),
+        };
+        if let Err(e) = self.shared.deps.writer.write(vec![write]).await {
+            self.shared.trouble(format!(
+                "{}: the provider's session id {reported} of the lost session: {e}",
+                item.id
+            ));
+        }
     }
 
     /// What the claim of `item` found, from the store (#68): the snapshot, the base with its

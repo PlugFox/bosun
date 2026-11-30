@@ -181,6 +181,86 @@ fn a_long_system_prompt_goes_on_standard_input() {
     assert_eq!(spawn.stdin, Some(format!("{long}\n\nthe task")));
 }
 
+/// The long prompt went on the first turn's standard input, which the thread keeps: a resume
+/// sends the resume prompt alone (#308).
+#[test]
+fn a_long_prompt_is_not_repeated_on_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let long = "x".repeat(INSTRUCTIONS_ARGV_MAX);
+    std::fs::write(&ctx.system_prompt_file, &long).unwrap();
+    let id = SessionId::parse("00000000-0000-4000-8000-002000000002").unwrap();
+    let resume = runner(dir.path()).resume_command(&id, &ctx);
+    assert_eq!(resume.stdin.as_deref(), Some(RESUME_PROMPT));
+    assert!(
+        !args_of(&resume)
+            .iter()
+            .any(|a| a.starts_with("developer_instructions"))
+    );
+}
+
+/// A system prompt file that cannot be read is named as `model_instructions_file`, which Codex
+/// fails to read at startup: the session never runs without the prompt, fresh or resumed, and
+/// the startup failure is a crash that names the file (#308; `mutant_codex_prompt_optional`
+/// leaves the entry out: the session would run without the prompt).
+#[test]
+fn an_unreadable_system_prompt_fails_the_session_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ctx(dir.path());
+    ctx.system_prompt_file = dir.path().join("missing-system.md");
+    let runner = runner(dir.path());
+    let entry = format!(
+        "model_instructions_file={}",
+        toml_string(&ctx.system_prompt_file.to_string_lossy())
+    );
+    let id = SessionId::parse("00000000-0000-4000-8000-002000000002").unwrap();
+    for spawn in [runner.command(&ctx), runner.resume_command(&id, &ctx)] {
+        let args = args_of(&spawn);
+        assert!(has_pair(&args, ["-c", &entry]), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.starts_with("developer_instructions")),
+            "{args:?}"
+        );
+    }
+    // What Codex says when it cannot read the file: a crash naming it.
+    let said = format!(
+        "Error: failed to read model instructions file {}: The system cannot find the file \
+         specified. (os error 2)",
+        ctx.system_prompt_file.display()
+    );
+    match runner.classify_exit(ProcessExit { code: Some(1) }, &Tail::from_text(&said)) {
+        Exit::Crash { reason } => assert!(reason.contains("missing-system.md"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A repository server whose name is not a bare TOML key stays one key of `mcp_servers`.
+#[test]
+fn a_server_name_with_a_dot_is_quoted() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let mcp = serde_json::json!({
+        "mcpServers": {
+            "my.server": { "command": "dotted-mcp" },
+            "my server": { "command": "spaced-mcp" },
+            "plain_one-2": { "command": "plain-mcp" },
+        }
+    });
+    std::fs::write(&ctx.mcp_config_file, mcp.to_string()).unwrap();
+    let args = args_of(&runner(dir.path()).command(&ctx));
+    for entry in [
+        r#"mcp_servers."my.server".command="dotted-mcp""#,
+        r#"mcp_servers."my server".command="spaced-mcp""#,
+        r#"mcp_servers.plain_one-2.command="plain-mcp""#,
+    ] {
+        assert!(has_pair(&args, ["-c", entry]), "{entry}: {args:?}");
+    }
+    assert!(
+        !args.iter().any(|a| a.starts_with("mcp_servers.my.server")),
+        "{args:?}"
+    );
+}
+
 #[test]
 fn an_unreadable_mcp_configuration_still_requires_bosun() {
     let dir = tempfile::tempdir().unwrap();
@@ -327,16 +407,64 @@ fn each_end_is_classified() {
     ));
 }
 
+/// A turn that reported a transient error, recovered and finished is a success (#308;
+/// `mutant_codex_error_beats_completion` lets the recorded 503 win: `Overloaded`).
+#[test]
+fn a_turn_that_recovers_from_an_error_is_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = runner(dir.path());
+    assert_eq!(classify(&runner, "recovered-error.jsonl", 0), Exit::Ok);
+    // The same stream with a failing exit is still not a success.
+    assert_eq!(
+        classify(&runner, "recovered-error.jsonl", 1),
+        Exit::Overloaded
+    );
+}
+
+/// The thread's rollout, `fixtures/codex/rollout-limit-with-reset.jsonl` with its reset at
+/// `reset` (epoch seconds), written into `home`.
+fn rollout_with_reset(home: &Path, reset: u64) {
+    let day = home.join("sessions/2000/01/02");
+    std::fs::create_dir_all(&day).unwrap();
+    let text = std::fs::read_to_string(fixture_file("codex", "rollout-limit-with-reset.jsonl"))
+        .unwrap()
+        .replace(
+            &format!("\"resets_at\": {RESET}"),
+            &format!("\"resets_at\": {reset}"),
+        );
+    std::fs::write(
+        day.join("rollout-2000-01-02T00-00-00-00000000-0000-4000-8000-002000000003.jsonl"),
+        text,
+    )
+    .unwrap();
+}
+
+/// The thread hit a limit before (its rollout's spent window reset in 2000) and hits one now
+/// with no fresh `token_count`: the past reset is no reset.
+#[test]
+fn a_past_reset_is_no_reset() {
+    let home = tempfile::tempdir().unwrap();
+    rollout_with_reset(home.path(), RESET);
+    assert_eq!(
+        classify(&runner(home.path()), "limit-with-reset.jsonl", 1),
+        Exit::Limit {
+            reset: None,
+            window: None
+        }
+    );
+}
+
 #[test]
 fn a_limit_takes_its_reset_from_the_rollout() {
     let home = tempfile::tempdir().unwrap();
+    // An hour from now, whole seconds.
+    let reset = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    rollout_with_reset(home.path(), reset);
     let day = home.path().join("sessions/2000/01/02");
-    std::fs::create_dir_all(&day).unwrap();
-    std::fs::copy(
-        fixture_file("codex", "rollout-limit-with-reset.jsonl"),
-        day.join("rollout-2000-01-02T00-00-00-00000000-0000-4000-8000-002000000003.jsonl"),
-    )
-    .unwrap();
     // Another thread's rollout is not read.
     std::fs::write(
         day.join("rollout-2000-01-02T00-00-00-00000000-0000-4000-8000-002000000004.jsonl"),
@@ -347,7 +475,7 @@ fn a_limit_takes_its_reset_from_the_rollout() {
     assert_eq!(
         classify(&runner, "limit-with-reset.jsonl", 1),
         Exit::Limit {
-            reset: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(RESET)),
+            reset: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(reset)),
             window: Some("300m".to_owned()),
         }
     );

@@ -147,4 +147,5 @@ from a real session.
 | `codex-stream/unauthorized.jsonl` | a 401 (API key) |
 | `codex-stream/startup-failure.stderr` | stderr of a run that failed before any event (stdout empty, exit 1) |
 | `codex-stream/resume-unknown-thread.stderr` | stderr of a resume of a thread with no rollout (stdout empty, exit 1) |
+| `codex-stream/recovered-error.jsonl` | synthetic, not captured (#308): a turn that reports a transient 503 in an `error` event, recovers and completes (exit 0) |
 | `codex/rollout-limit-with-reset.jsonl` | the rollout of `limit-with-reset`, trimmed to `session_meta`, `task_started`, the `token_count` with `rate_limits` (the reset in epoch seconds: `2000-01-02T01:00:00Z`) and `task_complete` |

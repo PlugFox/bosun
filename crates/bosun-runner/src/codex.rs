@@ -34,7 +34,14 @@
 //!   room to spare under the Windows command-line limit; 0.172.0 has no file form of that key
 //!   (`model_instructions_file` replaces Codex's own base instructions rather than adding to
 //!   them). A prompt whose TOML form exceeds [`INSTRUCTIONS_ARGV_MAX`] goes at the head of
-//!   standard input instead.
+//!   standard input instead, on the first turn only: Codex keeps the first turn's text in the
+//!   thread, so a resume sends [`RESUME_PROMPT`] alone (the short form, a configuration entry
+//!   and not a turn's text, is passed on every command).
+//! - A system prompt file that cannot be read never lets a session run without the unattended
+//!   rules and the exit protocol (#308): the command names it as `model_instructions_file`
+//!   instead, which Codex reads when it loads its configuration, so the session fails at
+//!   startup with the file named on standard error (an [`Exit::Crash`]), as a missing MCP
+//!   configuration does. This is read from Codex's configuration handling, not measured.
 //!
 //! # MCP servers and the credential
 //!
@@ -68,7 +75,9 @@
 //!
 //! # The ends
 //!
-//! Success is exit 0 with `turn.completed`; every other end is exit 1. A failed turn says why
+//! Success is exit 0 with `turn.completed`, whatever `error` events came before it (a transient
+//! error the CLI retried and recovered from, #308); every other end is exit 1. A failed turn
+//! says why
 //! in an `error` event and in `turn.failed`: a window limit ([`USAGE_LIMIT`]; the reset only in
 //! local time, so it is read from the rollout, see below), a 429 after the retries
 //! ([`RATE_LIMITED`]), a 503 ([`OVERLOADED`]), a 401 ([`UNAUTHORIZED`]). A startup failure has
@@ -80,7 +89,11 @@
 //! `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread_id>.jsonl`: the last
 //! `event_msg`/`token_count` record whose `rate_limits` has a spent window (`used_percent`
 //! 100, `primary` first) gives `resets_at` (epoch seconds) and `window_minutes` (the window is
-//! named `<minutes>m`, such as `300m`).
+//! named `<minutes>m`, such as `300m`). A window whose `resets_at` is already past was spent by
+//! an earlier limit of the thread and is skipped: a past reset is no reset (#308).
+//!
+//! A server name that is not a bare TOML key (a `.` or a space in it) is quoted in the
+//! `mcp_servers.<name>` key (#308).
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -162,7 +175,16 @@ impl CodexRunner {
         }
     }
 
-    fn spawn(&self, ctx: &SessionContext, tail_args: &[&str], stdin: String) -> Spawn {
+    /// The command, with `tail_args` last and `stdin` as the user prompt. `resumed`: the
+    /// command resumes a thread, whose first turn already holds a system prompt that went on
+    /// standard input, so it is not sent again.
+    fn spawn(
+        &self,
+        ctx: &SessionContext,
+        tail_args: &[&str],
+        stdin: String,
+        resumed: bool,
+    ) -> Spawn {
         let mut args: Vec<OsString> = vec!["exec".into(), "--json".into()];
         // Mutant (`mutant_codex_user_config`): the user's configuration is loaded.
         if !bosun_mutant::mutant!("mutant_codex_user_config") {
@@ -190,13 +212,28 @@ impl CodexRunner {
             );
         }
         let mut stdin = stdin;
-        if let Ok(system) = std::fs::read_to_string(&ctx.system_prompt_file) {
-            let entry = format!("developer_instructions={}", toml_string(&system));
-            if entry.chars().count() <= INSTRUCTIONS_ARGV_MAX {
-                config(&mut args, &entry);
-            } else {
-                stdin = format!("{system}\n\n{stdin}");
+        match std::fs::read_to_string(&ctx.system_prompt_file) {
+            Ok(system) => {
+                let entry = format!("developer_instructions={}", toml_string(&system));
+                if entry.chars().count() <= INSTRUCTIONS_ARGV_MAX {
+                    config(&mut args, &entry);
+                } else if !resumed {
+                    stdin = format!("{system}\n\n{stdin}");
+                }
             }
+            // Mutant (`mutant_codex_prompt_optional`): the session runs without the prompt.
+            Err(_) if bosun_mutant::mutant!("mutant_codex_prompt_optional") => {}
+            // Fail closed: Codex reads `model_instructions_file` when it loads its
+            // configuration, so a file it cannot read ends the session at startup, naming the
+            // file, before any turn. Were the file readable by then, it would replace Codex's
+            // base instructions: the session still never runs without the prompt.
+            Err(_) => config(
+                &mut args,
+                &format!(
+                    "model_instructions_file={}",
+                    toml_string(&ctx.system_prompt_file.to_string_lossy())
+                ),
+            ),
         }
         let mut env: Vec<(OsString, OsString)> =
             vec![("CODEX_HOME".into(), self.codex_home.clone().into())];
@@ -268,8 +305,15 @@ impl CodexRunner {
         out
     }
 
-    /// The reset and the window of the spent window the thread's rollout records last.
-    fn limit_reset(&self, thread_id: Option<&str>) -> (Option<SystemTime>, Option<String>) {
+    /// The reset and the window of the spent window the thread's rollout records last, of
+    /// those not reset by `now`: a window whose `resets_at` is past was spent by an earlier
+    /// limit of the thread (yesterday's, say), so it says nothing about this one, and a past
+    /// reset is no reset (#308).
+    fn limit_reset(
+        &self,
+        thread_id: Option<&str>,
+        now: SystemTime,
+    ) -> (Option<SystemTime>, Option<String>) {
         let Some(thread_id) = thread_id else {
             return (None, None);
         };
@@ -279,7 +323,9 @@ impl CodexRunner {
                 continue;
             };
             for line in text.lines() {
-                if let Some(spent) = spent_window(line) {
+                if let Some(spent) = spent_window(line)
+                    && spent.0.is_none_or(|reset| reset > now)
+                {
                     found = spent;
                 }
             }
@@ -297,7 +343,7 @@ fn config(args: &mut Vec<OsString>, entry: &str) {
 /// The `-c mcp_servers.<name>...` entries of one server; returns the credential taken out of
 /// `bosun`'s `env`.
 fn mcp_server(args: &mut Vec<OsString>, name: &str, server: &Value) -> Option<String> {
-    let key = format!("mcp_servers.{name}");
+    let key = format!("mcp_servers.{}", toml_key(name));
     let is_bosun = name == BOSUN_SERVER;
     let text = |field: &str| server.get(field).and_then(Value::as_str);
     if let Some(command) = text("command") {
@@ -357,6 +403,20 @@ fn mcp_server(args: &mut Vec<OsString>, name: &str, server: &Value) -> Option<St
         }
     }
     credential
+}
+
+/// `name` as one TOML key: bare when it is one (ASCII letters, digits, `-` and `_`), else
+/// quoted, so a server named `my.server` or `my server` stays one key of `mcp_servers` (#308).
+fn toml_key(name: &str) -> String {
+    let bare = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if bare {
+        name.to_owned()
+    } else {
+        toml_string(name)
+    }
 }
 
 /// `text` as a TOML basic string.
@@ -472,7 +532,7 @@ impl Runner for CodexRunner {
     }
 
     fn command(&self, ctx: &SessionContext) -> Spawn {
-        self.spawn(ctx, &["-"], ctx.prompt.clone())
+        self.spawn(ctx, &["-"], ctx.prompt.clone(), false)
     }
 
     fn session_id(&self, line: &str) -> Option<SessionId> {
@@ -519,9 +579,18 @@ impl Runner for CodexRunner {
 
     fn classify_exit(&self, exit: ProcessExit, tail: &Tail) -> Exit {
         let seen = Seen::read(tail);
+        // A turn that finished is a success whatever errors it reported and recovered from
+        // on the way (a transient 503 retried, say, #308).
+        let finished = exit.code == Some(0) && seen.completed;
+        // Mutant (`mutant_codex_error_beats_completion`): a recorded error wins over
+        // `turn.completed`.
+        if finished && !bosun_mutant::mutant!("mutant_codex_error_beats_completion") {
+            return Exit::Ok;
+        }
         if let Some(message) = &seen.failure {
             if message.contains(USAGE_LIMIT) {
-                let (reset, window) = self.limit_reset(seen.thread_id.as_deref());
+                let (reset, window) =
+                    self.limit_reset(seen.thread_id.as_deref(), SystemTime::now());
                 return Exit::Limit { reset, window };
             }
             if contains_any(message, RATE_LIMITED) {
@@ -545,7 +614,7 @@ impl Runner for CodexRunner {
                 reason: message.clone(),
             };
         }
-        if exit.code == Some(0) && seen.completed {
+        if finished {
             return Exit::Ok;
         }
         if seen
@@ -590,7 +659,12 @@ impl Runner for CodexRunner {
     }
 
     fn resume_command(&self, id: &SessionId, ctx: &SessionContext) -> Spawn {
-        self.spawn(ctx, &["resume", id.as_str(), "-"], RESUME_PROMPT.to_owned())
+        self.spawn(
+            ctx,
+            &["resume", id.as_str(), "-"],
+            RESUME_PROMPT.to_owned(),
+            true,
+        )
     }
 }
 

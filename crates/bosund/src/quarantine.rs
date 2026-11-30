@@ -152,6 +152,9 @@ pub(crate) enum GateKind {
     Watched,
     /// Quarantined, with its failure's word class.
     Quarantined { failure: String },
+    /// A sampled device held for its heat (#11 B, [`crate::thermal`]): it cools by itself, so it
+    /// is never told.
+    Hot,
 }
 
 /// What keeps a card that needs an instance in Ready without probing it, as one identity may

@@ -5220,6 +5220,13 @@
           },
           "type": "array"
         },
+        "hot": {
+          "description": "A sampled device held for its heat (#11 B, `[resource.<name>.adb.limit.<metric>]`): the\nreading at or above its `hold`, such as `hot: battery 42.1 C at or above 42.0 C`. No new\nlease is granted on it until it cools; absent when it is not hot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "kind": {
           "description": "`[resource.<name>] kind`.",
           "type": "string"
@@ -6641,7 +6648,7 @@
           "type": "array"
         },
         "quarantine": {
-          "description": "`watched` or `quarantined` when the instance is (#206): it counts as full.",
+          "description": "`watched` or `quarantined` when the instance is (#206), or `hot` for a device held for\nits heat (#11 B): it counts as full.",
           "type": [
             "string",
             "null"

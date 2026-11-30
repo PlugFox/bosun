@@ -200,7 +200,8 @@ pub(super) async fn check(
 pub(super) async fn tell(shared: &Arc<Shared>, repo: &Repo, item: &ItemId, failing: &Failing) {
     match &failing.gate {
         None => {}
-        Some(GateKind::Watched) => return,
+        // A watch ends by itself, and a hot device cools by itself (#11 B): neither is told.
+        Some(GateKind::Watched | GateKind::Hot) => return,
         Some(GateKind::Quarantined { failure }) => {
             tell_quarantine(shared, repo, item, failing, failure).await;
             return;

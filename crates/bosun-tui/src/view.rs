@@ -475,7 +475,8 @@ fn queue(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 /// The Resources tab (#8): per identity, its resource instances (name, kind, held out of the
 /// capacity, waiting requests, holders, and `[quarantined: <failure>]` or `[watched]` for an
-/// instance a run may have taken off the bus, #206) and its worktrees on disk or quarantined (item, state,
+/// instance a run may have taken off the bus, #206, then `[hot: <reading>]` for a device held
+/// for its heat, #11 B) and its worktrees on disk or quarantined (item, state,
 /// size, path). Read-only: no key acts on a row.
 fn resources(frame: &mut Frame<'_>, app: &App, area: Rect, now_ms: i64) {
     let mut lines = Vec::new();
@@ -520,8 +521,12 @@ fn resources(frame: &mut Frame<'_>, app: &App, area: Rect, now_ms: i64) {
                 Some(q) => format!(" [quarantined: {}]", q.failure.as_deref().unwrap_or("?")),
                 None => String::new(),
             };
+            // A device held for its heat (#11 B) is marked too, with its reading.
+            let hot = r.hot.as_deref().map_or_else(String::new, |detail| {
+                format!(" [hot: {}]", detail.strip_prefix("hot: ").unwrap_or(detail))
+            });
             let text = format!(
-                "  {} {} {held:>5} {:>7}  {holders}{mark}",
+                "  {} {} {held:>5} {:>7}  {holders}{mark}{hot}",
                 cell(&r.name, 18),
                 cell(&r.kind, 10),
                 r.waiting,
@@ -796,6 +801,7 @@ pub(crate) mod tests {
                     waiting: 0,
                     quarantine: None,
                     reading: None,
+                    hot: None,
                 },
                 bosun_api::ResourceView {
                     name: "rig".to_owned(),
@@ -806,6 +812,7 @@ pub(crate) mod tests {
                     waiting: 1,
                     quarantine: None,
                     reading: None,
+                    hot: None,
                 },
             ],
             worktrees: vec![bosun_api::WorktreeView {
@@ -884,6 +891,28 @@ pub(crate) mod tests {
         assert!(rig.trim_end().ends_with("- [quarantined: exit 1]"), "{rig}");
         let cache = row("cache");
         assert!(cache.trim_end().ends_with("- [watched]"), "{cache}");
+    }
+
+    /// #11 B: a device held for its heat is marked after its holders with its reading.
+    #[test]
+    fn the_resources_tab_marks_a_hot_device() {
+        let mut app = app();
+        let mut list = resources("personal");
+        list.resources[1].hot = Some("hot: battery 42.1 C at or above 42.0 C".to_owned());
+        app.identities[0].1.resources = Some(list);
+        assert_eq!(app.on_key(Key::Char('5')), None);
+        let text = screen(&app, NOW);
+        let rig = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("rig "))
+            .unwrap_or_else(|| panic!("no row of rig:\n{text}"));
+        // The row is clipped to the screen's width.
+        assert!(rig.contains("item alpha#3 [hot: battery 42.1 "), "{rig}");
+        let cache = text
+            .lines()
+            .find(|l| l.trim_start().starts_with("cache "))
+            .unwrap();
+        assert!(!cache.contains("[hot"), "{cache}");
     }
 
     /// #11 B: a sampled device's row is followed by its last reading with the sampling's share

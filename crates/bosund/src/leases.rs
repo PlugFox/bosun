@@ -62,6 +62,11 @@
 //!   ([`crate::devices`]) asks for its item holders ([`Leases::item_holders`]) each period and
 //!   keeps its last reading here ([`Leases::set_reading`]), in memory; `lease.list` shows it
 //!   to every identity that sees the instance, since it names no holder.
+//! - A sampled device whose reading is at or above a `[resource.<name>.adb.limit.<metric>]`
+//!   hold is hot ([`crate::thermal`], [`Leases::set_hot`]), in memory only: it is blocked in
+//!   the model as a watched instance is (its holder keeps it, its queue waits), its gate keeps
+//!   a card that needs it in Ready, untold, and `lease.list` shows it. The model's block is the
+//!   OR of the gates: a watch, a quarantine or the heat.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -190,6 +195,19 @@ struct Inner {
     /// Each sampled device's last reading (#11 B, [`Leases::set_reading`]), by instance; in
     /// memory only.
     readings: std::collections::BTreeMap<String, bosun_api::DeviceReadingView>,
+    /// The sampled devices held for their heat (#11 B, [`Leases::set_hot`]), each blocked in
+    /// `model`; in memory only: a restarted daemon samples again.
+    hot: std::collections::BTreeMap<String, Hot>,
+}
+
+/// A sampled device held for its heat (#11 B, [`crate::thermal`]): no new lease is granted on
+/// it until it cools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hot {
+    /// `hot: battery 42.1 C at or above 42.0 C` ([`crate::thermal::detail`]).
+    pub(crate) detail: String,
+    /// When it became hot.
+    pub(crate) since_ms: i64,
 }
 
 /// Whether the quarantine file is held, and whether that was logged.
@@ -377,6 +395,7 @@ impl Leases {
                 quarantines: Quarantines::default(),
                 quarantine_held: Hold::Free,
                 readings: std::collections::BTreeMap::new(),
+                hot: std::collections::BTreeMap::new(),
             }),
             scopes,
             instances: table,
@@ -402,6 +421,7 @@ impl Leases {
                 quarantines: Quarantines::default(),
                 quarantine_held: Hold::Free,
                 readings: std::collections::BTreeMap::new(),
+                hot: std::collections::BTreeMap::new(),
             }),
             scopes: std::collections::BTreeMap::new(),
             instances: Vec::new(),
@@ -536,7 +556,7 @@ impl Leases {
                             stored.failure
                         );
                         inner.quarantines.insert(&stored.instance, stored.record());
-                        set_blocked(&mut inner, &stored.instance, true);
+                        set_blocked(&mut inner, &stored.instance);
                     } else {
                         crate::log::log!(
                             "bosund: the quarantine of resource {} is kept in {}: the \
@@ -570,7 +590,7 @@ impl Leases {
                         told: BTreeSet::new(),
                     };
                     inner.quarantines.insert(&instance.name, record);
-                    set_blocked(&mut inner, &instance.name, true);
+                    set_blocked(&mut inner, &instance.name);
                 }
                 if kept {
                     self.save_quarantines(&mut inner);
@@ -682,9 +702,34 @@ impl Leases {
     }
 
     /// What keeps `identity`'s cards off `instance` without a probe (#206): its watch or its
-    /// quarantine, as `identity` may see it ([`Quarantines::gate`]).
+    /// quarantine, as `identity` may see it ([`Quarantines::gate`]); else its heat (#11 B), the
+    /// same for every identity.
     pub(crate) fn gate(&self, instance: &str, identity: &str) -> Option<Gate> {
-        self.lock().quarantines.gate(instance, identity)
+        let inner = self.lock();
+        inner.quarantines.gate(instance, identity).or_else(|| {
+            inner.hot.get(instance).map(|hot| Gate {
+                kind: quarantine::GateKind::Hot,
+                since_ms: hot.since_ms,
+                detail: hot.detail.clone(),
+            })
+        })
+    }
+
+    /// Holds the sampled device `instance` for its heat (#11 B, `Some`) or lets it go (`None`):
+    /// while it is hot no one is granted it, its queue keeps its order and its holder keeps it;
+    /// once it cools (and no watch or quarantine holds it) the waiters it can serve are granted.
+    /// Whether anything changed.
+    pub(crate) fn set_hot(&self, instance: &str, hot: Option<Hot>) -> bool {
+        let mut inner = self.lock();
+        let changed = match hot {
+            Some(hot) => inner.hot.insert(instance.to_owned(), hot.clone()) != Some(hot),
+            None => inner.hot.remove(instance).is_some(),
+        };
+        if changed {
+            set_blocked(&mut inner, instance);
+            self.serve(&mut inner);
+        }
+        changed
     }
 
     /// Whether `identity` is to be told of `instance`'s quarantine now: once per quarantine and
@@ -701,7 +746,7 @@ impl Leases {
         if !inner.quarantines.unwatch(instance, watch) {
             return false;
         }
-        set_blocked(&mut inner, instance, false);
+        set_blocked(&mut inner, instance);
         self.serve(&mut inner);
         true
     }
@@ -743,7 +788,7 @@ impl Leases {
         if !inner.quarantines.clear(instance) {
             return false;
         }
-        set_blocked(&mut inner, instance, false);
+        set_blocked(&mut inner, instance);
         // Mutant (`mutant_api_lease_clear_not_saved`): the clear changes memory only.
         if !cfg!(mutant = "mutant_api_lease_clear_not_saved") {
             self.save_quarantines(&mut inner);
@@ -973,7 +1018,7 @@ impl Leases {
                     continue;
                 }
                 inner.quarantines.watch(name, item, identity, now);
-                set_blocked(inner, name, true);
+                set_blocked(inner, name);
                 watched.push((
                     Probed {
                         instance: name.clone(),
@@ -1128,12 +1173,15 @@ impl Leases {
                 waiting: inner.model.queue(&i.name).count() as u64,
                 quarantine: inner.quarantines.view(&i.name, identity),
                 reading: inner.readings.get(&i.name).cloned(),
+                hot: inner.hot.get(&i.name).map(|hot| hot.detail.clone()),
             })
             .collect();
         let gated = |instance: &str| -> Option<String> {
-            match inner.quarantines.get(instance)? {
-                quarantine::State::Watched { .. } => Some("watched".to_owned()),
-                quarantine::State::Quarantined(_) => Some("quarantined".to_owned()),
+            match inner.quarantines.get(instance) {
+                Some(quarantine::State::Watched { .. }) => Some("watched".to_owned()),
+                Some(quarantine::State::Quarantined(_)) => Some("quarantined".to_owned()),
+                // A hot device (#11 B) is full as a watched one is: no one is granted it.
+                None => inner.hot.contains_key(instance).then(|| "hot".to_owned()),
             }
         };
         let waiting = inner
@@ -1322,11 +1370,17 @@ fn refusal(inner: &Inner, resources: &[String], identity: &str) -> Option<String
     })
 }
 
-/// Blocks `instance` in `inner`'s model (#206: watched or quarantined) or unblocks it.
-fn set_blocked(inner: &mut Inner, instance: &str, blocked: bool) {
+/// Blocks `instance` in `inner`'s model while any gate holds it, and unblocks it when none
+/// does: watched or quarantined (#206), or hot (#11 B). So a watch that ends or a quarantine
+/// cleared on a hot device leaves it blocked, and a device that cools while quarantined stays
+/// blocked. The caller serves the waiters after an unblock.
+fn set_blocked(inner: &mut Inner, instance: &str) {
     // Mutant (`mutant_leases_quarantine_not_blocked`): the instance is never blocked.
-    let blocked = blocked && !cfg!(mutant = "mutant_leases_quarantine_not_blocked");
-    inner.model.block(instance, blocked);
+    let gated = inner.quarantines.get(instance).is_some()
+        && !cfg!(mutant = "mutant_leases_quarantine_not_blocked");
+    // Mutant (`mutant_leases_hot_still_grants`): a hot instance is not blocked.
+    let hot = inner.hot.contains_key(instance) && !cfg!(mutant = "mutant_leases_hot_still_grants");
+    inner.model.block(instance, gated || hot);
 }
 
 /// Moves a file that does not parse, `path` with `bytes`, to `aside`: a rename, or a copy when
@@ -2222,6 +2276,79 @@ mod tests {
         assert!(leases.quarantine_tell("rig", "other"));
         assert!(!leases.quarantine_tell("rig", "other"));
         assert!(!leases.quarantine_tell("rig", "test"));
+    }
+
+    /// #11 B: a device that becomes hot while held is kept by its holder, and no one else is
+    /// granted it: a request for it waits and its gate is `Hot`; a watch that ends meanwhile
+    /// leaves it blocked; once it cools (`set_hot(None)`) the waiting request is granted.
+    /// `mutant_leases_hot_still_grants` grants it when the watch ends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hot_device_is_granted_to_no_one_until_it_cools() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path(), RIG);
+        let leases =
+            Arc::new(Leases::new(&config, &journal_at(&dir.path().join("state"))).unwrap());
+        let (first, second) = (
+            Holder::Item(ItemId::new("demo#1")),
+            Holder::Item(ItemId::new("demo#2")),
+        );
+        granted_at_once(&leases, &first, &["rig"]).await;
+
+        let hot = Hot {
+            detail: "hot: battery 42.1 C at or above 42.0 C".to_owned(),
+            since_ms: 2_000,
+        };
+        assert!(leases.set_hot("rig", Some(hot.clone())));
+        assert!(!leases.set_hot("rig", Some(hot.clone())));
+        assert_eq!(
+            leases.holds(&first),
+            ["rig"],
+            "the holder keeps a hot device"
+        );
+        let gate = leases.gate("rig", "test").expect("rig is hot");
+        assert_eq!(gate.kind, quarantine::GateKind::Hot);
+        assert_eq!(
+            (gate.since_ms, gate.detail.as_str()),
+            (2_000, hot.detail.as_str())
+        );
+        let seen = leases.seen_by("test", &[]);
+        assert_eq!(seen.resources[0].hot.as_deref(), Some(hot.detail.as_str()));
+
+        assert_eq!(leases.release_watched(&first, "test", 1_000).await.len(), 1);
+        let wait = tokio::spawn({
+            let (leases, second) = (leases.clone(), second.clone());
+            async move { leases.acquire(request(&second, &["rig"])).await }
+        });
+        settle().await;
+        assert!(leases.is_waiting(&second), "a hot rig was granted");
+
+        let watch = Watch {
+            item: ItemId::new("demo#1"),
+            identity: "test".to_owned(),
+            since_ms: 1_000,
+        };
+        assert!(leases.unwatch("rig", &watch));
+        settle().await;
+        assert!(
+            leases.is_waiting(&second),
+            "a hot rig was granted when its watch ended"
+        );
+        assert_eq!(leases.holds(&second), NONE);
+        assert_eq!(
+            leases.gate("rig", "test").map(|g| g.kind),
+            Some(quarantine::GateKind::Hot)
+        );
+
+        assert!(leases.set_hot("rig", None));
+        assert!(!leases.set_hot("rig", None));
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("the request is granted once the rig cools")
+            .unwrap()
+            .unwrap();
+        assert_eq!(leases.holds(&second), ["rig"]);
+        assert_eq!(leases.gate("rig", "test"), None);
+        assert_eq!(leases.seen_by("test", &[]).resources[0].hot, None);
     }
 
     #[tokio::test]

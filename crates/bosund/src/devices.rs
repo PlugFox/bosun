@@ -1,11 +1,17 @@
 //! The sampler of Android devices (#11 B): each `[resource.<name>.adb]` instance is sampled
-//! over adb ([`crate::adb`]) every `every` while an item holds it.
+//! over adb ([`crate::adb`]) every `every` while an item holds it, or while it is hot.
 //!
 //! - **Only while an item holds the device.** A period with no item holding the instance runs
 //!   no `adb` command at all: nothing on the host, nothing on the device's side. This is how
 //!   sampling does not keep a phone awake when no item holds it. A `bosun with` command's
 //!   lease does not start sampling. An item lets go of its leases while it is parked (E24), so
 //!   a device held by an item is the device in use.
+//! - **A device released hot is sampled until it cools.** Each reading runs the heat policy of
+//!   the device's `limit` tables ([`crate::thermal`]); a change is given to the lease manager
+//!   ([`crate::leases::Leases::set_hot`]: no new lease while it is hot) and logged. While it is
+//!   hot it is sampled every period with no holder too, then sampling stops. A sample with no
+//!   holder is stored nowhere (no identity owns it): it only sets the reading and the heat. A
+//!   device with no `limit` is never hot.
 //! - **Each holder's identity gets its own row** (#2): a sample is stored once per holder, in
 //!   that holder's identity's store, with its item as `item_key`; an identity's store holds
 //!   only its own items' samples. At most once an hour per identity, the samples older than
@@ -31,14 +37,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bosun_api::{DeviceReadingView, EventBody};
-use bosun_config::{AdbDevice, Config};
+use bosun_config::{AdbDevice, Config, Limit};
 use bosun_core::ItemId;
 use bosun_store::{DeviceSample, DeviceState, Write};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::adb::{Adb, Answer, Metrics, Reading};
+use crate::leases::Hot;
 use crate::state::State;
+use crate::thermal::Heat;
 
 /// The longest one sample's `adb` call may take.
 const TIMEOUT_CAP: Duration = Duration::from_secs(10);
@@ -62,6 +70,8 @@ pub(crate) enum Effect {
     },
     /// The device's last reading, for `lease.list`.
     Reading(DeviceReadingView),
+    /// The device's heat changed ([`crate::thermal`]): hot with its detail, or cool.
+    Heat(Option<Hot>),
 }
 
 /// The sampler of one device instance.
@@ -77,28 +87,42 @@ pub(crate) struct Sampler {
     told: BTreeSet<ItemId>,
     /// When each identity's old samples were last pruned.
     pruned: std::collections::BTreeMap<String, i64>,
+    /// The device's limits (`[resource.<name>.adb.limit.<metric>]`), in the file's order.
+    pub(crate) limits: Vec<Limit>,
+    /// Whether its readings hold it ([`crate::thermal`]).
+    pub(crate) heat: Heat,
+    /// The log line of the last change of `heat`.
+    heat_line: String,
 }
 
 impl Sampler {
     /// The sampler of `instance`, the device `adb`.
     pub(crate) fn new(instance: &str, adb: &AdbDevice) -> Self {
+        Self::with(instance, &adb.serial, adb.every, adb.limits.clone())
+    }
+
+    /// The sampler of `instance`, the device `serial` sampled every `every` with `limits`.
+    pub(crate) fn with(instance: &str, serial: &str, every: Duration, limits: Vec<Limit>) -> Self {
         Self {
             instance: instance.to_owned(),
-            serial: adb.serial.clone(),
-            every: adb.every,
+            serial: serial.to_owned(),
+            every,
             told: BTreeSet::new(),
             pruned: std::collections::BTreeMap::new(),
+            limits,
+            heat: Heat::Cool,
+            heat_line: String::new(),
         }
     }
 
-    /// Whether this period samples: some item holds the device.
-    #[expect(
-        clippy::unused_self,
-        reason = "a sampler's period; the rule may come to depend on its state"
-    )]
+    /// Whether this period samples: some item holds the device, or it is hot (a device
+    /// released hot is sampled until it cools, then no longer).
     pub(crate) fn due(&self, holders: &[(ItemId, String)]) -> bool {
+        // Mutant (`mutant_devices_hot_unsampled_after_release`): the heat is ignored.
+        let hot = matches!(self.heat, Heat::Hot { .. })
+            && !cfg!(mutant = "mutant_devices_hot_unsampled_after_release");
         // Mutant (`mutant_devices_sample_unheld`): the device is sampled with no holder.
-        cfg!(mutant = "mutant_devices_sample_unheld") || !holders.is_empty()
+        cfg!(mutant = "mutant_devices_sample_unheld") || !holders.is_empty() || hot
     }
 
     /// The `adb` call's timeout: the shorter of the period and 10 s.
@@ -158,7 +182,49 @@ impl Sampler {
             took_ms: answer.took_ms,
             every_ms: u64::try_from(self.every.as_millis()).unwrap_or(u64::MAX),
         }));
+        let heat = crate::thermal::observe(&self.heat, &reading, &self.limits, now_ms);
+        if heat != self.heat {
+            effects.push(Effect::Heat(self.heat_change(&heat, &reading)));
+            self.heat = heat;
+        }
         effects
+    }
+
+    /// What the lease manager is told when the heat becomes `heat` at `reading`, with its log
+    /// line kept in `heat_line`.
+    fn heat_change(&mut self, heat: &Heat, reading: &Reading) -> Option<Hot> {
+        let instance = &self.instance;
+        match *heat {
+            Heat::Hot {
+                metric, since_ms, ..
+            } => {
+                let detail = crate::thermal::detail(heat, &self.limits);
+                let clear = self
+                    .limits
+                    .iter()
+                    .find(|l| l.metric == metric)
+                    .map_or(0, crate::thermal::clear_tenths);
+                self.heat_line = format!(
+                    "bosund: resource {instance}: {detail}; no new lease until it falls below {}",
+                    crate::thermal::shown(metric, clear)
+                );
+                Some(Hot { detail, since_ms })
+            }
+            Heat::Cool => {
+                let value = match (self.heat, reading) {
+                    (Heat::Hot { metric, .. }, Reading::Device(metrics)) => {
+                        crate::thermal::tenths(metrics, metric)
+                            .map(|t| crate::thermal::shown(metric, t))
+                    }
+                    _ => None,
+                };
+                self.heat_line = format!(
+                    "bosund: resource {instance}: cooled to {}; leases are granted again",
+                    value.unwrap_or_else(|| "below its limits".to_owned())
+                );
+                None
+            }
+        }
     }
 
     /// The row of `reading` for `item`.
@@ -258,6 +324,11 @@ pub(crate) async fn step(
                 detail,
             } => lost(state, sampler, &identity, &item, &detail, now_ms),
             Effect::Reading(view) => state.leases.set_reading(&sampler.instance, view),
+            Effect::Heat(hot) => {
+                if state.leases.set_hot(&sampler.instance, hot) {
+                    crate::log::log!("{}", sampler.heat_line);
+                }
+            }
         }
     }
 }

@@ -159,6 +159,61 @@ async fn a_device_gone_after_a_run_is_quarantined_and_stays_so_when_it_answers_a
     let _ = watcher.await;
 }
 
+/// #11 B: card 1 needs `rig`, which is hot before the start; card 2 needs nothing. Card 2 ends
+/// Done while card 1 stays in Ready with no attempt and no claim comment, waiting on `rig` with
+/// the heat's detail, and nothing is told (a device cools by itself). Once `rig` cools, card 1
+/// is claimed and ends Done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hot_device_keeps_its_card_ready_until_it_cools() {
+    let (scene, leases) = rig_scene().await;
+    scene.write_board(&[
+        card_needing(1, "test -f one.txt", &["rig"]),
+        card_needing(2, "test -f two.txt", &[]),
+    ]);
+    scene.script(1, &["commit one.txt one".to_owned()]);
+    scene.script(2, &["commit two.txt two".to_owned()]);
+    let detail = "hot: battery 42.1 C at or above 42.0 C";
+    let hot = crate::leases::Hot {
+        detail: detail.to_owned(),
+        since_ms: scene.clock.wall_ms(),
+    };
+    assert!(leases.set_hot("rig", Some(hot)));
+    let (task, watcher) = scene.start(None);
+
+    let two = ended(&scene, 2, LIMIT).await;
+    assert!(matches!(two, State::Done(_)), "{two:?}");
+    wait_for("card 1 to wait on the hot rig", LIMIT, async || {
+        waits_on_rig(&scene, 1).is_some()
+    })
+    .await;
+    assert_eq!(waits_on_rig(&scene, 1).as_deref(), Some(detail));
+    let one = scene.item(1).await.expect("card 1 has its row");
+    assert_eq!(one.state, State::Ready, "{one:?}");
+    assert_eq!(one.attempts, 0, "{one:?}");
+    assert_eq!(scene.runs(1).await.len(), 0);
+    let on_board = scene.cards();
+    let card_one = on_board.iter().find(|c| c.id.0 == 1).unwrap();
+    assert_eq!(card_one.column, Column::Ready);
+    assert!(
+        !card_one
+            .comments
+            .iter()
+            .any(|c| c.key.as_deref().is_some_and(|k| k.starts_with("claim:"))),
+        "{card_one:?}"
+    );
+    assert_eq!(unhealthy(&scene).await.len(), 0, "a hot device was told");
+
+    assert!(leases.set_hot("rig", None));
+    let one = ended(&scene, 1, LIMIT).await;
+    assert!(matches!(one, State::Done(_)), "{one:?}");
+    assert_eq!(unhealthy(&scene).await.len(), 0);
+
+    task.abort();
+    watcher.abort();
+    let _ = task.await;
+    let _ = watcher.await;
+}
+
 /// Card 1 takes the device off the bus as above; card 2 needs `rig`. Once the watch probed and
 /// failed, the device reconnects within the grace (the clock stands still): the watch ends,
 /// card 2 is claimed and ends Done, and nothing is quarantined or told.

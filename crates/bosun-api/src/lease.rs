@@ -149,6 +149,11 @@ pub struct ResourceView {
     /// first sampled. It names no holder, so every identity that sees the instance sees it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reading: Option<DeviceReadingView>,
+    /// A sampled device held for its heat (#11 B, `[resource.<name>.adb.limit.<metric>]`): the
+    /// reading at or above its `hold`, such as `hot: battery 42.1 C at or above 42.0 C`. No new
+    /// lease is granted on it until it cools; absent when it is not hot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hot: Option<String>,
 }
 
 /// A sampled device's last reading (#11 B): taken over adb while an item holds the device.
@@ -233,7 +238,8 @@ pub struct WaitingFor {
     pub resource: String,
     /// Its holders, as in [`ResourceView::holders`].
     pub holders: Vec<String>,
-    /// `watched` or `quarantined` when the instance is (#206): it counts as full.
+    /// `watched` or `quarantined` when the instance is (#206), or `hot` for a device held for
+    /// its heat (#11 B): it counts as full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine: Option<String>,
 }

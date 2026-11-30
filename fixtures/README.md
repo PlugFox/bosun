@@ -97,6 +97,7 @@ its path, so no file holds a device path. The expected readings are in `crates/b
 | `sample.txt` | `Thermal Status: 1`; zones `cpu-0 41000`, `cpu-1 43500`, `battery 36100`, `skin 38200` (millidegrees), a `disabled` zone at -273000 and an `empty` one with no value; eight CPU frequencies up to 1804800 kHz; `MemTotal` and `MemAvailable`; battery level 82, temperature 361 (tenths of a degree), voltage 4123 | every metric; the disabled and empty zones left out |
 | `sample-old.txt` | an older Android: `Can't find service: thermalservice`; zones in whole degrees (`battery 36`, `cpu 44`); two CPU frequencies; `MemTotal` only; battery level 15, temperature 402 | no thermal status and no `MemAvailable`, the rest read |
 | `sample-cut.txt` | `sample.txt` cut after its `@@meminfo` section: the device went away mid-answer | lost: the answer has no battery section |
+| `oscillating-battery.txt` | not an answer: one battery temperature in tenths of a degree per line, `419 421 418 420 417 405 399 421 410`, oscillating around a `hold` of 42 C (#11 B's heat policy, `crates/bosund/src/thermal/tests.rs`) | with `hysteresis = 2`: cool, hot from `421` to `405`, cool at `399`, hot again at `421`: three changes |
 
 ## `claude-stream/`: Claude Code headless output
 

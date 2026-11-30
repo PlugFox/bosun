@@ -5,13 +5,64 @@ use super::*;
 const T: i64 = 1_800_000_000_000;
 
 fn phone() -> Sampler {
-    Sampler {
-        instance: "phone".to_owned(),
-        serial: "FIXTURE0001".to_owned(),
-        every: Duration::from_secs(30),
-        told: BTreeSet::new(),
-        pruned: std::collections::BTreeMap::new(),
-    }
+    Sampler::with("phone", "FIXTURE0001", Duration::from_secs(30), Vec::new())
+}
+
+/// An answer of `fixtures/adb/sample.txt` with the battery at `tenths` tenths of a degree.
+fn battery_at(tenths: u32) -> Answer {
+    let mut answer = answered();
+    answer.stdout = answer
+        .stdout
+        .replace("temperature: 361", &format!("temperature: {tenths}"));
+    assert!(answer.stdout.contains(&format!("temperature: {tenths}")));
+    answer
+}
+
+fn heat(effects: &[Effect]) -> Vec<Option<Hot>> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Heat(hot) => Some(hot.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #11 B: a device that is hot when its holder lets go is still sampled with no holder; a cool
+/// sample then yields `Heat(None)` and stores no row, and the device is no longer sampled.
+/// `mutant_devices_hot_unsampled_after_release` stops sampling at the release.
+#[test]
+fn a_device_released_hot_is_sampled_until_it_cools() {
+    let limits = vec![bosun_config::Limit {
+        metric: bosun_config::Metric::BatteryC,
+        hold_tenths: 420,
+        hysteresis_tenths: 20,
+    }];
+    let mut sampler = Sampler::with("phone", "FIXTURE0001", Duration::from_secs(30), limits);
+    let held = [holder("alpha#1", "a")];
+    let effects = sampler.observe(&held, &battery_at(421), T);
+    assert_eq!(
+        heat(&effects),
+        [Some(Hot {
+            detail: "hot: battery 42.1 C at or above 42.0 C".to_owned(),
+            since_ms: T
+        })]
+    );
+    assert!(sampler.due(&held));
+    assert!(sampler.due(&[]), "a device released hot is not sampled");
+
+    let effects = sampler.observe(&[], &battery_at(410), T + 30_000);
+    assert_eq!(heat(&effects), [], "cooled before its clear level");
+    assert!(sampler.due(&[]));
+
+    let effects = sampler.observe(&[], &battery_at(399), T + 60_000);
+    assert_eq!(heat(&effects), [None]);
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Store { .. })),
+        "{effects:?}"
+    );
+    assert!(matches!(effects.first(), Some(Effect::Reading(_))));
+    assert!(!sampler.due(&[]));
 }
 
 fn holder(item: &str, identity: &str) -> (ItemId, String) {

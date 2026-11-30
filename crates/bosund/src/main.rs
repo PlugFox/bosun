@@ -86,6 +86,7 @@ mod slots;
 mod state;
 #[cfg(test)]
 mod stream_tests;
+mod thermal;
 #[cfg(test)]
 mod view_tests;
 

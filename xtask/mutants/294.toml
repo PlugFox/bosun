@@ -1,0 +1,24 @@
+# #294 (#11 B, #8): a device limit's hold and hysteresis, a hot device blocked in the lease model.
+[[mutant]]
+name = "mutant_thermal_no_hysteresis"
+breaks = "the hold clears below `hold`, ignoring the hysteresis: an oscillating reading flaps"
+package = "bosund"
+test = "thermal::tests::an_oscillating_reading_changes_the_hold_at_its_thresholds_not_at_every_crossing"
+
+[[mutant]]
+name = "mutant_thermal_unread_clears"
+breaks = "an unavailable metric counts as below its clear level"
+package = "bosund"
+test = "thermal::tests::an_unavailable_metric_keeps_the_device_as_it_was"
+
+[[mutant]]
+name = "mutant_leases_hot_still_grants"
+breaks = "a hot instance is not blocked in the lease model"
+package = "bosund"
+test = "leases::tests::a_hot_device_is_granted_to_no_one_until_it_cools"
+
+[[mutant]]
+name = "mutant_devices_hot_unsampled_after_release"
+breaks = "a device released hot is no longer sampled"
+package = "bosund"
+test = "devices::tests::a_device_released_hot_is_sampled_until_it_cools"

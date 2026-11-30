@@ -581,6 +581,46 @@ pub(crate) async fn end_run(conn: &mut SqliteConnection, end: &RunEnd) -> Result
     Ok(())
 }
 
+/// Keeps the id the provider reported for session `spawn` of `attempt` (#299): set when the row
+/// has none, unchanged when it has the same, refused when it has another.
+pub(crate) async fn run_provider_session(
+    conn: &mut SqliteConnection,
+    item: &ItemId,
+    attempt: u32,
+    spawn: u32,
+    provider_session: &str,
+) -> Result<(), Error> {
+    let attempt_row = attempt_id(conn, item, attempt).await?;
+    let stored = sqlx::query_scalar!(
+        "SELECT provider_session FROM run WHERE attempt_id = ? AND spawn = ?",
+        attempt_row,
+        spawn,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| {
+        Error::UnknownRow(format!("session {spawn} of attempt {attempt} of {item}"))
+    })?;
+    match stored {
+        Some(stored) if stored == provider_session => Ok(()),
+        Some(stored) => Err(Error::Refused(format!(
+            "session {spawn} of attempt {attempt} of {item} is bound to the provider's session \
+             {stored}, not {provider_session}"
+        ))),
+        None => {
+            sqlx::query!(
+                "UPDATE run SET provider_session = ? WHERE attempt_id = ? AND spawn = ?",
+                provider_session,
+                attempt_row,
+                spawn,
+            )
+            .execute(conn)
+            .await?;
+            Ok(())
+        }
+    }
+}
+
 /// Records a session's commit range and links each commit of it to the session.
 pub(crate) async fn run_commits(
     conn: &mut SqliteConnection,

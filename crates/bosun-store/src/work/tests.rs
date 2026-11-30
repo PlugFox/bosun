@@ -1732,6 +1732,46 @@ async fn a_run_keeps_its_start_head() {
     assert_eq!(heads, [Some("start-head"), None], "{runs:?}");
 }
 
+/// #299: the id a provider reported for a session is kept on its run row once: written again
+/// with the same id, nothing changes; another id is refused and the first stays; a session with
+/// none reads back without one; an unknown session is refused.
+#[tokio::test]
+async fn a_run_keeps_the_provider_session_it_was_first_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let (attempt, spawn) = running(&store).await;
+    let bind = |spawn, thread: &str| Write::RunProviderSession {
+        item: id(),
+        attempt,
+        spawn,
+        provider_session: thread.to_owned(),
+    };
+    store
+        .writer()
+        .write(vec![
+            run_start(attempt, spawn, "session-a"),
+            run_start(attempt, spawn + 1, "session-b"),
+            bind(spawn, "thread-1"),
+        ])
+        .await
+        .unwrap();
+    store.writer().write(vec![bind(spawn, "thread-1")]).await.unwrap();
+    let other = store.writer().write(vec![bind(spawn, "thread-2")]).await;
+    assert!(
+        matches!(&other, Err(crate::Error::Refused(m)) if m.contains("thread-1") && m.contains("thread-2")),
+        "{other:?}"
+    );
+    let unknown = store.writer().write(vec![bind(spawn + 5, "thread-3")]).await;
+    assert!(
+        matches!(unknown, Err(crate::Error::UnknownRow(_))),
+        "{unknown:?}"
+    );
+    let runs = store.reader().runs(&id()).await.unwrap();
+    let bound: Vec<Option<&str>> = runs.iter().map(|r| r.provider_session.as_deref()).collect();
+    assert_eq!(bound, [Some("thread-1"), None], "{runs:?}");
+    store.close().await.unwrap();
+}
+
 /// #201: a session's end keeps the count of the background tasks it left running at exit; an
 /// end that did not read it (`None`) reads back as not read, not as zero.
 #[tokio::test]

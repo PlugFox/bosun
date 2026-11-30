@@ -96,6 +96,11 @@ pub struct RunRow {
     /// (#201); `None` while it runs, for a run ended before this was read, or by a runner
     /// that does not read it.
     pub background_out: Option<u32>,
+    /// The id the provider reported for the session, when its runner does not take bosun's
+    /// ([`crate::Write::RunProviderSession`], #299): the id a resume names. `None` for a runner
+    /// that takes bosun's id (`session_key` is the provider's then) and for a session that
+    /// never reported one.
+    pub provider_session: Option<String>,
 }
 
 /// One verdict run.
@@ -499,7 +504,7 @@ impl Reader {
         let rows = sqlx::query!(
             "SELECT a.number, r.spawn, r.mode, r.provider, r.session_key, r.started_ms,
                     r.ended_ms, r.exit, r.limit_reset_ms, r.base_sha, r.head_sha, r.start_sha,
-                    r.background_out
+                    r.background_out, r.provider_session
              FROM run r JOIN attempt a ON a.id = r.attempt_id JOIN item i ON i.id = a.item_id
              WHERE i.item_key = ? ORDER BY r.spawn",
             item.0,
@@ -528,6 +533,7 @@ impl Reader {
                         .background_out
                         .map(|n| number(n, "background task count"))
                         .transpose()?,
+                    provider_session: row.provider_session,
                 })
             })
             .collect()

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE run SET provider_session = ? WHERE attempt_id = ? AND spawn = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "cac734a7bcb20fcbfaed53382467ce2c217926119bae6c86626e992956a97cb9"
+}

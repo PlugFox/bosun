@@ -133,6 +133,16 @@ pub enum Write {
         attempt: u32,
         reasons: Vec<String>,
     },
+    /// The id the provider reported for a session whose runner does not take bosun's (#299),
+    /// kept on its run row (`provider_session`) to resume it by. Keyed by (attempt, spawn):
+    /// writing the same id again changes nothing; another id than the stored one is refused
+    /// ([`crate::Error::Refused`]), never re-bound.
+    RunProviderSession {
+        item: ItemId,
+        attempt: u32,
+        spawn: u32,
+        provider_session: String,
+    },
     /// A session ended; clears the attempt's child process.
     RunEnded(RunEnd),
     /// The commit range of a session that ended: each commit of it is linked to the session
@@ -572,6 +582,12 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
             attempt,
             reasons,
         } => work::attempt_refusal(conn, &item, attempt, &reasons).await,
+        Write::RunProviderSession {
+            item,
+            attempt,
+            spawn,
+            provider_session,
+        } => work::run_provider_session(conn, &item, attempt, spawn, &provider_session).await,
         Write::RunEnded(end) => work::end_run(conn, &end).await,
         Write::RunCommits(range) => work::run_commits(conn, &range).await,
         Write::RunDenials(denials) => work::run_denials(conn, &denials).await,

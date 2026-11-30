@@ -1,0 +1,11 @@
+-- The id the provider reported for a session bosun spawned (#299), when its runner does not take
+-- bosun's id (`Runner::assigns_session_id` is false: Codex assigns its own thread id). Written
+-- the first time a line of the session's output reports one, and read back to resume it. NULL
+-- for a runner that takes bosun's id (Claude: `session_key` is the provider's id already) and
+-- for a session that never reported one.
+--
+-- Which id each consumer uses: the directory, the credential, the tail file and the `Session:`
+-- trailer are named by `session_key`, bosun's id, for every runner; the ingest and the report
+-- match transcripts by `(provider, session_key)`, which is right for Claude; a runner that does
+-- not assign is resumed by `provider_session`, and its ingest is to match by it (a later card).
+ALTER TABLE run ADD COLUMN provider_session TEXT;

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider_session FROM run WHERE attempt_id = ? AND spawn = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider_session",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "run",
+            "name": "provider_session"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "eea67dbe2e3dd8c7eee0c105694c1a2b555152fed6a53ce4b6713d2f98f6fd76"
+}

@@ -124,8 +124,9 @@ pub use items::{
     RunSession, TrailerMissing, Trailers, WorktreeUse,
 };
 pub use lease::{
-    AcquireParams, AcquireResult, BUSY, ClearParams, ClearResult, QuarantineView, ReleaseParams,
-    ReleaseResult, ResourceView, Resources, WaitingFor, WorktreeView,
+    AcquireParams, AcquireResult, BUSY, ClearParams, ClearResult, DeviceReadingView,
+    QuarantineView, ReleaseParams, ReleaseResult, ResourceView, Resources, WaitingFor,
+    WorktreeView,
 };
 pub use notify::{
     ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelTested, ChannelView,

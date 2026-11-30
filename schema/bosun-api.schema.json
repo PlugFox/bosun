@@ -1327,6 +1327,44 @@
       ],
       "type": "object"
     },
+    "DeviceReadingView": {
+      "description": "A sampled device's last reading (#11 B): taken over adb while an item holds the device.",
+      "properties": {
+        "at_ms": {
+          "description": "When it was taken.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "every_ms": {
+          "description": "The sample period, in ms.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "`device` (it answered) or `lost` (it did not: unplugged, offline, unauthorized, timed\nout).",
+          "type": "string"
+        },
+        "summary": {
+          "description": "For a device, its metrics in one line: `battery 36.1 C 82%, zones max 43.5 C, thermal\nstatus 1, cpu 1805 MHz, memory 3021 of 7682 MB available`, each part left out when the\ndevice does not give it; for a lost one, what adb said.",
+          "type": "string"
+        },
+        "took_ms": {
+          "description": "The adb call's wall time, in ms: the sampling's own cost.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "state",
+        "summary",
+        "took_ms",
+        "every_ms"
+      ],
+      "type": "object"
+    },
     "DriftedFile": {
       "description": "A counted source file with unknown or unbilled lines.",
       "properties": {
@@ -1943,6 +1981,39 @@
             "item",
             "sessions",
             "within_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A sampled device (#11 B, `[resource.<name>.adb]`) did not answer while `item` held\nit: `repo` is paused until `bosun resume`. The session in flight is not killed and the\nlease is not released. Only the holder's identity gets it (#2).",
+          "properties": {
+            "detail": {
+              "description": "What adb said.",
+              "type": "string"
+            },
+            "item": {
+              "description": "The item that holds the device.",
+              "type": "string"
+            },
+            "repo": {
+              "description": "The holder's repository, paused.",
+              "type": "string"
+            },
+            "resource": {
+              "description": "The resource instance.",
+              "type": "string"
+            },
+            "type": {
+              "const": "device_lost",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "repo",
+            "item",
+            "resource",
+            "detail"
           ],
           "type": "object"
         },
@@ -5167,6 +5238,17 @@
             }
           ],
           "description": "Its watch or quarantine (#206); absent when it is neither."
+        },
+        "reading": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceReadingView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A sampled device's last reading (#11 B, `[resource.<name>.adb]`); absent until it is\nfirst sampled. It names no holder, so every identity that sees the instance sees it."
         },
         "scope": {
           "description": "`machine`, `identity` or `repository`.",

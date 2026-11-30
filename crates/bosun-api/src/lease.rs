@@ -145,6 +145,28 @@ pub struct ResourceView {
     /// Its watch or quarantine (#206); absent when it is neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine: Option<QuarantineView>,
+    /// A sampled device's last reading (#11 B, `[resource.<name>.adb]`); absent until it is
+    /// first sampled. It names no holder, so every identity that sees the instance sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<DeviceReadingView>,
+}
+
+/// A sampled device's last reading (#11 B): taken over adb while an item holds the device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceReadingView {
+    /// When it was taken.
+    pub at_ms: i64,
+    /// `device` (it answered) or `lost` (it did not: unplugged, offline, unauthorized, timed
+    /// out).
+    pub state: String,
+    /// For a device, its metrics in one line: `battery 36.1 C 82%, zones max 43.5 C, thermal
+    /// status 1, cpu 1805 MHz, memory 3021 of 7682 MB available`, each part left out when the
+    /// device does not give it; for a lost one, what adb said.
+    pub summary: String,
+    /// The adb call's wall time, in ms: the sampling's own cost.
+    pub took_ms: u64,
+    /// The sample period, in ms.
+    pub every_ms: u64,
 }
 
 /// A watched or quarantined resource instance (#206), as one identity may see it.

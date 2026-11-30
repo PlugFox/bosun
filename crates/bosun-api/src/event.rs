@@ -248,6 +248,19 @@ pub enum EventBody {
         /// The window after a spawn within which a crash counts, in ms.
         within_ms: u64,
     },
+    /// A sampled device (#11 B, `[resource.<name>.adb]`) did not answer while `item` held
+    /// it: `repo` is paused until `bosun resume`. The session in flight is not killed and the
+    /// lease is not released. Only the holder's identity gets it (#2).
+    DeviceLost {
+        /// The holder's repository, paused.
+        repo: String,
+        /// The item that holds the device.
+        item: String,
+        /// The resource instance.
+        resource: String,
+        /// What adb said.
+        detail: String,
+    },
     /// A resource's probe (#8), run before the claim of `item`, which needs it: a failing
     /// streak's start (`healthy: false`, once per streak; the card waits in Ready, no session
     /// spent), or its end (`healthy: true`). Only the identity that ran the probe gets it (#2).
@@ -313,6 +326,7 @@ impl EventBody {
         "board_sync_error",
         "control_changed",
         "fast_deaths",
+        "device_lost",
         "resource_probe",
         "budget_exceeded",
         "ingest_progress",
@@ -338,6 +352,7 @@ impl EventBody {
             Self::BoardSyncError { .. } => "board_sync_error",
             Self::ControlChanged { .. } => "control_changed",
             Self::FastDeaths { .. } => "fast_deaths",
+            Self::DeviceLost { .. } => "device_lost",
             Self::ResourceProbe { .. } => "resource_probe",
             Self::BudgetExceeded { .. } => "budget_exceeded",
             Self::IngestProgress { .. } => "ingest_progress",

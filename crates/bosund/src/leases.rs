@@ -58,6 +58,10 @@
 //!   (blocking first would drop a live shim's lease); one that does not parse is moved to
 //!   `<file>.corrupt` and fails closed: every probed instance is quarantined. Watches are not
 //!   journalled.
+//! - An instance with `[resource.<name>.adb]` is a sampled device (#11 B): the sampler
+//!   ([`crate::devices`]) asks for its item holders ([`Leases::item_holders`]) each period and
+//!   keeps its last reading here ([`Leases::set_reading`]), in memory; `lease.list` shows it
+//!   to every identity that sees the instance, since it names no holder.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -183,6 +187,9 @@ struct Inner {
     /// The quarantine file could not be read and its bytes are nowhere else (#206): nothing is
     /// written to it until it is moved aside ([`Leases::save_quarantines`]).
     quarantine_held: Hold,
+    /// Each sampled device's last reading (#11 B, [`Leases::set_reading`]), by instance; in
+    /// memory only.
+    readings: std::collections::BTreeMap<String, bosun_api::DeviceReadingView>,
 }
 
 /// Whether the quarantine file is held, and whether that was logged.
@@ -226,6 +233,8 @@ struct Instance {
     probe: Option<(String, Duration)>,
     /// `[resource.<name>] quarantine_grace` (#206); zero: no watch.
     quarantine_grace: Duration,
+    /// `[resource.<name>.adb]` (#11 B): the device is sampled while an item holds it.
+    adb: Option<bosun_config::AdbDevice>,
 }
 
 /// A probed resource instance a card would lease ([`Leases::probed`]).
@@ -348,6 +357,7 @@ impl Leases {
                         .clone()
                         .map(|command| (command, resource.probe_timeout)),
                     quarantine_grace: resource.quarantine_grace,
+                    adb: resource.adb.clone(),
                 });
                 instances.push(bosun_core::Resource::new(
                     instance,
@@ -366,6 +376,7 @@ impl Leases {
                 health: Health::default(),
                 quarantines: Quarantines::default(),
                 quarantine_held: Hold::Free,
+                readings: std::collections::BTreeMap::new(),
             }),
             scopes,
             instances: table,
@@ -390,6 +401,7 @@ impl Leases {
                 health: Health::default(),
                 quarantines: Quarantines::default(),
                 quarantine_held: Hold::Free,
+                readings: std::collections::BTreeMap::new(),
             }),
             scopes: std::collections::BTreeMap::new(),
             instances: Vec::new(),
@@ -1115,6 +1127,7 @@ impl Leases {
                 holders: holders(&i.name),
                 waiting: inner.model.queue(&i.name).count() as u64,
                 quarantine: inner.quarantines.view(&i.name, identity),
+                reading: inner.readings.get(&i.name).cloned(),
             })
             .collect();
         let gated = |instance: &str| -> Option<String> {
@@ -1153,6 +1166,33 @@ impl Leases {
             })
             .collect();
         Seen { resources, waiting }
+    }
+
+    /// The instances with an `[resource.<name>.adb]` table (#11 B), in the global order: the
+    /// devices the sampler ([`crate::devices`]) samples while an item holds them.
+    pub(crate) fn sampled(&self) -> Vec<(String, bosun_config::AdbDevice)> {
+        self.instances
+            .iter()
+            .filter_map(|i| i.adb.clone().map(|adb| (i.name.clone(), adb)))
+            .collect()
+    }
+
+    /// The items that hold a granted lease on `instance`, each with the identity that asked.
+    /// A command's lease (`bosun with`) and an entry of an old journal with no identity are
+    /// left out: neither starts a device's sampling.
+    pub(crate) fn item_holders(&self, instance: &str) -> Vec<(ItemId, String)> {
+        self.lock()
+            .granted
+            .iter()
+            .filter(|e| e.resources.iter().any(|r| r == instance))
+            .filter_map(|e| Some((e.holder.item()?, e.identity.clone()?)))
+            .collect()
+    }
+
+    /// Keeps `reading` as the last of the sampled device `instance` (#11 B): `lease.list`
+    /// shows it to every identity that sees the instance ([`Leases::seen_by`]).
+    pub(crate) fn set_reading(&self, instance: &str, reading: bosun_api::DeviceReadingView) {
+        self.lock().readings.insert(instance.to_owned(), reading);
     }
 
     /// The resource instances `holder` holds by a granted lease.

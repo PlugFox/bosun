@@ -1341,7 +1341,8 @@ pub(crate) async fn session(
     {
         let write = Write::Process(new_process(run, &session_id, &credential, dir, None));
         if let Err(e) = shared.deps.writer.write(vec![write]).await {
-            shared.trouble(format!("{}: the session's shim: {e}", run.item));
+            let reason = format!("the session's shim: {e}");
+            shared.trouble(format!("{}: {reason}", run.item));
             end(
                 shared,
                 run,
@@ -1351,6 +1352,7 @@ pub(crate) async fn session(
                 &[],
                 Some(0),
                 None,
+                Some(reason),
             )
             .await;
             return crash;
@@ -1370,11 +1372,8 @@ pub(crate) async fn session(
         Ok(spawned) => spawned,
         Err(unspawned) => {
             let e = unspawned.message();
-            shared.trouble(format!(
-                "{}: {} cannot be started: {e}",
-                run.item,
-                command.program.display()
-            ));
+            let reason = format!("{} cannot be started: {e}", command.program.display());
+            shared.trouble(format!("{}: {reason}", run.item));
             if let Some(dir) = &shim_dir {
                 process_gone(shared, run, &session_record(dir)).await;
             }
@@ -1387,6 +1386,7 @@ pub(crate) async fn session(
                 &[],
                 Some(0),
                 None,
+                Some(reason),
             )
             .await;
             return Some((run.exited(Exit::Crash), unspawned.session_end()));
@@ -1852,13 +1852,12 @@ async fn follow(
         lived,
     };
     if missed {
-        shared.trouble(format!(
-            "{}: bosun-mcp ({}) did not say hello within {} s of the spawn; the session was \
-             killed",
-            run.item,
+        let reason = format!(
+            "bosun-mcp ({}) did not say hello within {} s of the spawn; the session was killed",
             shared.options.mcp.display(),
             shared.options.handshake.as_secs()
-        ));
+        );
+        shared.trouble(format!("{}: {reason}", run.item));
         let denials = runner.denials(&tail);
         let background_out = background_left(run, &background);
         end(
@@ -1870,6 +1869,7 @@ async fn follow(
             &denials,
             background_out,
             None,
+            Some(reason),
         )
         .await;
         shared.publish(EventBody::SessionEnded {
@@ -1886,9 +1886,9 @@ async fn follow(
     }
     // A session that reported another provider's session than the one it is bound to (a
     // resume that continued another thread): killed, and a crash whose reason names both
-    // (#299).
+    // (#299), on the run as its end reason too (#308).
     if let Some(reason) = rebound {
-        shared.trouble(reason);
+        shared.trouble(reason.clone());
         let denials = runner.denials(&tail);
         let background_out = background_left(run, &background);
         end(
@@ -1900,6 +1900,7 @@ async fn follow(
             &denials,
             background_out,
             None,
+            Some(reason),
         )
         .await;
         shared.publish(EventBody::SessionEnded {
@@ -1910,7 +1911,7 @@ async fn follow(
         });
         return Some((run.exited(Exit::Crash), Some(end_of(Exit::Crash))));
     }
-    let (exit, published, window) = match status {
+    let (exit, published, window, reason) = match status {
         Some(status) => {
             let code = status.ok().and_then(|s| s.code());
             let classified = runner.classify_exit(ProcessExit { code }, &tail);
@@ -1920,10 +1921,15 @@ async fn follow(
             if let Some(window) = window.as_ref() {
                 hold_account(shared, &identity, window, now);
             }
-            (exit, Some(exit), window)
+            // A crash's reason, as the runner read it from the tail (#308).
+            let reason = match classified {
+                bosun_runner::Exit::Crash { reason } => Some(reason),
+                _ => None,
+            };
+            (exit, Some(exit), window, reason)
         }
         // Killed by the daemon: recorded as a crash; the machine has moved on already.
-        None => (Exit::Crash, None, None),
+        None => (Exit::Crash, None, None, None),
     };
     let denials = runner.denials(&tail);
     let background_out = background_left(run, &background);
@@ -1936,6 +1942,7 @@ async fn follow(
         &denials,
         background_out,
         window,
+        reason,
     )
     .await;
     shared.publish(EventBody::SessionEnded {
@@ -2234,6 +2241,7 @@ fn binding(
         session: id.to_string(),
         repo: repo.path.clone(),
         checkout: claimed.workdir.clone(),
+        clone: claimed.worktree.as_ref().map(|w| w.workspace.clone_path()),
         commit_env,
         policy: repo.policy.clone(),
         allow_protected: claimed.snapshot.contract.allow_protected.clone(),
@@ -2442,7 +2450,8 @@ fn background_left(run: &Run, background: &BackgroundTasks) -> Option<u32> {
 
 /// Records the end of a session: the run row's exit and HEAD, its commit range (#72), the tool
 /// calls its CLI denied (#7), read from its tail by the caller, and the background tasks it
-/// left running at exit (#201), and the account's window it ran into (#10), all in one batch.
+/// left running at exit (#201), the account's window it ran into (#10), and why it ended as it
+/// did (a crash's reason, #308), all in one batch.
 #[allow(clippy::too_many_arguments)]
 async fn end(
     shared: &Shared,
@@ -2453,6 +2462,7 @@ async fn end(
     denials: &[Denial],
     background_out: Option<u32>,
     window: Option<LimitWindow>,
+    reason: Option<String>,
 ) {
     let _t = shared
         .deps
@@ -2479,6 +2489,7 @@ async fn end(
         head_sha: head.clone(),
         ended_ms: now_ms(),
         background_out,
+        reason,
     })];
     if let (Some(base), Some(head), Some(commits)) = (start_head, head, commits) {
         writes.push(Write::RunCommits(RunCommits {

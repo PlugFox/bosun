@@ -174,6 +174,9 @@ pub struct RunEnd {
     /// The background tasks (commands, subagents) the session left running at its exit
     /// (#201), as its runner counted them; `None` when not read.
     pub background_out: Option<u32>,
+    /// Why the session ended as it did, in a line (#308): the reason its runner gave for a
+    /// crash, or why the daemon killed it. `None` for an end without one.
+    pub reason: Option<String>,
 }
 
 /// The commit range of a session that ended (#72): HEAD when it started and when it ended, and

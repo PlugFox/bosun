@@ -116,7 +116,7 @@ pub use precondition::{
     Commits, Reason, ancestry, ancestry_at, check, check_at, clean_tree, log, messages,
     messages_in, refs,
 };
-pub use protect::{protected, staged_protected};
+pub use protect::{protected, protected_among, staged_protected};
 pub use refusal::{KNOWN_BUILD_NAMES, Refusal};
 pub use snapshot::{GitConfig, Ignored, config, ignored};
 pub use spawns::{SpawnWatch, UNKNOWN as UNKNOWN_SUBCOMMAND, watch_spawns};

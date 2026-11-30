@@ -10,6 +10,7 @@
 use bosun_store::AgentCallKind;
 use serde_json::Value;
 
+use super::worktrees::git_in;
 use super::*;
 
 /// How long one item of these scenes may take.
@@ -154,6 +155,161 @@ async fn a_commit_of_a_protected_path_is_refused_and_nothing_is_committed() {
     let calls = commits(&scene, 1).await;
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(calls[0].kind, AgentCallKind::Commit { sha: None });
+
+    std::fs::write(scene.path("release"), "x").unwrap();
+    ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+}
+
+/// The repository's `core.hooksPath` is `.husky`, a directory tracked in the checkout, whose
+/// `pre-commit`, `prepare-commit-msg` and `post-commit` write a marker outside the checkout:
+/// what a session could plant. The session writes `a.txt` and calls `commit`: the commit is
+/// made, with the attempt's trailers, and no hook ran (#308; `mutant_agent_commit_runs_checkout_hooks`
+/// keeps the session's hooks on, which chain to `.husky`: the marker is written).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hook_inside_the_checkout_is_not_run_by_the_commit_tool() {
+    let scene = scene(false).await;
+    let marker = scene.path("hook-ran");
+    let husky = scene.repo.join(".husky");
+    std::fs::create_dir_all(&husky).unwrap();
+    let script = format!(
+        "#!/bin/sh\necho \"$0\" >> '{}'\nexit 0\n",
+        marker.display().to_string().replace('\\', "/")
+    );
+    for hook in ["pre-commit", "prepare-commit-msg", "post-commit"] {
+        let path = husky.join(hook);
+        std::fs::write(&path, &script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    scene.git(&["add", ".husky"]);
+    scene.git(&[
+        "commit",
+        "-q",
+        "--no-verify",
+        "-m",
+        "Add the repository's hooks",
+    ]);
+    scene.git(&["config", "core.hooksPath", ".husky"]);
+    assert!(!marker.exists());
+
+    let result = scene.path("result.json");
+    scene.write_board(&[card(
+        1,
+        "Through the tool",
+        "grep -q from-the-agent a.txt",
+        "Item one.",
+    )]);
+    scene.script(
+        1,
+        &[
+            "write a.txt from-the-agent".to_owned(),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Add a.txt through the tool"}}"#,
+                result.display()
+            ),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+
+    let (said, is_error) = result_of(&result);
+    assert!(!is_error, "{said}");
+    let ran = std::fs::read_to_string(&marker).unwrap_or_default();
+    assert!(!marker.exists(), "a hook of the checkout ran: {ran}");
+    assert!(matches!(state, State::Done(_)), "{state:?}");
+    let calls = commits(&scene, 1).await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let AgentCallKind::Commit { sha: Some(sha) } = &calls[0].kind else {
+        panic!("no commit made: {calls:?}");
+    };
+    assert_eq!(trailer(&scene, sha, "Item"), ["demo#1"]);
+    assert_eq!(trailer(&scene, sha, "Run"), ["a1s1"]);
+}
+
+/// In worktree mode the session rewrites its worktree's `.git` file to name another
+/// repository and calls `commit`: the tool refuses, naming both git directories, and nothing
+/// is staged or committed in either repository (#308; `mutant_agent_commit_any_gitdir` does
+/// not check: the other repository gets the commit). The test then puts the `.git` file back,
+/// and the session commits what its verdict needs itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_redirected_git_directory_is_refused() {
+    let scene = scene(true).await;
+    let other = scene.path("other-repo");
+    std::fs::create_dir_all(&other).unwrap();
+    git_in(&scene, &other, &["init", "-q", "-b", "main"]);
+    std::fs::write(other.join("o.txt"), "other").unwrap();
+    git_in(&scene, &other, &["add", "o.txt"]);
+    git_in(
+        &scene,
+        &other,
+        &["commit", "-q", "-m", "Another repository"],
+    );
+    let other_head = git_in(&scene, &other, &["rev-parse", "HEAD"]);
+
+    let result = scene.path("result.json");
+    scene.write_board(&[card(1, "Redirected", "test -f done.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            "write a.txt from-the-agent".to_owned(),
+            format!(
+                "write .git gitdir: {}",
+                other.join(".git").display().to_string().replace('\\', "/")
+            ),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Commit elsewhere"}}"#,
+                result.display()
+            ),
+            format!("write {} x", scene.path("flag").display()),
+            format!("wait {}", scene.path("release").display()),
+            "commit done.txt done".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&scene.path("flag")).await;
+
+    let (said, is_error) = result_of(&result);
+    assert!(is_error, "{said}");
+    assert!(said.contains("refused"), "{said}");
+    assert!(said.contains("other-repo"), "{said}");
+    assert!(said.contains("worktrees"), "{said}");
+    // The other repository: the same HEAD, nothing staged, nothing changed.
+    assert_eq!(git_in(&scene, &other, &["rev-parse", "HEAD"]), other_head);
+    assert_eq!(git_in(&scene, &other, &["status", "--porcelain"]), "");
+    let calls = commits(&scene, 1).await;
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].kind, AgentCallKind::Commit { sha: None });
+
+    // The worktree's `.git` back as git wrote it: the (bare) clone's administrative directory
+    // that names it.
+    let admin_root = scene
+        .worktree_root()
+        .join(workspace::CLONE)
+        .join("worktrees");
+    let mut restored = None;
+    for entry in std::fs::read_dir(&admin_root).unwrap().flatten() {
+        let named = std::fs::read_to_string(entry.path().join("gitdir")).unwrap();
+        let dot_git = PathBuf::from(named.trim());
+        let text = format!(
+            "gitdir: {}\n",
+            entry.path().display().to_string().replace('\\', "/")
+        );
+        std::fs::write(&dot_git, text).unwrap();
+        restored = dot_git.parent().map(Path::to_path_buf);
+    }
+    let worktree = restored.expect("the item's worktree");
+    // The item's own repository: nothing staged there either.
+    assert_eq!(
+        git_in(&scene, &worktree, &["diff", "--cached", "--name-only"]),
+        ""
+    );
 
     std::fs::write(scene.path("release"), "x").unwrap();
     ended(&scene, 1, LIMIT).await;

@@ -581,6 +581,7 @@ async fn children_are_recorded_until_they_end() {
                 head_sha: Some("abc".to_owned()),
                 ended_ms: T0 + 2,
                 background_out: None,
+                reason: None,
             }),
             Write::VerdictStarted(VerdictStart {
                 item: id(),
@@ -1026,6 +1027,7 @@ async fn a_late_session_end_keeps_the_current_child_and_a_reaped_child_is_gone()
             head_sha: None,
             ended_ms: T0,
             background_out: None,
+            reason: None,
         })])
         .await
         .unwrap();
@@ -1795,6 +1797,7 @@ async fn a_run_end_keeps_its_background_count() {
             head_sha: None,
             ended_ms: T0 + 1,
             background_out,
+            reason: None,
         })
     };
     store

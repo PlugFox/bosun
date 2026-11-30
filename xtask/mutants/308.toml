@@ -1,0 +1,26 @@
+# #308: the gaps the reviews of #299, #303, #306 and #307 found: the commit tool runs no hook
+# from the checkout and commits only in the attempt's own repository; a recovered Codex turn is a
+# success and a missing system prompt never runs a session.
+[[mutant]]
+name = "mutant_agent_commit_runs_checkout_hooks"
+breaks = "the daemon's commit for the session keeps the session's hooks on: a hook the checkout holds runs as the daemon's user"
+package = "bosund"
+test = "executor::tests::commit_tool::a_hook_inside_the_checkout_is_not_run_by_the_commit_tool"
+
+[[mutant]]
+name = "mutant_agent_commit_any_gitdir"
+breaks = "the daemon's commit for the session does not check the checkout's git directory: a rewritten .git file sends the commit to another repository"
+package = "bosund"
+test = "executor::tests::commit_tool::a_redirected_git_directory_is_refused"
+
+[[mutant]]
+name = "mutant_codex_error_beats_completion"
+breaks = "a Codex error event recorded before turn.completed wins: a recovered turn is not Ok"
+package = "bosun-runner"
+test = "codex::tests::a_turn_that_recovers_from_an_error_is_ok"
+
+[[mutant]]
+name = "mutant_codex_prompt_optional"
+breaks = "an unreadable system prompt is skipped: the Codex session runs without the unattended rules"
+package = "bosun-runner"
+test = "codex::tests::an_unreadable_system_prompt_fails_the_session_at_startup"

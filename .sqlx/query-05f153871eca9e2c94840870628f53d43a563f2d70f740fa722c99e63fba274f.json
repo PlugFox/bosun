@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE run SET ended_ms = ?, exit = ?, limit_reset_ms = ?, background_out = ?,\n                        end_reason = ?\n         WHERE attempt_id = ? AND spawn = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "05f153871eca9e2c94840870628f53d43a563f2d70f740fa722c99e63fba274f"
+}

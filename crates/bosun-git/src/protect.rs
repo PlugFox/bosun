@@ -112,11 +112,24 @@ pub fn staged_protected(
         ],
         None,
     )?;
-    let paths: BTreeSet<String> = staged
-        .split('\0')
+    Ok(protected_among(staged.split('\0'), protects, allowed))
+}
+
+/// The paths among `paths` that `protects` protects and `allowed` does not list, sorted and
+/// without duplicates or empty entries: [`staged_protected`]'s rule, for a listing the caller
+/// took itself (the daemon's commit for a session takes it under the session's environment,
+/// #308).
+#[must_use]
+pub fn protected_among<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    protects: impl Fn(&str) -> bool,
+    allowed: &[String],
+) -> Vec<String> {
+    let paths: BTreeSet<String> = paths
+        .into_iter()
         .filter(|p| !p.is_empty())
         .filter(|p| protects(p) && !allowed.iter().any(|entry| covers(entry, p)))
         .map(str::to_owned)
         .collect();
-    Ok(paths.into_iter().collect())
+    paths.into_iter().collect()
 }

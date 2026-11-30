@@ -101,6 +101,10 @@ pub struct RunRow {
     /// that takes bosun's id (`session_key` is the provider's then) and for a session that
     /// never reported one.
     pub provider_session: Option<String>,
+    /// Why the session ended as it did ([`crate::RunEnd::reason`], #308): a crash's reason, or
+    /// why the daemon killed it. `None` while it runs, for an end without one, and for a run
+    /// ended before this was recorded.
+    pub end_reason: Option<String>,
 }
 
 /// One verdict run.
@@ -504,7 +508,7 @@ impl Reader {
         let rows = sqlx::query!(
             "SELECT a.number, r.spawn, r.mode, r.provider, r.session_key, r.started_ms,
                     r.ended_ms, r.exit, r.limit_reset_ms, r.base_sha, r.head_sha, r.start_sha,
-                    r.background_out, r.provider_session
+                    r.background_out, r.provider_session, r.end_reason
              FROM run r JOIN attempt a ON a.id = r.attempt_id JOIN item i ON i.id = a.item_id
              WHERE i.item_key = ? ORDER BY r.spawn",
             item.0,
@@ -534,6 +538,7 @@ impl Reader {
                         .map(|n| number(n, "background task count"))
                         .transpose()?,
                     provider_session: row.provider_session,
+                    end_reason: row.end_reason,
                 })
             })
             .collect()

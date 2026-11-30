@@ -47,6 +47,7 @@ async fn a_session_inside_the_settle_margin_is_not_fresh_yet() {
                 head_sha: None,
                 ended_ms,
                 background_out: None,
+                reason: None,
             }),
         ]
     };

@@ -217,6 +217,7 @@ async fn end_session_at(world: &World, index: usize, ended_ms: i64) {
                 head_sha: None,
                 ended_ms,
                 background_out: None,
+                reason: None,
             }),
         ])
         .await

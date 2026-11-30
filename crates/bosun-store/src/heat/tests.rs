@@ -213,6 +213,7 @@ async fn the_newest_finished_session_is_read_from_the_runs() {
             head_sha: None,
             ended_ms,
             background_out: None,
+            reason: None,
         })
     };
     store

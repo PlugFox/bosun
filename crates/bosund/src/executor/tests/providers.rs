@@ -489,6 +489,12 @@ async fn a_resumed_session_reporting_another_id_is_refused() {
     assert_eq!(runs.len(), 3, "{runs:?}");
     assert_eq!(runs[1].mode, SpawnMode::Resume);
     assert_eq!(runs[1].exit, Some(bosun_core::Exit::Crash), "{runs:?}");
+    // The refusal is the run's end reason too, naming both ids (#308).
+    let reason = runs[1].end_reason.as_deref().unwrap_or_default();
+    assert!(
+        reason.contains(REPORTED) && reason.contains(OTHER),
+        "the end reason names both ids: {runs:?}"
+    );
     assert!(
         runs.iter()
             .all(|r| r.provider_session.as_deref() == Some(REPORTED)),

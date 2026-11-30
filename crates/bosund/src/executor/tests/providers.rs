@@ -108,10 +108,21 @@ async fn a_held_provider_leaves_the_other_providers_card_eligible() {
         },
     )
     .await;
-    // A few more polls, in which card 1 would be claimed if its hold were not its own.
+    // A few more polls, in which card 1 would be claimed if its hold were not its own. The
+    // repository's hold is set by a later poll than card 2's end: wait for it rather than for
+    // a fixed time, which a loaded machine overran.
     tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut repo_hold = None;
+    wait_for(
+        "the repository to be held, or card 1 to be claimed",
+        Duration::from_secs(30),
+        async || {
+            repo_hold = scene.control.hold("test", "demo", scene.clock.wall_ms());
+            repo_hold.is_some() || claimed(scene.state(1).await)
+        },
+    )
+    .await;
     let now = scene.clock.wall_ms();
-    let repo_hold = scene.control.hold("test", "demo", now);
     let first = scene.state(1).await;
     task.abort();
     watcher.abort();

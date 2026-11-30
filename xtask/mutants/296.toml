@@ -1,0 +1,19 @@
+# #296 (#10): a removed repository's loop holds no slot back, a repository configured again
+# while its loop ends is served again, and a dropped repository leaves no scan state.
+[[mutant]]
+name = "mutant_loop_removed_seat_frozen"
+breaks = "a removed repository's released seat stays starting, and the identity's other repositories claim nothing until its loop ends"
+package = "bosund"
+test = "executor::tests::removal::a_removed_repository_does_not_hold_its_identitys_other_repositories_back"
+
+[[mutant]]
+name = "mutant_loops_readded_not_restarted"
+breaks = "a repository configured again while its loop ends stays listed with no loop until the daemon restarts"
+package = "bosund"
+test = "loops::tests::a_repository_configured_again_while_its_loop_ends_is_served_again"
+
+[[mutant]]
+name = "mutant_commits_scan_after_forget_kept"
+breaks = "a scan ending after its repository was dropped records its outcome, and the dropped repository has a scan state again"
+package = "bosund"
+test = "commits::tests::a_scan_ending_after_its_repository_is_dropped_leaves_no_state"

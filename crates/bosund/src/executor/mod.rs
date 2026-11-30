@@ -657,6 +657,16 @@ struct Linted {
     needs: Vec<String>,
 }
 
+/// Why a loop ended ([`Loop::run_to_end`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    /// Its repository left the configuration and nothing of it was in flight or waited to be
+    /// sent ([`Loop::check_removed`], #10).
+    Removed,
+    /// Any other end: the store halted it, or the daemon stops.
+    Other,
+}
+
 /// The loop of one repository.
 #[expect(
     clippy::struct_excessive_bools,
@@ -835,7 +845,14 @@ impl Loop {
     /// [`Signal::Detach`] and awaited: a session under its shim is left running for the next
     /// daemon (E22), anything else is killed. Aborting the task kills the child in flight: its
     /// container is dropped.
-    pub(crate) async fn run(mut self) {
+    #[cfg(test)]
+    pub(crate) async fn run(self) {
+        self.run_to_end().await;
+    }
+
+    /// As [`Loop::run`], saying why the loop ended: the registry starts a loop that ended
+    /// because its repository was removed again when it is configured by then (#10).
+    pub(crate) async fn run_to_end(mut self) -> End {
         // The drainer starts once crash recovery has read the board (#68).
         let mut drainer = None;
         let mut tick = tokio::time::interval(self.shared.options.poll);
@@ -892,6 +909,11 @@ impl Loop {
         {
             // No watch: the store is gone, so its notice could not be queued.
             self.release_leases(&cur.item.id, false).await;
+        }
+        if self.removed && !self.halted {
+            End::Removed
+        } else {
+            End::Other
         }
     }
 
@@ -2239,11 +2261,14 @@ impl Loop {
     /// again before that, it goes on.
     async fn check_removed(&mut self) {
         let now = self.shared.deps.clock.wall_ms();
-        let repo = &self.shared.options.repo;
-        if lookup(&self.config(), repo).is_some() {
+        if lookup(&self.config(), &self.shared.options.repo).is_some() {
             self.gone_since = None;
             return;
         }
+        // Every tick, whatever the pace: the seat holds no claim of the identity back while the
+        // loop waits to end.
+        self.end_poll(false);
+        let repo = &self.shared.options.repo;
         let since = *self.gone_since.get_or_insert(now);
         let pending = match outbox::pending(&self.shared.deps.reader, repo).await {
             Ok(rows) => rows.len(),
@@ -2333,8 +2358,12 @@ impl Loop {
         self.end_poll(wanted);
     }
 
-    /// Tells the session slots a poll ended, wanting a slot or not; nothing when the
-    /// repository is no longer configured.
+    /// Tells the session slots a poll ended, wanting a slot or not. When the repository is no
+    /// longer configured (#10), the seat is told idle ([`crate::slots::Seat::idle`]): a seat
+    /// `Starting` (released by an item that went to Needs you) or `Wanting` becomes `Idle`, with
+    /// the priority and limit it last had, so the loop holds none of its identity's other
+    /// repositories back while it waits to end; a `Held` seat keeps its slot until its item
+    /// leaves the loop (`finish`). Configured again, the next poll sets it as usual.
     fn end_poll(&mut self, wanted: bool) {
         if !wanted {
             self.slot_said = false;
@@ -2344,6 +2373,10 @@ impl Loop {
         };
         if let Some((repo, identity)) = lookup(&self.config(), &self.shared.options.repo) {
             seat.polled(repo.priority, identity.sessions, wanted);
+        } else if !cfg!(mutant = "mutant_loop_removed_seat_frozen") {
+            // Mutant (`mutant_loop_removed_seat_frozen`): the seat keeps the state it had, and
+            // a released one holds every other loop of the identity back until this one ends.
+            seat.idle();
         }
     }
 

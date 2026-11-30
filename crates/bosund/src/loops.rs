@@ -319,9 +319,14 @@ pub(crate) fn admit(operator_file: &Path, repo: &Repo) -> Result<(), String> {
     crate::control::outside_checkouts(operator_file, &[repo.path.as_path()])
 }
 
-/// Starts a loop from its options, dependencies and the configuration in force.
+/// Starts a loop from its options, dependencies and the configuration in force; its task says
+/// why the loop ended.
 pub(crate) type Spawn = Box<
-    dyn Fn(executor::Options, executor::Deps, watch::Receiver<Arc<Config>>) -> JoinHandle<()>
+    dyn Fn(
+            executor::Options,
+            executor::Deps,
+            watch::Receiver<Arc<Config>>,
+        ) -> JoinHandle<executor::End>
         + Send
         + Sync,
 >;
@@ -338,9 +343,10 @@ pub(crate) struct Loops {
     /// The last refusal logged of each repository not served, so each is logged once until
     /// its text changes.
     said: BTreeMap<String, String>,
-    /// Each loop's task sends its repository's name here when its loop ends, for any reason.
-    ended_tx: mpsc::UnboundedSender<String>,
-    ended: mpsc::UnboundedReceiver<String>,
+    /// Each loop's task sends its repository's name here when its loop ends, for any reason,
+    /// with why it ended.
+    ended_tx: mpsc::UnboundedSender<(String, executor::End)>,
+    ended: mpsc::UnboundedReceiver<(String, executor::End)>,
 }
 
 impl std::fmt::Debug for Loops {
@@ -358,7 +364,7 @@ impl Loops {
             make,
             config,
             Box::new(|options, deps, config| {
-                tokio::spawn(executor::Loop::new(options, deps, config).run())
+                tokio::spawn(executor::Loop::new(options, deps, config).run_to_end())
             }),
         )
     }
@@ -407,8 +413,8 @@ impl Loops {
         let (ended, ended_name) = (self.ended_tx.clone(), name.to_owned());
         let handle = tokio::spawn(async move {
             // Ended, aborted or panicked: the loop runs no more.
-            let _ = inner.await;
-            let _ = ended.send(ended_name);
+            let end = inner.await.unwrap_or(executor::End::Other);
+            let _ = ended.send((ended_name, end));
         });
         self.running
             .insert(name.to_owned(), (Started::of(repo), handle));
@@ -429,6 +435,8 @@ impl Loops {
     /// Follows the configuration on `config` until its sender is gone, then waits for every
     /// loop to end: at each change, and at each loop's end, serves each repository added under
     /// an identity of `state` and stops serving each removed one whose loop ended ([`steps`]).
+    /// A loop that ended because its repository was removed starts again when the repository
+    /// is configured again by then ([`Loops::restart`]).
     /// `baseline` is the configuration as served, which a repository served here joins and a
     /// dropped one leaves; `operator_file` is the operator token's file.
     pub(crate) async fn run(
@@ -439,6 +447,7 @@ impl Loops {
         operator_file: PathBuf,
     ) {
         let served: BTreeSet<String> = state.identities.keys().cloned().collect();
+        let mut ended = None;
         loop {
             tokio::select! {
                 changed = config.changed() => {
@@ -446,11 +455,19 @@ impl Loops {
                         break;
                     }
                 }
-                Some(name) = self.ended.recv() => {
+                Some((name, end)) = self.ended.recv() => {
                     self.running.remove(&name);
+                    ended = Some((name, end));
                 }
             }
             let now = config.borrow_and_update().clone();
+            // Mutant (`mutant_loops_readded_not_restarted`): an end for removal is handled as
+            // any other end, and a repository configured again meanwhile stays without a loop.
+            if let Some((name, executor::End::Removed)) = ended.take()
+                && !cfg!(mutant = "mutant_loops_readded_not_restarted")
+            {
+                self.restart(&state, &now, &name);
+            }
             let running: BTreeSet<String> = self.running.keys().cloned().collect();
             for step in steps(&now, &served, &self.listed, &running) {
                 match step {
@@ -490,6 +507,27 @@ impl Loops {
             "bosund: repository {name} is no longer served; its items and history stay in the \
              store"
         );
+    }
+
+    /// Starts the loop of the repository `name` again, which ended because it was removed from
+    /// the configuration, when `now` configures it again under the identity it is listed in: a
+    /// listed repository still configured gives no [`Step`], so nothing else would serve it.
+    fn restart(&mut self, state: &State, now: &Config, name: &str) {
+        let Some(repo) = now.repos.get(name) else {
+            return;
+        };
+        if self
+            .listed
+            .get(name)
+            .is_none_or(|started| started.identity != repo.identity)
+        {
+            return;
+        }
+        let Some(served) = state.identities.get(&repo.identity) else {
+            return;
+        };
+        crate::log::log!("bosund: repository {name} is configured again: its loop runs");
+        self.start(name, repo, served);
     }
 
     /// Logs `line` of the repository `name` unless it is the last one logged of it.
@@ -801,6 +839,66 @@ mod tests {
         assert_eq!(alone.names(), ["demo"]);
         drop((at_boot, alone));
         world.close().await;
+    }
+
+    /// #10: a loop that ended because its repository was removed starts again when the
+    /// configuration the registry reads at its end lists the repository again (as the fake
+    /// spawns of `every_loop_at_start_shares_one_live_set_and_the_board_the_api_serves`: `demo`'s
+    /// first loop returns "removed" at once); `demo` stays listed. `beta`'s loop, which returns
+    /// any other end, is spawned once.
+    #[tokio::test]
+    async fn a_repository_configured_again_while_its_loop_ends_is_served_again() {
+        let world = World::new().await;
+        let recording = Arc::new(Recording {
+            kit: world.kit.clone(),
+            calls: Mutex::default(),
+        });
+        let make: Arc<dyn Make> = recording.clone();
+        let spawned = Arc::new(Mutex::new(BTreeSet::<String>::new()));
+        let spawn: Spawn = Box::new(move |options, _, _| {
+            let first = spawned.lock().unwrap().insert(options.repo.clone());
+            match (options.repo.as_str(), first) {
+                ("demo", true) => tokio::spawn(async { executor::End::Removed }),
+                ("beta", true) => tokio::spawn(async { executor::End::Other }),
+                _ => tokio::spawn(std::future::pending()),
+            }
+        });
+        let mut loops = Loops::with_spawn(make, world.tx.subscribe(), spawn);
+        loops.start_all(&world.config, &world.state);
+        let World {
+            dir,
+            config,
+            state,
+            kit: _kit,
+            tx,
+        } = world;
+        let state = Arc::new(state);
+        let task = tokio::spawn(loops.run(
+            state.clone(),
+            tx.subscribe(),
+            Baseline::new(config),
+            dir.path().join("bosun.token"),
+        ));
+        let spawns = |name: &str| recording.calls().iter().filter(|c| c.name == name).count();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while spawns("demo") < 2 && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Room for a wrong second spawn of `beta`.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!((spawns("demo"), spawns("beta")), (2, 1));
+        assert!(
+            state.identities["test"]
+                .repos
+                .snapshot()
+                .boards
+                .contains_key("demo")
+        );
+        task.abort();
+        let _ = task.await;
+        drop(tx);
+        let state = Arc::try_unwrap(state).unwrap_or_else(|_| panic!("the state is shared"));
+        crate::state::shut_down(state.identities).await;
     }
 
     /// Identity `test` (and identity `other`, of its own directories) and `repos`: name,

@@ -204,6 +204,15 @@ impl Slots {
         }
     }
 
+    fn idle(&mut self, identity: &str, repo: &str, number: u64) {
+        if let Some(seats) = self.own(identity, repo, number)
+            && let Some(entry) = seats.repos.get_mut(repo)
+            && entry.state != SlotState::Held
+        {
+            entry.state = SlotState::Idle;
+        }
+    }
+
     fn release(&mut self, identity: &str, repo: &str, number: u64) {
         if let Some(seats) = self.own(identity, repo, number)
             && let Some(entry) = seats.repos.get_mut(repo)
@@ -285,6 +294,15 @@ impl Seat {
             limit,
             wanted,
         );
+    }
+
+    /// The loop's repository is no longer configured (#10): a seat `Starting` or `Wanting` is
+    /// `Idle`, with the priority and limit it last had, so it holds no claim of the identity
+    /// back while its loop waits to end; a `Held` seat keeps its slot until its item leaves.
+    pub(crate) fn idle(&self) {
+        self.control
+            .slots()
+            .idle(&self.identity, &self.repo, self.number);
     }
 
     /// The item left the loop: the slot is given back, and the seat is unknown again.
@@ -439,6 +457,30 @@ mod tests {
         assert_eq!(state(&control, "c"), Some(SlotState::Starting));
         drop(new);
         assert_eq!(state(&control, "c"), None);
+    }
+
+    #[test]
+    fn a_seat_told_idle_holds_no_claim_back() {
+        let control = Control::default();
+        let a = seat(&control, "a", 10, 1);
+        let b = seat(&control, "b", 0, 1);
+        a.polled(10, 1, false);
+        b.polled(0, 1, false);
+        assert!(a.take(10, 1));
+        a.release();
+        assert!(!b.take(0, 1), "a is unknown after its release");
+        a.idle();
+        assert_eq!(state(&control, "a"), Some(SlotState::Idle));
+        assert!(b.take(0, 1));
+
+        // A wanting seat told idle wants nothing; a held one keeps its slot.
+        assert!(!a.take(10, 1), "b fills the identity");
+        assert_eq!(state(&control, "a"), Some(SlotState::Wanting));
+        a.idle();
+        b.idle();
+        assert_eq!(state(&control, "a"), Some(SlotState::Idle));
+        assert_eq!(state(&control, "b"), Some(SlotState::Held));
+        assert_eq!(control.slots_of("me").unwrap().held, 1);
     }
 
     #[test]

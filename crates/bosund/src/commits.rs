@@ -66,10 +66,28 @@ impl Commits {
                 error: e.to_string(),
             },
         };
-        self.states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned(), state);
+        self.record(name, &repo.path, state);
+    }
+
+    /// Records `state`, the outcome of a scan of the repository `name` at `path`, only while
+    /// the identity still serves it there: a scan that ends after its repository was dropped
+    /// ([`Commits::forget`], which comes after its removal from the set) leaves nothing. The
+    /// set is read under the lock `forget` takes, so a drop is either seen here or forgets
+    /// what this inserts.
+    fn record(&self, name: &str, path: &std::path::Path, state: ScanState) {
+        let mut states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        // Mutant (`mutant_commits_scan_after_forget_kept`): the outcome is kept whatever the
+        // set holds, and a dropped repository has a scan state again.
+        let served = cfg!(mutant = "mutant_commits_scan_after_forget_kept")
+            || self
+                .repos
+                .snapshot()
+                .list
+                .iter()
+                .any(|(n, repo)| n == name && repo.path == path);
+        if served {
+            states.insert(name.to_owned(), state);
+        }
     }
 
     /// Scans now and then every [`INTERVAL`] until the task is aborted.
@@ -99,5 +117,55 @@ impl Commits {
             .get(name)
             .cloned()
             .unwrap_or(ScanState::Pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bosun_api::ScanState;
+    use bosun_config::SystemProbe;
+
+    /// #10: the outcome of a scan that ends after its repository left the identity's set and
+    /// was forgotten is not kept: the repository has no scan state, `Pending` when asked.
+    #[tokio::test]
+    async fn a_scan_ending_after_its_repository_is_dropped_leaves_no_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for sub in ["claude/projects", "db", "demo"] {
+            std::fs::create_dir_all(root.join(sub)).unwrap();
+        }
+        let text = format!(
+            "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
+             github_login = 'synthetic-login'\n\n\
+             [repo.demo]\npath = '{}'\nidentity = 'test'\n",
+            root.join("claude").display(),
+            root.join("db").join("bosun.db").display(),
+            root.join("demo").display(),
+        );
+        let path = root.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        let config = bosun_config::load(&path, &SystemProbe::new()).unwrap();
+        let demo = config.repos["demo"].path.clone();
+        let identities =
+            crate::state::open(&config, "test-epoch", crate::events::Options::default())
+                .await
+                .map_err(|(_, e)| e)
+                .unwrap();
+        let commits = identities["test"].commits.clone();
+
+        commits.record("demo", &demo, ScanState::Done);
+        // The identity's own scan of `demo` (not a git repository) may record `Failed` after.
+        assert_ne!(commits.state("demo"), ScanState::Pending, "still served");
+
+        // Dropped as `Loops::drop_repo` drops it, then the scan in flight ends.
+        assert!(identities["test"].repos.remove("demo"));
+        commits.forget("demo");
+        commits.record("demo", &demo, ScanState::Done);
+        assert_eq!(commits.state("demo"), ScanState::Pending);
+        assert!(
+            !commits.states.lock().unwrap().contains_key("demo"),
+            "no state is kept"
+        );
+        crate::state::shut_down(identities).await;
     }
 }

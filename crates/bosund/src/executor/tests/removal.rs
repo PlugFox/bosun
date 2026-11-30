@@ -2,6 +2,12 @@
 //! nothing new, its item in flight goes to Needs you as a configuration change, and its loop
 //! stops once nothing of it is in flight and its board writes are sent.
 
+use std::sync::atomic::AtomicBool;
+
+use bosun_queue::{Changes, Cursor, Owned, QueueError};
+
+use crate::slots::SlotState;
+
 use super::*;
 
 /// How long the item may take.
@@ -76,4 +82,130 @@ async fn a_removed_repository_claims_nothing_new_and_its_item_in_flight_needs_yo
     assert_eq!(first.column, Column::NeedsYou, "{cards:?}");
     task.await.unwrap();
     watcher.abort();
+}
+
+/// The scene's board, whose writes fail while `refuse` is set: the removed repository's board
+/// writes wait in its outbox, so its loop does not end.
+struct Refusing {
+    inner: board::Shared,
+    refuse: Arc<AtomicBool>,
+}
+
+impl Refusing {
+    fn write(&self) -> Result<(), QueueError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(QueueError::Remote("the board refuses writes".to_owned()));
+        }
+        Ok(())
+    }
+}
+
+impl Queue for Refusing {
+    fn poll(&self, cursor: Option<&Cursor>) -> Result<Changes, QueueError> {
+        self.inner.poll(cursor)
+    }
+
+    fn project(
+        &self,
+        item: bosun_queue::ItemId,
+        state: Owned,
+        note: Option<&str>,
+    ) -> Result<(), QueueError> {
+        self.write()?;
+        self.inner.project(item, state, note)
+    }
+
+    fn comment(&self, item: bosun_queue::ItemId, body: &str, key: &str) -> Result<(), QueueError> {
+        self.write()?;
+        self.inner.comment(item, body, key)
+    }
+
+    fn upsert_comment(
+        &self,
+        item: bosun_queue::ItemId,
+        key: &str,
+        body: &str,
+    ) -> Result<(), QueueError> {
+        self.write()?;
+        self.inner.upsert_comment(item, key, body)
+    }
+
+    fn add_label(&self, item: bosun_queue::ItemId, label: &str) -> Result<(), QueueError> {
+        self.write()?;
+        self.inner.add_label(item, label)
+    }
+
+    fn remove_label(&self, item: bosun_queue::ItemId, label: &str) -> Result<(), QueueError> {
+        self.write()?;
+        self.inner.remove_label(item, label)
+    }
+
+    fn lint_target(&self, item: bosun_queue::ItemId) -> Result<Card, QueueError> {
+        self.inner.lint_target(item)
+    }
+}
+
+/// Two repositories of identity `test` (`sessions = 1`) sharing one `Control`: `demo`'s card 1
+/// runs and waits; `[repo.demo]` leaves its configuration with `demo`'s board writes failing,
+/// so its loop waits to end. `demo#1` ends Needs you, and `other`'s Ready card is claimed and
+/// ends Done meanwhile, long before the grace. `mutant_loop_removed_seat_frozen` leaves
+/// `demo`'s released seat `Starting`, and `other` claims nothing while `demo`'s loop runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_repository_does_not_hold_its_identitys_other_repositories_back() {
+    let mut demo = Scene::new().await;
+    let mut other = Scene::new().await;
+    other.name = "other".to_owned();
+    std::fs::write(&other.config_path, other.config_text("'docs/frozen'")).unwrap();
+    other.control = demo.control.clone();
+    let deadline = SceneDeadline::new(LIMIT);
+    let (started, go) = (demo.path("started"), demo.path("go"));
+    demo.write_board(&[card(1, "First", "test -f done.txt", "Item 1.")]);
+    demo.script(
+        1,
+        &[
+            format!("write {} x", started.display()),
+            format!("wait {}", go.display()),
+            "commit done.txt done".to_owned(),
+        ],
+    );
+    other.write_board(&[]);
+    other.script(1, &["commit one.txt one".to_owned()]);
+    let refuse = Arc::new(AtomicBool::new(false));
+    let queue = Arc::new(Refusing {
+        inner: demo.queue(),
+        refuse: refuse.clone(),
+    });
+    let mut tasks = vec![demo.start_with(None, queue), other.start(None)];
+
+    wait_file_by(&started, &deadline).await;
+    // `other`'s card comes once `demo#1` holds the identity's one slot.
+    other.write_board(&[card(1, "Other", "test -f one.txt", "Item one.")]);
+
+    // The configuration without `[repo.demo]`: the same repository named otherwise.
+    refuse.store(true, Ordering::SeqCst);
+    demo.name = "alpha".to_owned();
+    let without = demo.config_text("'docs/frozen'");
+    demo.name = "demo".to_owned();
+    std::fs::write(&demo.config_path, without).unwrap();
+
+    let state = ended_by(&demo, 1, &deadline).await;
+    assert_eq!(state, State::NeedsYou(Reason::ConfigChanged));
+    let state = ended_by(&other, 1, &deadline).await;
+    assert!(matches!(state, State::Done(_)), "other#1: {state:?}");
+    assert!(
+        !tasks[0].0.is_finished(),
+        "demo's loop waits to end: its board writes are refused"
+    );
+    assert_ne!(
+        demo.control
+            .slots_of("test")
+            .and_then(|view| view.repos.get("demo").copied()),
+        Some(SlotState::Starting)
+    );
+    for (task, watcher) in tasks.drain(..) {
+        task.abort();
+        watcher.abort();
+        let _ = task.await;
+        let _ = watcher.await;
+    }
 }

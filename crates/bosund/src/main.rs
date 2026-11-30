@@ -56,6 +56,7 @@ mod config_watch;
 #[cfg(all(test, windows))]
 mod console_tests;
 mod control;
+mod devices;
 mod doctor;
 mod events;
 mod executor;

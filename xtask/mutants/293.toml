@@ -1,0 +1,24 @@
+# #293 (#11 B, #2): the sampler of held devices, a lost device's pause, the Resources tab's reading.
+[[mutant]]
+name = "mutant_devices_sample_unheld"
+breaks = "a device no item holds is sampled"
+package = "bosund"
+test = "devices::tests::a_device_no_item_holds_is_not_sampled"
+
+[[mutant]]
+name = "mutant_devices_other_store"
+breaks = "every sample is stored in the first holder's identity's store"
+package = "bosund"
+test = "devices::tests::each_holder_gets_the_sample_in_its_own_identitys_store"
+
+[[mutant]]
+name = "mutant_devices_lost_not_tripped"
+breaks = "a lost reading pauses no holder"
+package = "bosund"
+test = "devices::tests::an_unplugged_device_is_lost_at_the_next_sample_and_told_once"
+
+[[mutant]]
+name = "mutant_tui_device_reading_unshown"
+breaks = "the Resources tab draws no reading line"
+package = "bosun-tui"
+test = "view::tests::the_resources_tab_shows_a_devices_last_reading_or_its_loss"

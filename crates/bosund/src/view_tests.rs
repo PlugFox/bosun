@@ -1313,3 +1313,94 @@ async fn ingest_status_sums_the_drift_counts_and_names_the_drifted_files() {
     assert_eq!(other["drift"]["counted_files"], 0, "{other}");
     world.close().await;
 }
+
+/// A sampled machine-scope phone (#11 B).
+const PHONE: &str = "[resource.phone]\nkind = 'device'\nprobe = 'true'\n\n\
+                     [resource.phone.adb]\nserial = 'FIXTURE0001'\n";
+
+/// #11 B, #2: a phone lost while alpha#1 of `a` holds it pauses `alpha` (its reason in `a`'s
+/// overview) and not `beta` of `b`; the lost sample lands in `a`'s store only, `device_lost`
+/// reaches `a`'s events only, and `lease.list` shows the reading. The lease is kept. Once it
+/// is released, a period runs no `adb` command.
+#[tokio::test]
+async fn a_lost_device_pauses_its_holders_repository_and_tells_only_its_identity() {
+    let world = World::with_resources(PHONE).await;
+    let state = &world.state;
+    let holder = crate::leases::Holder::Item(ItemId::new("alpha#1"));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.leases.acquire(crate::leases::Request {
+            holder: holder.clone(),
+            names: vec!["phone".to_owned()],
+            repo: "alpha".to_owned(),
+            identity: "a".to_owned(),
+            writer: None,
+        }),
+    )
+    .await
+    .expect("phone is free")
+    .unwrap();
+    let devices = state.leases.sampled();
+    assert_eq!(devices.len(), 1);
+    let (instance, device) = &devices[0];
+    let mut sampler = crate::devices::Sampler::new(instance, device);
+    let fake = std::sync::Arc::new(crate::adb::FakeAdb::default());
+    let adb: std::sync::Arc<dyn crate::adb::Adb> = fake.clone();
+    let now = T0 + 60_000;
+    let retention = std::time::Duration::from_hours(7 * 24);
+    // Nothing queued: the fake answers as a device that is not attached.
+    crate::devices::step(state, &mut sampler, &adb, now, retention).await;
+    assert_eq!(fake.calls().len(), 1);
+
+    let reason = "device phone (adb FIXTURE0001) was lost while alpha#1 held it: error: device \
+                  'FIXTURE0001' not found";
+    assert_eq!(
+        state.control.hold("a", "alpha", now),
+        Some(bosun_core::Hold::Pause)
+    );
+    assert_eq!(state.control.hold("b", "beta", now), None);
+    let overview = world.ok("status.overview", json!({"identity": "a"})).await;
+    assert_eq!(overview["repos"][0]["tripped"], reason, "{overview}");
+    let beta = world.ok("status.overview", json!({"identity": "b"})).await;
+    assert!(beta["repos"][0].get("tripped").is_none(), "{beta}");
+
+    let rows_of = |identity: &str| {
+        let reader = state.identities[identity].store.reader().clone();
+        async move { reader.device_samples("phone", 0).await.unwrap() }
+    };
+    let mine = rows_of("a").await;
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0].item_key, "alpha#1");
+    assert_eq!(mine[0].state, bosun_store::DeviceState::Lost);
+    assert_eq!(rows_of("b").await.len(), 0, "b holds no item of the phone");
+
+    let kinds = |identity: &str| {
+        let filter = bosun_api::EventFilter {
+            kinds: Some(vec!["device_lost".to_owned()]),
+            tail: None,
+        };
+        let (_, mut subscriber) = state.identities[identity].events.subscribe(
+            identity,
+            Some("view-epoch"),
+            Some(1),
+            filter,
+        );
+        match subscriber.take(100) {
+            crate::events::Batch::Events(events) => events.len(),
+            crate::events::Batch::Lagged(_) => panic!("lagged"),
+        }
+    };
+    assert_eq!(kinds("a"), 1);
+    assert_eq!(kinds("b"), 0);
+
+    let list = world.ok("lease.list", json!({"identity": "a"})).await;
+    let phone = &list["resources"][0];
+    assert_eq!(phone["holders"], json!(["item alpha#1"]), "{list}");
+    assert_eq!(phone["reading"]["state"], "lost", "{list}");
+    assert_eq!(phone["reading"]["every_ms"], 30_000, "{list}");
+
+    state.leases.release(&holder).await;
+    crate::devices::step(state, &mut sampler, &adb, now + 30_000, retention).await;
+    assert_eq!(fake.calls().len(), 1, "an unheld device is sampled");
+    world.close().await;
+}

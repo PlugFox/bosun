@@ -1,7 +1,7 @@
 //! An Android device's readings over adb (#11 B): the one command per sample and its parser.
 //!
 //! A device declared with `[resource.<name>.adb]` is sampled by its serial while an item holds
-//! it (the sampler is the next card of #11 B). Each sample is one
+//! it ([`crate::devices`]). Each sample is one
 //! `adb -s <serial> shell <SCRIPT>`: one `adb` start and one remote shell, whose script prints every metric in
 //! sections after an `@@<name>` line. One call, not one per metric, because each `adb` start
 //! costs host CPU and each remote shell keeps the device awake a little longer, and that cost
@@ -12,10 +12,6 @@
 //! did not answer to the end (unplugged, offline, unauthorized, timed out). [`Adb`] is the
 //! blocking call behind a trait, as [`crate::executor::GhForge`] is: [`SystemAdb`] runs the
 //! real `adb`, which no test does; the tests read synthetic answers of `fixtures/adb/`.
-#![allow(
-    dead_code,
-    reason = "the sampler (the next card of #11 B) calls it; the tests use the parser only"
-)]
 
 use std::collections::BTreeMap;
 use std::fmt;

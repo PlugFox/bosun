@@ -279,6 +279,9 @@ pub(crate) async fn run(
         baseline.clone(),
     );
     let budget = tokio::spawn(follow_budget(state.clone(), config_rx.clone()));
+    // The sampled devices (#11 B): each sampled while an item holds it.
+    let adb: Arc<dyn crate::adb::Adb> = Arc::new(crate::adb::SystemAdb);
+    let devices = crate::devices::spawn(&state, &config_rx, &adb);
     let kit = crate::loops::Kit::new(&state, &endpoint, &lease_dir);
     let mut loops = crate::loops::Loops::new(Arc::new(kit), config_rx.clone());
     loops.start_all(&config, &state);
@@ -293,6 +296,10 @@ pub(crate) async fn run(
     let _ = progress.await;
     budget.abort();
     let _ = budget.await;
+    for device in devices {
+        device.abort();
+        let _ = device.await;
+    }
     match Arc::try_unwrap(state) {
         Ok(state) => shut_down(state.identities).await,
         Err(_) => crate::log::log!("bosund: a connection outlived shutdown; stores left to the OS"),

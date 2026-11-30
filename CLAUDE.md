@@ -5,7 +5,8 @@ tasks, across repositories, providers (Claude, Codex, agy) and identities (perso
 Rust monorepo: the daemon core, the CLI and the ratatui TUI first; the TypeScript + SolidJS web
 dashboard and the MCP server later.
 
-Talk to the user in Russian. Code, comments, docs, issues, commits: English.
+Talk to the user in Russian in an interactive session. Code, comments, docs, issues, commits,
+and everything a card session writes (its summary, questions and notes to the board): English.
 
 **Status: design.** The design is the GitHub issues, not files in this tree: #1 is the vision and
 the architecture (pinned), #2–#5 and #12 are the cross-cutting contracts, #6–#11 are stages 0–5.

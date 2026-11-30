@@ -16,6 +16,8 @@ The work queue is the private board "AI" (a GitHub Projects v2 user project). Co
 Ready (only the user moves cards here), In progress, Verify, Done, Needs you.
 
 ## Rules
+- `AGENTS.md` exists for Codex and only points back here and to `docs/unattended.md`: change a
+  rule here or there, never by copying it into `AGENTS.md`.
 - The repository is public: no real transcripts, paths, issue text from other repositories,
   tokens, or personal data in code, fixtures or docs. Fixtures are synthetic or scrubbed.
 - Identity isolation is a design invariant (#2), and it applies to working on bosun too: act on

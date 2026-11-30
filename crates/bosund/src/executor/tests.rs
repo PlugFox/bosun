@@ -42,6 +42,7 @@ mod presets;
 mod priority;
 mod probes;
 mod profile;
+mod providers;
 mod quarantine;
 mod recovery;
 mod refusals;

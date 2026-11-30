@@ -1,0 +1,20 @@
+# A Codex card's hold checked against the Claude account: a held Codex account holds nothing.
+[[mutant]]
+name = "mutant_loop_hold_before_provider"
+breaks = "the loop checks every card's account holds for the default provider, whatever the card's provider"
+package = "bosund"
+test = "executor::tests::providers::a_held_provider_leaves_the_other_providers_card_eligible"
+
+# A recovered claim that forgets its provider classifies its session's limit as another account's.
+[[mutant]]
+name = "mutant_loop_provider_not_stored"
+breaks = "a claim's snapshot row is read back with the default provider, whatever the claim started with"
+package = "bosund"
+test = "executor::tests::providers::a_recovered_claim_reattaches_with_its_provider"
+
+# A session spawned with the default program runs under the wrong provider's CLI.
+[[mutant]]
+name = "mutant_loop_runner_of_default"
+breaks = "every session is spawned with the default provider's runner and program, whatever the claim's provider"
+package = "bosund"
+test = "executor::tests::providers::a_card_runs_under_its_presets_provider"

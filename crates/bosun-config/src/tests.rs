@@ -2078,9 +2078,11 @@ fn a_codex_preset_needs_the_identitys_codex_home() {
     let codex = "[identity.personal.preset.fast]\nprovider = 'codex'\nmodel = 'gpt'\n";
     let found = problems(&with_preset(codex));
     assert!(
-        found.iter().any(|p| p.contains("identity.personal.preset.fast")
-            && p.contains("codex")
-            && p.contains("codex_home")),
+        found
+            .iter()
+            .any(|p| p.contains("identity.personal.preset.fast")
+                && p.contains("codex")
+                && p.contains("codex_home")),
         "{found:?}"
     );
 
@@ -2099,7 +2101,10 @@ fn a_codex_preset_needs_the_identitys_codex_home() {
         abs("git/bosun"),
     );
     let config = parse(&text, &Local).unwrap();
-    assert_eq!(config.identities["personal"].presets["fast"].provider, "codex");
+    assert_eq!(
+        config.identities["personal"].presets["fast"].provider,
+        "codex"
+    );
 }
 
 #[test]

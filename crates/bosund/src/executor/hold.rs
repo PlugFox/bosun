@@ -28,7 +28,7 @@ use bosun_api::{EventBody, Wide};
 use bosun_core::{Event, Hold, ItemId, State};
 use bosun_store::{By, Group, LimitWindow, Write};
 
-use super::{Loop, PROVIDER, Signal};
+use super::{Loop, Signal};
 
 /// The loop's own state for holds and budgets.
 #[derive(Debug, Default)]
@@ -126,13 +126,29 @@ impl Loop {
         }
     }
 
-    /// The hold in force on this repository at `now_ms`.
+    /// The hold in force on this repository at `now_ms`: on the item in flight, the hold of
+    /// its own provider's account (#299); with none, the repository's.
     pub(super) fn hold(&self, now_ms: i64) -> Option<Hold> {
         let identity = self.identity_name()?;
-        self.shared
-            .deps
-            .control
-            .hold(&identity, &self.shared.options.repo, now_ms)
+        let control = &self.shared.deps.control;
+        let repo = &self.shared.options.repo;
+        match self.provider_in_flight() {
+            Some(provider) => control.hold_of(&identity, repo, &provider, now_ms),
+            None => control.hold(&identity, repo, now_ms),
+        }
+    }
+
+    /// The provider of the item in flight: its claim's, else (before the claim is confirmed)
+    /// its card's as linted. `None` with no item in flight.
+    pub(super) fn provider_in_flight(&self) -> Option<String> {
+        let cur = self.current.as_ref()?;
+        if let Some(claimed) = &cur.claimed {
+            return Some(claimed.asked.provider.clone());
+        }
+        Some(self.lints.get(&cur.card.id.0).map_or_else(
+            || super::DEFAULT_PROVIDER.to_owned(),
+            |l| l.provider.clone(),
+        ))
     }
 
     /// At start, before the items are recovered: the account's window limit from the stored
@@ -145,11 +161,16 @@ impl Loop {
         let now = self.shared.deps.clock.wall_ms();
         match self.shared.deps.reader.limit_windows(now).await {
             Ok(windows) => {
-                if let Some(until) = hold_until(&windows, PROVIDER, now) {
-                    self.shared
-                        .deps
-                        .control
-                        .set_limit(&identity, PROVIDER, until);
+                // Every provider's account, each by its own windows (#299).
+                let providers: std::collections::BTreeSet<&str> =
+                    windows.iter().map(|w| w.provider.as_str()).collect();
+                for provider in providers {
+                    if let Some(until) = hold_until(&windows, provider, now) {
+                        self.shared
+                            .deps
+                            .control
+                            .set_limit(&identity, provider, until);
+                    }
                 }
             }
             Err(e) => self
@@ -158,7 +179,8 @@ impl Loop {
         }
     }
 
-    /// The scheduler's gates of this repository at `now_ms`.
+    /// The scheduler's gates of this repository at `now_ms`, of the providers of its Ready
+    /// cards (`Control::set_providers`).
     pub(super) fn gates(&self, now_ms: i64) -> bosun_core::Gates {
         match self.identity_name() {
             Some(identity) => {

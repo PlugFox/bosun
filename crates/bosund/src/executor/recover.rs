@@ -107,16 +107,23 @@ fn bare_card(id: bosun_queue::ItemId) -> Card {
 /// seen at `now_ms`. Recovery itself reads tails with [`read_tail`]; this stays for the tests.
 #[cfg(test)]
 pub(crate) fn classify_tail(text: &str, now_ms: i64) -> Exit {
-    read_tail(text, now_ms, now_ms).0
+    let runner = bosun_runner::claude::ClaudeRunner::new("claude");
+    read_tail(&runner, super::DEFAULT_PROVIDER, text, now_ms, now_ms).0
 }
 
 /// The exit `text` (a session's output kept on disk) shows, as [`classify_tail`] reads it, and
 /// the account's window it ran into (`session::window_of`: a window limit with a reset),
-/// classified once (#10, #269). `now_ms` is the loop's clock, from which an overload's short
-/// backoff runs; `seen_ms` is when the tail was last written, the window's start: when bosun
-/// first saw the window at its limit, not the time of the recovery.
-pub(crate) fn read_tail(text: &str, now_ms: i64, seen_ms: i64) -> (Exit, Option<LimitWindow>) {
-    let runner = bosun_runner::claude::ClaudeRunner::new("claude");
+/// classified once (#10, #269). `runner` reads it, the runner of `provider`, the provider the
+/// session ran under, whose window it is (#299). `now_ms` is the loop's clock, from which an
+/// overload's short backoff runs; `seen_ms` is when the tail was last written, the window's
+/// start: when bosun first saw the window at its limit, not the time of the recovery.
+pub(crate) fn read_tail(
+    runner: &bosun_runner::claude::ClaudeRunner,
+    provider: &str,
+    text: &str,
+    now_ms: i64,
+    seen_ms: i64,
+) -> (Exit, Option<LimitWindow>) {
     let exit = runner.classify_exit(ProcessExit { code: Some(0) }, &Tail::from_text(text));
     // Mutant (`mutant_recover_tail_window_seen_now`): the window is first seen at the recovery.
     let seen_ms = if bosun_mutant::mutant!("mutant_recover_tail_window_seen_now") {
@@ -126,7 +133,7 @@ pub(crate) fn read_tail(text: &str, now_ms: i64, seen_ms: i64) -> (Exit, Option<
     };
     (
         session::exit_of(&exit, now_ms),
-        session::window_of(&exit, seen_ms),
+        session::window_of(&exit, provider, seen_ms),
     )
 }
 
@@ -729,7 +736,11 @@ impl Loop {
         .await?;
         let now = self.shared.deps.clock.wall_ms();
         let seen = written.unwrap_or(run.started_ms).min(now);
-        let (exit, window) = read_tail(&text, now, seen);
+        // Read by the runner of the provider the session ran under (#299).
+        let (exit, window) = match super::provider::reader_of(&self.shared.options, &run.provider) {
+            Some(runner) => read_tail(&runner, &run.provider, &text, now, seen),
+            None => (Exit::Crash, None),
+        };
         if let Some(window) = window {
             // Mutant (`mutant_recover_tail_limit_not_held`): the lost session's limit holds only
             // its own item.
@@ -776,6 +787,7 @@ impl Loop {
             let (repo, _) =
                 lookup(&config, &self.shared.options.repo).ok_or("the repository is gone")?;
             session::Asked {
+                provider: super::DEFAULT_PROVIDER.to_owned(),
                 preset: None,
                 model: session::session_model(&contract, repo),
                 effort: session::session_effort(&contract, repo),
@@ -994,6 +1006,8 @@ mod tests {
     fn a_window_limit_in_a_tail_is_the_accounts_window_seen_when_the_tail_was_written() {
         const N: i64 = 946_700_000_000;
         const S: i64 = 946_690_000_000;
+        let runner = bosun_runner::claude::ClaudeRunner::new("claude");
+        let read_tail = |text: &str, n, s| read_tail(&runner, "claude", text, n, s);
         assert_eq!(
             read_tail(&fixture("limit-reset.jsonl"), N, S),
             (

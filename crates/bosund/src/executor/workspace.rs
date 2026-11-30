@@ -1573,6 +1573,7 @@ mod tests {
     }
 
     impl World {
+        #[allow(clippy::too_many_lines)] // one world, every option of the loop spelt out
         async fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let d = dir.path();
@@ -1617,6 +1618,7 @@ mod tests {
                 repo: "demo".to_owned(),
                 daemon_id: "test-host/test-user".to_owned(),
                 agent: None,
+                providers: std::collections::BTreeMap::new(),
                 work_dir: d.join("work"),
                 poll: Duration::from_millis(50),
                 idle_backoff: false,

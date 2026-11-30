@@ -88,9 +88,6 @@ use crate::agent::{Binding, Recovering, Tool, tool_of};
 use crate::events;
 use crate::leases::Holder;
 
-/// The provider name of the Claude runner's sessions in the store.
-pub(crate) const PROVIDER: &str = "claude";
-
 /// How long the output is still read after the session's process ended.
 const DRAIN: Duration = Duration::from_secs(2);
 
@@ -310,14 +307,19 @@ fn epoch_ms(t: SystemTime) -> Option<i64> {
 /// The account's window the runner's `exit` ran into, first seen at `now_ms` (the loop's clock)
 /// (#10): only a window limit with a reset is one, of the window the provider named (`other`
 /// when it named none), as reported. A limit without a reset (the default backoff), an
-/// overload, a short rate limit and every other exit are none.
-pub(crate) fn window_of(exit: &bosun_runner::Exit, now_ms: i64) -> Option<LimitWindow> {
+/// overload, a short rate limit and every other exit are none. The window is `provider`'s, the
+/// claim's (#299).
+pub(crate) fn window_of(
+    exit: &bosun_runner::Exit,
+    provider: &str,
+    now_ms: i64,
+) -> Option<LimitWindow> {
     match exit {
         bosun_runner::Exit::Limit {
             reset: Some(reset),
             window,
         } => Some(LimitWindow {
-            provider: PROVIDER.to_owned(),
+            provider: provider.to_owned(),
             kind: window.clone().unwrap_or_else(|| "other".to_owned()),
             start_ms: now_ms,
             reset_ms: epoch_ms(*reset)?,
@@ -329,7 +331,7 @@ pub(crate) fn window_of(exit: &bosun_runner::Exit, now_ms: i64) -> Option<LimitW
             if bosun_mutant::mutant!("mutant_loop_busy_is_window") =>
         {
             Some(LimitWindow {
-                provider: PROVIDER.to_owned(),
+                provider: provider.to_owned(),
                 kind: "other".to_owned(),
                 start_ms: now_ms,
                 reset_ms: now_ms
@@ -742,9 +744,13 @@ pub(crate) fn session_effort(contract: &bosun_queue::Contract, repo: &Repo) -> O
 
 /// What the sessions of a claim ask for (#9): resolved once at claim ([`session_asked`]) and
 /// stored with the claim's snapshot row, so every attempt and session of the claim, a resume
-/// after a daemon restart included, asks for the same model and effort.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// after a daemon restart included, asks for the same model and effort, under the same
+/// provider (#299).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Asked {
+    /// The provider the sessions run under ([`super::provider::of_card`]): its runner and
+    /// program spawn them, its account's limit and reserve hold the card.
+    pub(crate) provider: String,
     /// The preset the sessions run with; `None` when none applies.
     pub(crate) preset: Option<String>,
     /// The model (`--model`).
@@ -762,7 +768,8 @@ pub(crate) struct Asked {
 /// `model`, else the preset's; the effort is the card's `effort`, else the preset's, else the
 /// repository's `repo.<name>.effort`, else none. Without a preset the model and effort are
 /// [`session_model`] and [`session_effort`]. Two preset labels (lint refuses those before a
-/// claim) count as none.
+/// claim) count as none. The provider is the preset's, else the card's `runner`, else `claude`
+/// ([`super::provider::of_card`]).
 pub(crate) fn session_asked(
     contract: &bosun_queue::Contract,
     labels: &[String],
@@ -785,8 +792,10 @@ pub(crate) fn session_asked(
     let chosen = label
         .and_then(|label| presets.get_key_value(label))
         .or(fallback);
+    let provider = super::provider::of_card(chosen.map(|(_, p)| p), contract.runner.as_deref());
     let Some((name, preset)) = chosen else {
         return Asked {
+            provider,
             preset: None,
             model: session_model(contract, repo),
             effort: session_effort(contract, repo),
@@ -802,6 +811,7 @@ pub(crate) fn session_asked(
             .or_else(|| Some(preset.model.clone()))
     };
     Asked {
+        provider,
         preset: Some(name.clone()),
         model,
         effort: contract
@@ -943,9 +953,25 @@ pub(crate) async fn session(
     let Some((repo, identity)) = lookup(config, &shared.options.repo) else {
         return crash;
     };
-    let Some(program) = shared.options.agent.clone() else {
-        shared.trouble("the agent CLI `claude` was not found on PATH");
-        return unstarted;
+    // The runner and the program of the claim's provider (#299), the spawn's and the resume's.
+    // Mutant (`mutant_loop_runner_of_default`): every session runs the default provider's
+    // runner and program, whatever the claim's provider.
+    let provider = if bosun_mutant::mutant!("mutant_loop_runner_of_default") {
+        super::provider::DEFAULT_PROVIDER
+    } else {
+        claimed.asked.provider.as_str()
+    };
+    let runner = match super::provider::agent_of(&shared.options, provider) {
+        Ok(found) => found,
+        Err(None) => {
+            shared.trouble("the agent CLI `claude` was not found on PATH");
+            return unstarted;
+        }
+        // Refused before the claim; a stored claim of a provider this daemon has no runner for.
+        Err(Some(reason)) => {
+            shared.trouble(format!("{}: {reason}", run.item));
+            return crash;
+        }
     };
     // Its leases (#8), before its first session: the loop stays responsive meanwhile, and a
     // kill withdraws the request. A later session holds them already and goes on at once, but
@@ -1109,7 +1135,6 @@ pub(crate) async fn session(
             return crash;
         }
     };
-    let runner = ClaudeRunner::new(&program);
     // Mutant (`mutant_loop_session_in_user_checkout`): in worktree mode the session runs in the
     // user's checkout.
     let cwd = if bosun_mutant::mutant!("mutant_loop_session_in_user_checkout") {
@@ -1192,7 +1217,7 @@ pub(crate) async fn session(
         attempt: run.attempt,
         spawn: run.spawn,
         mode: run.mode,
-        provider: PROVIDER.to_owned(),
+        provider: claimed.asked.provider.clone(),
         session_key: session_id.to_string(),
         started_ms: now_ms(),
         start_sha: start_head.clone(),
@@ -1310,6 +1335,7 @@ pub(crate) async fn session(
         spawned_at: Some(spawned_at),
         spawning,
         identity: repo.identity.clone(),
+        provider: claimed.asked.provider.clone(),
     };
     follow(shared, run, following, spawned, kill).await
 }
@@ -1360,6 +1386,8 @@ struct Following {
     spawning: Instant,
     /// The identity of the session's repository: a window limit holds its account (#10).
     identity: String,
+    /// The claim's provider (#299): the window a limit holds is this provider's.
+    provider: String,
 }
 
 /// Follows a running session to its end: reads both streams (the live entries, the tail, the
@@ -1390,6 +1418,7 @@ async fn follow(
         spawned_at,
         spawning,
         identity,
+        provider,
     } = following;
     let session_span = shared
         .deps
@@ -1647,7 +1676,7 @@ async fn follow(
             let classified = runner.classify_exit(ProcessExit { code }, &tail);
             let now = shared.deps.clock.wall_ms();
             let exit = exit_of(&classified, now);
-            let window = window_of(&classified, now);
+            let window = window_of(&classified, &provider, now);
             if let Some(window) = window.as_ref() {
                 hold_account(shared, &identity, window, now);
             }
@@ -1749,6 +1778,15 @@ pub(crate) async fn attach(
         ));
         return crash;
     };
+    // Read by the runner of the provider the claim started with (#299).
+    let Some(runner) = super::provider::reader_of(&shared.options, &claimed.asked.provider) else {
+        shared.trouble(format!(
+            "{}: session {session_id} runs under the provider `{}`, which has no runner in this \
+             daemon",
+            run.item, claimed.asked.provider
+        ));
+        return crash;
+    };
     // The leases it holds already: granted again at once (E16).
     if !bosun_mutant::mutant!("mutant_loop_skip_leases") {
         match super::hold_leases(shared, repo, claimed, &run.item, &mut kill).await {
@@ -1788,12 +1826,6 @@ pub(crate) async fn attach(
             run.item
         ));
     }
-    let program = shared
-        .options
-        .agent
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("claude"));
-    let runner = ClaudeRunner::new(&program);
     let session_dir = SessionDir(
         shared
             .options
@@ -1867,6 +1899,7 @@ pub(crate) async fn attach(
         spawned_at: None,
         spawning: Instant::now(),
         identity: repo.identity.clone(),
+        provider: claimed.asked.provider.clone(),
     };
     follow(shared, run, following, spawned, kill).await
 }
@@ -2217,16 +2250,17 @@ mod tests {
     /// A configuration whose repository `demo` has `model = 'opus'` and `effort = 'low'`, and
     /// whose identity `test` has the presets `presets` (TOML tables, appended).
     fn preset_config(dir: &Path, presets: &str) -> Config {
-        for sub in ["claude", "db", "repo"] {
+        for sub in ["claude", "codex", "db", "repo"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
         let text = format!(
-            "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\n\
+            "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\ncodex_home = '{}'\n\n\
              [repo.demo]\npath = '{}'\nidentity = 'test'\n\
              queue = {{ kind = 'local_file', file = '{}' }}\nmodel = 'opus'\neffort = 'low'\n\n\
              {presets}",
             dir.join("claude").display(),
             dir.join("db").join("bosun.db").display(),
+            dir.join("codex").display(),
             dir.join("repo").display(),
             dir.join("board.toml").display(),
         );
@@ -2235,6 +2269,7 @@ mod tests {
 
     fn asked(preset: Option<&str>, model: &str, effort: &str) -> Asked {
         Asked {
+            provider: "claude".to_owned(),
             preset: preset.map(str::to_owned),
             model: Some(model.to_owned()),
             effort: Some(effort.to_owned()),
@@ -2296,6 +2331,24 @@ mod tests {
         );
     }
 
+    /// #299: the provider of a claim is its preset's, else the card's `runner`, else `claude`.
+    #[test]
+    fn the_provider_is_the_presets_else_the_runner_else_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let fast = "[identity.test.preset.fast]\nprovider = 'codex'\nmodel = 'gpt'\n\n";
+        let config = preset_config(dir.path(), fast);
+        let (repo, presets) = (&config.repos["demo"], &config.identities["test"].presets);
+        let plain = bosun_queue::Contract::parse_block("verdict = 'true'\n").unwrap();
+        let runner =
+            bosun_queue::Contract::parse_block("verdict = 'true'\nrunner = 'agy'\n").unwrap();
+        let fast_label = ["fast".to_owned()];
+        let provider = |c, l: &[String]| session_asked(c, l, presets, repo).provider;
+        assert_eq!(provider(&plain, &fast_label), "codex");
+        assert_eq!(provider(&runner, &fast_label), "codex", "the preset's wins");
+        assert_eq!(provider(&runner, &[]), "agy");
+        assert_eq!(provider(&plain, &[]), "claude");
+    }
+
     /// #9: what a claim's sessions ask for is stored with its snapshot row and read back after
     /// a restart; a row written before the presets reads as none (`mutant_loop_preset_not_stored`).
     #[test]
@@ -2308,6 +2361,7 @@ mod tests {
             Some(with)
         );
         let without = Asked {
+            provider: "codex".to_owned(),
             preset: None,
             model: Some("opus".to_owned()),
             effort: None,
@@ -2315,6 +2369,12 @@ mod tests {
         assert_eq!(
             asked_from_json(&contract_json(&contract, &without)),
             Some(without)
+        );
+        assert_eq!(
+            asked_from_json(r#"{"verdict":"true","preset":null,"session_model":"opus"}"#)
+                .map(|a| a.provider),
+            Some("claude".to_owned()),
+            "a row written before the provider"
         );
         assert_eq!(
             asked_from_json(r#"{"verdict":"true","model":null,"session_model":"opus"}"#),
@@ -2366,13 +2426,13 @@ mod tests {
             reset_ms: 946_706_400_000,
             source: WindowSource::Reported,
         };
-        assert_eq!(window_of(&named, T), Some(expected.clone()));
+        assert_eq!(window_of(&named, "claude", T), Some(expected.clone()));
         let unnamed = bosun_runner::Exit::Limit {
             reset,
             window: None,
         };
         assert_eq!(
-            window_of(&unnamed, T),
+            window_of(&unnamed, "claude", T),
             Some(LimitWindow {
                 kind: "other".to_owned(),
                 ..expected
@@ -2391,7 +2451,7 @@ mod tests {
                 reason: "exit code 1".to_owned(),
             },
         ] {
-            assert_eq!(window_of(&none, T), None, "{none:?}");
+            assert_eq!(window_of(&none, "claude", T), None, "{none:?}");
         }
     }
 

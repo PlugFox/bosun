@@ -16,6 +16,18 @@
 //! the reserve of an account ([`Reserve`], #10), the figure a loop writes at every usage read,
 //! which holds the account's repositories while runs have spent their share of its window.
 //!
+//! # Holds per provider
+//!
+//! An account is an identity and a provider, and its limit and reserve hold only the cards that
+//! run under that provider (#299; a card's provider is resolved before its claim,
+//! `executor::provider`). Each loop records the providers of its Ready cards
+//! ([`Control::set_providers`]). A repository whose Ready cards are all of one provider (every
+//! repository with no card naming another, as before #299: the default `claude`) is held by
+//! that account as a whole, which `status` and the overview show. With several providers the
+//! repository is held only while every one of their accounts is; otherwise the loop skips a
+//! card whose provider is held ([`Control::hold_of`]) and claims the next eligible one. The
+//! item in flight is held by its own provider's account.
+//!
 //! # The kill switch and board writes
 //!
 //! The kill switch kills every child, parks every item and stops every board write until it is
@@ -47,41 +59,84 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::api::call;
-use crate::executor::PROVIDER;
+use crate::executor::DEFAULT_PROVIDER;
 use crate::slots::{Seat, Slots, SlotsView};
 use crate::state::{Served, State};
 
-/// The reset until which the window limit of `identity`'s account holds its repositories. Every
-/// repository runs the Claude runner today ([`PROVIDER`]); when a repository names its runner,
-/// the repository's provider replaces the constant. Never looked up by provider alone.
-fn limit_of(limits: &BTreeMap<(String, String), i64>, identity: &str) -> Option<i64> {
+/// The reset until which the window limit of `identity`'s account of `provider` holds the
+/// cards of that provider (#10, #299). Never looked up by provider alone.
+fn limit_of(
+    limits: &BTreeMap<(String, String), i64>,
+    identity: &str,
+    provider: &str,
+) -> Option<i64> {
     if bosun_mutant::mutant!("mutant_control_limit_by_provider") {
         // Mutant (`mutant_control_limit_by_provider`): the latest limit of the provider of any
         // identity.
         return limits
             .iter()
-            .filter(|((_, provider), _)| provider == PROVIDER)
+            .filter(|((_, p), _)| p == provider)
             .map(|(_, &until)| until)
             .max();
     }
     limits
-        .get(&(identity.to_owned(), PROVIDER.to_owned()))
+        .get(&(identity.to_owned(), provider.to_owned()))
         .copied()
 }
 
-/// Whether the reserve of `identity`'s account holds its repositories: the entry of
-/// (`identity`, [`PROVIDER`]), as [`limit_of`]; never looked up by provider alone.
-fn reserve_held(reserves: &BTreeMap<(String, String), Reserve>, identity: &str) -> bool {
+/// Whether the reserve of `identity`'s account of `provider` holds the cards of that provider:
+/// the entry of (`identity`, `provider`), as [`limit_of`]; never looked up by provider alone.
+fn reserve_held(
+    reserves: &BTreeMap<(String, String), Reserve>,
+    identity: &str,
+    provider: &str,
+) -> bool {
     if bosun_mutant::mutant!("mutant_control_reserve_of_any_identity") {
         // Mutant (`mutant_control_reserve_of_any_identity`): any identity's held reserve of the
         // provider holds.
         return reserves
             .iter()
-            .any(|((_, provider), reserve)| provider == PROVIDER && reserve.held);
+            .any(|((_, p), reserve)| p == provider && reserve.held);
     }
     reserves
-        .get(&(identity.to_owned(), PROVIDER.to_owned()))
+        .get(&(identity.to_owned(), provider.to_owned()))
         .is_some_and(|reserve| reserve.held)
+}
+
+/// The account gates of a repository whose Ready cards run under `providers` (#10, #299): the
+/// limit and the reserve of the one provider, as they are; of several, they hold the
+/// repository only while every provider's account is held (a limit when each is held by its
+/// limit, until the earliest reset; else the reserve). While one of them is free, the
+/// repository is not held, and its loop skips the cards of a held provider.
+fn account_gates(
+    flags: &Flags,
+    identity: &str,
+    providers: &BTreeSet<String>,
+    now_ms: i64,
+) -> (Option<i64>, bool) {
+    if providers.len() <= 1 {
+        let provider = providers.first().map_or(DEFAULT_PROVIDER, String::as_str);
+        return (
+            limit_of(&flags.limits, identity, provider),
+            reserve_held(&flags.reserves, identity, provider),
+        );
+    }
+    let mut until: Option<i64> = None;
+    let mut by_limit = true;
+    for provider in providers {
+        let limit = limit_of(&flags.limits, identity, provider);
+        let reserve = reserve_held(&flags.reserves, identity, provider);
+        match limit.filter(|&t| now_ms < t) {
+            Some(t) => until = Some(until.map_or(t, |u| u.min(t))),
+            None if reserve => by_limit = false,
+            None => return (None, false),
+        }
+    }
+    if by_limit {
+        (until, false)
+    } else {
+        (None, true)
+    }
 }
 
 /// The hold names of the API.
@@ -127,13 +182,17 @@ struct Flags {
     resumed: BTreeMap<String, i64>,
     /// Identities whose daily cap holds their queue, until when.
     daily: BTreeMap<String, i64>,
-    /// Accounts (identity, provider) whose provider's window limit holds every repository of the
-    /// identity, until the window's reset.
+    /// Accounts (identity, provider) whose provider's window limit holds every card of the
+    /// identity that runs under the provider, until the window's reset.
     limits: BTreeMap<(String, String), i64>,
     /// Accounts (identity, provider) with a reserve, to its figure (#10).
     reserves: BTreeMap<(String, String), Reserve>,
     /// Repositories paused by the fast-death breaker, until `bosun resume`.
     tripped: BTreeMap<String, Trip>,
+    /// The providers of each repository's Ready cards, as its loop last planned them (#299):
+    /// whose accounts hold the repository ([`account_gates`]). A repository with no entry, or
+    /// an empty one, is gated by [`DEFAULT_PROVIDER`]'s account.
+    providers: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A repository paused by the fast-death breaker (#7).
@@ -462,21 +521,54 @@ impl Control {
             .collect()
     }
 
-    /// The scheduler's gates of `repo` of `identity` at `now_ms`.
+    /// Records the providers of `repo`'s Ready cards, as its loop planned them (#299): the
+    /// accounts whose holds hold the repository from here on. Not a change that bumps: the loop
+    /// that sets it plans with it at once, and nothing else waits on it.
+    pub(crate) fn set_providers(&self, repo: &str, providers: BTreeSet<String>) {
+        self.flags().providers.insert(repo.to_owned(), providers);
+    }
+
+    /// The scheduler's gates of `repo` of `identity` at `now_ms`, its account gates those of
+    /// the providers of its Ready cards ([`Control::set_providers`]).
     pub(crate) fn gates(&self, identity: &str, repo: &str, now_ms: i64) -> Gates {
         let flags = self.flags();
+        let providers = flags.providers.get(repo).cloned().unwrap_or_default();
+        Self::gates_in(&flags, identity, repo, &providers, now_ms)
+    }
+
+    /// The scheduler's gates of `repo` of `identity` at `now_ms` for a card of `provider`
+    /// alone: the item in flight's, or one card's before its claim (#299).
+    pub(crate) fn gates_of(
+        &self,
+        identity: &str,
+        repo: &str,
+        provider: &str,
+        now_ms: i64,
+    ) -> Gates {
+        let providers = BTreeSet::from([provider.to_owned()]);
+        Self::gates_in(&self.flags(), identity, repo, &providers, now_ms)
+    }
+
+    fn gates_in(
+        flags: &Flags,
+        identity: &str,
+        repo: &str,
+        providers: &BTreeSet<String>,
+        now_ms: i64,
+    ) -> Gates {
         let auto = flags.auto.get(repo).is_some_and(|&until| now_ms < until);
         let mut paused_repos = BTreeSet::new();
         if flags.paused_repos.contains(repo) || auto || flags.tripped.contains_key(repo) {
             paused_repos.insert(repo.to_owned());
         }
+        let (limit_until_ms, reserve) = account_gates(flags, identity, providers, now_ms);
         Gates {
             killed: flags.killed,
             paused: flags.paused.contains(identity),
             paused_repos,
             daily_cap_until_ms: flags.daily.get(identity).copied(),
-            limit_until_ms: limit_of(&flags.limits, identity),
-            reserve: reserve_held(&flags.reserves, identity),
+            limit_until_ms,
+            reserve,
             busy_repos: BTreeSet::new(),
         }
     }
@@ -484,6 +576,18 @@ impl Control {
     /// The hold in force on `repo` of `identity` at `now_ms`.
     pub(crate) fn hold(&self, identity: &str, repo: &str, now_ms: i64) -> Option<Hold> {
         self.gates(identity, repo, now_ms).hold(repo, now_ms)
+    }
+
+    /// The hold in force on a card of `provider` in `repo` of `identity` at `now_ms`.
+    pub(crate) fn hold_of(
+        &self,
+        identity: &str,
+        repo: &str,
+        provider: &str,
+        now_ms: i64,
+    ) -> Option<Hold> {
+        self.gates_of(identity, repo, provider, now_ms)
+            .hold(repo, now_ms)
     }
 
     /// The control state of `identity` and its repositories (by name).

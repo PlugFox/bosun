@@ -148,6 +148,8 @@ impl Make for Kit {
             repo: name.to_owned(),
             daemon_id: self.daemon_id.clone(),
             agent: self.agent.clone(),
+            // No runner but Claude's yet (#299).
+            providers: std::collections::BTreeMap::new(),
             work_dir,
             poll,
             idle_backoff,

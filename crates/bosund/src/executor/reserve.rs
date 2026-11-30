@@ -2,7 +2,8 @@
 //! interactive work.
 //!
 //! `[identity.<name>.budget] reserve = "20%"` keeps 20 % of each of the identity's accounts'
-//! windows (one account per provider, only [`PROVIDER`] now) out of the runs' reach. The rules:
+//! windows (one account per provider; only the default provider's, [`PROVIDER`], is learned now:
+//! the windows of another arrive with its runner, #299) out of the runs' reach. The rules:
 //!
 //! - **A window's length** is its kind's ([`length_ms`]): `five_hour` 5 h, `seven_day` 7 d. Any
 //!   other kind has no length, and so no size.
@@ -43,7 +44,7 @@ use bosun_api::{EventBody, Wide};
 use bosun_store::{LimitWindow, Spend};
 
 use super::hold::whole;
-use super::{Loop, PROVIDER};
+use super::{DEFAULT_PROVIDER as PROVIDER, Loop};
 use crate::control::Reserve;
 
 /// How far back a window at its limit teaches a size: 30 days.

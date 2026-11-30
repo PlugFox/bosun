@@ -175,6 +175,11 @@ pub(crate) async fn claim(
     // refused two preset labels, so at most one names a preset.
     let asked =
         super::session::session_asked(&snapshot.contract, &card.labels, &shared.presets, repo);
+    // Its provider has a runner here, and its preset and `runner` agree (#299): refused where
+    // a lint refusal goes, never spawned.
+    if let Some(reason) = super::provider::refusal(&asked, &snapshot.contract, &shared.options) {
+        return ClaimOutcome::Lint(vec![reason]);
+    }
 
     // Worktree mode (#8, E19): the item's leases, then its worktree off the daemon's clone;
     // else the checkout.
@@ -561,7 +566,8 @@ async fn base_verdict(
 }
 
 /// The parsed contract as the snapshot row stores it, with what its sessions ask for
-/// ([`super::session::Asked`]): `session_model` (#133), `session_effort` and `preset` (#9). A
+/// ([`super::session::Asked`]): `session_model` (#133), `session_effort` and `preset` (#9),
+/// `session_provider` (#299). A
 /// change of the repository's keys after the claim changes its configuration hash, so no
 /// session of the claim runs on another model.
 pub(crate) fn contract_json(
@@ -581,6 +587,7 @@ pub(crate) fn contract_json(
         "model": contract.model,
         "session_model": asked.model,
         "session_effort": asked.effort,
+        "session_provider": asked.provider,
         "preset": asked.preset,
         "allow_protected": contract.allow_protected,
         "allow_census": contract.allow_census,
@@ -600,7 +607,16 @@ pub(crate) fn asked_from_json(contract_json: &str) -> Option<super::session::Ask
     let object = json.as_object()?;
     let preset = object.get("preset")?;
     let text = |key: &str| object.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    // Mutant (`mutant_loop_provider_not_stored`): a recovered claim reads the default
+    // provider, whatever it started with.
+    let provider = if bosun_mutant::mutant!("mutant_loop_provider_not_stored") {
+        None
+    } else {
+        text("session_provider")
+    };
     Some(super::session::Asked {
+        // A row written before the provider was stored (#299) ran the default's.
+        provider: provider.unwrap_or_else(|| super::DEFAULT_PROVIDER.to_owned()),
         preset: preset.as_str().map(str::to_owned),
         model: text("session_model"),
         effort: text("session_effort"),

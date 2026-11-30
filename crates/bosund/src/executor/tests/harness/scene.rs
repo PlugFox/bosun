@@ -42,6 +42,9 @@ pub(crate) struct Scene {
     pub(crate) mcp: PathBuf,
     /// The agent CLI the loop gets: [`Scene::agent`] unless a scenario breaks it.
     pub(crate) agent_program: Option<PathBuf>,
+    /// Providers besides `claude` the loop has a runner for (#299): each is served by the fake
+    /// agent through the Claude runner ([`Scene::agent_of`]). Empty: none.
+    pub(crate) providers: Vec<String>,
     /// How long after spawn `bosun-mcp` has to say hello.
     pub(crate) handshake: Duration,
     /// The control state of #67, and the loop's events.
@@ -277,6 +280,7 @@ impl Scene {
             endpoint,
             mcp: bosun_mcp().to_owned(),
             agent_program: None,
+            providers: Vec::new(),
             handshake: Duration::from_secs(30),
             control,
             events: Events::new("test", EventOptions::default()),
@@ -302,13 +306,24 @@ impl Scene {
 
     /// The agent CLI: `fake-agent` picking each item's script, behind a `.cmd` shim on Windows.
     pub(crate) fn agent(&self) -> PathBuf {
+        self.agent_named("claude", "")
+    }
+
+    /// The program of the second provider `provider` (#299): the same fake agent behind a shim
+    /// of its own name, which passes `--fake-provider <provider>` first (the fake agent ignores
+    /// it), so the argv a script writes shows which provider's program ran.
+    pub(crate) fn agent_of(&self, provider: &str) -> PathBuf {
+        self.agent_named(provider, &format!("--fake-provider {provider} "))
+    }
+
+    fn agent_named(&self, name: &str, extra: &str) -> PathBuf {
         let bin = self.path("bin");
         if cfg!(windows) {
-            let shim = bin.join("claude.cmd");
+            let shim = bin.join(format!("{name}.cmd"));
             std::fs::write(
                 &shim,
                 format!(
-                    "@echo off\r\n\"{}\" --fake-script-dir \"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+                    "@echo off\r\n\"{}\" --fake-script-dir \"{}\" {extra}%*\r\nexit /b %ERRORLEVEL%\r\n",
                     fake_agent().display(),
                     self.scripts.display()
                 ),
@@ -316,11 +331,11 @@ impl Scene {
             .unwrap();
             shim
         } else {
-            let shim = bin.join("claude");
+            let shim = bin.join(name);
             write_executable(
                 &shim,
                 &format!(
-                    "#!/bin/sh\nexec '{}' --fake-script-dir '{}' \"$@\"\n",
+                    "#!/bin/sh\nexec '{}' --fake-script-dir '{}' {extra}\"$@\"\n",
                     fake_agent().display(),
                     self.scripts.display()
                 ),
@@ -492,6 +507,11 @@ impl Scene {
             repo: self.name.clone(),
             daemon_id: "test-host/test-user".to_owned(),
             agent: Some(self.agent_program.clone().unwrap_or_else(|| self.agent())),
+            providers: self
+                .providers
+                .iter()
+                .map(|provider| (provider.clone(), self.agent_of(provider)))
+                .collect(),
             work_dir: self.path("work"),
             poll: Duration::from_millis(50),
             idle_backoff: false,

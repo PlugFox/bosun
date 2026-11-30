@@ -193,6 +193,7 @@ mod leasing;
 pub(crate) mod outbox;
 mod park;
 mod planner;
+pub(crate) mod provider;
 mod pulls;
 mod quarantine;
 mod recover;
@@ -206,7 +207,7 @@ pub(crate) mod timing;
 mod verdict;
 mod workspace;
 
-pub(crate) use session::PROVIDER;
+pub(crate) use provider::DEFAULT_PROVIDER;
 pub(crate) use workspace::Disk;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -327,8 +328,13 @@ pub(crate) struct Options {
     pub(crate) repo: String,
     /// This daemon's stable id on boards (claim markers, #61).
     pub(crate) daemon_id: String,
-    /// The agent CLI (`claude`, resolved on `PATH`); `None` refuses every claim.
+    /// The agent CLI (`claude`, resolved on `PATH`); `None` refuses every claim. The program of
+    /// the provider `claude` ([`provider::agent_of`]).
     pub(crate) agent: Option<PathBuf>,
+    /// The programs of providers other than `claude` whose sessions the Claude runner runs and
+    /// reads ([`provider::agent_of`]): empty in the daemon, which has no runner but Claude's
+    /// yet (#299); the scene harness serves a second provider with the fake agent here.
+    pub(crate) providers: BTreeMap<String, PathBuf>,
     /// The identity's directory for session files (system prompt, MCP configuration) and the
     /// empty `gh` configuration of agent sessions.
     pub(crate) work_dir: PathBuf,
@@ -678,6 +684,9 @@ struct Linted {
     blockers: Vec<bosun_queue::ItemId>,
     /// The contract's `needs`: what the probes before a claim are of (#8).
     needs: Vec<String>,
+    /// The provider the card's sessions would run under ([`provider::of_card`]): what its
+    /// account holds are checked for before a claim (#299).
+    provider: String,
 }
 
 /// Why a loop ended ([`Loop::run_to_end`]).

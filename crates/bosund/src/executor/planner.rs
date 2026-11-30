@@ -111,6 +111,9 @@ impl Loop {
         let on_board: BTreeSet<u64> = changes.cards.iter().map(|c| c.id.0).collect();
         let mut cards = Vec::new();
         let mut bounced = Vec::new();
+        // The provider of each claimable Ready card (#299): its account's holds are checked
+        // before it is claimed.
+        let mut providers: BTreeMap<ItemId, String> = BTreeMap::new();
         for card in &changes.cards {
             let id = item_id(&repo_name, card.id);
             let free = stored.get(&id).is_none_or(|s| s.item.state == State::Ready);
@@ -126,6 +129,16 @@ impl Loop {
             {
                 bounced.push((card.clone(), linted.findings.clone()));
                 continue;
+            }
+            if let Some(linted) = &linted {
+                // Mutant (`mutant_loop_hold_before_provider`): the holds are checked for the
+                // default provider, whatever the card's.
+                let provider = if bosun_mutant::mutant!("mutant_loop_hold_before_provider") {
+                    super::DEFAULT_PROVIDER.to_owned()
+                } else {
+                    linted.provider.clone()
+                };
+                providers.insert(id.clone(), provider);
             }
             let blockers = linted.map_or_else(|| card.blocked_by.clone(), |l| l.blockers);
             cards.push(bosun_core::Card {
@@ -148,7 +161,22 @@ impl Loop {
             .map(|s| s.item.id.clone())
             .collect();
         let now = self.shared.deps.clock.wall_ms();
-        let plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
+        // The accounts that hold the repository are those of its Ready cards' providers; a card
+        // whose provider is held while another's is not waits, and the next one is claimed.
+        self.shared
+            .deps
+            .control
+            .set_providers(&repo_name, providers.values().cloned().collect());
+        let mut plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
+        let held = self.held_by_provider(&providers, now);
+        if !held.is_empty() {
+            for card in &mut cards {
+                if held.contains(&card.item) {
+                    card.ready = false;
+                }
+            }
+            plan.claim = bosun_core::plan(&cards, &satisfied, &self.gates(now), now).claim;
+        }
         // Published before the bounces below are written, so a Needs-you comment rendered for
         // one of them already names the cards waiting on it (the bounces change no blocker's
         // `satisfied`).
@@ -217,7 +245,8 @@ impl Loop {
                 .deps
                 .blockers
                 .set_probing(&repo_name, Vec::new());
-            if self.gates(now).hold(&repo_name, now).is_none() {
+            // Not drained while a card waits on its provider's account.
+            if self.gates(now).hold(&repo_name, now).is_none() && held.is_empty() {
                 self.ready_drained().await;
             }
             return;
@@ -436,6 +465,26 @@ impl Loop {
         true
     }
 
+    /// The cards of `providers` (each card's provider) whose provider's account holds them at
+    /// `now`, while the repository itself is not held (#299): with cards of several providers,
+    /// a held one waits and another is claimed. Empty when the repository is held, which holds
+    /// every card already.
+    fn held_by_provider(&self, providers: &BTreeMap<ItemId, String>, now: i64) -> BTreeSet<ItemId> {
+        let repo = &self.shared.options.repo;
+        let Some(identity) = self.identity_name() else {
+            return BTreeSet::new();
+        };
+        if self.gates(now).hold(repo, now).is_some() {
+            return BTreeSet::new();
+        }
+        let control = &self.shared.deps.control;
+        providers
+            .iter()
+            .filter(|(_, provider)| control.hold_of(&identity, repo, provider, now).is_some())
+            .map(|(item, _)| item.clone())
+            .collect()
+    }
+
     /// The static lint of a Ready card, cached until its body or its labels change.
     pub(super) async fn lint(
         &mut self,
@@ -461,17 +510,34 @@ impl Loop {
         let card_owned = card.clone();
         let resources = lint_resources(repo, &self.shared.deps.leases.names());
         let presets = self.shared.preset_names();
-        let repo = repo.clone();
+        let repo_owned = repo.clone();
         let on_board = on_board.clone();
         let lint = blocking(move || {
-            claim::static_lint(&card_owned, &repo, &on_board, &resources, &presets)
+            claim::static_lint(&card_owned, &repo_owned, &on_board, &resources, &presets)
         })
         .await;
+        // The provider its sessions would run under (#299), and whether it can run here.
+        let (provider, refusal) = match lint.contract.as_ref() {
+            Some(contract) => {
+                let asked = super::session::session_asked(
+                    contract,
+                    &card.labels,
+                    &self.shared.presets,
+                    repo,
+                );
+                let refusal = super::provider::refusal(&asked, contract, &self.shared.options);
+                (asked.provider, refusal)
+            }
+            None => (super::DEFAULT_PROVIDER.to_owned(), None),
+        };
+        let mut findings: Vec<String> = lint.findings.iter().map(ToString::to_string).collect();
+        findings.extend(refusal.clone());
         let linted = Linted {
             body: card.body.clone(),
             labels: card.labels.clone(),
-            claimable: lint.claimable(),
-            findings: lint.findings.iter().map(ToString::to_string).collect(),
+            claimable: lint.claimable() && refusal.is_none(),
+            findings,
+            provider,
             blockers: lint
                 .contract
                 .as_ref()

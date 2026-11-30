@@ -1,0 +1,261 @@
+//! The provider of a claim (#299): a card runs under its preset's provider (else its `runner`,
+//! else `claude`), with that provider's runner and program, under that provider's account
+//! holds, and a recovered claim keeps it.
+//!
+//! The daemon has no runner but Claude's yet, so these scenes serve a second provider, `codex`,
+//! through the harness's own mapping ([`Scene::providers`], [`Scene::agent_of`]): the same fake
+//! agent read by the Claude runner, behind a shim of the provider's name that passes
+//! `--fake-provider codex`, so the argv a script writes shows which program ran. Nothing in
+//! the daemon registers it. A scene that leaves the mapping out has a `codex` provider with no
+//! runner.
+
+use super::effort::{flag_of, run_to_done};
+use super::shim::{LIMIT, Reap, causes, processes};
+use super::*;
+
+/// The scene's configuration with the identity's Codex home and two presets: `medium`, a
+/// Claude preset every unlabelled card gets, and `fast`, a Codex one.
+fn two_providers(scene: &Scene) -> String {
+    format!(
+        "{}\n[identity.test.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\n\n\
+         [identity.test.preset.fast]\nprovider = 'codex'\nmodel = 'gpt'\n",
+        scene.config_text("'docs/frozen'")
+    )
+}
+
+/// `scene` with a Codex home for its identity (written before its configuration is) and, when
+/// `served`, the second provider `codex` served by the fake agent.
+fn with_codex(scene: &mut Scene, served: bool) {
+    let home = scene.path("codex");
+    std::fs::create_dir_all(&home).unwrap();
+    scene.identity_more = format!("codex_home = '{}'\n", home.display());
+    if served {
+        scene.providers = vec!["codex".to_owned()];
+    }
+    std::fs::write(&scene.config_path, two_providers(scene)).unwrap();
+}
+
+/// A card labelled `labels`.
+fn labelled(n: u64, labels: &[&str]) -> Card {
+    let mut card = card(n, "Card", &format!("test -f file{n}.txt"), "Item.");
+    card.labels = labels.iter().map(|&l| l.to_owned()).collect();
+    card
+}
+
+/// Card 1 has no label and runs under `medium`'s Claude, card 2 is labelled `fast` and runs
+/// under Codex: each session is spawned with its provider's program (only card 2's argv has
+/// `--fake-provider codex`), and each run row names its provider
+/// (`mutant_loop_runner_of_default` spawns card 2 with the Claude program).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_runs_under_its_presets_provider() {
+    let mut scene = Scene::new().await;
+    with_codex(&mut scene, true);
+    scene.write_board(&[labelled(1, &[]), labelled(2, &["fast"])]);
+    run_to_done(&scene, &[1, 2]).await;
+
+    assert_eq!(flag_of(&scene, 1, "--fake-provider"), None);
+    assert_eq!(
+        flag_of(&scene, 2, "--fake-provider").as_deref(),
+        Some("codex")
+    );
+    for (n, provider) in [(1, "claude"), (2, "codex")] {
+        let runs = scene.runs(n).await;
+        assert!(!runs.is_empty(), "item {n}");
+        assert!(
+            runs.iter().all(|r| r.provider == provider),
+            "item {n}: {runs:?}"
+        );
+    }
+}
+
+/// The Codex account of the identity is held by its window limit. Card 1 (Codex, first on the
+/// board) waits: never claimed, no run. Card 2 (Claude) is claimed and runs to Done; then,
+/// with only the Codex card left, the repository is held as a whole
+/// (`mutant_loop_hold_before_provider` checks card 1's hold for Claude, so it is claimed and
+/// run).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_provider_leaves_the_other_providers_card_eligible() {
+    let mut scene = Scene::new().await;
+    with_codex(&mut scene, true);
+    let until = scene.clock.wall_ms() + 24 * 3_600_000;
+    scene.control.set_limit("test", "codex", until);
+    scene.write_board(&[labelled(1, &["fast"]), labelled(2, &[])]);
+    for n in [1, 2] {
+        scene.script(n, &[format!("commit file{n}.txt x")]);
+    }
+    let (task, watcher) = scene.start(None);
+    // Card 2 ends, or card 1 is claimed (then card 2 would wait behind it): either ends the wait.
+    let claimed = |state: Option<State>| !matches!(state, None | Some(State::Ready));
+    let mut state = None;
+    wait_for(
+        "card 2 to end or card 1 to be claimed",
+        Duration::from_secs(90),
+        async || {
+            state = scene.state(2).await;
+            terminal(state) || claimed(scene.state(1).await)
+        },
+    )
+    .await;
+    // A few more polls, in which card 1 would be claimed if its hold were not its own.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let now = scene.clock.wall_ms();
+    let repo_hold = scene.control.hold("test", "demo", now);
+    let first = scene.state(1).await;
+    task.abort();
+    watcher.abort();
+
+    assert!(!claimed(first), "card 1 was claimed: {first:?}");
+    assert_eq!(scene.runs(1).await, Vec::new(), "card 1 never ran");
+    assert_eq!(state, Some(State::Done(Outcome::Pass)));
+    assert_eq!(
+        scene.control.hold_of("test", "demo", "codex", now),
+        Some(bosun_core::Hold::Limit)
+    );
+    // Only the Codex card is left in Ready: the Codex account holds the repository as a whole,
+    // as Claude's holds a repository of Claude cards.
+    assert_eq!(repo_hold, Some(bosun_core::Hold::Limit));
+}
+
+/// A Codex card in worktree mode: its session writes a start file and waits for a release.
+/// The loop stops gracefully (the session runs on under its shim), a new loop re-attaches it,
+/// and the release lets it end at a window limit whose reset is an hour ahead. The re-attached
+/// session is read and its exit classified as the Codex provider's: the limit holds the Codex
+/// account, not the Claude one, the stored window is Codex's, and the item parks on the limit
+/// (`mutant_loop_provider_not_stored` reads the recovered claim as Claude's: the limit holds
+/// the Claude account).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovered_claim_reattaches_with_its_provider() {
+    let mut scene = Scene::with_worktrees(None).await;
+    with_codex(&mut scene, true);
+    let p = |name: &str| scene.path(name).display().to_string();
+    // The limit fixture with its reset an hour ahead of the scene's clock.
+    let reset_s = scene.clock.wall_ms() / 1000 + 3600;
+    let fixture = std::fs::read_to_string(Scene::stream("limit-reset.jsonl"))
+        .unwrap()
+        .replace("946706400", &reset_s.to_string());
+    std::fs::write(scene.path("limit.jsonl"), fixture).unwrap();
+    scene.write_board(&[labelled(1, &["fast"])]);
+    scene.script(
+        1,
+        &[
+            format!("write {} started", p("started")),
+            format!("wait {}", p("release")),
+            format!("replay {}", p("limit.jsonl")),
+            "exit 1".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&scene.path("started")).await;
+    let mut row = None;
+    wait_for("the shim's row with its pid", LIMIT, async || {
+        row = processes(&scene, 1).await.into_iter().next();
+        row.as_ref().is_some_and(|r| r.pid != 0)
+    })
+    .await;
+    let record = bosun_proc::shim::Record::read(Path::new(&row.unwrap().record_path)).unwrap();
+    let _reap = Reap(record.child);
+
+    // The graceful stop: the configuration's sender goes, the loop leaves its `while`.
+    watcher.abort();
+    let _ = watcher.await;
+    tokio::time::timeout(LIMIT, task)
+        .await
+        .expect("the loop ends at the stop")
+        .unwrap();
+
+    let (task, watcher) = scene.start(None);
+    wait_for("the re-attach", LIMIT, async || {
+        scene.state(1).await == Some(State::Running)
+            && causes(&scene, 1).await.iter().any(|c| c == "reattached")
+    })
+    .await;
+    std::fs::write(scene.path("release"), "").unwrap();
+    let mut parked = None;
+    wait_for("the limit to park the item", LIMIT, async || {
+        parked = match scene.state(1).await {
+            Some(State::Parked(park)) => Some(park),
+            _ => None,
+        };
+        parked.is_some()
+    })
+    .await;
+    let now = scene.clock.wall_ms();
+    let (codex, claude) = (
+        scene.control.limit_until("test", "codex", now),
+        scene.control.limit_until("test", "claude", now),
+    );
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(parked.unwrap().reason, ParkReason::Limit);
+    assert_eq!(codex, Some(reset_s * 1000), "the Codex account is held");
+    assert_eq!(claude, None, "the Claude account is not held");
+    let windows = scene.store.reader().limit_windows(0).await.unwrap();
+    assert_eq!(
+        windows
+            .iter()
+            .map(|w| w.provider.as_str())
+            .collect::<Vec<_>>(),
+        ["codex"],
+        "{windows:?}"
+    );
+    let runs = scene.runs(1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].provider, "codex");
+}
+
+/// No runner serves `codex` here. Card 1 is labelled `fast`, a Codex preset: it is refused,
+/// with a reason that names the provider. Card 2 has no label, so it gets `medium` (Claude),
+/// and names `runner = "agy"`: the preset and the `runner` disagree, and it is refused naming
+/// both. Each goes where a lint refusal goes (Needs you, lint), and nothing is ever spawned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_of_a_provider_without_a_runner_is_refused_with_the_reason() {
+    let mut scene = Scene::new().await;
+    with_codex(&mut scene, false);
+    let mut agy = labelled(2, &[]);
+    agy.body = agy
+        .body
+        .replace("verdict = ", "runner = \"agy\"\nverdict = ");
+    scene.write_board(&[labelled(1, &["fast"]), agy]);
+    for n in [1, 2] {
+        scene.script(n, &[format!("commit file{n}.txt x")]);
+    }
+    let (task, watcher) = scene.start(None);
+    let states = [
+        ended(&scene, 1, Duration::from_secs(60)).await,
+        ended(&scene, 2, Duration::from_secs(60)).await,
+    ];
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(states, [State::NeedsYou(Reason::Lint); 2]);
+    for n in [1, 2] {
+        // The run row is written before every spawn.
+        assert_eq!(scene.runs(n).await, Vec::new(), "item {n} never spawned");
+    }
+    let cards = scene.cards();
+    let said = |n: u64| {
+        cards
+            .iter()
+            .find(|c| c.id.0 == n)
+            .unwrap()
+            .comments
+            .iter()
+            .map(|c| c.body.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let one = said(1);
+    assert!(
+        one.contains("provider \\`codex\\`") && one.contains("no runner"),
+        "{one}"
+    );
+    let two = said(2);
+    assert!(
+        two.contains("preset \\`medium\\`")
+            && two.contains("provider \\`claude\\`")
+            && two.contains("names \\`agy\\`"),
+        "{two}"
+    );
+}

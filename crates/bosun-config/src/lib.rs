@@ -163,7 +163,9 @@
 //! - `identity.<name>.preset.<label>` (#9): a preset, picked by a card whose label equals
 //!   `<label>` exactly (case-sensitive); a card without such a label gets `medium` (#277).
 //!   `provider` (required) is one of [`PRESET_PROVIDERS`], the providers that have a runner:
-//!   only `claude`, the identity's Claude account; `model` (required) is a non-empty word;
+//!   `claude` (the identity's Claude account) or `codex` (its Codex account, which needs the
+//!   identity's `codex_home`; until the daemon has a Codex runner, a card resolving to `codex`
+//!   is refused at claim, #299); `model` (required) is a non-empty word;
 //!   `effort` (optional) is one of [`bosun_core::EFFORT_LEVELS`]. An unknown key is refused, so
 //!   that a misspelt `effort` cannot run without it. The presets are read at daemon start: a
 //!   change takes effect at the next daemon start. The repository hash covers the presets of
@@ -425,8 +427,10 @@ pub struct Identity {
     pub reserve_pct: Option<u8>,
 }
 
-/// The providers a preset may name: those that have a runner. Only `claude` now (#9, #10).
-pub const PRESET_PROVIDERS: &[&str] = &["claude"];
+/// The providers a preset may name (#9, #10, #299): `claude`, and `codex`, which needs the
+/// identity's `codex_home`. Whether the daemon has a runner for one is the daemon's to say, at
+/// claim.
+pub const PRESET_PROVIDERS: &[&str] = &["claude", "codex"];
 
 /// `[identity.<name>.preset.<label>]`: what a card's label picks (#9), a runner (a provider of
 /// the identity), a model and an effort level.

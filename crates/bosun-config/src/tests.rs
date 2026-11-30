@@ -2022,14 +2022,15 @@ fn a_preset_is_read_per_identity_and_checked() {
     assert!(none.identities["personal"].presets.is_empty());
 
     let path = "identity.personal.preset.high";
-    let codex = problems(&with_preset(
-        "[identity.personal.preset.high]\nprovider = 'codex'\nmodel = 'opus'\n",
+    let agy = problems(&with_preset(
+        "[identity.personal.preset.high]\nprovider = 'agy'\nmodel = 'opus'\n",
     ));
     assert!(
-        codex.iter().any(|p| p.contains(&format!("{path}.provider"))
-            && p.contains("codex")
-            && p.contains("claude")),
-        "{codex:?}"
+        agy.iter().any(|p| p.contains(&format!("{path}.provider"))
+            && p.contains("agy")
+            && p.contains("claude")
+            && p.contains("codex")),
+        "{agy:?}"
     );
     for (table, key) in [
         ("model = 'opus'\n", "provider"),
@@ -2070,6 +2071,35 @@ fn a_preset_is_read_per_identity_and_checked() {
             .any(|p| p.contains("identity.personal.preset.two words")),
         "{spaced:?}"
     );
+}
+
+#[test]
+fn a_codex_preset_needs_the_identitys_codex_home() {
+    let codex = "[identity.personal.preset.fast]\nprovider = 'codex'\nmodel = 'gpt'\n";
+    let found = problems(&with_preset(codex));
+    assert!(
+        found.iter().any(|p| p.contains("identity.personal.preset.fast")
+            && p.contains("codex")
+            && p.contains("codex_home")),
+        "{found:?}"
+    );
+
+    let text = format!(
+        "[identity.personal]\n\
+         claude_config_dir = '{}'\n\
+         database = '{}'\n\
+         codex_home = '{}'\n\
+         [repo.bosun]\n\
+         path = '{}'\n\
+         identity = 'personal'\n\
+         {codex}",
+        abs("home/.claude"),
+        abs("data/personal.db"),
+        abs("home/.codex"),
+        abs("git/bosun"),
+    );
+    let config = parse(&text, &Local).unwrap();
+    assert_eq!(config.identities["personal"].presets["fast"].provider, "codex");
 }
 
 #[test]

@@ -422,6 +422,21 @@ impl Reader<'_> {
                 self.problem(at, format!("`{path}` has no `{key}`"));
             }
         }
+        // A Codex preset runs on the identity's Codex account (#299): without `codex_home` the
+        // identity has none. A `codex_home` that did not read is its own problem already.
+        if table.get("codex_home").is_none() {
+            for (label, preset) in &identity.presets {
+                if preset.provider == "codex" {
+                    self.problem(
+                        at,
+                        format!(
+                            "`{path}.preset.{label}` names the provider `codex`, and `{path}` \
+                             has no `codex_home`"
+                        ),
+                    );
+                }
+            }
+        }
         identity
     }
 

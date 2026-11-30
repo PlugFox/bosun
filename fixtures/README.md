@@ -10,6 +10,7 @@ file except Markdown and runs in CI; anything that does not match fails.
 | --- | --- | --- |
 | UUID-shaped ids (session ids, record `uuid`, `parentUuid`, `promptId`, `leafUuid`, the id of a `<synthetic>` message) | `00000000-0000-4000-8000-` and 12 digits | `00000000-0000-4000-8000-001100000000` |
 | Message, request and tool-use ids | `msg_`, `req_`, `toolu_` or `srvtoolu_`, 16 zeros, 8 digits | `msg_000000000000000001100001` |
+| Codex exec item ids (`item.id`) and rate-limit buckets (`limit_id`) | `item_` and a counter; `codex` or `codex_<name>` | `item_3`, `codex` |
 | Sub-agent ids | `a`, 8 zeros, 8 digits | `a0000000003100001` |
 | Timestamps | January 2000, UTC, milliseconds | `2000-01-01T00:00:01.000Z` |
 | Epoch milliseconds (`startTime`) | within January 2000 | `946857600000` |
@@ -125,3 +126,25 @@ class of each file, with its exit code, is the table in `each_fixture_classifies
 | 12 | `rate-limited.jsonl` | the same with a `rate_limit` API error (429, `rate_limit_error`) and an error result with 429; the only rate-limit event is allowed | rate limited: a short rate limit, not a window limit |
 
 Files 11 and 12 are case 53: their ids carry `053` (`53` in a message or tool-use id) where the others carry `052`, with sessions 1 and 2; their shapes are inferred, not observed.
+
+## `codex-stream/` and `codex/`: Codex CLI 0.172.0
+
+Captured on Windows with `codex exec --json` (#299, its comment "Card 0: probes on Windows"),
+then scrubbed onto the templates above: thread and turn ids are template UUIDs, paths are under
+`C:\fixture`, times are in January 2000, the local time of a limit's message is `1:00 AM`.
+The refusals came from a loopback mock of the Responses endpoint with retries off, the rest
+from a real session.
+
+| File | What it holds |
+| --- | --- |
+| `codex-stream/fresh-mcp-call.jsonl` | a fresh turn that calls the `bosun` MCP server's `ask_question` (an `mcp_tool_call` item) |
+| `codex-stream/fresh-sandbox-denial.jsonl` | two shell commands; the second, `git add`, fails on the linked worktree's `index.lock` (`command_execution`, `status: failed`) |
+| `codex-stream/resume.jsonl` | `exec resume <thread> -`: the same `thread_id`; `turn.completed.usage` is cumulative over the thread |
+| `codex-stream/limit-with-reset.jsonl` | a window limit with a reset: exit 1, `error`, then `turn.failed`; the reset is only in local time |
+| `codex-stream/limit-without-reset.jsonl` | a window limit without a reset |
+| `codex-stream/throttle.jsonl` | a plain 429 after the retries |
+| `codex-stream/overload.jsonl` | a 503 |
+| `codex-stream/unauthorized.jsonl` | a 401 (API key) |
+| `codex-stream/startup-failure.stderr` | stderr of a run that failed before any event (stdout empty, exit 1) |
+| `codex-stream/resume-unknown-thread.stderr` | stderr of a resume of a thread with no rollout (stdout empty, exit 1) |
+| `codex/rollout-limit-with-reset.jsonl` | the rollout of `limit-with-reset`, trimmed to `session_meta`, `task_started`, the `token_count` with `rate_limits` (the reset in epoch seconds: `2000-01-02T01:00:00Z`) and `task_complete` |

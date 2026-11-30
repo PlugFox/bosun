@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"00000000-0000-4000-8000-002000000001"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the PowerShell command, then send the nonblocking Bosun question."}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"bosun","tool":"ask_question","arguments":{"text":"probe question","blocking":false},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"bosun","tool":"ask_question","arguments":{"text":"probe question","blocking":false},"result":{"content":[{"type":"text","text":"recorded: attempt 1"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"done\n\nThe PowerShell command was blocked by policy. Bosun recorded the nonblocking question."}}
+{"type":"turn.completed","usage":{"input_tokens":72546,"cached_input_tokens":53888,"cache_write_input_tokens":0,"output_tokens":158,"reasoning_output_tokens":0}}

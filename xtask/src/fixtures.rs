@@ -27,6 +27,10 @@ static UUID: LazyLock<Regex> = LazyLock::new(|| re(r"^00000000-0000-4000-8000-[0
 static PREFIXED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:msg|req|toolu|srvtoolu)_0{16}[0-9]{8}$"));
 static AGENT: LazyLock<Regex> = LazyLock::new(|| re(r"^a0{8}[0-9]{8}$"));
+/// The id of an item in a Codex exec stream: a counter within the turn, nothing identifying.
+static CODEX_ITEM: LazyLock<Regex> = LazyLock::new(|| re(r"^item_[0-9]{1,6}$"));
+/// A Codex rate-limit bucket (`limit_id`): a name, not an id.
+static CODEX_LIMIT: LazyLock<Regex> = LazyLock::new(|| re(r"^codex(?:_[a-z0-9]+)?$"));
 static TIMESTAMP: LazyLock<Regex> =
     LazyLock::new(|| re(r"^2000-01-[0-3][0-9]T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$"));
 /// Epoch milliseconds of January 2000, the only month fixtures live in.
@@ -76,7 +80,10 @@ fn is_id_key(key: &str) -> bool {
 }
 
 fn is_template_id(value: &str) -> bool {
-    UUID.is_match(value) || PREFIXED.is_match(value) || AGENT.is_match(value)
+    UUID.is_match(value)
+        || PREFIXED.is_match(value)
+        || AGENT.is_match(value)
+        || CODEX_ITEM.is_match(value)
 }
 
 /// Under `/fixture` or `C:\fixture` (either separator).
@@ -146,6 +153,7 @@ fn check_value(value: &Value, out: &mut Vec<String>) {
                     (k, Value::String(s)) if PATH_KEYS.contains(&k) && !is_synthetic_path(s) => {
                         out.push(format!("`{k}` {s:?} is not under a synthetic root"));
                     }
+                    ("limit_id", Value::String(s)) if CODEX_LIMIT.is_match(s) => {}
                     (k, Value::String(s)) if is_id_key(k) && !is_template_id(s) => {
                         out.push(format!("`{k}` {s:?} is not a template id"));
                     }
@@ -470,6 +478,12 @@ mod tests {
     fn templates_accept_their_own_examples() {
         assert!(is_template_id(SESSION));
         assert!(is_template_id("a0000000003100001"));
+        assert!(is_template_id("item_12"));
+        assert!(!is_template_id("item_3f9a"));
+        let mut found = Vec::new();
+        check_value(&serde_json::json!({"limit_id": "codex"}), &mut found);
+        check_value(&serde_json::json!({"limit_id": "a1b2c3"}), &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
         assert!(is_synthetic_path("/fixture"));
         assert!(is_synthetic_path("C:\\fixture\\x"));
         assert!(!is_synthetic_path("/fixtures/x"));

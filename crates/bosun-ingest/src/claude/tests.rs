@@ -229,6 +229,59 @@ fn unknown_types_are_skipped_and_counted() {
     );
 }
 
+/// #76: the record types Claude Code began to write in late 2026 are known, yield nothing and
+/// count as no drift. Mutant `mutant_ingest_new_types_unknown`: they are left out of the
+/// allowlist.
+#[test]
+fn new_record_types_are_known_and_unbilled() {
+    assert_eq!(KNOWN_TYPES[LATE_2026], "api-request");
+    let case = case("new-record-types");
+    let parsed = parse_case(&case);
+    let (key, batch) = &parsed.batches[0];
+    let bytes = std::fs::read(case.join("projects").join(key)).unwrap();
+    let types: Vec<String> = bytes
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let value: serde_json::Value = serde_json::from_slice(line).unwrap();
+            value["type"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(types.len(), batch.lines.len());
+
+    // The fixture holds one line of each new type, and only the prompt and `M3` besides.
+    let new: BTreeSet<&str> = types
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !matches!(*t, "user" | "assistant"))
+        .collect();
+    let want: BTreeSet<&str> = KNOWN_TYPES[LATE_2026..].iter().copied().collect();
+    assert_eq!(new, want);
+    assert_eq!(types.len(), want.len() + 2);
+
+    for (record_type, line) in types.iter().zip(&batch.lines) {
+        if new.contains(record_type.as_str()) {
+            assert_eq!(
+                line.outcome,
+                Outcome::Records(Vec::new()),
+                "{record_type} yields something or is not known"
+            );
+        }
+    }
+    assert_eq!(batch.skipped(), BTreeMap::new());
+    assert_eq!(batch.gaps().count(), 0);
+    assert_eq!(
+        batch.drift(Parser.usage_type()),
+        crate::line::Drift {
+            unknown: 0,
+            usage: 1,
+            unbilled: 0,
+        }
+    );
+    let messages = parsed.assembly.messages();
+    assert_eq!(messages.len(), 1);
+}
+
 #[test]
 fn usage_categories_are_taken_field_by_field() {
     let mut line = assistant_line("msg_000000000000000009000001", 5);

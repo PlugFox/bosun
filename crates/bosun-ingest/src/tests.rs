@@ -546,7 +546,7 @@ async fn tool_rows_carry_the_fields_of_parser_4() {
         .unwrap();
     assert_ne!(rows, []);
     for row in &rows {
-        assert_eq!(row.parser_version, 4, "{row:?}");
+        assert_eq!(row.parser_version, claude::PARSER_VERSION, "{row:?}");
         let called = row
             .call_ts_ms
             .unwrap_or_else(|| panic!("no call time: {row:?}"));
@@ -763,7 +763,7 @@ impl LineParser for PreviousVersion {
     }
 
     fn version(&self) -> u32 {
-        claude::PARSER_VERSION - 1
+        3
     }
 
     fn parse_line(&self, source: &Source, offset: u64, line: &[u8]) -> Outcome {
@@ -830,8 +830,8 @@ async fn new_columns(db: &Path) -> Vec<NewColumns> {
     rows
 }
 
-/// #210: rows of parser version 3 hold NULL in the new columns; a reingest with version 4
-/// fills them and moves no token. Mutant `mutant_ingest_result_time_from_call`: a result's
+/// #210: rows of parser version 3 hold NULL in the new columns; a reingest with version 4 or
+/// later fills them and moves no token. Mutant `mutant_ingest_result_time_from_call`: a result's
 /// time is its call's.
 #[tokio::test]
 async fn reingest_fills_the_new_columns_and_changes_no_token_sum() {
@@ -869,8 +869,7 @@ async fn reingest_fills_the_new_columns_and_changes_no_token_sum() {
         conn.close().await.unwrap();
         versions
     };
-    assert_eq!(claude::PARSER_VERSION, 4);
-    assert_eq!(versions, [4]);
+    assert_eq!(versions, [i64::from(claude::PARSER_VERSION)]);
     let after = new_columns(&bench.db()).await;
     assert_eq!(after.len(), before.len());
     for call in &after {

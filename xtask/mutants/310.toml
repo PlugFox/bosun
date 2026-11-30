@@ -1,0 +1,6 @@
+# #310: the record types Claude Code began to write in late 2026 are known (#76).
+[[mutant]]
+name = "mutant_ingest_new_types_unknown"
+breaks = "the new record types are counted as unknown: a transcript of them reports drift"
+package = "bosun-ingest"
+test = "claude::tests::new_record_types_are_known_and_unbilled"

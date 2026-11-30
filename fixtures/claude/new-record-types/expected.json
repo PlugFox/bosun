@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "sessions": [
+    { "session": "00000000-0000-4000-8000-013100000000", "agent": null, "messages": 1, "input": 2, "cache_write_5m": 30, "cache_write_1h": 0, "cache_read": 5000, "output": 600 }
+  ],
+  "repos": [
+    { "repo": "/fixture/repo-a", "messages": 1, "input": 2, "cache_write_5m": 30, "cache_write_1h": 0, "cache_read": 5000, "output": 600 }
+  ],
+  "total": { "messages": 1, "input": 2, "cache_write_5m": 30, "cache_write_1h": 0, "cache_read": 5000, "output": 600 }
+}

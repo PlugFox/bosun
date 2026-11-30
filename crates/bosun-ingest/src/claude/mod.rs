@@ -52,7 +52,9 @@ pub const PROVIDER: &str = "claude";
 ///   the kinds `exec` and `unknown` (#76).
 /// - 4: a shell call carries its command's fingerprint and redacted text; a call its time; a
 ///   result its time and its media bytes (#210).
-pub const PARSER_VERSION: u32 = 4;
+/// - 5: the record types of late 2026 are known, not counted as unknown: a file's stored
+///   drift counts are only recounted when it is read again from zero (#76).
+pub const PARSER_VERSION: u32 = 5;
 
 /// The record types this parser knows. Any other type is skipped and counted.
 pub const KNOWN_TYPES: &[&str] = &[
@@ -73,7 +75,52 @@ pub const KNOWN_TYPES: &[&str] = &[
     "queue-operation",
     "attachment",
     "progress",
+    // Records with nothing to bill that Claude Code began to write in late 2026 (#76), from
+    // `KNOWN_TYPES[LATE_2026]` on.
+    //
+    // The request sent to the API: its parameters, digest and shape hash.
+    "api-request",
+    // A content-addressed body (`hash`, `message`) an `api-request` refers to.
+    "api-request-blob",
+    // A versioned request shape, keyed by the `shapeHash` requests carry.
+    "api-request-shape",
+    // A latched session flag (`atis`).
+    "atis-latch",
+    // The account and organization that own the session.
+    "session-owner",
+    // A change of the session's permission mode.
+    "permission-mode",
+    // The tools the session has used.
+    "tools-used",
+    // A snapshot of data-flow records.
+    "data-flow-records",
+    // A change to a tracked file's backup since the last file-history snapshot.
+    "file-history-delta",
+    // A pull request linked to the session.
+    "pr-link",
+    // A link to an external frame (title, path, artifact count).
+    "frame-link",
+    // The state of the monitor of comments on the session's artifacts.
+    "artifact-comment-monitor",
+    // The ledger of automatic reactions to the session's artifacts.
+    "artifact-autoreact-ledger",
 ];
+
+/// The index in [`KNOWN_TYPES`] of the first record type Claude Code began to write in late
+/// 2026 (#76).
+pub const LATE_2026: usize = 15;
+
+/// Whether `record_type` is known and yields nothing.
+fn known_without_usage(record_type: &str) -> bool {
+    // Mutant (`mutant_ingest_new_types_unknown`): the types of late 2026 are left out of the
+    // allowlist and counted as unknown.
+    let known = if bosun_mutant::mutant!("mutant_ingest_new_types_unknown") {
+        &KNOWN_TYPES[..LATE_2026]
+    } else {
+        KNOWN_TYPES
+    };
+    known.contains(&record_type)
+}
 
 /// The parser of Claude Code transcript lines.
 #[derive(Debug, Clone, Copy, Default)]
@@ -250,7 +297,7 @@ fn parse_line(source: &Source, offset: u64, line: &[u8]) -> (Outcome, Option<i64
         "assistant" => assistant(source, &object),
         "user" => user(source, &object, ts_ms),
         "cost-state" => cost_state(source, offset, &object),
-        known if KNOWN_TYPES.contains(&known) => Ok(Vec::new()),
+        known if known_without_usage(known) => Ok(Vec::new()),
         unknown => {
             let skipped = Outcome::Skipped {
                 record_type: unknown.to_owned(),

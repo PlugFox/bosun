@@ -46,7 +46,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, now_ms: i64) {
             crate::session::draw(frame, session, body, daemon_now);
         }
         Tab::Tokens => crate::tokens::draw(frame, app, body),
-        Tab::Resources => resources(frame, app, body),
+        Tab::Resources => resources(frame, app, body, now_ms),
     }
     let said = app.message.as_deref().unwrap_or("");
     frame.render_widget(Paragraph::new(clip(said, message.width)), message);
@@ -143,6 +143,30 @@ pub(crate) fn duration(ms: i64) -> String {
         3600..86_400 => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
         _ => format!("{}d{:02}h", s / 86_400, s % 86_400 / 3600),
     }
+}
+
+/// A sampled device's reading line under its row (#11 B): `reading <age> ago: <summary>;
+/// sampled in <took> ms every <every> s (<share>%)`, or `lost <age> ago: <detail>`.
+fn reading_line(reading: &bosun_api::DeviceReadingView, now_ms: i64) -> String {
+    let age = duration(now_ms - reading.at_ms);
+    if reading.state == "lost" {
+        return format!("    lost {age} ago: {}", reading.summary);
+    }
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a share of a period, shown to two decimals"
+    )]
+    let share = if reading.every_ms == 0 {
+        0.0
+    } else {
+        reading.took_ms as f64 * 100.0 / reading.every_ms as f64
+    };
+    format!(
+        "    reading {age} ago: {}; sampled in {} ms every {} s ({share:.2}%)",
+        reading.summary,
+        reading.took_ms,
+        reading.every_ms / 1000,
+    )
 }
 
 /// A size on disk in human units: bytes below 1 KiB, else KiB, MiB or GiB with one decimal.
@@ -453,7 +477,7 @@ fn queue(frame: &mut Frame<'_>, app: &App, area: Rect) {
 /// capacity, waiting requests, holders, and `[quarantined: <failure>]` or `[watched]` for an
 /// instance a run may have taken off the bus, #206) and its worktrees on disk or quarantined (item, state,
 /// size, path). Read-only: no key acts on a row.
-fn resources(frame: &mut Frame<'_>, app: &App, area: Rect) {
+fn resources(frame: &mut Frame<'_>, app: &App, area: Rect, now_ms: i64) {
     let mut lines = Vec::new();
     for (name, view) in &app.identities {
         let heading = match (&view.resources, &view.resources_error) {
@@ -503,6 +527,15 @@ fn resources(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 r.waiting,
             );
             lines.push(Line::raw(clip(&text, area.width)));
+            // A sampled device's last reading or its loss (#11 B), with the sampling's share
+            // of its period. Mutant (`mutant_tui_device_reading_unshown`): no reading line.
+            if let Some(reading) = r
+                .reading
+                .as_ref()
+                .filter(|_| !cfg!(mutant = "mutant_tui_device_reading_unshown"))
+            {
+                lines.push(Line::raw(clip(&reading_line(reading, now_ms), area.width)));
+            }
         }
         lines.push(Line::styled(
             format!(
@@ -762,6 +795,7 @@ pub(crate) mod tests {
                     holders: Vec::new(),
                     waiting: 0,
                     quarantine: None,
+                    reading: None,
                 },
                 bosun_api::ResourceView {
                     name: "rig".to_owned(),
@@ -771,6 +805,7 @@ pub(crate) mod tests {
                     holders: vec!["item alpha#3".to_owned()],
                     waiting: 1,
                     quarantine: None,
+                    reading: None,
                 },
             ],
             worktrees: vec![bosun_api::WorktreeView {
@@ -849,6 +884,58 @@ pub(crate) mod tests {
         assert!(rig.trim_end().ends_with("- [quarantined: exit 1]"), "{rig}");
         let cache = row("cache");
         assert!(cache.trim_end().ends_with("- [watched]"), "{cache}");
+    }
+
+    /// #11 B: a sampled device's row is followed by its last reading with the sampling's share
+    /// of its period, or by its loss; a device never sampled has no such line.
+    /// `mutant_tui_device_reading_unshown` draws neither.
+    #[test]
+    fn the_resources_tab_shows_a_devices_last_reading_or_its_loss() {
+        let mut app = app();
+        let mut list = resources("personal");
+        list.resources[1].reading = Some(bosun_api::DeviceReadingView {
+            at_ms: NOW - 12_000,
+            state: "device".to_owned(),
+            summary: "battery 82%".to_owned(),
+            took_ms: 120,
+            every_ms: 30_000,
+        });
+        app.identities[0].1.resources = Some(list.clone());
+        assert_eq!(app.on_key(Key::Char('5')), None);
+        let text = screen(&app, NOW);
+        let line = |text: &str, prefix: &str| {
+            let lines: Vec<&str> = text.lines().collect();
+            let rig = lines
+                .iter()
+                .position(|l| l.trim_start().starts_with("rig "))
+                .unwrap_or_else(|| panic!("no row of rig:\n{text}"));
+            let next = lines.get(rig + 1).copied().unwrap_or_default().trim_end();
+            assert!(next.trim_start().starts_with(prefix), "{next}\n{text}");
+            next.trim().to_owned()
+        };
+        assert_eq!(
+            line(&text, "reading"),
+            "reading 12s ago: battery 82%; sampled in 120 ms every 30 s (0.40%)"
+        );
+        let readings = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("reading "))
+            .count();
+        assert_eq!(readings, 1, "cache was never sampled:\n{text}");
+
+        list.resources[1].reading = Some(bosun_api::DeviceReadingView {
+            at_ms: NOW - 3_000,
+            state: "lost".to_owned(),
+            summary: "error: device 'FIXTURE0001' not found".to_owned(),
+            took_ms: 15,
+            every_ms: 30_000,
+        });
+        app.identities[0].1.resources = Some(list);
+        let text = screen(&app, NOW);
+        assert_eq!(
+            line(&text, "lost"),
+            "lost 3s ago: error: device 'FIXTURE0001' not found"
+        );
     }
 
     #[test]

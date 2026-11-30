@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO device_sample (resource, serial, item_key, ts_ms, took_ms, state, detail,\n             thermal_status, zone_max_c, zones, cpu_khz_max, mem_total_kb, mem_available_kb,\n             battery_c, battery_level)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "59d6f2e61e8370c7984fa106e0d44746fac95003df12fcb078478ef89bcf753d"
+}

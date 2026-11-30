@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
+use crate::device::{self, DeviceSample};
 use crate::error::{Error, from_db, to_db};
 use crate::heat;
 use crate::limit::{self, LimitWindow};
@@ -338,6 +339,11 @@ pub enum Write {
     /// reset again keeps one row with the earlier start, and `reported` wins over `inferred`.
     /// The kind is cut to [`crate::LIMIT_KIND_CAP`] characters; an empty one is `other`.
     LimitWindow(LimitWindow),
+    /// A sample of a device an item held (#11 B).
+    DeviceSample(DeviceSample),
+    /// Deletes the device samples taken before `before_ms`: the retention of
+    /// `[retention] device_samples` (#11 B).
+    PruneDeviceSamples { before_ms: i64 },
     /// Mutant `mutant_ingest_reingest_truncates` (#21): deletes every ingested row, as a
     /// reingest that truncates before it rebuilds would.
     #[cfg(mutant = "mutant_ingest_reingest_truncates")]
@@ -692,6 +698,8 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
             heat::failed(conn, &repo, at_ms, &error).await
         }
         Write::LimitWindow(window) => limit::store(conn, &window).await,
+        Write::DeviceSample(sample) => device::store(conn, &sample).await,
+        Write::PruneDeviceSamples { before_ms } => device::prune(conn, before_ms).await,
         #[cfg(mutant = "mutant_ingest_reingest_truncates")]
         Write::Truncate => {
             conn.execute(

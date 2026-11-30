@@ -22,6 +22,8 @@
 //!   evaluation of each repository, its watermark and its last error ([`HeatEvaluationRow`]).
 //! - Stage 4's limit windows (#10): one row per window of a provider seen at its limit, its
 //!   observed start and its reset ([`LimitWindow`]).
+//! - Stage 5's device samples (#11 B): one row per adb sample of a device an item held, pruned
+//!   by `[retention] device_samples` ([`DeviceSample`]).
 //! - Readers use a read-only pool ([`Reader`]). Every derived number (cost, eqv) is computed at
 //!   query time from raw token counts and the price rows.
 //!
@@ -46,6 +48,7 @@
 
 mod activity;
 mod annotation;
+mod device;
 mod error;
 mod heat;
 mod limit;
@@ -60,6 +63,7 @@ mod writer;
 
 pub use activity::RecentSession;
 pub use annotation::AnnotationRow;
+pub use device::{DeviceSample, DeviceState};
 pub use error::Error;
 pub use heat::{ERROR_CAP as HEAT_ERROR_CAP, HeatEvaluationRow};
 pub use limit::{KIND_CAP as LIMIT_KIND_CAP, LimitWindow, Spend, WindowSource};

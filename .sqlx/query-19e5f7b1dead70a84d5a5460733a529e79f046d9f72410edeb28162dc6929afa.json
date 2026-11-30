@@ -1,0 +1,194 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT resource, serial, item_key, ts_ms, took_ms, state, detail, thermal_status,\n                    zone_max_c, zones, cpu_khz_max, mem_total_kb, mem_available_kb, battery_c,\n                    battery_level\n             FROM device_sample\n             WHERE resource = ? AND ts_ms >= ?\n             ORDER BY ts_ms, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "resource",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "resource"
+          }
+        }
+      },
+      {
+        "name": "serial",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "serial"
+          }
+        }
+      },
+      {
+        "name": "item_key",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "item_key"
+          }
+        }
+      },
+      {
+        "name": "ts_ms",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "ts_ms"
+          }
+        }
+      },
+      {
+        "name": "took_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "took_ms"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "detail",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "detail"
+          }
+        }
+      },
+      {
+        "name": "thermal_status",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "thermal_status"
+          }
+        }
+      },
+      {
+        "name": "zone_max_c",
+        "ordinal": 8,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "zone_max_c"
+          }
+        }
+      },
+      {
+        "name": "zones",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "zones"
+          }
+        }
+      },
+      {
+        "name": "cpu_khz_max",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "cpu_khz_max"
+          }
+        }
+      },
+      {
+        "name": "mem_total_kb",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "mem_total_kb"
+          }
+        }
+      },
+      {
+        "name": "mem_available_kb",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "mem_available_kb"
+          }
+        }
+      },
+      {
+        "name": "battery_c",
+        "ordinal": 13,
+        "type_info": "Float",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "battery_c"
+          }
+        }
+      },
+      {
+        "name": "battery_level",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device_sample",
+            "name": "battery_level"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "19e5f7b1dead70a84d5a5460733a529e79f046d9f72410edeb28162dc6929afa"
+}

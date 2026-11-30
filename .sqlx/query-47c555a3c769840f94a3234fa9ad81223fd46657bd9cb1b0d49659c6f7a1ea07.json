@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM device_sample WHERE ts_ms < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "47c555a3c769840f94a3234fa9ad81223fd46657bd9cb1b0d49659c6f7a1ea07"
+}

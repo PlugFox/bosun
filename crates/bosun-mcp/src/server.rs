@@ -1,5 +1,13 @@
 //! The MCP side: JSON-RPC 2.0 over newline-delimited stdio, as the MCP specification's stdio
-//! transport defines it, with the three tools of #7.
+//! transport defines it, with the three tools of #7, and a fourth, `commit`, only when asked.
+//!
+//! `commit` (#299) is offered only by a server started with `--commit-tool`: the daemon passes
+//! it to a session whose agent cannot commit itself, a Codex session, whose sandbox refuses
+//! the linked worktree's gitdir (`index.lock`: permission denied) while ordinary writes in the
+//! worktree work. The server runs outside that sandbox but commits nothing itself: the call
+//! goes to `agent.commit`, and the daemon commits in the attempt's checkout as the session
+//! would have. Without the flag `tools/list` is the three tools and a `commit` call is an
+//! unknown tool, so a Claude session, which commits itself, never sees it.
 //!
 //! Handled: `initialize`, `notifications/initialized` (and every other notification, ignored),
 //! `ping`, `tools/list` and `tools/call`. Any other request is answered with "method not
@@ -50,6 +58,8 @@ pub(crate) enum Call {
     },
     /// `note` → `agent.note`.
     Note { text: String },
+    /// `commit` → `agent.commit`, only with `--commit-tool`.
+    Commit { message: String },
 }
 
 /// Where a tool call goes: the daemon's `agent.*` methods, or a fake in the tests.
@@ -58,8 +68,9 @@ pub(crate) trait Agent {
     async fn call(&mut self, call: Call) -> Result<AgentAck, String>;
 }
 
-/// The tools, as `tools/list` returns them: exactly these three (#7). There is no `done`.
-pub(crate) fn tools() -> Vec<Value> {
+/// The tools, as `tools/list` returns them: exactly these three (#7), and `commit` when
+/// `commit_tool` (#299). There is no `done`.
+pub(crate) fn tools(commit_tool: bool) -> Vec<Value> {
     #[allow(unused_mut)]
     let mut tools = vec![
         json!({
@@ -120,6 +131,30 @@ pub(crate) fn tools() -> Vec<Value> {
             }
         }),
     ];
+    // Mutant (`mutant_mcp_commit_tool_always`): `commit` is listed without the flag.
+    if commit_tool || bosun_mutant::mutant!("mutant_mcp_commit_tool_always") {
+        tools.push(json!({
+            "name": "commit",
+            "title": "Commit the work",
+            "description": "Commit every change in the working tree (git add -A, then git \
+                commit) with this message. The daemon commits for you, as your own commit would \
+                be, since your sandbox cannot write the repository's git directory: use this \
+                instead of git add and git commit, one call per commit. It fails, committing \
+                nothing, when nothing changed or a changed path is protected.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "The full commit message: the subject line first, then \
+                            a blank line and the body."
+                    }
+                },
+                "required": ["message"],
+                "additionalProperties": false
+            }
+        }));
+    }
     if bosun_mutant::mutant!("mutant_mcp_extra_tool") {
         // Mutant (`mutant_mcp_extra_tool`): a fourth tool, `done`.
         tools.push(json!({
@@ -131,8 +166,9 @@ pub(crate) fn tools() -> Vec<Value> {
     tools
 }
 
-/// Reads a tool call's arguments against its schema.
-fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
+/// Reads a tool call's arguments against its schema; `commit` is a tool only when
+/// `commit_tool`.
+fn parse_call(name: &str, args: &Map<String, Value>, commit_tool: bool) -> Result<Call, String> {
     let text = |key: &str| -> Result<String, String> {
         match args.get(key) {
             Some(Value::String(s)) => Ok(s.clone()),
@@ -158,6 +194,7 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
         "ask_question" => &["text", "blocking"],
         "submit_summary" => &["body", "decisions", "followups"],
         "note" => &["text"],
+        "commit" if commit_tool => &["message"],
         other => return Err(format!("no tool named {other:?}")),
     };
     if let Some(extra) = args.keys().find(|k| !known.contains(&k.as_str())) {
@@ -177,6 +214,9 @@ fn parse_call(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
             decisions: list("decisions")?,
             followups: list("followups")?,
         },
+        "commit" => Call::Commit {
+            message: text("message")?,
+        },
         _ => Call::Note {
             text: text("text")?,
         },
@@ -187,7 +227,10 @@ fn text_result(text: &str, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
-fn acknowledged(ack: &AgentAck) -> String {
+fn acknowledged(call: &Call, ack: &AgentAck) -> String {
+    if let (Call::Commit { .. }, Some(sha)) = (call, &ack.head_sha) {
+        return format!("Committed {sha} for attempt {}.", ack.attempt);
+    }
     match &ack.head_sha {
         Some(head) => format!("Recorded for attempt {} at commit {head}.", ack.attempt),
         None => format!("Recorded for attempt {}.", ack.attempt),
@@ -207,6 +250,8 @@ fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
 pub(crate) struct Server<A> {
     agent: A,
     version: String,
+    /// `commit` is offered (`--commit-tool`, #299).
+    commit_tool: bool,
 }
 
 impl<A: Agent> Server<A> {
@@ -214,7 +259,14 @@ impl<A: Agent> Server<A> {
         Self {
             agent,
             version: version.into(),
+            commit_tool: false,
         }
+    }
+
+    /// Offers `commit` too when `on`.
+    pub(crate) const fn with_commit_tool(mut self, on: bool) -> Self {
+        self.commit_tool = on;
+        self
     }
 
     /// Answers one line from the client; `None` for a notification or a response.
@@ -244,7 +296,7 @@ impl<A: Agent> Server<A> {
         Some(match method {
             "initialize" => response(&id, &self.initialize(&params)),
             "ping" => response(&id, &json!({})),
-            "tools/list" => response(&id, &json!({"tools": tools()})),
+            "tools/list" => response(&id, &json!({"tools": tools(self.commit_tool)})),
             "tools/call" => self.tools_call(id, &params).await,
             other => error(&id, code::METHOD_NOT_FOUND, format!("no method {other:?}")),
         })
@@ -272,12 +324,12 @@ impl<A: Agent> Server<A> {
             Some(Value::Object(args)) => args.clone(),
             Some(_) => return error(&id, code::INVALID_PARAMS, "`arguments` must be an object"),
         };
-        let call = match parse_call(name, &args) {
+        let call = match parse_call(name, &args, self.commit_tool) {
             Ok(call) => call,
             Err(e) => return error(&id, code::INVALID_PARAMS, e),
         };
-        let result = match self.agent.call(call).await {
-            Ok(ack) => text_result(&acknowledged(&ack), false),
+        let result = match self.agent.call(call.clone()).await {
+            Ok(ack) => text_result(&acknowledged(&call, &ack), false),
             Err(reason) => text_result(&reason, true),
         };
         response(&id, &result)
@@ -297,13 +349,14 @@ mod tests {
     impl Agent for Fake {
         #[allow(clippy::unused_async_trait_impl)]
         async fn call(&mut self, call: Call) -> Result<AgentAck, String> {
+            let note = matches!(call, Call::Note { .. });
             self.calls.push(call);
             let notes = self
                 .calls
                 .iter()
                 .filter(|c| matches!(c, Call::Note { .. }))
                 .count();
-            if notes > 1 {
+            if note && notes > 1 {
                 return Err("the daemon refused the call: over the cap".to_owned());
             }
             Ok(AgentAck {
@@ -340,6 +393,59 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
             assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
         }
+    }
+
+    fn names(listed: &Value) -> Vec<&str> {
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect()
+    }
+
+    /// `commit` (#299) is listed and accepted only by a server started with `--commit-tool`;
+    /// without it a `commit` call is an unknown tool, refused before the daemon.
+    #[tokio::test]
+    async fn the_commit_tool_is_listed_only_when_asked() {
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let commit = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                            "params": {"name": "commit", "arguments": {"message": "Add x"}}});
+
+        let mut plain = Server::new(Fake::default(), "0");
+        assert!(!names(&ask(&mut plain, list.clone()).await).contains(&"commit"));
+        let refused = ask(&mut plain, commit.clone()).await;
+        assert_eq!(refused["error"]["code"], code::INVALID_PARAMS, "{refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("no tool named \"commit\""),
+            "{refused}"
+        );
+        assert_eq!(plain.agent.calls, []);
+
+        let mut asked = Server::new(Fake::default(), "0").with_commit_tool(true);
+        let listed = ask(&mut asked, list).await;
+        assert_eq!(
+            names(&listed),
+            ["ask_question", "submit_summary", "note", "commit"],
+            "{listed}"
+        );
+        let tool = &listed["result"]["tools"][3];
+        assert_eq!(
+            tool["inputSchema"]["required"],
+            json!(["message"]),
+            "{tool}"
+        );
+        let committed = ask(&mut asked, commit).await;
+        assert_eq!(committed["result"]["isError"], false, "{committed}");
+        assert_eq!(
+            asked.agent.calls,
+            [Call::Commit {
+                message: "Add x".to_owned()
+            }]
+        );
     }
 
     #[tokio::test]
@@ -402,7 +508,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_tool_maps_to_its_call_and_a_refusal_is_a_tool_error() {
-        let mut server = Server::new(Fake::default(), "0");
+        let mut server = Server::new(Fake::default(), "0").with_commit_tool(true);
         let call = |id: u32, name: &str, arguments: Value| {
             json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                    "params": {"name": name, "arguments": arguments}})
@@ -442,6 +548,16 @@ mod tests {
                 .unwrap()
                 .contains("over the cap")
         );
+        let committed = ask(
+            &mut server,
+            call(5, "commit", json!({"message": "Add x\n\nBecause."})),
+        )
+        .await;
+        assert_eq!(committed["result"]["isError"], false, "{committed}");
+        assert_eq!(
+            committed["result"]["content"][0]["text"], "Committed abc123 for attempt 2.",
+            "{committed}"
+        );
         assert_eq!(
             server.agent.calls,
             [
@@ -460,6 +576,9 @@ mod tests {
                 Call::Note {
                     text: "second".to_owned()
                 },
+                Call::Commit {
+                    message: "Add x\n\nBecause.".to_owned()
+                },
             ]
         );
     }
@@ -470,6 +589,7 @@ mod tests {
         for (name, arguments) in [
             ("done", json!({})),
             ("report_verdict", json!({"passed": true})),
+            ("commit", json!({"message": "x"})),
             ("note", json!({})),
             ("note", json!({"text": 3})),
             ("note", json!({"text": "x", "item": "other#2"})),

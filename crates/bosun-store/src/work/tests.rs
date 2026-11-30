@@ -711,6 +711,45 @@ async fn the_last_accepted_summary_of_an_attempt_wins() {
     store.close().await.unwrap();
 }
 
+/// A `commit` call (#299) reads back with the commit it made, or none.
+#[tokio::test]
+async fn a_commit_call_keeps_the_commit_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let (attempt, _) = running(&store).await;
+    let call = |sha: Option<&str>, at| {
+        Write::AgentCall(AgentCall {
+            item: id(),
+            attempt,
+            kind: AgentCallKind::Commit {
+                sha: sha.map(str::to_owned),
+            },
+            body: "Add a\n\nBody.".to_owned(),
+            head_sha: Some("h1".to_owned()),
+            refused: false,
+            at_ms: T0 + at,
+        })
+    };
+    store
+        .writer()
+        .write(vec![call(Some("c1"), 1), call(None, 2)])
+        .await
+        .unwrap();
+    let calls = store.reader().agent_calls(&id()).await.unwrap();
+    assert_eq!(
+        calls.iter().map(|c| c.kind.clone()).collect::<Vec<_>>(),
+        [
+            AgentCallKind::Commit {
+                sha: Some("c1".to_owned())
+            },
+            AgentCallKind::Commit { sha: None },
+        ]
+    );
+    assert_eq!(calls[0].body, "Add a\n\nBody.");
+    assert_eq!(calls[0].head_sha.as_deref(), Some("h1"));
+    store.close().await.unwrap();
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn snapshots_comments_flaky_tests_and_boots() {

@@ -14,6 +14,11 @@
 //! (#1, invariant 2). A call is recorded with the attempt and the commit HEAD resolves to when
 //! it is made; a call over its tool's per-attempt cap is refused with
 //! [`crate::rpc::code::RATE_CAPPED`] and recorded as refused.
+//!
+//! `agent.commit` (#299) is the one call that changes the working tree's history: the daemon
+//! commits what the session wrote, for a session whose agent cannot (a Codex sandbox refuses
+//! the linked worktree's gitdir). It commits nothing the session could not commit itself: a
+//! staged protected path refuses the whole commit, and the verdict still decides.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -74,6 +79,28 @@ pub struct NoteParams {
     pub credential: String,
     pub item: String,
     pub text: String,
+}
+
+/// Params of `agent.commit` (#299): the daemon commits the session's work for it, in the
+/// attempt's checkout, under the session's own environment (so the commit gets the attempt's
+/// trailers as one the session made itself would). Only a session whose agent cannot commit
+/// itself is offered the tool: a Codex session, whose sandbox refuses the worktree's gitdir.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommitParams {
+    pub credential: String,
+    pub item: String,
+    /// The full commit message, its subject first.
+    pub message: String,
+}
+
+/// Result of `agent.commit`: the commit made. When nothing is committed (nothing staged, a
+/// protected path staged, the per-attempt cap) the call is an error that says why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentCommitResult {
+    /// The attempt the call is bound to.
+    pub attempt: u32,
+    /// The new commit.
+    pub sha: String,
 }
 
 /// Result of a recorded `agent.ask_question`, `agent.submit_summary` or `agent.note` call.

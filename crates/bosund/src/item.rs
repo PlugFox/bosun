@@ -279,18 +279,22 @@ async fn detail(served: &Served, item: &StoredItem) -> Result<ItemDetail, ErrorO
             .collect(),
         calls: calls
             .into_iter()
-            .map(|c| AgentCallView {
-                attempt: c.attempt,
-                kind: match c.kind {
-                    AgentCallKind::Summary { .. } => "summary",
-                    AgentCallKind::Question { blocking: true } => "blocking_question",
-                    AgentCallKind::Question { blocking: false } => "question",
-                    AgentCallKind::Note => "note",
+            .map(|c| {
+                let (kind, sha) = match c.kind {
+                    AgentCallKind::Summary { .. } => ("summary", None),
+                    AgentCallKind::Question { blocking: true } => ("blocking_question", None),
+                    AgentCallKind::Question { blocking: false } => ("question", None),
+                    AgentCallKind::Note => ("note", None),
+                    AgentCallKind::Commit { sha } => ("commit", sha),
+                };
+                AgentCallView {
+                    attempt: c.attempt,
+                    kind: kind.to_owned(),
+                    body: c.body,
+                    refused: c.refused,
+                    sha,
+                    ts_ms: c.ts_ms,
                 }
-                .to_owned(),
-                body: c.body,
-                refused: c.refused,
-                ts_ms: c.ts_ms,
             })
             .collect(),
     })

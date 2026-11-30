@@ -584,7 +584,7 @@ impl Reader {
         let rows = sqlx::query!(
             r#"SELECT a.number, c.kind, c.body, c.decisions_json, c.followups_json,
                       c.blocking AS "blocking?: bool", c.head_sha, c.refused AS "refused!: bool",
-                      c.ts_ms
+                      c.ts_ms, c.commit_sha
                FROM agent_call c
                JOIN attempt a ON a.id = c.attempt_id
                JOIN item i ON i.id = a.item_id
@@ -604,6 +604,9 @@ impl Reader {
                         blocking: row.blocking.unwrap_or(false),
                     },
                     "note" => AgentCallKind::Note,
+                    "commit" => AgentCallKind::Commit {
+                        sha: row.commit_sha,
+                    },
                     other => return Err(Error::Corrupt(format!("unknown agent call {other:?}"))),
                 };
                 Ok(AgentCallRow {

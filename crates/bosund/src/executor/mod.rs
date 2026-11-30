@@ -352,6 +352,11 @@ pub(crate) struct Options {
     pub(crate) pr_poll: Duration,
     /// The MCP server every session's configuration starts ([`find_mcp`]).
     pub(crate) mcp: PathBuf,
+    /// The providers whose sessions' `bosun-mcp` offers the `commit` tool (`--commit-tool`,
+    /// #299): those whose agent cannot commit itself. Empty in the daemon until the Codex
+    /// runner comes; never `claude`, whose sessions commit themselves. The scene harness sets
+    /// it for a scene that commits through the tool.
+    pub(crate) commit_tool: BTreeSet<String>,
     /// The session shim as found ([`find_shim`]); worktree-mode sessions run a copy of it.
     pub(crate) shim: PathBuf,
     /// The daemon's own directory (the operator token's and the lease journal's): the copies

@@ -41,6 +41,25 @@
 //! ends the session after its grace period. A summary is recorded and nothing else: whatever it
 //! says, it moves nothing.
 //!
+//! # The commit tool
+//!
+//! `agent.commit` (#299) is a fourth tool, offered only by a `bosun-mcp` started with
+//! `--commit-tool`: the daemon passes the flag to the sessions of the providers in
+//! [`Options::commit_tool`](crate::executor::Options), meant for Codex, whose sandbox refuses
+//! the linked worktree's gitdir (`index.lock`: permission denied) while ordinary writes in the
+//! worktree work. The verdict judges only committed work, so such a session could never pass
+//! without it. Claude sessions commit themselves and keep the three tools.
+//!
+//! The daemon commits as the session would have: in the attempt's own checkout (the worktree
+//! in worktree mode), under the session's own git environment (the identity's agent
+//! environment, the trailer hooks and their values), so the hooks add `Item:`, `Run:` and
+//! `Session:` exactly as for a commit the session makes. It stages everything (`git add -A`);
+//! nothing staged is an error; a staged path the repository protects and the snapshot's
+//! `allow-protected` does not list refuses the commit, naming the paths, and is unstaged
+//! (`git reset -q`), so nothing is committed or left staged. The guards before the verdict
+//! still run on what was committed. Calls of one session are serialised; each is a row of kind
+//! `commit` with the commit made (none when it failed), under its own cap.
+//!
 //! `bosun-mcp` retries a call whose answer it did not get (#8), so a call may arrive twice. A
 //! blocking question the store already holds for the attempt, with the same text, is
 //! acknowledged without a second row; and the loop is handed a blocking question at most once
@@ -50,15 +69,17 @@
 //! call wins anyway).
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt::{self, Write as _};
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    API_VERSION, AgentAck, AgentHelloResult, AskQuestionParams, Method, NoteParams,
-    SubmitSummaryParams, method,
+    API_VERSION, AgentAck, AgentCommitParams, AgentCommitResult, AgentHelloResult,
+    AskQuestionParams, Method, NoteParams, SubmitSummaryParams, method,
 };
 use bosun_core::ItemId;
 use bosun_store::{AgentCall, AgentCallKind, Reader, Write, Writer};
@@ -76,17 +97,25 @@ pub(crate) enum Tool {
     Question,
     Summary,
     Note,
+    Commit,
 }
 
 /// The most calls of `tool` one attempt may make. A blocking question ends the session, so the
-/// question cap mostly bounds non-blocking ones; the summary may be revised as work goes on.
+/// question cap mostly bounds non-blocking ones; the summary may be revised as work goes on; a
+/// commit is one call per commit.
 pub(crate) const fn cap(tool: Tool) -> u32 {
     match tool {
         Tool::Question => 5,
         Tool::Summary => 20,
         Tool::Note => 30,
+        Tool::Commit => 50,
     }
 }
+
+/// The environment a session's own git runs under (the identity's agent environment, the
+/// trailer hooks' configuration and values), as name and value pairs: what the daemon's
+/// commit for the session runs under (#299). Set once the session's environment is built.
+pub(crate) type CommitEnv = Arc<OnceLock<Vec<(OsString, OsString)>>>;
 
 /// What a credential is bound to.
 pub(crate) struct Binding {
@@ -96,6 +125,18 @@ pub(crate) struct Binding {
     pub(crate) session: String,
     /// The repository's checkout, for HEAD at the time of a call.
     pub(crate) repo: PathBuf,
+    /// The attempt's own checkout, where `agent.commit` commits: the item's worktree in
+    /// worktree mode, else the repository's checkout.
+    pub(crate) checkout: PathBuf,
+    /// The session's git environment, for `agent.commit`; unset (the call is refused) until the
+    /// session has one, and for a session re-attached after a daemon restart.
+    pub(crate) commit_env: CommitEnv,
+    /// The repository's permission policy: the protected paths `agent.commit` refuses.
+    pub(crate) policy: bosun_config::Policy,
+    /// The snapshot's `allow-protected`: the protected paths the item may change.
+    pub(crate) allow_protected: Vec<String>,
+    /// One `agent.commit` of the session at a time.
+    pub(crate) commit_lock: tokio::sync::Mutex<()>,
     /// The identity's store.
     pub(crate) writer: Writer,
     /// The identity's store, read: a retried blocking question is found there.
@@ -194,6 +235,7 @@ pub(crate) const fn tool_of(kind: &AgentCallKind) -> Tool {
         AgentCallKind::Question { .. } => Tool::Question,
         AgentCallKind::Summary { .. } => Tool::Summary,
         AgentCallKind::Note => Tool::Note,
+        AgentCallKind::Commit { .. } => Tool::Commit,
     }
 }
 
@@ -428,6 +470,166 @@ async fn asked_already(binding: &Binding, text: &str) -> Option<AgentAck> {
         })
 }
 
+/// Runs `git args` as the session's own git would (#299): in the attempt's checkout, under the
+/// session's environment and nothing of the daemon's, so the trailer hooks run as they do for
+/// a commit the session makes itself. `stdin` is fed to it.
+fn session_git(
+    binding: &Binding,
+    env: &[(OsString, OsString)],
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<String, String> {
+    let mut command = crate::child::command("git");
+    command.current_dir(&binding.checkout).env_clear();
+    // Mutant (`mutant_agent_commit_without_hooks`): the session's trailer values are left out,
+    // so the hooks only chain and the commit carries no trailer.
+    let without_hooks = bosun_mutant::mutant!("mutant_agent_commit_without_hooks");
+    command.envs(
+        env.iter()
+            .filter(|(name, _)| {
+                !without_hooks
+                    || !name
+                        .to_str()
+                        .is_some_and(|n| n.to_ascii_uppercase().starts_with("BOSUN_"))
+            })
+            .map(|(name, value)| (name, value)),
+    );
+    command
+        .args(args)
+        .stdin(if stdin.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let what = format!("git {}", args.join(" "));
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("{what} cannot be started: {e}"))?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(text.as_bytes())
+            .map_err(|e| format!("{what}: its input: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("{what}: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let said = if said.trim().is_empty() {
+            String::from_utf8_lossy(&out.stdout)
+        } else {
+            said
+        };
+        Err(format!("{what} failed ({}): {}", out.status, said.trim()))
+    }
+}
+
+/// Commits everything changed in `binding`'s checkout with `message`, for the session (#299):
+/// `git add -A`, then `git commit -F -` under the session's environment. Nothing is committed
+/// (and nothing is left staged) when nothing is staged or a staged path is protected and not
+/// in the snapshot's `allow-protected`; the error says why. The new commit's sha.
+fn commit_for(binding: &Binding, message: &str) -> Result<String, String> {
+    let Some(env) = binding.commit_env.get() else {
+        return Err(
+            "the session's git environment is not known to this daemon (a session re-attached \
+             after a restart): nothing was committed"
+                .to_owned(),
+        );
+    };
+    if message.trim().is_empty() {
+        return Err("the commit message is empty: nothing was committed".to_owned());
+    }
+    let git = bosun_git::Git::new(&binding.checkout);
+    let unstage = |why: String| -> String {
+        match git.run(&["reset", "-q"], None) {
+            Ok(_) => why,
+            Err(e) => format!("{why}; and the index could not be reset: {e}"),
+        }
+    };
+    session_git(binding, env, &["add", "-A"], None).map_err(unstage)?;
+    let staged = git
+        .run(&["diff", "--cached", "--name-only", "-z", "--"], None)
+        .map_err(|e| unstage(format!("the staged paths: {e}")))?;
+    if staged.split('\0').all(str::is_empty) {
+        return Err("nothing to commit: the working tree has no change".to_owned());
+    }
+    // Mutant (`mutant_agent_commit_protected`): the staged paths are not checked.
+    if !bosun_mutant::mutant!("mutant_agent_commit_protected") {
+        let protected = bosun_git::staged_protected(
+            &git,
+            |path| binding.policy.protects(path),
+            &binding.allow_protected,
+        )
+        .map_err(|e| unstage(format!("the protected paths: {e}")))?;
+        if !protected.is_empty() {
+            return Err(unstage(format!(
+                "refused: the change touches protected paths the task does not allow: {}; \
+                 nothing was committed and nothing is left staged",
+                protected.join(", ")
+            )));
+        }
+    }
+    session_git(binding, env, &["commit", "-q", "-F", "-"], Some(message))
+        .map_err(|e| unstage(format!("nothing was committed: {e}")))?;
+    git.run(&["rev-parse", "--verify", "HEAD^{commit}"], None)
+        .map(|sha| sha.trim().to_owned())
+        .map_err(|e| format!("committed, but HEAD cannot be read: {e}"))
+}
+
+/// `agent.commit`: one at a time per session, counted against the cap, recorded with the
+/// commit made (or none).
+async fn commit(
+    credentials: &Credentials,
+    binding: &Arc<Binding>,
+    message: String,
+) -> Result<AgentCommitResult, ErrorObject> {
+    let _one = binding.commit_lock.lock().await;
+    let within = credentials.count(binding, Tool::Commit);
+    let head_sha = head(binding.repo.clone()).await;
+    let made = if within {
+        let (binding, message) = (binding.clone(), message.clone());
+        tokio::task::spawn_blocking(move || commit_for(&binding, &message))
+            .await
+            .unwrap_or_else(|e| Err(format!("the commit did not finish: {e}")))
+    } else {
+        Err(format!(
+            "over the cap of {} calls per attempt; the call is recorded as refused",
+            cap(Tool::Commit)
+        ))
+    };
+    let row = Write::AgentCall(AgentCall {
+        item: binding.item.clone(),
+        attempt: binding.attempt,
+        kind: AgentCallKind::Commit {
+            sha: made.as_ref().ok().cloned(),
+        },
+        body: message,
+        head_sha,
+        refused: !within,
+        at_ms: now_ms(),
+    });
+    let recorded = binding.writer.write(vec![row]).await;
+    match made {
+        Ok(sha) => {
+            if let Err(e) = recorded {
+                return Err(ErrorObject::new(
+                    code::FAILED,
+                    format!("committed {sha}, but the call is not recorded: {e}"),
+                ));
+            }
+            Ok(AgentCommitResult {
+                attempt: binding.attempt,
+                sha,
+            })
+        }
+        Err(why) if !within => Err(ErrorObject::new(code::RATE_CAPPED, why)),
+        Err(why) => Err(ErrorObject::new(code::FAILED, why)),
+    }
+}
+
 /// The credential and item of `agent.*` params, before they are parsed in full.
 fn credential_of(p: &Value) -> Result<(&str, &str), ErrorObject> {
     let field = |name| {
@@ -510,6 +712,12 @@ pub(crate) async fn dispatch(
                     p.text,
                 )
                 .await
+            })
+            .await
+        }
+        method::AgentCommit::NAME => {
+            call::<method::AgentCommit, _, _>(p, |p: AgentCommitParams| async move {
+                commit(credentials, &binding, p.message).await
             })
             .await
         }

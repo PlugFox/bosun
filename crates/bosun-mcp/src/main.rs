@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! bosun-mcp --item <item id> [--session <session id>] [--endpoint <socket or pipe>]
+//!           [--commit-tool]
 //! ```
 //!
 //! The daemon writes it into the session's MCP configuration; the agent CLI starts it. The
@@ -17,6 +18,12 @@
 //! `submit_summary` and `note`, and `tools/call` maps them to `agent.ask_question`,
 //! `agent.submit_summary` and `agent.note`. Stdout carries MCP messages only. It exits when
 //! stdin closes.
+//!
+//! With `--commit-tool` it offers a fourth tool, `commit`, mapped to `agent.commit` (#299): the
+//! daemon commits the session's work for it. The daemon passes the flag only to a session whose
+//! agent cannot commit itself: a Codex session, whose sandbox refuses the linked worktree's
+//! gitdir. This server is a process the agent starts outside that sandbox, and it only forwards
+//! the call. A Claude session commits itself and never gets the flag.
 //!
 //! A session in worktree mode goes on under its shim while the daemon restarts (#8, E3, E22),
 //! so a tool call may meet no daemon, a connection that drops before the answer, or a daemon
@@ -37,7 +44,10 @@ use std::time::Duration;
 
 use bosun_api::method;
 use bosun_api::rpc::code;
-use bosun_api::{AgentAck, AgentHelloParams, AskQuestionParams, NoteParams, SubmitSummaryParams};
+use bosun_api::{
+    AgentAck, AgentCommitParams, AgentHelloParams, AskQuestionParams, NoteParams,
+    SubmitSummaryParams,
+};
 use bosun_client::{Client, Endpoint, Error};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -46,8 +56,8 @@ use crate::server::{Agent, Call, Server};
 /// The variable that carries the session's credential (the daemon's `session::CREDENTIAL_VAR`).
 const CREDENTIAL_VAR: &str = "BOSUN_AGENT_CREDENTIAL";
 
-const USAGE: &str =
-    "usage: bosun-mcp --item <item id> [--session <session id>] [--endpoint <socket or pipe>]";
+const USAGE: &str = "usage: bosun-mcp --item <item id> [--session <session id>] \
+                     [--endpoint <socket or pipe>] [--commit-tool]";
 
 /// The command line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -55,6 +65,8 @@ struct Args {
     item: String,
     session: Option<String>,
     endpoint: Option<String>,
+    /// `--commit-tool`: offer `commit` (#299).
+    commit_tool: bool,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -71,6 +83,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--item" => item = Some(value()?),
             "--session" => parsed.session = Some(value()?),
             "--endpoint" => parsed.endpoint = Some(value()?),
+            "--commit-tool" => parsed.commit_tool = true,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -240,6 +253,17 @@ impl<C: Connect> Daemon<C> {
                     })
                     .await
             }
+            Call::Commit { message } => client
+                .call::<method::AgentCommit>(&AgentCommitParams {
+                    credential,
+                    item,
+                    message,
+                })
+                .await
+                .map(|made| AgentAck {
+                    attempt: made.attempt,
+                    head_sha: Some(made.sha),
+                }),
         };
         result.map_err(|e| {
             // A refusal leaves the connection usable; anything else ends it.
@@ -267,7 +291,8 @@ async fn run(args: Args, credential: String) -> Result<(), String> {
         bound.attempt,
         args.session.as_deref().unwrap_or(&bound.session)
     );
-    let mut server = Server::new(daemon, env!("CARGO_PKG_VERSION"));
+    let mut server =
+        Server::new(daemon, env!("CARGO_PKG_VERSION")).with_commit_tool(args.commit_tool);
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
     while let Some(line) = stdin.next_line().await.map_err(|e| format!("stdin: {e}"))? {
@@ -513,7 +538,13 @@ mod tests {
                 item: "demo#1".to_owned(),
                 session: Some("s".to_owned()),
                 endpoint: Some("e".to_owned()),
+                commit_tool: false,
             }
+        );
+        assert!(
+            parse(&args(&["--item", "demo#1", "--commit-tool"]))
+                .unwrap()
+                .commit_tool
         );
         assert!(parse(&args(&[])).is_err());
         assert!(parse(&args(&["--item"])).is_err());

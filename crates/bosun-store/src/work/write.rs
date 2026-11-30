@@ -743,7 +743,7 @@ pub(crate) async fn insert_agent_call(
     call: &AgentCall,
 ) -> Result<(), Error> {
     let attempt = attempt_id(conn, &call.item, call.attempt).await?;
-    let (kind, decisions, followups, blocking) = match &call.kind {
+    let (kind, decisions, followups, blocking, commit) = match &call.kind {
         AgentCallKind::Summary {
             decisions,
             followups,
@@ -752,14 +752,16 @@ pub(crate) async fn insert_agent_call(
             Some(json_list(decisions)),
             Some(json_list(followups)),
             None,
+            None,
         ),
-        AgentCallKind::Question { blocking } => ("question", None, None, Some(*blocking)),
-        AgentCallKind::Note => ("note", None, None, None),
+        AgentCallKind::Question { blocking } => ("question", None, None, Some(*blocking), None),
+        AgentCallKind::Note => ("note", None, None, None, None),
+        AgentCallKind::Commit { sha } => ("commit", None, None, None, sha.clone()),
     };
     sqlx::query!(
         "INSERT INTO agent_call (attempt_id, kind, body, decisions_json, followups_json, blocking,
-                                 head_sha, refused, ts_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                 head_sha, refused, ts_ms, commit_sha)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         attempt,
         kind,
         call.body,
@@ -769,6 +771,7 @@ pub(crate) async fn insert_agent_call(
         call.head_sha,
         call.refused,
         call.at_ms,
+        commit,
     )
     .execute(conn)
     .await?;

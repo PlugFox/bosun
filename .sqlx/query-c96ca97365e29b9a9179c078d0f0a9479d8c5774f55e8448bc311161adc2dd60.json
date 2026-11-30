@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_call (attempt_id, kind, body, decisions_json, followups_json, blocking,\n                                 head_sha, refused, ts_ms, commit_sha)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "c96ca97365e29b9a9179c078d0f0a9479d8c5774f55e8448bc311161adc2dd60"
+}

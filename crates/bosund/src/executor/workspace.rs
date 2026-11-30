@@ -1626,6 +1626,7 @@ mod tests {
                 question_grace: Duration::from_secs(1),
                 pr_poll: Duration::from_secs(1),
                 mcp: d.join("bosun-mcp"),
+                commit_tool: std::collections::BTreeSet::new(),
                 shim: d.join("bosun-shim"),
                 daemon_dir: d.join("state"),
                 endpoint: bosun_client::Endpoint::new("bosun-test-workspace-unused"),

@@ -153,12 +153,19 @@
           "type": "string"
         },
         "kind": {
-          "description": "`question`, `blocking_question`, `summary` or `note`.",
+          "description": "`question`, `blocking_question`, `summary`, `note` or `commit` (#299: the daemon\ncommitted for the session; the body is the message).",
           "type": "string"
         },
         "refused": {
           "description": "The call was over its tool's cap and refused.",
           "type": "boolean"
+        },
+        "sha": {
+          "description": "The commit a `commit` call made; `null` for every other call and for a commit call that\ncommitted nothing.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ts_ms": {
           "format": "int64",
@@ -171,6 +178,47 @@
         "body",
         "refused",
         "ts_ms"
+      ],
+      "type": "object"
+    },
+    "AgentCommitParams": {
+      "description": "Params of `agent.commit` (#299): the daemon commits the session's work for it, in the\nattempt's checkout, under the session's own environment (so the commit gets the attempt's\ntrailers as one the session made itself would). Only a session whose agent cannot commit\nitself is offered the tool: a Codex session, whose sandbox refuses the worktree's gitdir.",
+      "properties": {
+        "credential": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        },
+        "message": {
+          "description": "The full commit message, its subject first.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "credential",
+        "item",
+        "message"
+      ],
+      "type": "object"
+    },
+    "AgentCommitResult": {
+      "description": "Result of `agent.commit`: the commit made. When nothing is committed (nothing staged, a\nprotected path staged, the per-attempt cap) the call is an error that says why.",
+      "properties": {
+        "attempt": {
+          "description": "The attempt the call is bound to.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha": {
+          "description": "The new commit.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "sha"
       ],
       "type": "object"
     },
@@ -6814,6 +6862,15 @@
       },
       "result": {
         "$ref": "#/$defs/AgentAck"
+      }
+    },
+    "agent.commit": {
+      "description": "Commits everything the session changed in its attempt's checkout, with the message, under the session's own environment (its trailers), for a session whose agent cannot commit itself (#299). Refused, with nothing committed or left staged, when nothing is staged or a staged path is protected and not allowed by the item.",
+      "params": {
+        "$ref": "#/$defs/AgentCommitParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentCommitResult"
       }
     },
     "agent.hello": {

@@ -144,11 +144,16 @@ pub struct VerdictView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentCallView {
     pub attempt: u32,
-    /// `question`, `blocking_question`, `summary` or `note`.
+    /// `question`, `blocking_question`, `summary`, `note` or `commit` (#299: the daemon
+    /// committed for the session; the body is the message).
     pub kind: String,
     pub body: String,
     /// The call was over its tool's cap and refused.
     pub refused: bool,
+    /// The commit a `commit` call made; `null` for every other call and for a commit call that
+    /// committed nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
     pub ts_ms: i64,
 }
 

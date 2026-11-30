@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT a.number, c.kind, c.body, c.decisions_json, c.followups_json,\n                      c.blocking AS \"blocking?: bool\", c.head_sha, c.refused AS \"refused!: bool\",\n                      c.ts_ms\n               FROM agent_call c\n               JOIN attempt a ON a.id = c.attempt_id\n               JOIN item i ON i.id = a.item_id\n               WHERE i.item_key = ? ORDER BY c.ts_ms, c.id",
+  "query": "SELECT a.number, c.kind, c.body, c.decisions_json, c.followups_json,\n                      c.blocking AS \"blocking?: bool\", c.head_sha, c.refused AS \"refused!: bool\",\n                      c.ts_ms, c.commit_sha\n               FROM agent_call c\n               JOIN attempt a ON a.id = c.attempt_id\n               JOIN item i ON i.id = a.item_id\n               WHERE i.item_key = ? ORDER BY c.ts_ms, c.id",
   "describe": {
     "columns": [
       {
@@ -101,6 +101,17 @@
             "name": "ts_ms"
           }
         }
+      },
+      {
+        "name": "commit_sha",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_call",
+            "name": "commit_sha"
+          }
+        }
       }
     ],
     "parameters": {
@@ -115,8 +126,9 @@
       true,
       true,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "542d250aa419c42dd150b13e503a6cb4347e3b3058c420a355a022cce76dc9dd"
+  "hash": "795da8e5a66fcb2878e323ab6d1bf157671803386e0496f6da8bdb97e62dbd84"
 }

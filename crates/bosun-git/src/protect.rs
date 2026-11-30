@@ -88,3 +88,35 @@ pub fn protected(
         stat,
     }])
 }
+
+/// The staged paths (the index against HEAD) that `protects` protects and `allowed` does not
+/// list, sorted: what a commit the daemon makes for a session (#299) must not carry, by the
+/// same rule as [`protected`]. With `--no-renames` a staged rename names both of its paths.
+///
+/// # Errors
+///
+/// A git command fails.
+pub fn staged_protected(
+    git: &Git,
+    protects: impl Fn(&str) -> bool,
+    allowed: &[String],
+) -> Result<Vec<String>, Error> {
+    let staged = git.run(
+        &[
+            "diff",
+            "--cached",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            "--",
+        ],
+        None,
+    )?;
+    let paths: BTreeSet<String> = staged
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .filter(|p| protects(p) && !allowed.iter().any(|entry| covers(entry, p)))
+        .map(str::to_owned)
+        .collect();
+    Ok(paths.into_iter().collect())
+}

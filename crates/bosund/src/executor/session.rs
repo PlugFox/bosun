@@ -84,7 +84,7 @@ use super::park::ChildSlot;
 use super::timing::Step;
 use super::verdict::killed;
 use super::{Claimed, Shared, Signal, blocking, git, identity, lookup, now_ms, workspace};
-use crate::agent::{Binding, Recovering, Tool, tool_of};
+use crate::agent::{Binding, CommitEnv, Recovering, Tool, tool_of};
 use crate::events;
 use crate::leases::Holder;
 
@@ -513,21 +513,30 @@ pub(crate) const CREDENTIAL_VAR: &str = "BOSUN_AGENT_CREDENTIAL";
 
 /// The per-session MCP configuration: `bosun` and the repository's servers (#7). The `bosun`
 /// server gets the session's credential in its environment, and the endpoint to call
-/// `agent.hello` on (#64).
+/// `agent.hello` on (#64); with `--commit-tool` when `commit_tool` (#299).
 fn mcp_file(
     shared: &Shared,
     repo: &Repo,
     item: &ItemId,
     id: &SessionId,
     credential: &str,
+    commit_tool: bool,
 ) -> Result<String, String> {
+    let mut args = vec![
+        "--item".to_owned(),
+        item.0.clone(),
+        "--session".to_owned(),
+        id.as_str().to_owned(),
+        "--endpoint".to_owned(),
+        shared.options.endpoint.to_string(),
+    ];
+    // The fourth tool, for a session whose agent cannot commit itself (#299).
+    if commit_tool {
+        args.push("--commit-tool".to_owned());
+    }
     let bosun = serde_json::json!({
         "command": shared.options.mcp,
-        "args": [
-            "--item", item.0,
-            "--session", id.as_str(),
-            "--endpoint", shared.options.endpoint.to_string(),
-        ],
+        "args": args,
         "env": { CREDENTIAL_VAR: credential },
     })
     .to_string();
@@ -1084,11 +1093,16 @@ pub(crate) async fn session(
 
     // The session's credential (#63), revoked when `credential` is dropped: when the process
     // is gone, or on any early return.
-    let credential =
-        shared
-            .deps
-            .credentials
-            .issue(binding(shared, repo, run, &session_id, on_blocking));
+    let commit_env = CommitEnv::default();
+    let credential = shared.deps.credentials.issue(binding(
+        shared,
+        repo,
+        claimed,
+        run,
+        &session_id,
+        commit_env.clone(),
+        on_blocking,
+    ));
     let credential = match credential {
         Ok(credential) => credential,
         Err(e) => {
@@ -1121,7 +1135,14 @@ pub(crate) async fn session(
         let mcp = mcp_path(&dir.0, repo);
         write_private(
             &mcp,
-            &mcp_file(shared, repo, &run.item, &session_id, credential.token())?,
+            &mcp_file(
+                shared,
+                repo,
+                &run.item,
+                &session_id,
+                credential.token(),
+                shared.options.commit_tool.contains(&claimed.asked.provider),
+            )?,
         )
         .map_err(|e| format!("{}: {e}", mcp.display()))?;
         let hooks = Hooks::install(dir.0.join("git-hooks"))
@@ -1198,6 +1219,8 @@ pub(crate) async fn session(
     for (name, value) in located.env(&trailers) {
         env.add_session_var(&name, value);
     }
+    // What the session's own git runs under: the daemon's commit for it does too (#299).
+    let _ = commit_env.set(env.iter().map(|(k, v)| (k.into(), v.to_owned())).collect());
     let mut vars: Vec<(OsString, OsString)> =
         env.iter().map(|(k, v)| (k.into(), v.to_owned())).collect();
     vars.extend(command.env.iter().cloned());
@@ -1812,10 +1835,20 @@ pub(crate) async fn attach(
         None
     } else {
         digest.map(|digest| {
-            shared
-                .deps
-                .credentials
-                .readmit(digest, binding(shared, repo, run, &session_id, on_blocking))
+            shared.deps.credentials.readmit(
+                digest,
+                // The session's environment is not rebuilt here: its `agent.commit` is
+                // refused until it ends (#299).
+                binding(
+                    shared,
+                    repo,
+                    claimed,
+                    run,
+                    &session_id,
+                    CommitEnv::default(),
+                    on_blocking,
+                ),
+            )
         })
     };
     // The loop's recovery has re-admitted what it re-attached.
@@ -1949,12 +1982,15 @@ async fn fallback_start(shared: &Shared, claimed: &Claimed, run: &Run) -> Option
         })
 }
 
-/// The binding of the credential of session `id` of `run` (#63).
+/// The binding of the credential of session `id` of `run` (#63). `commit_env` is the session's
+/// git environment for `agent.commit` (#299), filled once the session's environment is built.
 fn binding(
     shared: &Shared,
     repo: &Repo,
+    claimed: &Claimed,
     run: &Run,
     id: &SessionId,
+    commit_env: CommitEnv,
     on_blocking: Box<dyn Fn() + Send + Sync>,
 ) -> Binding {
     Binding {
@@ -1963,6 +1999,11 @@ fn binding(
         attempt: run.attempt,
         session: id.to_string(),
         repo: repo.path.clone(),
+        checkout: claimed.workdir.clone(),
+        commit_env,
+        policy: repo.policy.clone(),
+        allow_protected: claimed.snapshot.contract.allow_protected.clone(),
+        commit_lock: tokio::sync::Mutex::new(()),
         writer: shared.deps.writer.clone(),
         reader: shared.deps.reader.clone(),
         on_blocking,

@@ -1,0 +1,19 @@
+# #303: the `commit` tool of bosun-mcp (#299): the daemon commits for a session whose agent
+# cannot commit itself.
+[[mutant]]
+name = "mutant_agent_commit_without_hooks"
+breaks = "the daemon's commit for the session runs without the session's trailer values: no trailers"
+package = "bosund"
+test = "executor::tests::commit_tool::a_commit_through_the_tool_carries_the_trailers_and_passes_the_verdict"
+
+[[mutant]]
+name = "mutant_agent_commit_protected"
+breaks = "the daemon's commit for the session skips the protected-path check: the protected file is committed"
+package = "bosund"
+test = "executor::tests::commit_tool::a_commit_of_a_protected_path_is_refused_and_nothing_is_committed"
+
+[[mutant]]
+name = "mutant_mcp_commit_tool_always"
+breaks = "bosun-mcp lists `commit` without --commit-tool"
+package = "bosun-mcp"
+test = "server::tests::tools_list_is_exactly_the_three_tools"

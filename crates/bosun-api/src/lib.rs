@@ -42,6 +42,7 @@
 //! | `agent.ask_question` | [`AskQuestionParams`] | [`AgentAck`] |
 //! | `agent.submit_summary` | [`SubmitSummaryParams`] | [`AgentAck`] |
 //! | `agent.note` | [`NoteParams`] | [`AgentAck`] |
+//! | `agent.commit` | [`AgentCommitParams`] | [`AgentCommitResult`] |
 //! | `control.status` | [`IdentityParams`] | [`ControlStatus`] |
 //! | `control.pause` | [`PauseParams`] | [`ControlStatus`] |
 //! | `control.resume` | [`PauseParams`] | [`ControlStatus`] |
@@ -96,8 +97,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub use agent::{
-    AgentAck, AgentHelloParams, AgentHelloResult, AskQuestionParams, NoteParams,
-    SubmitSummaryParams,
+    AgentAck, AgentCommitParams, AgentCommitResult, AgentHelloParams, AgentHelloResult,
+    AskQuestionParams, NoteParams, SubmitSummaryParams,
 };
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
 pub use doctor::ProbeResult;
@@ -341,6 +342,16 @@ pub mod method {
         "Records a note of the agent with its attempt and HEAD; it changes no state."
     );
     method!(
+        AgentCommit,
+        "agent.commit",
+        crate::AgentCommitParams,
+        crate::AgentCommitResult,
+        "Commits everything the session changed in its attempt's checkout, with the message, \
+     under the session's own environment (its trailers), for a session whose agent cannot \
+     commit itself (#299). Refused, with nothing committed or left staged, when nothing is \
+     staged or a staged path is protected and not allowed by the item."
+    );
+    method!(
         ControlStatus,
         "control.status",
         crate::IdentityParams,
@@ -543,6 +554,7 @@ pub const METHODS: &[&str] = &[
     method::AgentAskQuestion::NAME,
     method::AgentSubmitSummary::NAME,
     method::AgentNote::NAME,
+    method::AgentCommit::NAME,
     method::ControlStatus::NAME,
     method::ControlPause::NAME,
     method::ControlResume::NAME,
@@ -880,6 +892,7 @@ pub fn schema() -> Value {
     add_method::<method::AgentAskQuestion>(&mut generator, &mut methods);
     add_method::<method::AgentSubmitSummary>(&mut generator, &mut methods);
     add_method::<method::AgentNote>(&mut generator, &mut methods);
+    add_method::<method::AgentCommit>(&mut generator, &mut methods);
     add_method::<method::ControlStatus>(&mut generator, &mut methods);
     add_method::<method::ControlPause>(&mut generator, &mut methods);
     add_method::<method::ControlResume>(&mut generator, &mut methods);

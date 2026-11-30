@@ -27,6 +27,7 @@ mod auto_pause;
 mod background;
 mod blocked;
 mod census;
+mod commit_tool;
 mod compaction;
 mod denials;
 mod effort;

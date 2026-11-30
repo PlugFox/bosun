@@ -41,6 +41,7 @@
 //! | `wait <path>` | waits until the file exists (at most 60 s, then a script error) |
 //! | `mcp-tools <server> <path>` | writes the names the server's `tools/list` returned, one per line |
 //! | `mcp <server> <tool> <json>` | calls the tool with the JSON object as its arguments; the result goes to standard error |
+//! | `mcp-result <server> <tool> <path> <json>` | as `mcp`, and writes the tool's result (its JSON) to the path |
 //! | `exit <code>` | exits with the code; the end of the script exits with 0 |
 //! | `once <marker> <command>` | runs the command (`exit` too) only when the file `marker` does not exist, creating it first: a resumed or retried session of the same script plays a later part |
 //!
@@ -255,8 +256,21 @@ fn step(
             eprintln!("{result}");
             Ok(())
         }
+        "mcp-result" => mcp_result(rest, servers),
         other => Err(format!("unknown command {other:?}")),
     }
+}
+
+/// `mcp-result <server> <tool> <path> <json>`: the tool's result, written to the path.
+fn mcp_result(rest: &str, servers: &mut mcp::Servers) -> Result<(), String> {
+    let mut words = rest.splitn(4, ' ');
+    let (Some(server), Some(tool), Some(path)) = (words.next(), words.next(), words.next()) else {
+        return Err("mcp-result needs a server, a tool, a path and arguments".to_owned());
+    };
+    let arguments: serde_json::Value = serde_json::from_str(words.next().unwrap_or("{}"))
+        .map_err(|e| format!("mcp-result arguments: {e}"))?;
+    let result = servers.call(server, tool, &arguments)?;
+    std::fs::write(path, result.to_string()).map_err(io(path))
 }
 
 /// An I/O error with what it was about.

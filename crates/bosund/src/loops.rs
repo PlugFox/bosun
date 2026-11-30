@@ -157,6 +157,7 @@ impl Make for Kit {
             question_grace: executor::QUESTION_GRACE,
             pr_poll: executor::PR_POLL,
             mcp: self.mcp.clone(),
+            commit_tool: std::collections::BTreeSet::new(),
             shim: self.shim.clone(),
             daemon_dir: self.daemon_dir.clone(),
             endpoint: self.endpoint.clone(),

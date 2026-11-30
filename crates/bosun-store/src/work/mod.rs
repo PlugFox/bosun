@@ -140,6 +140,10 @@ pub enum AgentCallKind {
     Question { blocking: bool },
     /// `note`.
     Note,
+    /// `commit` (#299): the daemon committed for the session; the body is the message. `sha`
+    /// is the commit made, `None` when nothing was committed (nothing staged, a protected path
+    /// staged, the cap).
+    Commit { sha: Option<String> },
 }
 
 /// A call of the agent (#7), bound to its attempt and to HEAD at the time of the call. It is

@@ -45,6 +45,9 @@ pub(crate) struct Scene {
     /// Providers besides `claude` the loop has a runner for (#299): each is served by the fake
     /// agent through the Claude runner ([`Scene::agent_of`]). Empty: none.
     pub(crate) providers: Vec<String>,
+    /// The providers whose sessions' `bosun-mcp` offers `commit` (`--commit-tool`, #299).
+    /// Empty: none.
+    pub(crate) commit_tool: Vec<String>,
     /// How long after spawn `bosun-mcp` has to say hello.
     pub(crate) handshake: Duration,
     /// The control state of #67, and the loop's events.
@@ -281,6 +284,7 @@ impl Scene {
             mcp: bosun_mcp().to_owned(),
             agent_program: None,
             providers: Vec::new(),
+            commit_tool: Vec::new(),
             handshake: Duration::from_secs(30),
             control,
             events: Events::new("test", EventOptions::default()),
@@ -519,6 +523,7 @@ impl Scene {
             question_grace: GRACE,
             pr_poll: Duration::from_millis(100),
             mcp: self.mcp.clone(),
+            commit_tool: self.commit_tool.iter().cloned().collect(),
             shim: bosun_shim().to_owned(),
             daemon_dir: self.path("state"),
             endpoint: self.endpoint.clone(),

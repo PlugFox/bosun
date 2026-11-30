@@ -60,7 +60,7 @@ const SIDE_EFFECT_ALLOWED: &[(&str, &str)] = &[("bosun-runner", "bosun-proc")];
 const STANDALONE: &[&str] = &["recount"];
 
 /// Workspace crates every crate may depend on, which the rules above do not count: the switch
-/// of the mutants (#15), a macro and a `const fn` with no dependencies of its own.
+/// of the mutants (#15), a macro with no dependencies of its own.
 const ANYWHERE: &[&str] = &["bosun-mutant"];
 
 /// The dependency graph of the workspace, normal and build edges only: dev-dependencies never

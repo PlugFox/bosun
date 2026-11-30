@@ -194,8 +194,8 @@ pub(crate) enum Reading {
 
 /// Reads `answer`. It is a [`Reading::Device`] only when its output has the `@@battery` line,
 /// the last section, whatever the exit status: the device answered to the end. Otherwise it is
-/// [`Reading::Lost`] with the last non-empty line of stderr, or the exit status when stderr is
-/// empty.
+/// [`Reading::Lost`] with adb's last `error:` line of stderr (else its last non-empty line),
+/// or the exit status when stderr is empty.
 pub(crate) fn read(answer: &Answer) -> Reading {
     let sections = sections(&answer.stdout);
     // Mutant (`mutant_adb_lost_as_reading`): an answer without its battery section is a

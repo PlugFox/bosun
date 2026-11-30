@@ -1,6 +1,6 @@
 [package]
 name = "bosun-mutant"
-description = "The build-time switch of bosun's mutants: `mutant!(\"mutant_<name>\")`, on under `BOSUN_MUTANT`."
+description = "The build-time switch of bosun's mutants: `mutant!(\"mutant_<name>\")`, on in a build with `BOSUN_MUTANT_mutant_<name>` set."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

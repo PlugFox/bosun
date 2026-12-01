@@ -326,6 +326,8 @@ pub enum Write {
     ProposalFollowupPosted { key: String, at_ms: i64 },
     /// A new card at the bottom of the identity's rank order. Replays of the key are no-ops.
     CardCreated(NewCard),
+    /// Requires a live card in the named repository before applying the rest of the batch.
+    CardOnBoard { card: u64, repo: String },
     /// Change the supplied fields. Any change to the title or body increments the revision once.
     CardEdited {
         card: u64,
@@ -333,6 +335,14 @@ pub enum Write {
         body: Option<String>,
         labels: Option<Vec<String>>,
         repo: Option<String>,
+        actor: CardActor,
+        at_ms: i64,
+    },
+    /// Edits one label without replacing the other labels on the card.
+    CardLabelChanged {
+        card: u64,
+        label: String,
+        present: bool,
         actor: CardActor,
         at_ms: i64,
     },
@@ -768,6 +778,7 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
             proposal::followup_posted(conn, &key, at_ms).await
         }
         Write::CardCreated(new) => cards::create(conn, &new).await,
+        Write::CardOnBoard { card, repo } => cards::require_on_board(conn, card, &repo).await,
         Write::CardEdited {
             card,
             title,
@@ -782,8 +793,29 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
                 card,
                 title.as_deref(),
                 body.as_deref(),
-                labels.as_deref(),
+                labels.as_deref().map(cards::LabelEdit::Replace),
                 repo.as_deref(),
+                CardChange { actor, at_ms },
+            )
+            .await
+        }
+        Write::CardLabelChanged {
+            card,
+            label,
+            present,
+            actor,
+            at_ms,
+        } => {
+            cards::edit(
+                conn,
+                card,
+                None,
+                None,
+                Some(cards::LabelEdit::Set {
+                    label: &label,
+                    present,
+                }),
+                None,
                 CardChange { actor, at_ms },
             )
             .await

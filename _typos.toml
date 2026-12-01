@@ -7,3 +7,7 @@ extend-exclude = ["fixtures/"]
 [default.extend-words]
 # The TUI library.
 ratatui = "ratatui"
+
+[default.extend-identifiers]
+# The test name specified by card #323.
+a_board_serves_only_its_repositorys_cards = "a_board_serves_only_its_repositorys_cards"

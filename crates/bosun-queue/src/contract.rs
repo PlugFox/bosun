@@ -8,7 +8,7 @@
 //! verdict = "cargo test -p frob 2>&1 | tail -n 1"   # required; run by `sh -c`, exit 0 = done
 //! verdict-timeout = "10m"            # "90s", "10m", "2h", "1h30m", or whole seconds
 //! needs = ["phone"]                  # resources to lease (#8)
-//! blocked-by = ["#12", 14]           # items that must land first
+//! blocked-by = ["C-12", "#13", 14]   # items that must land first
 //! budget = { eqv = "2M", wall = "2h" } # eqv tokens (a number, or "500k" / "2M"), wall-clock
 //! runner = "claude"                  # override of the repository's default
 //! model = "opus"
@@ -22,6 +22,8 @@
 //! character, at least as long, closes it, as in `CommonMark`; fences inside a longer fence are
 //! content. Exactly one `bosun` block per body. An unknown key is an error, so a misspelt field
 //! is never silently ignored.
+//! A dependency can be written as an own-board card id (`"C-12"` or `"c-12"`), an issue
+//! number (`"#12"`), or a bare integer (`12`). All three forms refer to item 12.
 
 use std::fmt;
 use std::ops::Range;
@@ -307,17 +309,29 @@ fn strings(item: &Item) -> Result<Vec<String>, String> {
         .collect()
 }
 
-/// An array of `"#N"` strings or numbers.
+/// An array of `"C-N"` or `"#N"` strings, or numbers.
 fn items(item: &Item) -> Result<Vec<ItemId>, String> {
     let array = item
         .as_array()
-        .ok_or("expected an array of items, like [\"#12\", 14]")?;
+        .ok_or("expected an array of items, like [\"C-12\", \"#13\", 14]")?;
     array
         .iter()
         .map(|v| {
             let number = match v {
                 Value::Integer(n) => u64::try_from(*n.value()).ok(),
-                Value::String(s) => s.value().trim().trim_start_matches('#').parse().ok(),
+                Value::String(s) => {
+                    let text = s.value().trim();
+                    // Mutant (`mutant_contract_card_id_unread`): only issue strings parse.
+                    let card_id = if bosun_mutant::mutant!("mutant_contract_card_id_unread") {
+                        None
+                    } else {
+                        text.strip_prefix("C-").or_else(|| text.strip_prefix("c-"))
+                    };
+                    card_id
+                        .unwrap_or_else(|| text.trim_start_matches('#'))
+                        .parse()
+                        .ok()
+                }
                 _ => None,
             };
             let shown = match v {
@@ -328,7 +342,7 @@ fn items(item: &Item) -> Result<Vec<ItemId>, String> {
             number
                 .filter(|n| *n > 0)
                 .map(ItemId)
-                .ok_or_else(|| format!("{shown} is not an item like \"#12\""))
+                .ok_or_else(|| format!("{shown} is not an item like \"C-12\" or \"#12\""))
         })
         .collect()
 }
@@ -462,6 +476,16 @@ mod tests {
                 allow_census: vec!["assertions".into()],
             }
         );
+    }
+
+    #[test]
+    fn blocked_by_reads_card_ids() {
+        for ids in [r##"["C-12", "#13", 14]"##, r##"["c-12", "#13", 14]"##] {
+            let contract =
+                Contract::parse(&body(&format!("verdict = \"true\"\nblocked-by = {ids}\n")))
+                    .unwrap();
+            assert_eq!(contract.blocked_by, [ItemId(12), ItemId(13), ItemId(14)]);
+        }
     }
 
     #[test]

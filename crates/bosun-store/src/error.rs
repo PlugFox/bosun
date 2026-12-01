@@ -49,6 +49,8 @@ pub enum Error {
     PriceChange(String),
     /// A write the stored rows refuse (a notification channel name a live channel has).
     Refused(String),
+    /// A board write names a card absent from that repository's visible board.
+    CardNotOnBoard(u64),
     /// The writer task has stopped.
     Closed,
 }
@@ -84,6 +86,7 @@ impl fmt::Display for Error {
             Self::Prices(e) => write!(f, "price table: {e}"),
             Self::PriceChange(why) => write!(f, "price change refused: {why}"),
             Self::Refused(why) => f.write_str(why),
+            Self::CardNotOnBoard(card) => write!(f, "card C-{card} is not on this board"),
             Self::Closed => f.write_str("the store is closed"),
         }
     }

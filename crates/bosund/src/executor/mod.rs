@@ -191,6 +191,11 @@ mod identity;
 mod landing;
 mod leasing;
 pub(crate) mod outbox;
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "wired into repository selection in #324")
+)]
+mod own_board;
 mod park;
 mod planner;
 pub(crate) mod provider;

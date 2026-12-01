@@ -190,11 +190,10 @@ impl Card {
 /// A draft card the daemon created ([`Queue::create_draft`](crate::Queue::create_draft)).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Draft {
-    /// The card's key as the store keeps it (a proposal's `card_key`): `#N` in the local file,
+    /// The proposal's `card_key`: `C-N` on the own board, `#N` in the local file, or
     /// `draft:<project item node id>` on Projects v2.
     pub card_key: String,
-    /// The card's item number, when the backend gives one (the local file); `None` for a
-    /// draft with no issue behind it.
+    /// The card's item number, when the backend gives one (the own board and the local file).
     pub item: Option<ItemId>,
 }
 

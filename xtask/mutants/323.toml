@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_ownboard_serves_every_repo"
+breaks = "The board polls cards from every repository of the identity, including the inbox."
+package = "bosund"
+test = "executor::own_board::tests::a_board_serves_only_its_repositorys_cards"
+
+[[mutant]]
+name = "mutant_ownboard_poll_unordered"
+breaks = "The board polls cards in id order instead of rank order."
+package = "bosund"
+test = "executor::own_board::tests::the_board_order_is_the_identitys_rank"
+
+[[mutant]]
+name = "mutant_ownboard_archived_served"
+breaks = "An archived card still appears on the board."
+package = "bosund"
+test = "executor::own_board::tests::an_archived_card_leaves_the_board"
+
+[[mutant]]
+name = "mutant_contract_card_id_unread"
+breaks = "The contract refuses card ids in blocked-by."
+package = "bosun-queue"
+test = "contract::tests::blocked_by_reads_card_ids"

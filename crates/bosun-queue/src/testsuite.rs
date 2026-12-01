@@ -26,6 +26,11 @@ pub trait Harness {
     /// Acts as the user: afterwards the board holds exactly `cards`, in this order, with
     /// their columns, bodies, labels and comments.
     fn user_writes(&mut self, cards: &[Card]);
+
+    /// Whether proposals visible in the poll use the queue's draft flag.
+    fn proposals_have_draft_flag(&self) -> bool {
+        true
+    }
 }
 
 /// One check of the suite.
@@ -536,10 +541,10 @@ pub fn one_key_is_one_draft(harness: &mut dyn Harness) {
         .expect("create_draft of another key");
     assert_ne!(first, other);
     let board = poll(harness, None);
-    for card in &board.cards {
+    for card in board.cards.iter().filter(|card| card.id != ItemId(1)) {
         assert!(
-            card.id == ItemId(1) || (card.draft && card.column == Column::Backlog),
-            "a draft outside Backlog, or not a draft: {card:?}"
+            card.column == Column::Backlog && card.draft == harness.proposals_have_draft_flag(),
+            "unexpected proposal state: {card:?}"
         );
     }
     assert_eq!(

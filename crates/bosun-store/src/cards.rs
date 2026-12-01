@@ -236,6 +236,24 @@ async fn require_card(conn: &mut SqliteConnection, card: i64) -> Result<(), Erro
     Ok(())
 }
 
+/// Checks the card's routing inside the same transaction as the queued writes.
+pub(crate) async fn require_on_board(
+    conn: &mut SqliteConnection,
+    card: u64,
+    repo: &str,
+) -> Result<(), Error> {
+    let id = to_db(card, "the card id").map_err(|_| Error::CardNotOnBoard(card))?;
+    sqlx::query_scalar!(
+        "SELECT id FROM card WHERE id = ? AND repo = ? AND repo != '' AND archived_ms IS NULL",
+        id,
+        repo,
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or(Error::CardNotOnBoard(card))?;
+    Ok(())
+}
+
 fn validate_title(title: &str) -> Result<(), Error> {
     if title.is_empty() {
         return Err(Error::Refused("a card needs a title".into()));
@@ -331,12 +349,43 @@ pub(crate) async fn create(conn: &mut SqliteConnection, new: &NewCard) -> Result
     .await
 }
 
+pub(crate) enum LabelEdit<'a> {
+    Replace(&'a [String]),
+    Set { label: &'a str, present: bool },
+}
+
+impl LabelEdit<'_> {
+    fn apply(self, mut old: Vec<String>) -> Option<Vec<String>> {
+        match self {
+            Self::Replace(labels) => (labels != old).then(|| labels.to_vec()),
+            Self::Set {
+                label,
+                present: true,
+            } => {
+                if old.iter().any(|existing| existing == label) {
+                    return None;
+                }
+                old.push(label.to_owned());
+                Some(old)
+            }
+            Self::Set {
+                label,
+                present: false,
+            } => {
+                let before = old.len();
+                old.retain(|existing| existing != label);
+                (old.len() != before).then_some(old)
+            }
+        }
+    }
+}
+
 pub(crate) async fn edit(
     conn: &mut SqliteConnection,
     card: u64,
     title: Option<&str>,
     body: Option<&str>,
-    labels: Option<&[String]>,
+    labels: Option<LabelEdit<'_>>,
     repo: Option<&str>,
     change: Change,
 ) -> Result<(), Error> {
@@ -351,12 +400,12 @@ pub(crate) async fn edit(
     let old_labels = read_labels(&old.labels_json)?;
     let title = title.filter(|value| *value != old.title);
     let body = body.filter(|value| *value != old.body);
-    let labels = labels.filter(|value| *value != old_labels);
+    let labels = labels.and_then(|edit| edit.apply(old_labels));
     let repo = repo.filter(|value| *value != old.repo);
     let fields = [
         title.map(|_| "title"),
         body.map(|_| "body"),
-        labels.map(|_| "labels"),
+        labels.as_ref().map(|_| "labels"),
         repo.map(|_| "repo"),
     ]
     .into_iter()

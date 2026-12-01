@@ -106,6 +106,74 @@ async fn a_card_gets_the_next_id_and_an_id_is_never_reused() {
 }
 
 #[tokio::test]
+async fn a_board_guard_checks_the_repository_and_visibility_in_the_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let id = create(&store, new_card("card")).await.id;
+    let inbox = create(
+        &store,
+        NewCard {
+            repo: String::new(),
+            ..new_card("inbox")
+        },
+    )
+    .await;
+    let guard = |card, repo: &str| Write::CardOnBoard {
+        card,
+        repo: repo.into(),
+    };
+    apply(&store, guard(id, "alpha")).await;
+    for (card, repo) in [(id, "beta"), (inbox.id, ""), (99, "alpha")] {
+        let result = store.writer().write(vec![guard(card, repo)]).await;
+        assert!(matches!(result, Err(Error::CardNotOnBoard(missing)) if missing == card));
+    }
+    let result = store
+        .writer()
+        .write(vec![archive(id, true, 11), guard(id, "alpha")])
+        .await;
+    assert!(matches!(result, Err(Error::CardNotOnBoard(missing)) if missing == id));
+    assert!(
+        card(&store, id).await.archived_ms.is_none(),
+        "batch rolled back"
+    );
+}
+
+#[tokio::test]
+async fn changing_one_label_preserves_the_other_labels_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let id = create(&store, new_card("card")).await.id;
+    let set = |label: &str, present| Write::CardLabelChanged {
+        card: id,
+        label: label.into(),
+        present,
+        actor: CardActor::Bosun,
+        at_ms: 11,
+    };
+    store
+        .writer()
+        .write(vec![
+            set("alpha", true),
+            set("beta", true),
+            set("alpha", true),
+            set("storage", false),
+            set("storage", false),
+        ])
+        .await
+        .unwrap();
+    let row = card(&store, id).await;
+    assert_eq!(row.labels, ["alpha", "beta"]);
+    assert_eq!(row.revision, 1);
+    let history = events(&store, id).await;
+    assert_eq!(history.len(), 4);
+    assert!(
+        history[1..].iter().all(|event| {
+            event.kind == CardEventKind::Labelled && event.actor == CardActor::Bosun
+        })
+    );
+}
+
+#[tokio::test]
 async fn an_explicit_id_that_exists_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(&dir).await;

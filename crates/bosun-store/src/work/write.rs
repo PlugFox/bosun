@@ -5,8 +5,8 @@ use sqlx::sqlite::SqliteConnection;
 
 use super::codec;
 use super::{
-    AgentCall, AgentCallKind, LandingRow, NewItem, NewProcess, NewWorktree, RunCommits, RunDenials,
-    RunEnd, RunStart, Snapshot, VerdictEnd, VerdictStart, WorktreeState,
+    AgentCall, AgentCallKind, AttemptTiming, LandingRow, NewItem, NewProcess, NewWorktree,
+    RunCommits, RunDenials, RunEnd, RunStart, Snapshot, VerdictEnd, VerdictStart, WorktreeState,
 };
 use crate::error::{Error, to_db};
 use crate::writer::{Repo, upsert_repo};
@@ -694,6 +694,66 @@ pub(crate) async fn run_denials(
             denial.tool,
             denial.target,
             denial.reason,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Stores the wall time and step sums of an ended attempt in the batch's transaction.
+pub(crate) async fn attempt_timing(
+    conn: &mut SqliteConnection,
+    timing: &AttemptTiming,
+) -> Result<(), Error> {
+    let attempt = match attempt_id(conn, &timing.item, timing.attempt).await {
+        Err(Error::UnknownAttempt { .. }) => return Ok(()),
+        result => result?,
+    };
+    let total_ms = to_db(timing.total_ms, "attempt wall time")?;
+    let inserted = sqlx::query!(
+        "INSERT INTO attempt_timing (attempt_id, total_ms, recorded_ms) VALUES (?, ?, ?)
+         ON CONFLICT (attempt_id) DO NOTHING",
+        attempt,
+        total_ms,
+        timing.at_ms,
+    )
+    .execute(&mut *conn)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        // Mutant (`mutant_store_step_timing_added_twice`): a replay adds its time and spans
+        // to the rows already stored.
+        if bosun_mutant::mutant!("mutant_store_step_timing_added_twice") {
+            for step in &timing.steps {
+                let elapsed_ms = to_db(step.elapsed_ms, "step elapsed time")?;
+                sqlx::query!(
+                    "UPDATE attempt_step SET elapsed_ms = elapsed_ms + ?, spans = spans + ?
+                     WHERE attempt_id = ? AND step = ? AND nested = ?",
+                    elapsed_ms,
+                    step.spans,
+                    attempt,
+                    step.step,
+                    step.nested,
+                )
+                .execute(&mut *conn)
+                .await?;
+            }
+        }
+        return Ok(());
+    }
+    for step in &timing.steps {
+        let elapsed_ms = to_db(step.elapsed_ms, "step elapsed time")?;
+        let git = to_db(step.git, "step git count")?;
+        sqlx::query!(
+            "INSERT INTO attempt_step (attempt_id, step, nested, spans, elapsed_ms, git)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (attempt_id, step, nested) DO NOTHING",
+            attempt,
+            step.step,
+            step.nested,
+            step.spans,
+            elapsed_ms,
+            git,
         )
         .execute(&mut *conn)
         .await?;

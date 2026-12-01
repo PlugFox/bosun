@@ -393,7 +393,7 @@ impl Loop {
                 if let Some(before) = before
                     && stepped.item.attempt.as_ref().map(|a| a.number) != Some(before)
                 {
-                    self.attempt_ended(&stepped.item.id, before);
+                    self.attempt_ended(&stepped.item.id, before).await;
                 }
                 pending.extend(self.perform(&stepped.transition.effects).await);
             }

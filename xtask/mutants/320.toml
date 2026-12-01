@@ -1,0 +1,18 @@
+# #320: persist ended attempts' wall time and step sums.
+[[mutant]]
+name = "mutant_store_step_timing_added_twice"
+breaks = "a replay adds its elapsed time and span count to the stored step"
+package = "bosun-store"
+test = "work::tests::step_timings_are_stored_once_per_attempt"
+
+[[mutant]]
+name = "mutant_timing_record_not_written"
+breaks = "the loop logs an ended attempt's timing without storing it"
+package = "bosund"
+test = "executor::tests::profile::an_ended_attempts_step_timings_are_in_the_store"
+
+[[mutant]]
+name = "mutant_timing_record_merges_nested"
+breaks = "nested spans are summed as outermost spans of their step"
+package = "bosund"
+test = "executor::timing::tests::the_record_of_an_ended_attempt_sums_each_step_by_nesting"

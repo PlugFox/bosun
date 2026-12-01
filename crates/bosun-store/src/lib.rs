@@ -73,11 +73,11 @@ pub use proposal::{Guard, NewProposal, ProposalRow, ProposalStep};
 pub use read::{Bill, By, Group, Reader, RepoRow};
 pub use report::{CheckRow, ToolRow, UsageRow, VersionHealth, WindowSums};
 pub use work::{
-    AgentCall, AgentCallKind, AgentCallRow, AttemptRow, DenialRow, DenialSource, DeniedCall,
-    ItemHistory, LandingRow, LeaseWaitRow, NewItem, NewProcess, NewWorktree, OutboxOp, OutboxRow,
-    PrState, ProcessRow, RecordedChild, RunCommitRow, RunCommits, RunDenials, RunEnd, RunRow,
-    RunStart, Snapshot, StoredItem, TransitionRow, VerdictEnd, VerdictRow, VerdictStart,
-    WorktreeKind, WorktreeRow, WorktreeState, reason_name,
+    AgentCall, AgentCallKind, AgentCallRow, AttemptRow, AttemptTiming, AttemptTimingRow, DenialRow,
+    DenialSource, DeniedCall, ItemHistory, LandingRow, LeaseWaitRow, NewItem, NewProcess,
+    NewWorktree, OutboxOp, OutboxRow, PrState, ProcessRow, RecordedChild, RunCommitRow, RunCommits,
+    RunDenials, RunEnd, RunRow, RunStart, Snapshot, StepSum, StoredItem, TransitionRow, VerdictEnd,
+    VerdictRow, VerdictStart, WorktreeKind, WorktreeRow, WorktreeState, reason_name,
 };
 pub use writer::{Configured, PriceChange, Repo, SourceFile, Write, Writer};
 

@@ -1,9 +1,11 @@
 //! The end of an item and the loop's housekeeping (#7, #9): finishing, a task's report, the
 //! tick, a removed repository and a sleep.
 
+use bosun_store::AttemptTiming;
+
 use super::{
     Arc, ClaimOutcome, Done, Duration, Event, EventBody, Instant, ItemId, ItemWorktree, Loop,
-    Reason, Signal, State, blocking, git, lookup, outbox, quarantine, timing,
+    Reason, Signal, State, Write, blocking, git, lookup, outbox, quarantine, timing,
 };
 
 impl Loop {
@@ -86,15 +88,36 @@ impl Loop {
         }
         drop(cur.power.take());
         // The item left the loop: its attempts end (#255).
-        for line in self.shared.deps.timings.end_item(&cur.item.id) {
-            crate::log::log!("bosund: repository {}: {line}", self.shared.options.repo);
+        for (line, time) in self.shared.deps.timings.end_item(&cur.item.id) {
+            self.record_timing(&cur.item.id, &line, &time).await;
         }
     }
 
-    /// `attempt` of `item` has ended: its timing's log line (#255).
-    pub(super) fn attempt_ended(&self, item: &ItemId, attempt: u32) {
-        if let Some(line) = self.shared.deps.timings.end(item, attempt) {
-            crate::log::log!("bosund: repository {}: {line}", self.shared.options.repo);
+    /// `attempt` of `item` has ended: log and store its timing (#255, #320).
+    pub(super) async fn attempt_ended(&self, item: &ItemId, attempt: u32) {
+        if let Some((line, time)) = self.shared.deps.timings.end(item, attempt) {
+            self.record_timing(item, &line, &time).await;
+        }
+    }
+
+    async fn record_timing(&self, item: &ItemId, line: &str, time: &timing::AttemptTime) {
+        crate::log::log!("bosund: repository {}: {line}", self.shared.options.repo);
+        // Mutant (`mutant_timing_record_not_written`): the loop only logs the timing.
+        if bosun_mutant::mutant!("mutant_timing_record_not_written") {
+            return;
+        }
+        let write = Write::AttemptTiming(AttemptTiming {
+            item: item.clone(),
+            attempt: time.attempt,
+            total_ms: time.total_ms(),
+            steps: time.step_sums(),
+            at_ms: self.shared.deps.clock.wall_ms(),
+        });
+        if let Err(e) = self.shared.deps.writer.write(vec![write]).await {
+            self.shared.trouble(format!(
+                "{item}: the timing of attempt {} could not be stored: {e}",
+                time.attempt
+            ));
         }
     }
 

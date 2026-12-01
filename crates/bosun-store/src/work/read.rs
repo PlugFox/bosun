@@ -4,7 +4,7 @@
 use bosun_core::{Attempt, Column, Exit, Item, ItemId, Reason, RunResult, SpawnMode};
 
 use super::codec;
-use super::{AgentCallKind, DenialSource, PrState, Snapshot, WorktreeKind, WorktreeState};
+use super::{AgentCallKind, DenialSource, PrState, Snapshot, StepSum, WorktreeKind, WorktreeState};
 use crate::error::{Error, from_db};
 use crate::read::Reader;
 
@@ -60,6 +60,14 @@ pub struct AttemptRow {
     pub effort: Option<String>,
     /// The preset its sessions ran with (#9); `None` when no preset applied.
     pub preset: Option<String>,
+}
+
+/// An ended attempt's wall time and its step sums, by step name and nesting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptTimingRow {
+    pub attempt: u32,
+    pub total_ms: u64,
+    pub steps: Vec<StepSum>,
 }
 
 /// One tool call refused during an attempt ([`crate::Write::RunDenials`]).
@@ -848,6 +856,52 @@ impl Reader {
         rows.into_iter()
             .map(|row| Ok((number(row.number, "attempt number")?, row.test_name)))
             .collect()
+    }
+
+    /// The recorded timings of `item`, by attempt number, with steps by name and nesting.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn attempt_timings(&self, item: &ItemId) -> Result<Vec<AttemptTimingRow>, Error> {
+        let rows = sqlx::query!(
+            r#"SELECT a.number, t.total_ms, s.step AS "step?", s.nested AS "nested?: bool",
+                      s.spans AS "spans?", s.elapsed_ms AS "elapsed_ms?", s.git AS "git?"
+               FROM attempt_timing t JOIN attempt a ON a.id = t.attempt_id
+               JOIN item i ON i.id = a.item_id
+               LEFT JOIN attempt_step s ON s.attempt_id = t.attempt_id
+               WHERE i.item_key = ? ORDER BY a.number, s.step, s.nested"#,
+            item.0,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut timings: Vec<AttemptTimingRow> = Vec::new();
+        for row in rows {
+            let attempt = number(row.number, "attempt number")?;
+            let step = match (row.step, row.nested, row.spans, row.elapsed_ms, row.git) {
+                (Some(step), Some(nested), Some(spans), Some(elapsed_ms), Some(git)) => {
+                    Some(StepSum {
+                        step,
+                        nested,
+                        spans: number(spans, "step span count")?,
+                        elapsed_ms: from_db(elapsed_ms, "step elapsed time")?,
+                        git: from_db(git, "step git count")?,
+                    })
+                }
+                // The left join also returns timings with no steps.
+                _ => None,
+            };
+            if let Some(timing) = timings.last_mut().filter(|t| t.attempt == attempt) {
+                timing.steps.extend(step);
+            } else {
+                timings.push(AttemptTimingRow {
+                    attempt,
+                    total_ms: from_db(row.total_ms, "attempt wall time")?,
+                    steps: step.into_iter().collect(),
+                });
+            }
+        }
+        Ok(timings)
     }
 
     /// The tool calls refused during the attempts of `item`, by attempt, session and position.

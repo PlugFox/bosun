@@ -202,6 +202,7 @@ pub(crate) fn closed(
         },
         detail: Some(detail.to_owned()),
         attempts: Vec::new(),
+        timings: Vec::new(),
         runs: vec![RunRow {
             attempt: 1,
             spawn: 1,

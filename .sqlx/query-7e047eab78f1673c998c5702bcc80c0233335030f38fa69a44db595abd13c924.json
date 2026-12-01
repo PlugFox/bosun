@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO attempt_step (attempt_id, step, nested, spans, elapsed_ms, git)\n             VALUES (?, ?, ?, ?, ?, ?)\n             ON CONFLICT (attempt_id, step, nested) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "7e047eab78f1673c998c5702bcc80c0233335030f38fa69a44db595abd13c924"
+}

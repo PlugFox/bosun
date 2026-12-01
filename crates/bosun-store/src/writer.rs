@@ -28,8 +28,8 @@ use crate::proposal::{self, NewProposal, ProposalStep};
 use crate::read;
 use crate::work::write as work;
 use crate::work::{
-    AgentCall, LandingRow, NewItem, NewProcess, NewWorktree, RunCommits, RunDenials, RunEnd,
-    RunStart, Snapshot, VerdictEnd, VerdictStart, WorktreeState,
+    AgentCall, AttemptTiming, LandingRow, NewItem, NewProcess, NewWorktree, RunCommits, RunDenials,
+    RunEnd, RunStart, Snapshot, VerdictEnd, VerdictStart, WorktreeState,
 };
 
 /// How many batches may wait for the writer before senders wait too.
@@ -151,6 +151,9 @@ pub enum Write {
     /// The tool calls a session's agent CLI refused (#7), stored on its attempt. Keyed by
     /// (attempt, spawn, position in the session): writing it again adds nothing.
     RunDenials(RunDenials),
+    /// Records an attempt's wall time and step sums together at its end. Replays and timings
+    /// for attempts that were never recorded are dropped.
+    AttemptTiming(AttemptTiming),
     /// A verdict run started, with its child process. Keyed by (attempt, run).
     VerdictStarted(VerdictStart),
     /// A verdict run finished; clears its child process.
@@ -593,6 +596,7 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::RunEnded(end) => work::end_run(conn, &end).await,
         Write::RunCommits(range) => work::run_commits(conn, &range).await,
         Write::RunDenials(denials) => work::run_denials(conn, &denials).await,
+        Write::AttemptTiming(timing) => work::attempt_timing(conn, &timing).await,
         Write::VerdictStarted(start) => work::start_verdict(conn, &start).await,
         Write::VerdictEnded(end) => work::end_verdict(conn, &end).await,
         Write::AgentCall(call) => work::insert_agent_call(conn, &call).await,

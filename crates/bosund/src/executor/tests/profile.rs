@@ -128,6 +128,55 @@ async fn every_step_of_an_attempt_is_timed() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_attempts_step_timings_are_in_the_store() {
+    let scene = Scene::new().await;
+    scene.write_board(&[card(1, "One", "test -f one.txt", "Item one.")]);
+    scene.script(1, &["commit one.txt one".to_owned()]);
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, Duration::from_secs(60)).await;
+    assert_eq!(state, State::Done(Outcome::Pass));
+
+    let id = ItemId::new("demo#1");
+    let mut timings = Vec::new();
+    wait_for(
+        "the stored timing of demo#1's attempt",
+        Duration::from_secs(30),
+        async || {
+            timings = scene.store.reader().attempt_timings(&id).await.unwrap();
+            !timings.is_empty()
+        },
+    )
+    .await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(timings.len(), 1, "{timings:?}");
+    let timing = &timings[0];
+    assert_eq!(timing.attempt, 1);
+    for (name, nested) in [
+        ("claim", false),
+        ("session", false),
+        ("verdict", false),
+        ("base verdict", true),
+    ] {
+        assert!(
+            timing
+                .steps
+                .iter()
+                .any(|step| step.step == name && step.nested == nested),
+            "{name} with nested={nested} missing from {timing:?}"
+        );
+    }
+    let covered: u64 = timing
+        .steps
+        .iter()
+        .filter(|step| !step.nested)
+        .map(|step| step.elapsed_ms)
+        .sum();
+    assert!(timing.total_ms >= covered, "{timing:?}");
+}
+
 /// The table of `attempts`: per step, the sum, the mean per attempt and the git processes of
 /// its outermost spans (nested ones in parentheses), then each attempt's total and what no span
 /// covers. `before` are the steps before a claim (attempt 0).

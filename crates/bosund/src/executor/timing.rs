@@ -17,15 +17,18 @@
 //! body, and the check of the checkout and the identity before a claim) are kept under attempt
 //! 0 of their item, which never ends.
 //!
-//! Nothing is stored: no table, no migration.
+//! An ended attempt's wall time and its sums per step and nesting are stored in milliseconds.
+//! An attempt still in flight when the daemon stops has no timing row, and attempt 0 is
+//! kept only in memory.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bosun_core::ItemId;
+use bosun_store::StepSum;
 
 /// How many attempts (and attempt-0 records of the steps before a claim) are kept.
 pub(crate) const KEPT: usize = 64;
@@ -89,7 +92,7 @@ impl Step {
         Self::SetAside,
     ];
 
-    /// The step's name in the log line.
+    /// The step's name in the log line and the store.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Lint => "lint",
@@ -137,6 +140,33 @@ pub(crate) struct AttemptTime {
 }
 
 impl AttemptTime {
+    pub(super) fn total_ms(&self) -> u64 {
+        millis(self.total)
+    }
+
+    /// The sum of the spans of each step, with nested spans grouped separately.
+    pub(super) fn step_sums(&self) -> Vec<StepSum> {
+        let mut sums = BTreeMap::<_, (u32, Duration, u64)>::new();
+        for span in &self.steps {
+            // Mutant (`mutant_timing_record_merges_nested`): nested spans count as outermost.
+            let nested =
+                span.nested && !bosun_mutant::mutant!("mutant_timing_record_merges_nested");
+            let (spans, elapsed, git) = sums.entry((span.step, nested)).or_default();
+            *spans += 1;
+            *elapsed += span.elapsed;
+            *git += span.git as u64;
+        }
+        sums.into_iter()
+            .map(|((step, nested), (spans, elapsed, git))| StepSum {
+                step: step.name().to_owned(),
+                nested,
+                spans,
+                elapsed_ms: millis(elapsed),
+                git,
+            })
+            .collect()
+    }
+
     /// Its outermost spans: those the sums count.
     pub(crate) fn top(&self) -> impl Iterator<Item = &StepTime> {
         self.steps.iter().filter(|s| !s.nested)
@@ -147,6 +177,10 @@ impl AttemptTime {
         let covered: Duration = self.top().map(|s| s.elapsed).sum();
         self.total.saturating_sub(covered)
     }
+}
+
+fn millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug)]
@@ -239,9 +273,9 @@ impl Timings {
         }
     }
 
-    /// `item`'s `attempt` has ended: its wall time stops, and its log line is returned (the
-    /// first time only; `None` for an attempt with no span, or attempt 0).
-    pub(crate) fn end(&self, item: &ItemId, attempt: u32) -> Option<String> {
+    /// Stops the wall time of `item`'s `attempt` and returns its log line and record (the first
+    /// time only; `None` for an attempt with no span, or attempt 0).
+    pub(crate) fn end(&self, item: &ItemId, attempt: u32) -> Option<(String, AttemptTime)> {
         if attempt == 0 {
             return None;
         }
@@ -251,13 +285,14 @@ impl Timings {
             return None;
         }
         record.ended = Some(Instant::now());
-        let line = line(item, &record.time());
+        let time = record.time();
+        let line = line(item, &time);
         record.line = Some(line.clone());
-        Some(line)
+        Some((line, time))
     }
 
-    /// Every attempt of `item` that has not ended ends now ([`Timings::end`]); their lines.
-    pub(crate) fn end_item(&self, item: &ItemId) -> Vec<String> {
+    /// Ends every unfinished attempt of `item` and returns their lines and records.
+    pub(crate) fn end_item(&self, item: &ItemId) -> Vec<(String, AttemptTime)> {
         let open: Vec<u32> = self
             .lock()
             .records
@@ -396,16 +431,51 @@ mod tests {
                 (Step::Lint, false)
             ]
         );
-        let line = timings.end(&item, 1).unwrap();
+        let (line, _) = timings.end(&item, 1).unwrap();
         assert!(line.starts_with("demo#1: attempt 1 took "), "{line}");
         assert!(line.contains(": claim "), "{line}");
         assert!(line.contains(", verdict "), "{line}");
         assert!(!line.contains("base verdict"), "{line}");
-        assert_eq!(timings.end(&item, 1), None, "an attempt ends once");
+        assert!(timings.end(&item, 1).is_none(), "an attempt ends once");
         assert_eq!(timings.line(&item, 1), Some(line));
         let attempts = timings.attempts(&item);
         assert_eq!(attempts.len(), 1);
         assert_eq!(attempts[0].top().count(), 2);
+    }
+
+    #[test]
+    fn the_record_of_an_ended_attempt_sums_each_step_by_nesting() {
+        let timings = Timings::default();
+        let item = ItemId::new("demo#1");
+        {
+            let _claim = timings.span(&item, 1, Step::Claim);
+            let _base = timings.span(&item, 1, Step::BaseVerdict);
+        }
+        drop(timings.span(&item, 1, Step::Verdict));
+        drop(timings.span(&item, 1, Step::Verdict));
+
+        let (_, record) = timings.end(&item, 1).unwrap();
+        assert!(record.ended);
+        let sums = record.step_sums();
+        let groups: Vec<_> = sums
+            .iter()
+            .map(|step| (step.step.as_str(), step.nested, step.spans))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("claim", false, 1),
+                ("base verdict", true, 1),
+                ("verdict", false, 2)
+            ]
+        );
+        let verdict_elapsed: Duration = record
+            .steps
+            .iter()
+            .filter(|span| span.step == Step::Verdict)
+            .map(|span| span.elapsed)
+            .sum();
+        assert_eq!(u128::from(sums[2].elapsed_ms), verdict_elapsed.as_millis());
     }
 
     /// The records are bounded: the oldest attempt goes first.

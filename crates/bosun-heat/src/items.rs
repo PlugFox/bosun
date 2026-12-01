@@ -343,6 +343,7 @@ pub async fn item_row(
         item,
         detail: None,
         attempts: reader.attempts(id).await?,
+        timings: Vec::new(),
         runs: reader.runs(id).await?,
         transitions: reader.transitions(id).await?,
         flaky_tests: reader.flaky_tests(id).await?,

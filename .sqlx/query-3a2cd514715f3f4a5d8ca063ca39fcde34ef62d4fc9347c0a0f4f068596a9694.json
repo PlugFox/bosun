@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO attempt_timing (attempt_id, total_ms, recorded_ms) VALUES (?, ?, ?)\n         ON CONFLICT (attempt_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "3a2cd514715f3f4a5d8ca063ca39fcde34ef62d4fc9347c0a0f4f068596a9694"
+}

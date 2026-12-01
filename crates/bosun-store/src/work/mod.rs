@@ -22,8 +22,9 @@ pub(crate) mod write;
 
 pub use codec::reason as reason_name;
 pub use read::{
-    AgentCallRow, AttemptRow, DenialRow, LandingRow, LeaseWaitRow, OutboxOp, OutboxRow, ProcessRow,
-    RecordedChild, RunRow, StoredItem, TransitionRow, VerdictRow, WorktreeRow,
+    AgentCallRow, AttemptRow, AttemptTimingRow, DenialRow, LandingRow, LeaseWaitRow, OutboxOp,
+    OutboxRow, ProcessRow, RecordedChild, RunRow, StoredItem, TransitionRow, VerdictRow,
+    WorktreeRow,
 };
 pub use report::{ItemHistory, RunCommitRow};
 
@@ -48,6 +49,26 @@ pub struct NewItem {
     /// The queue backend's id of the card, if it has one.
     pub card_key: Option<String>,
     pub at_ms: i64,
+}
+
+/// The wall time and step sums of an ended attempt. The first record for an attempt wins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptTiming {
+    pub item: ItemId,
+    pub attempt: u32,
+    pub total_ms: u64,
+    pub steps: Vec<StepSum>,
+    pub at_ms: i64,
+}
+
+/// The accumulated spans of one step at one nesting level (outermost or nested).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepSum {
+    pub step: String,
+    pub nested: bool,
+    pub spans: u32,
+    pub elapsed_ms: u64,
+    pub git: u64,
 }
 
 /// What an item was at claim (#5). Becomes the item's current snapshot; a new attempt runs from

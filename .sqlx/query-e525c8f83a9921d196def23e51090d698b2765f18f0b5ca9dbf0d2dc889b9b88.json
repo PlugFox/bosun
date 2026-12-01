@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE attempt_step SET elapsed_ms = elapsed_ms + ?, spans = spans + ?\n                     WHERE attempt_id = ? AND step = ? AND nested = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e525c8f83a9921d196def23e51090d698b2765f18f0b5ca9dbf0d2dc889b9b88"
+}

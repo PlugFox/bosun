@@ -246,6 +246,94 @@ async fn an_item_reads_back_as_the_machine_left_it() {
 }
 
 #[tokio::test]
+async fn step_timings_are_stored_once_per_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let claim = go(&Item::new(id()), &Event::Claim);
+    let confirmed = go(&claim.item, &Event::ClaimConfirmed);
+    let step = |name: &str, nested, spans, elapsed_ms, git| StepSum {
+        step: name.to_owned(),
+        nested,
+        spans,
+        elapsed_ms,
+        git,
+    };
+    let claim_step = step("claim", false, 1, 30, 2);
+    let verdict = step("verdict", false, 2, 50, 3);
+    let nested_verdict = step("verdict", true, 1, 10, 1);
+    let timing = Write::AttemptTiming(AttemptTiming {
+        item: id(),
+        attempt: 1,
+        total_ms: 100,
+        steps: vec![nested_verdict.clone(), claim_step.clone(), verdict.clone()],
+        at_ms: T0 + 100,
+    });
+    store
+        .writer()
+        .write(vec![
+            register(),
+            transition(&claim),
+            transition(&confirmed),
+            timing.clone(),
+        ])
+        .await
+        .unwrap();
+    store.writer().write(vec![timing]).await.unwrap();
+
+    let expected = [AttemptTimingRow {
+        attempt: 1,
+        total_ms: 100,
+        steps: vec![claim_step, verdict, nested_verdict],
+    }];
+    assert_eq!(
+        store.reader().attempt_timings(&id()).await.unwrap(),
+        expected
+    );
+    let histories = store.reader().item_histories(T0, T0 + 100).await.unwrap();
+    assert_eq!(histories.len(), 1);
+    assert_eq!(histories[0].timings, expected);
+    assert_eq!(count(&store, "attempt_timing").await, 1);
+    assert_eq!(count(&store, "attempt_step").await, 3);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn step_timings_of_an_unknown_attempt_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let claim = go(&Item::new(id()), &Event::Claim);
+    let confirmed = go(&claim.item, &Event::ClaimConfirmed);
+    store
+        .writer()
+        .write(vec![register(), transition(&claim), transition(&confirmed)])
+        .await
+        .unwrap();
+    assert_eq!(store.reader().attempts(&id()).await.unwrap().len(), 1);
+    store
+        .writer()
+        .write(vec![Write::AttemptTiming(AttemptTiming {
+            item: id(),
+            attempt: 7,
+            total_ms: 100,
+            steps: vec![StepSum {
+                step: "claim".to_owned(),
+                nested: false,
+                spans: 1,
+                elapsed_ms: 30,
+                git: 2,
+            }],
+            at_ms: T0 + 100,
+        })])
+        .await
+        .unwrap();
+
+    assert_eq!(store.reader().attempt_timings(&id()).await.unwrap(), []);
+    assert_eq!(count(&store, "attempt_timing").await, 0);
+    assert_eq!(count(&store, "attempt_step").await, 0);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_parked_and_a_cancelled_item_read_back() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir).await;

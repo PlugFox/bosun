@@ -5,7 +5,8 @@
 use bosun_core::{Commit, ItemId};
 
 use super::read::{
-    AgentCallRow, AttemptRow, DenialRow, RunRow, StoredItem, TransitionRow, VerdictRow,
+    AgentCallRow, AttemptRow, AttemptTimingRow, DenialRow, RunRow, StoredItem, TransitionRow,
+    VerdictRow,
 };
 use crate::error::{Error, from_db};
 use crate::read::Reader;
@@ -19,6 +20,8 @@ pub struct ItemHistory {
     pub detail: Option<String>,
     /// By number.
     pub attempts: Vec<AttemptRow>,
+    /// The wall time and step sums of timed attempts, by attempt number.
+    pub timings: Vec<AttemptTimingRow>,
     /// Every session bosun spawned for it, in order.
     pub runs: Vec<RunRow>,
     /// Its arrows, in order.
@@ -82,6 +85,7 @@ impl Reader {
                 item,
                 detail: row.detail,
                 attempts: self.attempts(&id).await?,
+                timings: self.attempt_timings(&id).await?,
                 runs: self.runs(&id).await?,
                 transitions: self.transitions(&id).await?,
                 flaky_tests: self.flaky_tests(&id).await?,

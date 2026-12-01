@@ -150,15 +150,16 @@ struct StoreHandles {
 }
 
 /// Where a read of a file starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum Start {
     /// The file grew: from the stored offset, with the lines and the drift counted up to it
-    /// (`None` when they were not counted) and the last timestamp before it.
+    /// (`None` when they were not counted) and the last timestamp and context before it.
     Resume {
         offset: u64,
         lines: Option<u64>,
         drift: Option<Drift>,
         last_ts_ms: Option<i64>,
+        context: Option<String>,
     },
     /// New, shrunk or rewritten: from zero.
     Restart,
@@ -408,11 +409,18 @@ impl<P: Provider> Ingest<P> {
                 .await?;
                 handle = back;
                 if same? {
+                    // Mutant (`mutant_ingest_context_dropped`): a resumed read loses its turn.
+                    let context = if bosun_mutant::mutant!("mutant_ingest_context_dropped") {
+                        None
+                    } else {
+                        known.as_ref().and_then(|known| known.context.clone())
+                    };
                     Start::Resume {
                         offset: stored,
                         lines: stored_lines,
                         drift: stored_drift,
                         last_ts_ms: stored_ts,
+                        context,
                     }
                 } else {
                     Start::Restart
@@ -421,7 +429,7 @@ impl<P: Provider> Ingest<P> {
             _ => Start::Restart,
         };
         let restarted =
-            start == Start::Restart && known.is_some_and(|known| known.parsed_offset > 0);
+            matches!(start, Start::Restart) && known.is_some_and(|known| known.parsed_offset > 0);
         let parsed = self.read(&file, handle, start, renamed, session).await?;
         Ok(Tailed { parsed, restarted })
     }
@@ -436,14 +444,16 @@ impl<P: Provider> Ingest<P> {
         renamed: bool,
         session: Vec<Write>,
     ) -> Result<u64, FileError> {
-        let (mut offset, mut lines, mut drift, mut last_ts) = match start {
+        let restart = matches!(start, Start::Restart);
+        let (mut offset, mut lines, mut drift, mut last_ts, mut context) = match start {
             Start::Resume {
                 offset,
                 lines,
                 drift,
                 last_ts_ms,
-            } => (offset, lines, drift, last_ts_ms),
-            Start::Restart => (0, Some(0), Some(Drift::default()), None),
+                context,
+            } => (offset, lines, drift, last_ts_ms, context),
+            Start::Restart => (0, Some(0), Some(Drift::default()), None, None),
         };
         let mut session = Some(session);
         let mut parsed = 0;
@@ -466,14 +476,15 @@ impl<P: Provider> Ingest<P> {
             let (back, chunk) = {
                 let (parser, source) = (self.provider.clone(), source.clone());
                 blocking(move || {
-                    let at = (offset, last_ts);
+                    let at = (offset, last_ts, context);
                     let chunk = tail::read_chunk(&parser, &source, &mut handle.file, at, limit);
                     (handle, chunk)
                 })
                 .await?
             };
             handle = back;
-            let chunk = chunk?;
+            let mut chunk = chunk?;
+            context = chunk.batch.context.take();
             let _in_flight = Gauge::hold(&self.meters.in_flight, chunk.read);
             #[cfg(test)]
             if crate::meter::failpoint::fires(crate::meter::failpoint::Point::Read) {
@@ -487,8 +498,9 @@ impl<P: Provider> Ingest<P> {
                 }
                 // Nothing complete past the offset. A restart still records that the file
                 // starts over, so the next pass does not restart again.
-                if first && (start == Start::Restart || renamed) {
-                    let row = self.source_file(file, offset, None, (lines, drift, last_ts));
+                if first && (restart || renamed) {
+                    let row =
+                        self.source_file(file, offset, None, (lines, drift, last_ts), context);
                     self.commit(Some(row.clone()), vec![Write::SourceFile(row)])
                         .await?;
                 }
@@ -499,7 +511,7 @@ impl<P: Provider> Ingest<P> {
             drift = drift.map(|d| d + chunk.batch.drift(self.provider.usage_type()));
             last_ts = chunk.batch.last_ts_ms;
             let counts = (lines, drift, last_ts);
-            let row = self.source_file(file, end, chunk.last_hash.clone(), counts);
+            let row = self.source_file(file, end, chunk.last_hash.clone(), counts, context.clone());
             let batch = self.batch(file, offset, row.clone(), &chunk, session.take());
             self.commit(Some(row), batch).await?;
             parsed += end - offset;
@@ -563,6 +575,7 @@ impl<P: Provider> Ingest<P> {
         offset: u64,
         hash: Option<String>,
         (lines, drift, last_ts_ms): (Option<u64>, Option<Drift>, Option<i64>),
+        context: Option<String>,
     ) -> SourceFile {
         SourceFile {
             provider: self.provider.provider().to_owned(),
@@ -577,6 +590,7 @@ impl<P: Provider> Ingest<P> {
             usage_lines: drift.map(|d| d.usage),
             unbilled_lines: drift.map(|d| d.unbilled),
             last_ts_ms,
+            context,
         }
     }
 
@@ -640,6 +654,7 @@ impl<P: Provider> Ingest<P> {
                         usage_lines: Some(0),
                         unbilled_lines: Some(0),
                         last_ts_ms: None,
+                        context: None,
                     }),
                     Write::Gap {
                         provider: provider.clone(),

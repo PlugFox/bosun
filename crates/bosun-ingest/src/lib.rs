@@ -9,7 +9,7 @@
 //!   (#22).
 //! - [`parse_lines`] takes every complete line of the bytes read past an offset and says where
 //!   it stopped; the store folds the records with [`bosun_core::merge`].
-//! - Each provider is a module ([`claude`], and [`stub`] for the synthetic second provider)
+//! - Each provider is a module ([`claude`], [`codex`], and [`stub`] for a synthetic provider)
 //!   that implements [`LineParser`] and [`Provider`] and emits only the provider-neutral types
 //!   of [`Record`], so a second provider adds a module, not a field.
 //! - [`plans`] maps the configuration to one ingest per identity (#2, rule 4).
@@ -20,6 +20,7 @@
 
 mod assemble;
 pub mod claude;
+pub mod codex;
 pub mod git;
 mod identity;
 mod ingest;

@@ -212,12 +212,12 @@ pub(crate) struct Chunk {
 }
 
 /// Reads up to `limit` bytes of `file` from `offset` and parses every complete line of them;
-/// `last_ts_ms` is the last timestamp of the lines before `offset`.
+/// `last_ts_ms` and `context` are carried from the lines before `offset`.
 pub(crate) fn read_chunk<P: LineParser>(
     parser: &P,
     source: &Source,
     file: &mut File,
-    (offset, last_ts_ms): (u64, Option<i64>),
+    (offset, last_ts_ms, context): (u64, Option<i64>, Option<String>),
     limit: u64,
 ) -> io::Result<Chunk> {
     file.seek(SeekFrom::Start(offset))?;
@@ -232,7 +232,7 @@ pub(crate) fn read_chunk<P: LineParser>(
         // Mutant: a last line still being written is parsed as if it were complete.
         bytes.push(b'\n');
     }
-    let batch = parse_lines_after(parser, source, offset, &bytes, last_ts_ms);
+    let batch = parse_lines_after(parser, source, offset, &bytes, last_ts_ms, context);
     let last_hash = batch.lines.last().map(|line| {
         let start = usize::try_from(line.offset - offset).unwrap_or(usize::MAX);
         let end = usize::try_from(line.end - offset).unwrap_or(usize::MAX);

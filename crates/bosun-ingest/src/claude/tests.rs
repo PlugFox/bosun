@@ -524,7 +524,8 @@ fn a_check_at_the_start_of_a_read_ends_at_the_carried_timestamp() {
             })
             .unwrap()
     };
-    let batch = crate::line::parse_lines_after(&Parser, &source(), 100, line.as_bytes(), Some(7));
+    let batch =
+        crate::line::parse_lines_after(&Parser, &source(), 100, line.as_bytes(), Some(7), None);
     assert_eq!(end(&batch), Some(7));
     assert_eq!(batch.last_ts_ms, Some(7));
     let batch = parse_lines(&Parser, &source(), 0, line.as_bytes());

@@ -37,6 +37,28 @@ pub trait LineParser {
         (self.parse_line(source, offset, line), None)
     }
 
+    /// Updates the opaque context for lines after this one. Context over 1024 bytes is
+    /// dropped by the batch parser.
+    fn carry(&self, carried: Option<String>, _line: &[u8]) -> Option<String> {
+        carried
+    }
+
+    /// Parses a line with the context established by the preceding complete lines. The
+    /// default ignores blank lines and passes the others to [`LineParser::parse_timed`].
+    fn parse_in(
+        &self,
+        source: &Source,
+        offset: u64,
+        line: &[u8],
+        _context: Option<&str>,
+    ) -> (Outcome, Option<i64>) {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            (Outcome::Records(Vec::new()), None)
+        } else {
+            self.parse_timed(source, offset, line)
+        }
+    }
+
     /// The record type whose every line should bill (Claude: `assistant`), for
     /// [`Batch::drift`]. The default says none: nothing is counted as unbilled.
     fn usage_type(&self) -> Option<&'static str> {
@@ -102,6 +124,8 @@ pub struct Batch {
     /// The timestamp of the last timestamped line up to [`Batch::end`]: this batch's or, when
     /// it has none, the one carried in from the lines before it.
     pub last_ts_ms: Option<i64>,
+    /// The parser's context after the last complete line.
+    pub context: Option<String>,
 }
 
 impl Batch {
@@ -164,14 +188,14 @@ impl Batch {
 }
 
 /// Parses every complete line of `bytes`, which start at `offset` in `source`, with no
-/// timestamp carried in from lines before them. See [`parse_lines_after`].
+/// timestamp or context carried in from lines before them. See [`parse_lines_after`].
 pub fn parse_lines(parser: &impl LineParser, source: &Source, offset: u64, bytes: &[u8]) -> Batch {
-    parse_lines_after(parser, source, offset, bytes, None)
+    parse_lines_after(parser, source, offset, bytes, None, None)
 }
 
 /// Parses every complete line of `bytes`, which start at `offset` in `source`; `last_ts_ms` is
-/// the timestamp of the last timestamped line before `offset` (the [`Batch::last_ts_ms`] of
-/// the read before).
+/// the timestamp of the last timestamped line before `offset`, and `context` is the parser's
+/// context at that offset. Both come from the previous batch.
 ///
 /// A line ends with `\n`; a `\r` before it is dropped. The bytes after the last `\n` are not
 /// parsed: they are a line still being written.
@@ -186,7 +210,11 @@ pub fn parse_lines_after(
     offset: u64,
     bytes: &[u8],
     last_ts_ms: Option<i64>,
+    context: Option<String>,
 ) -> Batch {
+    const MAX_CONTEXT_BYTES: usize = 1024;
+    let fits = |context: &String| context.len() <= MAX_CONTEXT_BYTES;
+    let mut context = context.filter(fits);
     let mut lines = Vec::new();
     let mut start = 0;
     while let Some(len) = bytes[start..].iter().position(|&b| b == b'\n') {
@@ -194,11 +222,8 @@ pub fn parse_lines_after(
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let line_offset = offset + len64(start);
         start += len + 1;
-        let (outcome, ts_ms) = if line.iter().all(u8::is_ascii_whitespace) {
-            (Outcome::Records(Vec::new()), None)
-        } else {
-            parser.parse_timed(source, line_offset, line)
-        };
+        let (outcome, ts_ms) = parser.parse_in(source, line_offset, line, context.as_deref());
+        context = parser.carry(context, line).filter(fits);
         let is_gap = matches!(outcome, Outcome::Gap(_));
         lines.push(ParsedLine {
             offset: line_offset,
@@ -220,6 +245,7 @@ pub fn parse_lines_after(
         lines,
         end,
         last_ts_ms,
+        context,
     }
 }
 
@@ -341,5 +367,69 @@ mod tests {
         let batch = parse_lines(&Toy, &source(), 7, b"ok");
         assert_eq!(batch.lines, []);
         assert_eq!(batch.end, 7);
+    }
+
+    #[test]
+    fn a_parser_without_a_context_parses_as_before() {
+        use crate::stub::Parser;
+        use crate::testing::{files, fixtures};
+
+        let path = &files(&fixtures().join("stub/basic/sessions"))[0];
+        let source = Source {
+            window: crate::stub::locate(path).unwrap(),
+            ..source()
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let mut expected = parse_lines(&Parser, &source, 0, &bytes);
+        assert_eq!(
+            expected
+                .records()
+                .filter(|r| matches!(r, Record::Message(_)))
+                .count(),
+            2
+        );
+        expected.context = Some("opaque".to_owned());
+        let with_context =
+            parse_lines_after(&Parser, &source, 0, &bytes, None, expected.context.clone());
+        assert_eq!(with_context, expected);
+    }
+
+    #[test]
+    fn a_parser_context_is_limited_to_1024_bytes() {
+        struct CarriesLine;
+
+        impl LineParser for CarriesLine {
+            fn provider(&self) -> &'static str {
+                "toy"
+            }
+
+            fn version(&self) -> u32 {
+                1
+            }
+
+            fn parse_line(&self, _: &Source, _: u64, _: &[u8]) -> Outcome {
+                Outcome::Records(Vec::new())
+            }
+
+            fn carry(&self, _: Option<String>, line: &[u8]) -> Option<String> {
+                Some(std::str::from_utf8(line).unwrap().to_owned())
+            }
+        }
+
+        let fits = "é".repeat(512);
+        let source = source();
+        let bytes = format!("{fits}\n{fits}x");
+        let batch = parse_lines(&CarriesLine, &source, 0, bytes.as_bytes());
+        let context = batch.context;
+        assert_eq!(context.as_deref(), Some(fits.as_str()));
+        let next = parse_lines_after(
+            &CarriesLine,
+            &source,
+            batch.end,
+            format!("{fits}x\n").as_bytes(),
+            batch.last_ts_ms,
+            context,
+        );
+        assert_eq!(next.context, None);
     }
 }

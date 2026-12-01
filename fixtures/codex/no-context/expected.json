@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sessions": [
+    { "session": "00000000-0000-4000-8000-015100000000", "agent": null, "messages": 1, "input": 19, "cache_write_5m": 3, "cache_write_1h": 0, "cache_read": 7, "output": 9 }
+  ],
+  "repos": [
+    { "repo": "C:\\fixture\\repo-a", "messages": 1, "input": 19, "cache_write_5m": 3, "cache_write_1h": 0, "cache_read": 7, "output": 9 }
+  ],
+  "models": [
+    { "model": "gpt-6.2-sol", "messages": 1, "input": 19, "cache_write_5m": 3, "cache_write_1h": 0, "cache_read": 7, "output": 9 }
+  ],
+  "total": { "messages": 1, "input": 19, "cache_write_5m": 3, "cache_write_1h": 0, "cache_read": 7, "output": 9 }
+}

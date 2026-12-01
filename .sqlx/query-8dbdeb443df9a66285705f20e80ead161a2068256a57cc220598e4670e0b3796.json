@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO source_file\n             (provider, file_key, path, size, parsed_offset, parser_version, last_line_hash,\n              parsed_lines, unknown_lines, usage_lines, unbilled_lines, last_ts_ms, context)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n         ON CONFLICT (provider, file_key) DO UPDATE SET\n             path = excluded.path,\n             size = excluded.size,\n             parsed_offset = excluded.parsed_offset,\n             parser_version = excluded.parser_version,\n             last_line_hash = excluded.last_line_hash,\n             parsed_lines = excluded.parsed_lines,\n             unknown_lines = excluded.unknown_lines,\n             usage_lines = excluded.usage_lines,\n             unbilled_lines = excluded.unbilled_lines,\n             last_ts_ms = excluded.last_ts_ms,\n             context = excluded.context",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": []
+  },
+  "hash": "8dbdeb443df9a66285705f20e80ead161a2068256a57cc220598e4670e0b3796"
+}

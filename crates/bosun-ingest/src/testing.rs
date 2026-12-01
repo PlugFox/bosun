@@ -61,7 +61,7 @@ pub(crate) struct Sums {
 }
 
 impl Sums {
-    fn add(&mut self, tokens: Tokens) {
+    pub(crate) fn add(&mut self, tokens: Tokens) {
         self.messages += 1;
         self.tokens.input += tokens.input;
         self.tokens.cache_write_5m += tokens.cache_write_5m;
@@ -70,7 +70,7 @@ impl Sums {
         self.tokens.output += tokens.output;
     }
 
-    fn from_json(value: &Value) -> Self {
+    pub(crate) fn from_json(value: &Value) -> Self {
         let n = |key: &str| {
             value[key]
                 .as_u64()

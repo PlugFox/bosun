@@ -9,7 +9,7 @@ file except Markdown and runs in CI; anything that does not match fails.
 | What | Template | Example |
 | --- | --- | --- |
 | UUID-shaped ids (session ids, record `uuid`, `parentUuid`, `promptId`, `leafUuid`, the id of a `<synthetic>` message) | `00000000-0000-4000-8000-` and 12 digits | `00000000-0000-4000-8000-001100000000` |
-| Message, request and tool-use ids | `msg_`, `req_`, `toolu_` or `srvtoolu_`, 16 zeros, 8 digits | `msg_000000000000000001100001` |
+| Message, response, request and tool-use ids | `msg_`, `resp_`, `req_`, `toolu_` or `srvtoolu_`, 16 zeros, 8 digits | `resp_000000000000000014100001` |
 | Codex exec item ids (`item.id`) and rate-limit buckets (`limit_id`) | `item_` and a counter; `codex` or `codex_<name>` | `item_3`, `codex` |
 | Sub-agent ids | `a`, 8 zeros, 8 digits | `a0000000003100001` |
 | Timestamps | January 2000, UTC, milliseconds | `2000-01-01T00:00:01.000Z` |
@@ -18,8 +18,7 @@ file except Markdown and runs in CI; anything that does not match fails.
 | Project directories | Claude Code's encoding of a synthetic cwd: `-fixture...` or `C--fixture...` | `-fixture-repo-a` |
 | E-mail addresses | at `example.com`, `example.org`, `example.net` or `example.invalid` | |
 
-Transcript files are named after template ids: `projects/<project>/<session uuid>.jsonl`, and
-`projects/<project>/<session uuid>/subagents/agent-<agent id>.jsonl` with its `.meta.json`.
+Transcript files are named after template ids. The layouts below give each provider's filename.
 A field named like an id (`id`, `uuid`, `*Id`, `*_id`, `*Uuid`, `session`, `agent`) must hold a
 template id even when its value does not look like a real one, and a 13-digit number (real
 epoch milliseconds) or a `~/` path anywhere fails.
@@ -128,7 +127,23 @@ class of each file, with its exit code, is the table in `each_fixture_classifies
 
 Files 11 and 12 are case 53: their ids carry `053` (`53` in a message or tool-use id) where the others carry `052`, with sessions 1 and 2; their shapes are inferred, not observed.
 
-## `codex-stream/` and `codex/`: Codex CLI 0.172.0
+## codex/
+
+Synthetic rollouts, in the layout of Codex CLI 0.172.0.
+
+```
+codex/<case>/
+  sessions/2000/01/<dd>/rollout-2000-01-<dd>T00-00-00-<thread uuid>.jsonl
+  repos.json      repository roots, as for Claude
+  expected.json   hand-written sums per window, repository and model, and in total
+```
+
+| Case | What it holds | What bills |
+| --- | --- | --- |
+| `two-turns` | Day 14. Two responses on Sol in repo-a, then one on Terra in repo-b. The file includes a token count event, a response item, world state, an unknown record with usage, and a fourth response without its final newline. | Three responses. Each contributes its own uncached input, cache reads, cache writes and output. |
+| `no-context` | Day 15. One usage record before a turn context and one after it. | The first is a gap. The second bills on Sol in repo-a. |
+
+## Codex CLI 0.172.0 runner fixtures
 
 Captured on Windows with `codex exec --json` (#299, its comment "Card 0: probes on Windows"),
 then scrubbed onto the templates above: thread and turn ids are template UUIDs, paths are under

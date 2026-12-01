@@ -33,6 +33,7 @@ fn message(n: u64, session: &str, ts_ms: i64, input: u64, cwd: &Path) -> Vec<Wri
             usage_lines: Some(0),
             unbilled_lines: Some(0),
             last_ts_ms: None,
+            context: None,
         }),
         Write::Message {
             message: Message {

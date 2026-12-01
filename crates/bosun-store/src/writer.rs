@@ -408,6 +408,8 @@ pub struct SourceFile {
     /// The timestamp of the last timestamped line up to `parsed_offset`, carried to the next
     /// read: a read may begin right at a session check, whose window ends there (#46).
     pub last_ts_ms: Option<i64>,
+    /// The parser's opaque context up to `parsed_offset`, carried to the next read.
+    pub context: Option<String>,
 }
 
 /// New rates for `model` (and `prompt_threshold`) valid from `from_ms` on.
@@ -1338,8 +1340,8 @@ async fn upsert_source_file(conn: &mut SqliteConnection, file: &SourceFile) -> R
     sqlx::query!(
         "INSERT INTO source_file
              (provider, file_key, path, size, parsed_offset, parser_version, last_line_hash,
-              parsed_lines, unknown_lines, usage_lines, unbilled_lines, last_ts_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              parsed_lines, unknown_lines, usage_lines, unbilled_lines, last_ts_ms, context)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (provider, file_key) DO UPDATE SET
              path = excluded.path,
              size = excluded.size,
@@ -1350,7 +1352,8 @@ async fn upsert_source_file(conn: &mut SqliteConnection, file: &SourceFile) -> R
              unknown_lines = excluded.unknown_lines,
              usage_lines = excluded.usage_lines,
              unbilled_lines = excluded.unbilled_lines,
-             last_ts_ms = excluded.last_ts_ms",
+             last_ts_ms = excluded.last_ts_ms,
+             context = excluded.context",
         file.provider,
         file.file_key,
         file.path,
@@ -1363,6 +1366,7 @@ async fn upsert_source_file(conn: &mut SqliteConnection, file: &SourceFile) -> R
         usage,
         unbilled,
         file.last_ts_ms,
+        file.context,
     )
     .execute(conn)
     .await?;
@@ -1798,6 +1802,7 @@ pub(crate) mod tests {
             usage_lines: Some(0),
             unbilled_lines: Some(0),
             last_ts_ms: None,
+            context: None,
         })
     }
 

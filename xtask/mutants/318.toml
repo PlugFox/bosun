@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_ingest_codex_cached_in_input"
+breaks = "Charges cached input twice by including it in uncached input."
+package = "bosun-ingest"
+test = "codex::tests::cached_and_written_input_are_taken_out_of_input"
+
+[[mutant]]
+name = "mutant_ingest_codex_thread_usage"
+breaks = "Bills cumulative thread usage for each response."
+package = "bosun-ingest"
+test = "codex::tests::the_fixtures_sum_to_their_hand_written_oracles"
+
+[[mutant]]
+name = "mutant_ingest_context_dropped"
+breaks = "Resumes the rollout without its stored turn context."
+package = "bosun-ingest"
+test = "codex::tests::a_read_that_resumes_after_the_turn_context_keeps_its_model"

@@ -99,6 +99,7 @@ fn message(
             usage_lines: Some(0),
             unbilled_lines: Some(0),
             last_ts_ms: None,
+            context: None,
         }),
         Write::Message {
             message: bosun_core::Message {

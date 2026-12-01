@@ -776,6 +776,7 @@ fn message(n: u64, session: &str, ts_ms: i64, input: u64, cached: u64) -> Vec<Wr
             usage_lines: Some(0),
             unbilled_lines: Some(0),
             last_ts_ms: None,
+            context: None,
         }),
         Write::Message {
             message: bosun_core::Message {
@@ -1392,6 +1393,7 @@ fn counted_file(key: &str, lines: Option<u64>, drift: Option<(u64, u64, u64)>) -
         usage_lines: drift.map(|d| d.1),
         unbilled_lines: drift.map(|d| d.2),
         last_ts_ms: None,
+        context: None,
     })
 }
 

@@ -25,7 +25,7 @@ fn re(pattern: &str) -> Regex {
 /// The templates.
 static UUID: LazyLock<Regex> = LazyLock::new(|| re(r"^00000000-0000-4000-8000-[0-9]{12}$"));
 static PREFIXED: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(?:msg|req|toolu|srvtoolu)_0{16}[0-9]{8}$"));
+    LazyLock::new(|| re(r"^(?:msg|resp|req|toolu|srvtoolu)_0{16}[0-9]{8}$"));
 static AGENT: LazyLock<Regex> = LazyLock::new(|| re(r"^a0{8}[0-9]{8}$"));
 /// The id of an item in a Codex exec stream: a counter within the turn, nothing identifying.
 static CODEX_ITEM: LazyLock<Regex> = LazyLock::new(|| re(r"^item_[0-9]{1,6}$"));
@@ -42,7 +42,7 @@ static PROJECT: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:-fixture|C--fixture)
 static ANY_UUID: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"));
 static ANY_PREFIXED: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\b(?:msg|req|toolu|srvtoolu)_[A-Za-z0-9]+"));
+    LazyLock::new(|| re(r"\b(?:msg|resp|req|toolu|srvtoolu)_[A-Za-z0-9]+"));
 static ANY_AGENT: LazyLock<Regex> = LazyLock::new(|| re(r"\ba[0-9a-f]{16}\b"));
 static ANY_DATE: LazyLock<Regex> = LazyLock::new(|| re(r"\b([0-9]{4}-[0-9]{2})-[0-9]{2}T"));
 static ANY_EPOCH_MS: LazyLock<Regex> = LazyLock::new(|| re(r"\b1[0-9]{12}\b"));

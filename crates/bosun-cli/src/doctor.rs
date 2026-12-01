@@ -27,6 +27,7 @@
 //! | `codex_version` | `codex --version` names another version than the one bosun is tested with, `0.172.0` (#299), or does not answer (warn) |
 //! | `codex_home` | per Codex identity: its `codex_home` is not set, is not a directory, or holds no `auth.json` (fail; fix `CODEX_HOME=<dir> codex login`). Two identities naming one `codex_home` is already the `config` check's failure (#2) |
 //! | `codex_sandbox` | per Codex identity: a sandboxed command under its `CODEX_HOME` fails or times out (warn, with one-time sandbox setup guidance on Windows) |
+//! | `codex_reads` | per Codex identity: credentials or another identity's database lie outside the Windows user profile, or the sandbox's reads are unmeasured (warn) |
 //! | `codex_sandbox_tool` | per Codex identity and program: `git`, `cargo` or a name in `identity.<name>.codex_probe` fails or times out when run with `--version` inside the sandbox (warn) |
 //! | `registration` | no logon registration (fail); its daemon is missing (fail); it is not loaded or enabled (warn) |
 //! | `endpoint` | nothing listens at the endpoint (fail) |
@@ -214,10 +215,16 @@ pub(crate) async fn run(inputs: &Inputs) -> Vec<Check> {
         }
     }
     if let Some(config) = &config {
+        let profile = if cfg!(windows) {
+            std::env::var_os("USERPROFILE").map(PathBuf::from)
+        } else {
+            None
+        };
         checks.extend(codex(
             config,
             inputs.identity.as_deref(),
             &path,
+            profile.as_deref(),
             SANDBOX_PROBE_LIMIT,
         ));
     }
@@ -1204,9 +1211,15 @@ fn runs_codex(identity: &bosun_config::Identity) -> bool {
 }
 
 /// The Codex checks (#299, #302) of each identity that runs Codex (of `only`, when given):
-/// `codex` on the daemon's `PATH`, its `codex_version`, and per identity `codex_home` and
-/// `codex_sandbox` and its tool checks. Nothing when no identity runs Codex.
-fn codex(config: &Config, only: Option<&str>, path: &DaemonPath, limit: Duration) -> Vec<Check> {
+/// `codex` on the daemon's `PATH`, its `codex_version`, and per identity `codex_home`,
+/// `codex_sandbox`, `codex_reads` and the sandbox tool checks. Nothing when no identity runs Codex.
+fn codex(
+    config: &Config,
+    only: Option<&str>,
+    path: &DaemonPath,
+    profile: Option<&Path>,
+    limit: Duration,
+) -> Vec<Check> {
     let identities: Vec<_> = config
         .identities
         .iter()
@@ -1238,7 +1251,7 @@ fn codex(config: &Config, only: Option<&str>, path: &DaemonPath, limit: Duration
     }
     for (name, identity) in identities {
         checks.push(codex_home(name, identity.codex_home.as_deref()).of(name));
-        let sandbox = match (&program, &identity.codex_home) {
+        let mut sandbox = match (&program, &identity.codex_home) {
             (None, _) => vec![Check::skip(
                 "codex_sandbox",
                 "no codex on the daemon's PATH",
@@ -1253,9 +1266,107 @@ fn codex(config: &Config, only: Option<&str>, path: &DaemonPath, limit: Duration
             ),
             _ => vec![Check::skip("codex_sandbox", "no codex_home directory")],
         };
+        // The startup check is first, followed by any sandbox tool checks.
+        sandbox.insert(1, codex_reads(name, config, profile, cfg!(windows)));
         checks.extend(sandbox.into_iter().map(|check| check.of(name)));
     }
     checks
+}
+
+/// Reports configured paths the Windows sandbox user can read (#299, #302). Repositories and
+/// worktrees are deliberately omitted: reading other checkouts is accepted, with the risk of
+/// working from stale state. The comparison is lexical, like the configuration's path checks:
+/// it uses absolute, case-insensitive paths and compares whole components without resolving links.
+fn codex_reads(name: &str, config: &Config, profile: Option<&Path>, windows: bool) -> Check {
+    const NAME: &str = "codex_reads";
+    const MAX_PATHS: usize = 10;
+    let fix =
+        format!("give {name} no Codex preset on this machine; bosun does not enforce this (#302)");
+    let Some((profile, profile_key)) = profile
+        .filter(|path| windows && path.is_absolute())
+        .and_then(|path| codex_read_path_key(path).map(|key| (path, key)))
+    else {
+        return Check::warn(
+            NAME,
+            format!(
+                "not measured on this platform; assume a Codex session of {name} reads every file you can"
+            ),
+            fix,
+        );
+    };
+
+    let identity_paths = config.identities.iter().flat_map(|(owner, identity)| {
+        let other = owner != name;
+        [
+            ("database", other.then_some(identity.database.as_path())),
+            (
+                "claude_config_dir",
+                other.then_some(identity.claude_config_dir.as_path()),
+            ),
+            ("codex_home", identity.codex_home.as_deref()),
+            ("gh_config_dir", identity.gh_config_dir.as_deref()),
+            (
+                "git_config",
+                identity.git_config.as_deref().filter(|_| other),
+            ),
+            ("ssh_key", identity.ssh_key.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(move |(field, path)| Some(("identity", owner, field, path?)))
+    });
+    // Mutant (`mutant_doctor_codex_reads_own_repos`): list exposed repositories too.
+    let repo_paths = config
+        .repos
+        .iter()
+        .filter(|_| bosun_mutant::mutant!("mutant_doctor_codex_reads_own_repos"))
+        .map(|(repo, config)| ("repo", repo, "path", config.path.as_path()));
+    let mut exposed = identity_paths.chain(repo_paths).filter(|(_, _, _, path)| {
+        // Mutant (`mutant_doctor_codex_reads_nothing`): report no exposed path.
+        if bosun_mutant::mutant!("mutant_doctor_codex_reads_nothing") {
+            return false;
+        }
+        let Some(key) = codex_read_path_key(path) else {
+            return true;
+        };
+        // Mutant (`mutant_doctor_codex_reads_by_prefix`): a string prefix is enough.
+        if bosun_mutant::mutant!("mutant_doctor_codex_reads_by_prefix") {
+            !key.starts_with(&profile_key)
+        } else {
+            !Path::new(&key).starts_with(&profile_key)
+        }
+    });
+
+    let mut paths: Vec<_> = exposed
+        .by_ref()
+        .take(MAX_PATHS)
+        .map(|(table, owner, field, path)| format!("{table}.{owner}.{field} {}", path.display()))
+        .collect();
+    if paths.is_empty() {
+        return Check::ok(
+            NAME,
+            format!(
+                "nothing of another identity lies outside {}",
+                profile.display()
+            ),
+        );
+    }
+    let more = exposed.count();
+    if more > 0 {
+        paths.push(format!("and {more} more"));
+    }
+    Check::warn(
+        NAME,
+        format!("a Codex session of {name} can read: {}", paths.join("; ")),
+        format!(
+            "move them under {} (closed to Codex's sandbox user), or {fix}",
+            profile.display()
+        ),
+    )
+}
+
+fn codex_read_path_key(path: &Path) -> Option<String> {
+    let absolute = std::path::absolute(path).ok()?;
+    Some(absolute.to_str()?.to_lowercase())
 }
 
 /// `codex_version`, from what `codex --version` answered (`codex-cli 0.172.0`).
@@ -2553,12 +2664,35 @@ mod tests {
 
     /// A configuration of identity `test`, with `extra` lines (`codex_home = ...`) in its table.
     fn codex_config(d: &Path, extra: &str) -> Config {
+        bosun_config::parse(&codex_identity(d, "test", extra), &NoProbe).unwrap()
+    }
+
+    fn codex_identity(d: &Path, name: &str, extra: &str) -> String {
         std::fs::create_dir_all(d.join("claude")).unwrap();
-        let text = format!(
-            "[identity.test]\nclaude_config_dir = '{}'\ndatabase = '{}'\n{extra}\n",
+        format!(
+            "[identity.{name}]\nclaude_config_dir = '{}'\ndatabase = '{}'\n{extra}\n",
             d.join("claude").display(),
-            d.join("test.db").display(),
+            d.join(format!("{name}.db")).display(),
+        )
+    }
+
+    /// Identities `x` and `y`, both with checkouts and worktrees outside the profile.
+    fn codex_reads_config(profile: &Path, other_disk: &Path) -> Config {
+        let mut text = codex_identity(
+            &profile.join("x"),
+            "x",
+            &format!("codex_home = '{}'", profile.join("x/codex").display()),
         );
+        text.push_str(&codex_identity(&profile.join("y"), "y", ""));
+        for name in ["x", "y"] {
+            writeln!(
+                text,
+                "[repo.{name}]\npath = '{}'\nidentity = '{name}'\nworktree = {{ root = '{}' }}",
+                other_disk.join(format!("{name}-repo")).display(),
+                other_disk.join(format!("{name}-worktrees")).display(),
+            )
+            .unwrap();
+        }
         bosun_config::parse(&text, &NoProbe).unwrap()
     }
 
@@ -2613,6 +2747,207 @@ mod tests {
             .unwrap_or_else(|| panic!("no {name} in {checks:?}"))
     }
 
+    #[test]
+    fn a_codex_identity_is_told_what_it_can_read_of_another() {
+        let profile = tempfile::tempdir().unwrap();
+        let other_disk = tempfile::tempdir().unwrap();
+        let mut config = codex_reads_config(profile.path(), other_disk.path());
+        let y = config.identities.get_mut("y").unwrap();
+        y.database = other_disk.path().join("y.db");
+        let gh = other_disk.path().join("gh-y");
+        y.gh_config_dir = Some(gh.clone());
+        let expected = format!(
+            "a Codex session of x can read: identity.y.database {}; identity.y.gh_config_dir {}",
+            y.database.display(),
+            gh.display(),
+        );
+
+        let check = codex_reads("x", &config, Some(profile.path()), true);
+        assert_eq!(check.name, "codex_reads");
+        assert_eq!(check.status, Status::Warn);
+        assert_eq!(check.detail, expected);
+        assert_eq!(
+            check.fix.unwrap(),
+            format!(
+                "move them under {} (closed to Codex's sandbox user), or give x no Codex preset on this machine; bosun does not enforce this (#302)",
+                profile.path().display(),
+            ),
+        );
+    }
+
+    #[test]
+    fn nothing_outside_the_profile_is_ok() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join("profile");
+        let other_disk = tempfile::tempdir().unwrap();
+        let mut config = codex_reads_config(&profile, other_disk.path());
+        config.identities.get_mut("y").unwrap().gh_config_dir =
+            Some(home.path().join("PROFILE/gh"));
+
+        let check = codex_reads("x", &config, Some(&profile), true);
+        assert_eq!(check.status, Status::Ok, "{check:?}");
+        assert_eq!(
+            check.detail,
+            format!(
+                "nothing of another identity lies outside {}",
+                profile.display()
+            ),
+        );
+        assert!(check.fix.is_none());
+    }
+
+    #[test]
+    fn its_own_credentials_outside_the_profile_are_named() {
+        let profile = tempfile::tempdir().unwrap();
+        let other_disk = tempfile::tempdir().unwrap();
+        let mut config = codex_reads_config(profile.path(), other_disk.path());
+        let x = config.identities.get_mut("x").unwrap();
+        let gh = other_disk.path().join("gh-x");
+        x.gh_config_dir = Some(gh.clone());
+        x.database = other_disk.path().join("x.db");
+        x.claude_config_dir = other_disk.path().join("claude-x");
+        x.git_config = Some(other_disk.path().join("gitconfig-x"));
+
+        let check = codex_reads("x", &config, Some(profile.path()), true);
+        assert_eq!(check.status, Status::Warn);
+        assert_eq!(
+            check.detail,
+            format!(
+                "a Codex session of x can read: identity.x.gh_config_dir {}",
+                gh.display()
+            ),
+        );
+    }
+
+    #[test]
+    fn a_sibling_of_the_profile_is_outside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("home/ann");
+        let sibling = dir.path().join("home/anna");
+        let mut config = codex_reads_config(&profile, &sibling);
+        let gh = sibling.join("gh-y");
+        config.identities.get_mut("y").unwrap().gh_config_dir = Some(gh.clone());
+
+        let check = codex_reads("x", &config, Some(&profile), true);
+        assert_eq!(check.status, Status::Warn, "{check:?}");
+        assert_eq!(
+            check.detail,
+            format!(
+                "a Codex session of x can read: identity.y.gh_config_dir {}",
+                gh.display()
+            ),
+        );
+    }
+
+    #[test]
+    fn more_than_ten_paths_are_counted_not_listed() {
+        let profile = tempfile::tempdir().unwrap();
+        let other_disk = tempfile::tempdir().unwrap();
+        let mut text = codex_identity(
+            profile.path(),
+            "x",
+            &format!("codex_home = '{}'", profile.path().join("codex").display()),
+        );
+        let mut expected = Vec::new();
+        for name in ["a", "b"] {
+            let d = other_disk.path().join(name);
+            text.push_str(&codex_identity(
+                &d,
+                name,
+                &format!(
+                    "codex_home = '{}'\ngh_config_dir = '{}'\ngit_config = '{}'\nssh_key = '{}'",
+                    d.join("codex").display(),
+                    d.join("gh").display(),
+                    d.join("gitconfig").display(),
+                    d.join("key").display(),
+                ),
+            ));
+            expected.extend([
+                format!(
+                    "identity.{name}.database {}",
+                    d.join(format!("{name}.db")).display()
+                ),
+                format!(
+                    "identity.{name}.claude_config_dir {}",
+                    d.join("claude").display()
+                ),
+                format!("identity.{name}.codex_home {}", d.join("codex").display()),
+                format!("identity.{name}.gh_config_dir {}", d.join("gh").display()),
+            ]);
+            if name == "a" {
+                expected.extend([
+                    format!("identity.a.git_config {}", d.join("gitconfig").display()),
+                    format!("identity.a.ssh_key {}", d.join("key").display()),
+                ]);
+            }
+        }
+        expected.push("and 2 more".to_owned());
+        let config = bosun_config::parse(&text, &NoProbe).unwrap();
+
+        let check = codex_reads("x", &config, Some(profile.path()), true);
+        assert_eq!(check.status, Status::Warn);
+        assert_eq!(
+            check.detail,
+            format!("a Codex session of x can read: {}", expected.join("; "))
+        );
+    }
+
+    #[test]
+    fn another_platform_is_reported_unmeasured() {
+        let profile = tempfile::tempdir().unwrap();
+        let other_disk = tempfile::tempdir().unwrap();
+        let mut config = codex_reads_config(profile.path(), other_disk.path());
+        config.identities.get_mut("y").unwrap().database = other_disk.path().join("y.db");
+
+        for (profile, windows) in [(Some(profile.path()), false), (None, true)] {
+            let check = codex_reads("x", &config, profile, windows);
+            assert_eq!(check.status, Status::Warn);
+            assert_eq!(
+                check.detail,
+                "not measured on this platform; assume a Codex session of x reads every file you can"
+            );
+            assert_eq!(
+                check.fix.as_deref(),
+                Some("give x no Codex preset on this machine; bosun does not enforce this (#302)")
+            );
+        }
+    }
+
+    #[test]
+    fn an_identity_without_codex_gets_no_reads_check() {
+        let profile = tempfile::tempdir().unwrap();
+        let other_disk = tempfile::tempdir().unwrap();
+        let config = codex_reads_config(profile.path(), other_disk.path());
+        let path = on(other_disk.path());
+        let checks = codex(
+            &config,
+            None,
+            &path,
+            Some(profile.path()),
+            Duration::from_secs(1),
+        );
+        let reads: Vec<_> = checks
+            .iter()
+            .filter(|check| check.name == "codex_reads")
+            .collect();
+        assert_eq!(reads.len(), 1, "{checks:?}");
+        assert_eq!(reads[0].identity.as_deref(), Some("x"));
+        assert!(
+            checks
+                .windows(2)
+                .any(|pair| pair[0].name == "codex_sandbox" && pair[1].name == "codex_reads")
+        );
+
+        let checks = codex(
+            &config,
+            Some("y"),
+            &path,
+            Some(profile.path()),
+            Duration::from_secs(1),
+        );
+        assert!(checks.is_empty(), "{checks:?}");
+    }
+
     /// `mutant_doctor_codex_login_ignored` makes a Codex home without `auth.json` ok.
     #[test]
     fn a_codex_identity_without_auth_json_fails_with_the_login_fix() {
@@ -2623,7 +2958,13 @@ mod tests {
         let tools = dir.path().join("tools");
         codex_double(&tools, CODEX_TESTED_VERSION, 0);
 
-        let checks = codex(&config, None, &on(&tools), Duration::from_secs(30));
+        let checks = codex(
+            &config,
+            None,
+            &on(&tools),
+            Some(dir.path()),
+            Duration::from_secs(30),
+        );
         let login = named(&checks, "codex_home");
         assert_eq!(login.status, Status::Fail, "{login:?}");
         assert_eq!(login.identity.as_deref(), Some("test"));
@@ -2634,7 +2975,13 @@ mod tests {
         );
 
         std::fs::write(home.join("auth.json"), "{}").unwrap();
-        let checks = codex(&config, None, &on(&tools), Duration::from_secs(30));
+        let checks = codex(
+            &config,
+            None,
+            &on(&tools),
+            Some(dir.path()),
+            Duration::from_secs(30),
+        );
         assert_eq!(
             named(&checks, "codex_home").status,
             Status::Ok,
@@ -2654,6 +3001,7 @@ mod tests {
             &config,
             None,
             &on(&dir.path().join("none")),
+            Some(dir.path()),
             Duration::from_secs(1),
         );
         assert_eq!(named(&checks, "codex").status, Status::Fail, "{checks:?}");
@@ -2711,7 +3059,13 @@ mod tests {
         };
         std::fs::write(codex, fake).unwrap();
 
-        let checks = super::codex(&config, None, &on(&tools), Duration::from_secs(10));
+        let checks = super::codex(
+            &config,
+            None,
+            &on(&tools),
+            Some(dir.path()),
+            Duration::from_secs(10),
+        );
         assert_eq!(
             named(&checks, "codex_sandbox").status,
             Status::Ok,
@@ -2909,7 +3263,13 @@ mod tests {
         let config = codex_config(dir.path(), "");
         let tools = dir.path().join("tools");
         codex_double(&tools, CODEX_TESTED_VERSION, 0);
-        let checks = codex(&config, None, &on(&tools), Duration::from_secs(1));
+        let checks = codex(
+            &config,
+            None,
+            &on(&tools),
+            Some(dir.path()),
+            Duration::from_secs(1),
+        );
         assert!(checks.is_empty(), "{checks:?}");
     }
 }

@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_doctor_codex_reads_nothing"
+breaks = "The Codex reads check reports no exposed paths"
+package = "bosun-cli"
+test = "doctor::tests::a_codex_identity_is_told_what_it_can_read_of_another"
+
+[[mutant]]
+name = "mutant_doctor_codex_reads_by_prefix"
+breaks = "The Codex reads check treats a string prefix as path containment"
+package = "bosun-cli"
+test = "doctor::tests::a_sibling_of_the_profile_is_outside_it"
+
+[[mutant]]
+name = "mutant_doctor_codex_reads_own_repos"
+breaks = "The Codex reads check lists exposed repositories too"
+package = "bosun-cli"
+test = "doctor::tests::nothing_outside_the_profile_is_ok"

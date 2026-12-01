@@ -26,11 +26,13 @@
 //! The shared build directory is the only extra writable root, and the operator's smoke checks
 //! what the sandbox user can do with files the daemon's user creates there during verdict builds.
 //!
-//! What a Codex session cannot be kept from: Codex's sandbox on Windows has no read deny list.
-//! Claude's settings deny a session the operator token file and the identity's
-//! `gh_config_dir`; a Codex session can read whatever the sandbox's user can read. The real
-//! Windows smoke checks whether that user (another Windows account) can read the identity's
-//! `gh_config_dir`; nothing here enforces it.
+//! In #299, the smoke of 2026-12-01 used `codex sandbox -P :workspace` with Codex CLI 0.172.0
+//! and the elevated sandbox on Windows 11. The sandbox user could not read the user profile,
+//! including the `gh` hosts file, operator token, Codex `auth.json`, `.ssh` and `.gitconfig`.
+//! It could not write outside the worktree and could read every tested file outside the profile,
+//! including another identity's checkout. Codex has no read deny list. The profile layout
+//! protects credentials and databases, and `bosun doctor`'s `codex_reads` check warns about
+//! exposed paths (#302). Reading other repositories and using the network are accepted.
 //!
 //! The account holds (the window limit and the reserve, `crate::control`) are per identity and
 //! provider. `Loop::plan_and_claim` skips a card while all its candidates are held.

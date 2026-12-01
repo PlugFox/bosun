@@ -75,16 +75,18 @@
 //!
 //! # What a sandboxed command can read and run
 //!
-//! On Windows, commands run as a separate sandbox user and can read whatever that user can
-//! read. In the #299 probes, files on other disks were readable, while the operator profile's
-//! `.gitconfig`, `.ssh` and GitHub CLI hosts file were denied. In the #312 smoke, `cargo` ran
-//! and the `typos` shim under the operator profile returned `Access is denied`. Tools and
-//! configuration used by a session need a path the sandbox user can read. `bosun doctor`
-//! checks `git`, `cargo` and the identity's `codex_probe` programs in the sandbox.
+//! In #299, the smoke of 2026-12-01 used `codex sandbox -P :workspace` with Codex CLI 0.172.0
+//! and the elevated sandbox on Windows 11. The sandbox user could not read the user profile,
+//! including the `gh` hosts file, operator token, Codex `auth.json`, `.ssh` and `.gitconfig`.
+//! It could not write outside the worktree and could read every tested file outside the profile,
+//! including another identity's checkout. Codex has no read deny list. `bosun doctor`'s
+//! `codex_reads` check warns about credentials and other identities' databases outside the
+//! profile (#302).
 //!
-//! Windows has no per-session read deny list here. Access to an identity's files outside the
-//! profile depends on the sandbox user's permissions, including access to `gh_config_dir`
-//! and to the operator token file.
+//! In the #312 smoke, `cargo` ran and the `typos` shim under the operator profile returned
+//! `Access is denied`. Tools and configuration used by a session need a path the sandbox user
+//! can read. `bosun doctor` checks `git`, `cargo` and the identity's `codex_probe` programs in
+//! the sandbox.
 //!
 //! # The stream
 //!

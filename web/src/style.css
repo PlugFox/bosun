@@ -5,7 +5,12 @@
   --border: light-dark(#c6cdd9, #4a5364);
   --muted: light-dark(#4d596b, #b9c4d6);
   --accent: light-dark(#214fc0, #a9c3ff);
+  --selected: light-dark(#e7edfb, #27344d);
   font-family: system-ui, sans-serif;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 body {
@@ -17,6 +22,7 @@ body {
 main {
   margin: clamp(1rem, 4vw, 3rem) auto;
   width: min(100rem, calc(100% - 2rem));
+  overflow-wrap: anywhere;
 }
 
 h1, h2, h3, p {
@@ -29,17 +35,23 @@ h1 {
 }
 
 button, input, select, textarea {
+  box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 0.45rem;
   background: var(--surface);
   color: inherit;
   font: inherit;
+  min-height: 2.75rem;
+  max-width: 100%;
   padding: 0.45rem 0.65rem;
 }
 
-input, select {
+input, select, textarea {
   min-width: 0;
-  max-width: 100%;
+}
+
+textarea {
+  resize: vertical;
 }
 
 button {
@@ -48,6 +60,10 @@ button {
 
 button:hover, button[aria-pressed="true"] {
   border-color: var(--accent);
+}
+
+button[aria-pressed="true"] {
+  background: var(--selected);
 }
 
 button:disabled {
@@ -84,7 +100,7 @@ a {
   width: 100%;
 }
 
-.toolbar, .preview-header, .read-error, .card-actions {
+.toolbar, .read-error, .card-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -100,6 +116,7 @@ a {
 
 .editor label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.25rem;
 }
 
@@ -112,28 +129,46 @@ a {
   margin-bottom: 1rem;
 }
 
-.toolbar label {
+.toolbar label, .status-picker {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   max-width: 100%;
+  min-width: 0;
 }
 
-.toolbar select {
+.toolbar select, .status-picker select {
   flex: 1;
 }
 
 .toolbar .identity {
-  margin-inline-start: auto;
-  overflow-wrap: anywhere;
+  margin-inline: auto 0;
+}
+
+.board-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+}
+
+.board-layout.with-detail:not(.compact) {
+  grid-template-columns: minmax(0, 1fr) minmax(17rem, 25%);
+}
+
+.status-picker {
+  margin-block: 0.75rem;
 }
 
 .columns {
   display: grid;
-  grid-template-columns: repeat(6, minmax(10.5rem, 1fr));
-  gap: 0.75rem;
-  overflow-x: auto;
-  padding: 0.25rem 0.25rem 0.75rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  margin-block: 0.5rem 0.75rem;
+}
+
+.board-layout:not(.compact) .columns {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
 .column {
@@ -169,17 +204,15 @@ a {
   font-variant-numeric: tabular-nums;
 }
 
-.preview {
-  margin: 0 0 1rem;
-}
-
 .preview-header {
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.75rem;
 }
 
 .preview h2 {
   font-size: 1.25rem;
-  overflow-wrap: anywhere;
 }
 
 .preview h3 {

@@ -28,11 +28,18 @@ let sessions: SessionCall[];
 let host: HTMLDivElement;
 let unmount: () => void;
 let token: string;
+let resizeBoard: (wide: boolean) => void;
 
 beforeEach(() => {
   calls = [];
   sessions = [];
   token = crypto.randomUUID();
+  const viewport = Object.assign(new EventTarget(), { matches: true });
+  vi.stubGlobal("matchMedia", () => viewport);
+  resizeBoard = (wide) => {
+    viewport.matches = wide;
+    viewport.dispatchEvent(new Event("change"));
+  };
   vi.stubGlobal("fetch", (url: RequestInfo | URL, init: RequestInit) => {
     if (url === "/session") {
       return new Promise<Response>((resolve) => {
@@ -313,6 +320,116 @@ test("renders_the_six_kanban_columns", async () => {
       ["#17 Already reviewed"],
       [],
     ]);
+});
+
+test("switches between six columns and one status list with counts", async () => {
+  const states = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond(
+    states.map((state, index) => row(index + 1, `Sample ${state}`, state, 1)),
+  );
+  await settle();
+
+  const visibleColumns = () => Array.from(host.querySelectorAll(".column:not([hidden]) h2"),
+    (heading) => heading.textContent);
+  const status = find<HTMLSelectElement>(".status-picker select");
+  expect(visibleColumns()).toEqual(states);
+  expect(status.closest("[hidden]")).not.toBeNull();
+
+  resizeBoard(false);
+  expect(status.closest("[hidden]")).toBeNull();
+  expect(Array.from(status.options, (option) => option.textContent)).toEqual(states.map((state) => `${state} (1)`));
+  expect(visibleColumns()).toEqual(["Backlog"]);
+  expect(button("New card").closest("[hidden]")).toBeNull();
+  for (const state of states) {
+    status.value = state;
+    status.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(visibleColumns()).toEqual([state]);
+    expect(find(".column:not([hidden]) .card").textContent).toContain(`Sample ${state}`);
+  }
+
+  status.focus();
+  resizeBoard(true);
+  expect(document.activeElement).toBe(find("#column-needs-you"));
+  expect(visibleColumns()).toEqual(states);
+  resizeBoard(false);
+  expect(status.value).toBe("Needs you");
+  expect(visibleColumns()).toEqual(["Needs you"]);
+  expect(calls).toHaveLength(1);
+});
+
+test("restores focus when the responsive detail closes", async () => {
+  resizeBoard(false);
+  const original = row(12, "Synthetic card", "Verify", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  await settle();
+
+  const status = find<HTMLSelectElement>(".status-picker select");
+  status.value = "Verify";
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+  const trigger = button("#12 Synthetic card");
+  trigger.focus();
+  trigger.click();
+  expect(document.activeElement).toBe(find("#preview-heading"));
+  expect(trigger.closest("[hidden]")).not.toBeNull();
+  const close = button("Back to board");
+  close.focus();
+  close.click();
+  expect(host.querySelector(".preview")).toBeNull();
+  expect(status.value).toBe("Verify");
+  expect(trigger.closest("[hidden]")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+
+  trigger.click();
+  call(2, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Synthetic body"));
+  await settle();
+  resizeBoard(true);
+  button("Refresh board").click();
+  const moved = { ...original, column: "Done" };
+  call(3, "card.list", { identity: "alpha" }).respond([moved]);
+  call(4, "card.show", { identity: "alpha", card: 12 }).respond(detail(moved, "Synthetic body"));
+  await settle();
+  expect(trigger.isConnected).toBe(false);
+  resizeBoard(false);
+  const back = button("Back to board");
+  back.focus();
+  back.click();
+  expect(status.value).toBe("Verify");
+  expect(status.closest("[hidden]")).toBeNull();
+  expect(document.activeElement).toBe(status);
+});
+
+test("preserves unsaved editor text through background reads and viewport changes", async () => {
+  vi.useFakeTimers();
+  const original = row(12, "Synthetic card", "Verify", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  await vi.advanceTimersByTimeAsync(0);
+  button("#12 Synthetic card").click();
+  call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Original body"));
+  await vi.advanceTimersByTimeAsync(0);
+  button("Edit card").click();
+  editFields("Unsaved title", "Unsaved body");
+  const title = find<HTMLInputElement>(".editor input");
+  const body = find<HTMLTextAreaElement>(".editor textarea");
+  body.focus();
+
+  resizeBoard(false);
+  expect(button("Back to board")).toBeDefined();
+  await vi.advanceTimersByTimeAsync(30_000);
+  const refreshed = { ...original, title: "Changed on the server" };
+  call(2, "card.list", { identity: "alpha" }).respond([refreshed]);
+  call(3, "card.show", { identity: "alpha", card: 12 }).respond(detail(refreshed, "New body from server"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find(".preview h2").textContent).toContain("Changed on the server");
+  resizeBoard(true);
+  expect(find(".editor input")).toBe(title);
+  expect(find(".editor textarea")).toBe(body);
+  expect(document.activeElement).toBe(body);
+  expect(title.value).toBe("Unsaved title");
+  expect(body.value).toBe("Unsaved body");
+  expect(sessions).toHaveLength(0);
 });
 
 test("filters_and_opens_cards_without_showing_late_previews", async () => {

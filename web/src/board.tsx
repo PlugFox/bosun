@@ -4,6 +4,7 @@ import { boardWrite, openBoardSession, WriteFailure, type WriteMethod } from "./
 import type { BoardRpc, CardDetail, LintFinding } from "./wire";
 
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
+const WIDE_BOARD = "(min-width: 72rem)";
 const WRITE_TIMEOUT_MS = 10_000;
 
 type SubmitWrite = <Method extends WriteMethod>(
@@ -93,7 +94,11 @@ function Board(props: {
   const scope: ReadScope = { token, visible, revision, rejectToken: props.rejectToken };
   const [repo, setRepo] = createSignal("");
   const [repositories, setRepositories] = createSignal<string[]>([]);
+  const viewport = window.matchMedia(WIDE_BOARD);
+  const [compact, setCompact] = createSignal(!viewport.matches);
+  const [status, setStatus] = createSignal(COLUMNS[0]);
   const [selected, setSelected] = createSignal<number>();
+  const mobileDetail = () => compact() && selected() !== undefined;
   const [creating, setCreating] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [feedback, setFeedback] = createSignal<{ error?: string; findings: LintFinding[] }>();
@@ -101,8 +106,38 @@ function Board(props: {
   let hasSession = false;
   let selectedButton: HTMLButtonElement | undefined;
   let filter!: HTMLSelectElement;
+  let statusControl: HTMLSelectElement | undefined;
+  let detailHeading: HTMLHeadingElement | undefined;
+  const columnHeadings = new Map<string, HTMLHeadingElement>();
   onMount(() => filter.focus());
   onCleanup(() => lifetime.abort());
+
+  function focusColumn() {
+    const control = compact() ? statusControl : columnHeadings.get(status());
+    (control?.isConnected ? control : filter).focus();
+  }
+
+  function closeDetail() {
+    setSelected(undefined);
+    if (selectedButton?.isConnected && !selectedButton.closest("[hidden]")) {
+      selectedButton.focus();
+    } else {
+      focusColumn();
+    }
+    selectedButton = undefined;
+  }
+
+  function updateViewport() {
+    const focused = document.activeElement;
+    setCompact(!viewport.matches);
+    if (focused?.closest("[hidden]")) {
+      if (mobileDetail()) detailHeading?.focus();
+      else focusColumn();
+    }
+  }
+
+  viewport.addEventListener("change", updateViewport);
+  onCleanup(() => viewport.removeEventListener("change", updateViewport));
 
   const writeSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
   const write: SubmitWrite = async (method, params, saved) => {
@@ -143,6 +178,10 @@ function Board(props: {
     return Array.isArray(result) ? result : result?.cards;
   });
   const cards = createMemo(() => new Map(rows()?.map((row) => [row.card, row])));
+  const columns = COLUMNS.map((name) => ({
+    name,
+    ids: createMemo(() => rows()?.filter((row) => row.column === name).map((row) => row.card) ?? []),
+  }));
 
   createEffect(() => {
     if (repo()) return;
@@ -154,7 +193,7 @@ function Board(props: {
 
   return (
     <>
-      <div class="toolbar">
+      <div class="toolbar" hidden={mobileDetail()}>
         <label>
           Repository
           <select ref={filter} value={repo()} disabled={busy()} onChange={(event) => batch(() => {
@@ -191,68 +230,78 @@ function Board(props: {
         )}
       </Show>
       <Show when={creating()}>
-        <CardEditor
-          label="Create in Backlog"
-          repo={repo()}
-          busy={busy()}
-          cancel={() => setCreating(false)}
-          save={(title, body, repository) => {
-            void write("card.new", { identity, title, body, repo: repository }, () => setCreating(false));
-          }}
-        />
-      </Show>
-
-      <Show when={selected()} keyed>
-        {(card) => (
-          <CardPreview
-            scope={scope}
-            identity={identity}
-            card={card}
+        <div hidden={mobileDetail()}>
+          <CardEditor
+            label="Create in Backlog"
+            repo={repo()}
             busy={busy()}
-            write={write}
-            close={() => {
-              setSelected(undefined);
-              (selectedButton?.isConnected ? selectedButton : filter).focus();
-              selectedButton = undefined;
+            cancel={() => setCreating(false)}
+            save={(title, body, repository) => {
+              void write("card.new", { identity, title, body, repo: repository }, () => setCreating(false));
             }}
           />
-        )}
+        </div>
       </Show>
 
-      <ReadStatus updatedAt={list.updatedAt()} error={list.error()} retry={list.retry} />
-      <Show when={rows()} fallback={
-        <Show when={!list.error()}><p role="status">Loading board…</p></Show>
-      }>
-        {(current) => (
-          <div class="columns" role="region" aria-label="Board columns" tabindex="0">
-            <For each={COLUMNS}>{(column) => {
-              const ids = createMemo(() => current()
-                .filter((row) => row.column === column)
-                .map((row) => row.card));
-              const heading = `column-${column.toLowerCase().replaceAll(" ", "-")}`;
-              return (
-                <section class="column" aria-labelledby={heading}>
-                  <h2 id={heading}>{column}</h2>
-                  <ul>
-                    <For each={ids()}>{(card) => (
-                      <li>
-                        <button class="card" type="button" aria-pressed={selected() === card} disabled={busy()}
-                          onClick={(event) => {
-                            if (selected() !== card) setFeedback(undefined);
-                            selectedButton = event.currentTarget;
-                            setSelected(card);
-                          }}>
-                          <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
-                        </button>
-                      </li>
-                    )}</For>
-                  </ul>
-                </section>
-              );
-            }}</For>
-          </div>
-        )}
-      </Show>
+      <div class="board-layout" classList={{ compact: compact(), "with-detail": selected() !== undefined }}>
+        <div class="board-list" hidden={mobileDetail()}>
+          <ReadStatus updatedAt={list.updatedAt()} error={list.error()} retry={list.retry} />
+          <Show when={rows()} fallback={
+            <Show when={!list.error()}><p role="status">Loading board…</p></Show>
+          }>
+            <label class="status-picker" hidden={!compact()}>
+              Status
+              <select ref={statusControl} value={status()} onChange={(event) => setStatus(event.currentTarget.value)}>
+                <For each={columns}>{(column) => (
+                  <option value={column.name}>{column.name} ({column.ids().length})</option>
+                )}</For>
+              </select>
+            </label>
+            <div class="columns" role="region" aria-label="Board columns">
+              <For each={columns}>{(column) => {
+                const heading = `column-${column.name.toLowerCase().replaceAll(" ", "-")}`;
+                return (
+                  <section class="column" aria-labelledby={heading} hidden={compact() && status() !== column.name}>
+                    <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
+                      {column.name}
+                    </h2>
+                    <ul>
+                      <For each={column.ids()}>{(card) => (
+                        <li>
+                          <button class="card" type="button" aria-pressed={selected() === card} disabled={busy()}
+                            onClick={(event) => batch(() => {
+                              if (selected() !== card) setFeedback(undefined);
+                              selectedButton = event.currentTarget;
+                              setStatus(column.name);
+                              setSelected(card);
+                            })}>
+                            <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
+                          </button>
+                        </li>
+                      )}</For>
+                    </ul>
+                    <Show when={compact() && column.ids().length === 0}><p>No cards in this status.</p></Show>
+                  </section>
+                );
+              }}</For>
+            </div>
+          </Show>
+        </div>
+        <Show when={selected()} keyed>
+          {(card) => (
+            <CardPreview
+              scope={scope}
+              identity={identity}
+              card={card}
+              busy={busy()}
+              write={write}
+              closeLabel={compact() ? "Back to board" : "Close detail"}
+              headingRef={(element) => detailHeading = element}
+              close={closeDetail}
+            />
+          )}
+        </Show>
+      </div>
     </>
   );
 }
@@ -279,6 +328,8 @@ function CardPreview(props: {
   card: number;
   busy: boolean;
   write: SubmitWrite;
+  closeLabel: string;
+  headingRef: (element: HTMLHeadingElement) => void;
   close: () => void;
 }) {
   const params = { identity: props.identity, card: props.card };
@@ -300,11 +351,13 @@ function CardPreview(props: {
   return (
     <section class="preview" aria-labelledby="preview-heading">
       <div class="preview-header">
-        <h2 id="preview-heading" ref={heading} tabindex="-1">
-          #{props.card}
-          <Show when={preview.data()}>{(detail) => ` ${detail().title}`}</Show>
+        <h2 id="preview-heading" ref={(element) => {
+          heading = element;
+          props.headingRef(element);
+        }} tabindex="-1">
+          #{props.card}{" "}{preview.data()?.title}
         </h2>
-        <button type="button" disabled={props.busy} onClick={props.close}>Close detail</button>
+        <button type="button" disabled={props.busy} onClick={props.close}>{props.closeLabel}</button>
       </div>
       <ReadStatus updatedAt={preview.updatedAt()} error={preview.error()} retry={preview.retry} />
       <Show when={preview.data()} fallback={
@@ -369,6 +422,7 @@ function CardEditor(props: {
   cancel: () => void;
   save: (title: string, body: string, repo?: string) => void;
 }) {
+  // Seed the form once. The inputs keep their draft while the server snapshot updates.
   const { title, body, repo } = props;
   let titleField!: HTMLInputElement;
   let bodyField!: HTMLTextAreaElement;

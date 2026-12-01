@@ -119,10 +119,12 @@ DOM behaviors.
 
 For a manual viewport check, add `-ViewportSeconds 120` to the packaged smoke. Open the printed
 loopback URL and enter identity `primary` and the web token from the temporary file whose path the
-script prints. Confirm both draft cards appear in Backlog, and open the edited browser draft to
-check its detail and edit controls. Repeat at 1280 px and 375 px wide in the browser's responsive
-mode. Check that the columns, card details and controls remain reachable by scrolling. The
-disposable daemon closes when the interval ends.
+script prints. At 360 px and 768 px, check that the Status picker lists all six states with counts
+and shows one list at a time. Open a Backlog card and use Back to board with the keyboard. Check
+that focus returns to the card. At 1440 px, check that all six columns remain visible beside an
+open detail pane. Type an unsaved edit, refresh the board, and switch widths to check that the
+draft stays in the editor. Check that long titles and the editor fit and that focus is visible in
+both color schemes. The disposable daemon closes when the interval ends.
 
 ### Board MCP for an interactive host
 

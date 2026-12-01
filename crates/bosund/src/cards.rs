@@ -1,0 +1,500 @@
+//! The `card.*` methods of the identity's own board (#300). Writes take the operator token
+//! and record the user as the actor. The loop sees the writes and publishes `queue_changed`
+//! when its next poll detects a board change.
+
+use std::fmt::Write as _;
+
+use bosun_api::rpc::{ErrorObject, code};
+use bosun_api::{
+    CardArchiveParams, CardChanged, CardDaemonComment, CardDetail, CardEditParams, CardEdited,
+    CardHistoryEntry, CardJournalEntry, CardListParams, CardListRow, CardMoveParams, CardNewParams,
+    CardPlacement, CardRankParams, LintFinding, Method, method,
+};
+use bosun_queue::{Card, Column, Contract, marker};
+use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Write};
+use serde_json::Value;
+
+use crate::api::{call, failed, result};
+use crate::board::{blocking, board_of, findings, item_id, lint_card, repo_named};
+use crate::executor::{now_ms, queue_card, queue_column, store_column};
+use crate::state::{Served, State};
+
+pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObject> {
+    match name {
+        method::CardNew::NAME => {
+            call::<method::CardNew, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                create(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
+        method::CardEdit::NAME => {
+            call::<method::CardEdit, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                edit(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
+        method::CardMove::NAME => {
+            call::<method::CardMove, _, _>(p, |p| async move {
+                // Mutant (`mutant_api_card_no_operator`): moving a card skips authorization.
+                if !bosun_mutant::mutant!("mutant_api_card_no_operator") {
+                    state.control.authorize(&p.operator)?;
+                }
+                move_card(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
+        method::CardRank::NAME => {
+            call::<method::CardRank, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                rank(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
+        method::CardComment::NAME => {
+            call::<method::CardComment, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                let served = state.identity(&p.identity)?;
+                get(state, served, p.card).await?;
+                change(
+                    served,
+                    p.card,
+                    vec![Write::CardCommented {
+                        card: p.card,
+                        author: "user".into(),
+                        key: None,
+                        body: p.body,
+                        upsert: false,
+                        actor: CardActor::User,
+                        at_ms: now_ms(),
+                    }],
+                )
+                .await
+            })
+            .await
+        }
+        method::CardClose::NAME => {
+            call::<method::CardClose, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                let served = state.identity(&p.identity)?;
+                get(state, served, p.card).await?;
+                change(
+                    served,
+                    p.card,
+                    vec![Write::CardClosed {
+                        card: p.card,
+                        closed: p.closed,
+                        actor: CardActor::User,
+                        at_ms: now_ms(),
+                    }],
+                )
+                .await
+            })
+            .await
+        }
+        method::CardArchive::NAME => {
+            call::<method::CardArchive, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                archive(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
+        method::CardShow::NAME => {
+            call::<method::CardShow, _, _>(p, |p| async move {
+                let served = state.identity(&p.identity)?;
+                show(served, get(state, served, p.card).await?).await
+            })
+            .await
+        }
+        method::CardList::NAME => {
+            call::<method::CardList, _, _>(p, |p| async move {
+                list(state.identity(&p.identity)?, &p).await
+            })
+            .await
+        }
+        _ => Err(ErrorObject::new(
+            code::METHOD_NOT_FOUND,
+            format!("no method {name}"),
+        )),
+    }
+}
+
+fn not_found(card: u64) -> ErrorObject {
+    ErrorObject::new(code::NOT_FOUND, format!("no card C-{card}"))
+}
+
+async fn get(state: &State, served: &Served, card: u64) -> Result<CardRow, ErrorObject> {
+    if i64::try_from(card).is_err() {
+        return Err(not_found(card));
+    }
+    let reader = served.store.reader();
+    if let Some(row) = reader.card(card).await.map_err(failed)? {
+        return Ok(row);
+    }
+    // Mutant (`mutant_api_card_other_identity`): look up a missing card in every identity's store.
+    if bosun_mutant::mutant!("mutant_api_card_other_identity") {
+        for other in state.identities.values() {
+            if let Some(row) = other.store.reader().card(card).await.map_err(failed)? {
+                return Ok(row);
+            }
+        }
+    }
+    Err(not_found(card))
+}
+
+fn in_flight(column: CardColumn) -> bool {
+    matches!(column, CardColumn::InProgress | CardColumn::Verify)
+}
+
+fn repo_of(repo: &str) -> Option<&str> {
+    (!repo.is_empty()).then_some(repo)
+}
+
+fn placement(card: u64, repo: &str, warnings: Vec<LintFinding>) -> CardPlacement {
+    CardPlacement {
+        card,
+        item: repo_of(repo).map(|repo| item_id(repo, card)),
+        warnings,
+    }
+}
+
+async fn change(served: &Served, card: u64, batch: Vec<Write>) -> Result<CardChanged, ErrorObject> {
+    served.store.writer().write(batch).await.map_err(failed)?;
+    Ok(CardChanged { card })
+}
+
+async fn create(
+    state: &State,
+    served: &Served,
+    p: CardNewParams,
+) -> Result<CardPlacement, ErrorObject> {
+    let column = Column::from_name(&p.column)
+        .filter(|c| matches!(c, Column::Backlog | Column::Ready))
+        .ok_or_else(|| ErrorObject::new(code::INVALID_PARAMS, "choose Backlog or Ready"))?;
+    if column == Column::Backlog
+        && let Some(repo) = &p.repo
+    {
+        repo_named(state, served, repo)?;
+    }
+    let repo = p.repo.unwrap_or_default();
+    let mut batch = Vec::new();
+    let warnings = if column == Column::Ready {
+        let candidate = Card {
+            // Only stored cards have numbers. The lint resolves blockers against those cards.
+            id: bosun_queue::ItemId(0),
+            title: p.title.clone(),
+            body: p.body.clone(),
+            labels: p.labels.clone(),
+            column,
+            draft: false,
+            closed: false,
+            comments: Vec::new(),
+            blocked_by: Vec::new(),
+        };
+        ready(state, served, &repo, candidate, &mut batch).await?
+    } else {
+        Vec::new()
+    };
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(failed)?;
+    let mut key = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(key, "{byte:02x}");
+    }
+    batch.push(Write::CardCreated(NewCard {
+        key: key.clone(),
+        id: None,
+        repo: repo.clone(),
+        title: p.title,
+        body: p.body,
+        column: store_column(column),
+        labels: p.labels,
+        origin: CardOrigin::User,
+        origin_key: None,
+        actor: CardActor::User,
+        at_ms: now_ms(),
+    }));
+    served.store.writer().write(batch).await.map_err(failed)?;
+    let row = served
+        .store
+        .reader()
+        .card_by_key(&key)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| failed("the created card could not be read"))?;
+    Ok(placement(row.id, &repo, warnings))
+}
+
+async fn edit(
+    state: &State,
+    served: &Served,
+    p: CardEditParams,
+) -> Result<CardEdited, ErrorObject> {
+    let row = get(state, served, p.card).await?;
+    if let Some(repo) = p.repo.as_ref().filter(|repo| **repo != row.repo) {
+        if row.column != CardColumn::Backlog {
+            return Err(ErrorObject::new(
+                code::INVALID_PARAMS,
+                "the repository can change only in Backlog",
+            ));
+        }
+        repo_named(state, served, repo)?;
+    }
+    let edit_pending = in_flight(row.column);
+    change(
+        served,
+        p.card,
+        vec![
+            Write::CardUnchanged(Box::new(row)),
+            Write::CardEdited {
+                card: p.card,
+                title: p.title,
+                body: p.body,
+                labels: p.labels,
+                repo: p.repo,
+                actor: CardActor::User,
+                at_ms: now_ms(),
+            },
+        ],
+    )
+    .await?;
+    Ok(CardEdited {
+        card: p.card,
+        edit_pending,
+    })
+}
+
+async fn move_card(
+    state: &State,
+    served: &Served,
+    p: CardMoveParams,
+) -> Result<CardPlacement, ErrorObject> {
+    let row = get(state, served, p.card).await?;
+    let column = Column::from_name(&p.column)
+        .filter(|c| {
+            // Mutant (`mutant_api_card_daemon_column`): the user may choose any column.
+            bosun_mutant::mutant!("mutant_api_card_daemon_column")
+                || matches!(c, Column::Backlog | Column::Ready | Column::Done)
+        })
+        .ok_or_else(|| ErrorObject::new(code::INVALID_PARAMS, "choose Backlog, Ready or Done"))?;
+    let repo = row.repo.clone();
+    let mut batch = Vec::new();
+    // Mutant (`mutant_api_card_ready_unlinted`): move the card to Ready without static lint.
+    let warnings =
+        if column == Column::Ready && !bosun_mutant::mutant!("mutant_api_card_ready_unlinted") {
+            let mut candidate = queue_card(row.clone());
+            candidate.column = Column::Ready;
+            ready(state, served, &repo, candidate, &mut batch).await?
+        } else {
+            Vec::new()
+        };
+    let column = store_column(column);
+    let moved = row.column != column;
+    batch.push(Write::CardUnchanged(Box::new(row)));
+    if moved {
+        batch.push(Write::CardMoved {
+            card: p.card,
+            column,
+            note: None,
+            actor: CardActor::User,
+            at_ms: now_ms(),
+        });
+    }
+    change(served, p.card, batch).await?;
+    Ok(placement(p.card, &repo, warnings))
+}
+
+/// Check the proposed Ready card and carry its blocker checks into the writer transaction.
+async fn ready(
+    state: &State,
+    served: &Served,
+    repo: &str,
+    candidate: Card,
+    batch: &mut Vec<Write>,
+) -> Result<Vec<LintFinding>, ErrorObject> {
+    if repo.is_empty() {
+        return Err(failed("the card has no repository"));
+    }
+    let (name, config) = repo_named(state, served, repo)?;
+    if !matches!(config.queue, Some(bosun_config::Queue::Board)) {
+        return Err(failed(format!(
+            "repository {repo:?} needs a queue of kind board"
+        )));
+    }
+    let board = board_of(served, repo).map_err(failed)?;
+    let on_board = blocking(move || {
+        board
+            .poll(None)
+            .map(|changes| changes.cards.into_iter().map(|card| card.id.0).collect())
+    })
+    .await
+    .map_err(failed)?;
+    let lint = lint_card(served, name, config, candidate, on_board).await;
+    let findings = findings(&lint);
+    if !lint.claimable() {
+        return Err(ErrorObject {
+            code: code::FAILED,
+            message: "the card failed static lint".to_owned(),
+            data: Some(result(&findings)?),
+        });
+    }
+    if let Some(contract) = lint.contract {
+        batch.extend(
+            contract
+                .blocked_by
+                .into_iter()
+                .map(|id| Write::CardOnBoard {
+                    card: id.0,
+                    repo: repo.to_owned(),
+                }),
+        );
+    }
+    Ok(findings)
+}
+
+async fn rank(
+    state: &State,
+    served: &Served,
+    p: CardRankParams,
+) -> Result<CardChanged, ErrorObject> {
+    get(state, served, p.card).await?;
+    if let Some(before) = p.before {
+        get(state, served, before).await?;
+    }
+    change(
+        served,
+        p.card,
+        vec![Write::CardRanked {
+            card: p.card,
+            before: p.before,
+            actor: CardActor::User,
+            at_ms: now_ms(),
+        }],
+    )
+    .await
+}
+
+async fn archive(
+    state: &State,
+    served: &Served,
+    p: CardArchiveParams,
+) -> Result<CardChanged, ErrorObject> {
+    let row = get(state, served, p.card).await?;
+    if in_flight(row.column) {
+        return Err(failed(
+            "a card in In progress or Verify cannot be archived or restored",
+        ));
+    }
+    change(
+        served,
+        p.card,
+        vec![
+            Write::CardUnchanged(Box::new(row)),
+            Write::CardArchived {
+                card: p.card,
+                archived: p.archived,
+                actor: CardActor::User,
+                at_ms: now_ms(),
+            },
+        ],
+    )
+    .await
+}
+
+fn list_row(row: &CardRow) -> CardListRow {
+    CardListRow {
+        card: row.id,
+        repo: repo_of(&row.repo).map(str::to_owned),
+        title: row.title.clone(),
+        column: queue_column(row.column).name().to_owned(),
+        labels: row.labels.clone(),
+        rank: row.rank,
+    }
+}
+
+async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> {
+    let reader = served.store.reader();
+    let item = repo_of(&row.repo).map(|repo| item_id(repo, row.id));
+    let state = match &item {
+        Some(item) => reader
+            .item(&bosun_core::ItemId::new(item))
+            .await
+            .map_err(failed)?
+            .map(|stored| stored.item.state.as_str().to_owned()),
+        None => None,
+    };
+    let history = reader
+        .card_events(row.id)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(|e| CardHistoryEntry {
+            id: e.id,
+            kind: e.kind.as_str().to_owned(),
+            actor: e.actor.as_str().to_owned(),
+            detail_json: e.detail_json,
+            at_ms: e.at_ms,
+        })
+        .collect();
+    let blocked_by = Contract::parse(&row.body)
+        .map_or_default(|contract| contract.blocked_by.into_iter().map(|id| id.0).collect());
+    let summary = list_row(&row);
+    let mut journal = Vec::new();
+    let mut daemon_comments = Vec::new();
+    for comment in row.comments {
+        if let Some(key) = comment.key {
+            let body = marker::without(&key, &comment.body).to_owned();
+            daemon_comments.push(CardDaemonComment { key, body });
+        } else {
+            journal.push(CardJournalEntry {
+                id: comment.id,
+                author: comment.author,
+                body: comment.body,
+                created_ms: comment.created_ms,
+                updated_ms: comment.updated_ms,
+            });
+        }
+    }
+    Ok(CardDetail {
+        row: summary,
+        body: row.body,
+        item,
+        state,
+        note: row.note,
+        origin: row.origin.as_str().to_owned(),
+        origin_key: row.origin_key,
+        revision: row.revision,
+        created_ms: row.created_ms,
+        updated_ms: row.updated_ms,
+        closed_ms: row.closed_ms,
+        archived_ms: row.archived_ms,
+        journal,
+        daemon_comments,
+        history,
+        blocked_by,
+    })
+}
+
+async fn list(served: &Served, p: &CardListParams) -> Result<Vec<CardListRow>, ErrorObject> {
+    let column = p
+        .column
+        .as_deref()
+        .map(|name| {
+            Column::from_name(name).map(store_column).ok_or_else(|| {
+                ErrorObject::new(code::INVALID_PARAMS, format!("unknown column {name:?}"))
+            })
+        })
+        .transpose()?;
+    let rows = served
+        .store
+        .reader()
+        .cards(p.repo.as_deref(), p.archived)
+        .await
+        .map_err(failed)?;
+    Ok(rows
+        .iter()
+        .filter(|row| column.is_none_or(|column| row.column == column))
+        .map(list_row)
+        .collect())
+}

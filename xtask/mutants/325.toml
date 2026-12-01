@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_api_card_no_operator"
+breaks = "card.move skips operator authorization"
+package = "bosund"
+test = "cards_tests::every_write_needs_the_operator_token"
+
+[[mutant]]
+name = "mutant_api_card_other_identity"
+breaks = "a card lookup reads every identity's store"
+package = "bosund"
+test = "cards_tests::a_card_of_another_identity_is_not_found"
+
+[[mutant]]
+name = "mutant_api_card_ready_unlinted"
+breaks = "a move to Ready skips static lint"
+package = "bosund"
+test = "cards_tests::a_move_to_ready_runs_the_lint_and_refuses_on_an_error"
+
+[[mutant]]
+name = "mutant_api_card_daemon_column"
+breaks = "the user may move a card into a daemon column"
+package = "bosund"
+test = "cards_tests::the_user_cannot_move_a_card_into_a_daemon_column"

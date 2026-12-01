@@ -50,6 +50,15 @@
 //! | `status.overview` | [`IdentityParams`] | [`Overview`] |
 //! | `queue.get` | [`QueueParams`] | [`QueueView`] |
 //! | `queue.lint` | [`LintParams`] | [`LintResult`] |
+//! | `card.new` | [`CardNewParams`] | [`CardPlacement`] |
+//! | `card.edit` | [`CardEditParams`] | [`CardEdited`] |
+//! | `card.move` | [`CardMoveParams`] | [`CardPlacement`] |
+//! | `card.rank` | [`CardRankParams`] | [`CardChanged`] |
+//! | `card.comment` | [`CardCommentParams`] | [`CardChanged`] |
+//! | `card.close` | [`CardCloseParams`] | [`CardChanged`] |
+//! | `card.archive` | [`CardArchiveParams`] | [`CardChanged`] |
+//! | `card.show` | [`CardShowParams`] | [`CardDetail`] |
+//! | `card.list` | [`CardListParams`] | List of [`CardListRow`] |
 //! | `item.get` | [`ItemParams`] | [`ItemDetail`] |
 //! | `item.restart` | [`RestartParams`] | [`RestartResult`] |
 //! | `session.get` | [`SessionParams`] | [`SessionInfo`] |
@@ -68,12 +77,14 @@
 //!
 //! The `agent.*` methods name no identity: their credential does ([`agent`]). `control.kill`
 //! names none either: the kill switch is daemon-wide. The `control.*` methods that change
-//! anything take the operator token ([`control`]), and so do `item.restart`, `heat.dismiss`, `heat.land`, the `lease.*`
+//! anything take the operator token ([`control`]), and so do the [`card`] writes, `item.restart`,
+//! `heat.dismiss`, `heat.land`, the `lease.*`
 //! methods but `lease.list` (`lease.acquire`, `lease.release`, `lease.clear`; [`lease`]) and the
 //! `notify.channel.*` methods that change or send anything and `notify.hook` ([`notify`]); `lease.release` names
 //! no identity: its holder is a process.
 
 pub mod agent;
+pub mod card;
 pub mod control;
 pub mod doctor;
 mod estimates;
@@ -99,6 +110,11 @@ use serde_json::{Map, Value, json};
 pub use agent::{
     AgentAck, AgentCommitParams, AgentCommitResult, AgentHelloParams, AgentHelloResult,
     AskQuestionParams, NoteParams, SubmitSummaryParams,
+};
+pub use card::{
+    CardArchiveParams, CardChanged, CardCloseParams, CardCommentParams, CardDaemonComment,
+    CardDetail, CardEditParams, CardEdited, CardHistoryEntry, CardJournalEntry, CardListParams,
+    CardListRow, CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardShowParams,
 };
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
 pub use doctor::ProbeResult;
@@ -408,6 +424,69 @@ pub mod method {
         "The static lint of one card of a repository of the identity, read fresh from its board."
     );
     method!(
+        CardNew,
+        "card.new",
+        crate::CardNewParams,
+        crate::CardPlacement,
+        "Creates a card on the identity's board, in Backlog or linted into Ready. Takes the operator token."
+    );
+    method!(
+        CardEdit,
+        "card.edit",
+        crate::CardEditParams,
+        crate::CardEdited,
+        "Edits the supplied fields of a card. In-flight edits apply at the next claim. Takes the operator token."
+    );
+    method!(
+        CardMove,
+        "card.move",
+        crate::CardMoveParams,
+        crate::CardPlacement,
+        "Moves a card to Backlog, Ready or Done. Entry to Ready runs the static lint. Takes the operator token."
+    );
+    method!(
+        CardRank,
+        "card.rank",
+        crate::CardRankParams,
+        crate::CardChanged,
+        "Ranks a card above another or at the bottom of the board. Takes the operator token."
+    );
+    method!(
+        CardComment,
+        "card.comment",
+        crate::CardCommentParams,
+        crate::CardChanged,
+        "Adds a user comment to a card's journal. Takes the operator token."
+    );
+    method!(
+        CardClose,
+        "card.close",
+        crate::CardCloseParams,
+        crate::CardChanged,
+        "Closes or reopens a card. Closing cancels an item in flight. Takes the operator token."
+    );
+    method!(
+        CardArchive,
+        "card.archive",
+        crate::CardArchiveParams,
+        crate::CardChanged,
+        "Archives or restores a card outside In progress and Verify. Takes the operator token."
+    );
+    method!(
+        CardShow,
+        "card.show",
+        crate::CardShowParams,
+        crate::CardDetail,
+        "Shows one card, its item's recorded state, journal, daemon comments, history and blockers."
+    );
+    method!(
+        CardList,
+        "card.list",
+        crate::CardListParams,
+        Vec<crate::CardListRow>,
+        "Lists the identity's cards in board order, with filters for repository, column and archival status."
+    );
+    method!(
         ItemGet,
         "item.get",
         crate::ItemParams,
@@ -562,6 +641,15 @@ pub const METHODS: &[&str] = &[
     method::StatusOverview::NAME,
     method::QueueGet::NAME,
     method::QueueLint::NAME,
+    method::CardNew::NAME,
+    method::CardEdit::NAME,
+    method::CardMove::NAME,
+    method::CardRank::NAME,
+    method::CardComment::NAME,
+    method::CardClose::NAME,
+    method::CardArchive::NAME,
+    method::CardShow::NAME,
+    method::CardList::NAME,
     method::ItemGet::NAME,
     method::ItemRestart::NAME,
     method::SessionGet::NAME,
@@ -900,6 +988,15 @@ pub fn schema() -> Value {
     add_method::<method::StatusOverview>(&mut generator, &mut methods);
     add_method::<method::QueueGet>(&mut generator, &mut methods);
     add_method::<method::QueueLint>(&mut generator, &mut methods);
+    add_method::<method::CardNew>(&mut generator, &mut methods);
+    add_method::<method::CardEdit>(&mut generator, &mut methods);
+    add_method::<method::CardMove>(&mut generator, &mut methods);
+    add_method::<method::CardRank>(&mut generator, &mut methods);
+    add_method::<method::CardComment>(&mut generator, &mut methods);
+    add_method::<method::CardClose>(&mut generator, &mut methods);
+    add_method::<method::CardArchive>(&mut generator, &mut methods);
+    add_method::<method::CardShow>(&mut generator, &mut methods);
+    add_method::<method::CardList>(&mut generator, &mut methods);
     add_method::<method::ItemGet>(&mut generator, &mut methods);
     add_method::<method::ItemRestart>(&mut generator, &mut methods);
     add_method::<method::SessionGet>(&mut generator, &mut methods);

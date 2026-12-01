@@ -139,6 +139,43 @@ async fn a_board_guard_checks_the_repository_and_visibility_in_the_batch() {
 }
 
 #[tokio::test]
+async fn a_card_read_for_validation_cannot_be_used_after_its_body_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let expected = create(&store, new_card("card")).await;
+    let id = expected.id;
+    apply(
+        &store,
+        Write::CardEdited {
+            card: id,
+            title: None,
+            body: Some("Without a contract.".into()),
+            labels: None,
+            repo: None,
+            actor: CardActor::User,
+            at_ms: 11,
+        },
+    )
+    .await;
+    let moved = store
+        .writer()
+        .write(vec![
+            Write::CardUnchanged(Box::new(expected)),
+            Write::CardMoved {
+                card: id,
+                column: CardColumn::Ready,
+                note: None,
+                actor: CardActor::User,
+                at_ms: 12,
+            },
+        ])
+        .await;
+    assert!(matches!(moved, Err(Error::Refused(_))), "{moved:?}");
+    assert_eq!(card(&store, id).await.column, CardColumn::Backlog);
+    assert_eq!(events(&store, id).await.len(), 2);
+}
+
+#[tokio::test]
 async fn changing_one_label_preserves_the_other_labels_and_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(&dir).await;

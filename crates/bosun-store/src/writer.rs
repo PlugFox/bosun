@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
-use crate::cards::{self, CardActor, CardColumn, Change as CardChange, NewCard};
+use crate::cards::{self, CardActor, CardColumn, CardRow, Change as CardChange, NewCard};
 use crate::device::{self, DeviceSample};
 use crate::error::{Error, from_db, to_db};
 use crate::heat;
@@ -328,6 +328,8 @@ pub enum Write {
     CardCreated(NewCard),
     /// Requires a live card in the named repository before applying the rest of the batch.
     CardOnBoard { card: u64, repo: String },
+    /// Requires the repository, column, body and labels read before validating an API write.
+    CardUnchanged(Box<CardRow>),
     /// Change the supplied fields. Any change to the title or body increments the revision once.
     CardEdited {
         card: u64,
@@ -779,6 +781,7 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         }
         Write::CardCreated(new) => cards::create(conn, &new).await,
         Write::CardOnBoard { card, repo } => cards::require_on_board(conn, card, &repo).await,
+        Write::CardUnchanged(expected) => cards::require_unchanged(conn, &expected).await,
         Write::CardEdited {
             card,
             title,

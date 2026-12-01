@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use crate::api::{Answer, Connection, handle_line};
 use crate::state::{self, State};
 
-const TOKEN: &str = "bosun-operator-view-tests";
+pub(crate) const TOKEN: &str = "bosun-operator-view-tests";
 const T0: i64 = 1_800_000_000_000;
 
 fn body(verdict: Option<&str>, prose: &str) -> String {
@@ -66,7 +66,7 @@ impl World {
         Self::with_queue(extra, false).await
     }
 
-    async fn with_queue(extra: &str, own_board: bool) -> Self {
+    pub(crate) async fn with_queue(extra: &str, own_board: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let mut config = String::new();
@@ -225,7 +225,7 @@ impl World {
     }
 
     /// Calls `method` through the daemon's line handler.
-    async fn call(&self, method: &str, params: Value) -> Result<Value, Value> {
+    pub(crate) async fn call(&self, method: &str, params: Value) -> Result<Value, Value> {
         let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         match handle_line(&self.state, &mut Connection::default(), &line.to_string()).await {
             Answer::Reply(Some(response)) => {
@@ -239,7 +239,7 @@ impl World {
         }
     }
 
-    async fn ok(&self, method: &str, params: Value) -> Value {
+    pub(crate) async fn ok(&self, method: &str, params: Value) -> Value {
         self.call(method, params.clone())
             .await
             .unwrap_or_else(|e| panic!("{method} {params}: {e}"))
@@ -333,7 +333,7 @@ async fn the_queue_view_names_the_board_kind() {
     world.close().await;
 }
 
-fn card_of<'a>(view: &'a Value, column: &str, card: u64) -> &'a Value {
+pub(crate) fn card_of<'a>(view: &'a Value, column: &str, card: u64) -> &'a Value {
     view["repos"][0]["columns"]
         .as_array()
         .unwrap()

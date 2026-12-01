@@ -222,7 +222,7 @@ fn marked_body(key: &str, body: &str) -> Result<String, QueueError> {
     Ok(marker::embed(key, body))
 }
 
-pub(super) fn store_column(column: Column) -> CardColumn {
+pub(crate) fn store_column(column: Column) -> CardColumn {
     match column {
         Column::Backlog => CardColumn::Backlog,
         Column::Ready => CardColumn::Ready,
@@ -233,19 +233,22 @@ pub(super) fn store_column(column: Column) -> CardColumn {
     }
 }
 
-fn queue_card(row: CardRow) -> Card {
-    let column = match row.column {
+pub(crate) fn queue_column(column: CardColumn) -> Column {
+    match column {
         CardColumn::Backlog => Column::Backlog,
         CardColumn::Ready => Column::Ready,
         CardColumn::InProgress => Column::InProgress,
         CardColumn::Verify => Column::Verify,
         CardColumn::Done => Column::Done,
         CardColumn::NeedsYou => Column::NeedsYou,
-    };
+    }
+}
+
+pub(crate) fn queue_card(row: CardRow) -> Card {
     Card {
         id: ItemId(row.id),
         title: row.title,
-        column,
+        column: queue_column(row.column),
         body: row.body,
         labels: row.labels,
         draft: false,

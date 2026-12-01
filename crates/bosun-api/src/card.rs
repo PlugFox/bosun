@@ -1,0 +1,223 @@
+//! The identity's own cards (#300). The identity and card number identify a card, including
+//! one in the inbox. The operator token authorizes each write.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::LintFinding;
+
+/// Params of `card.new`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardNewParams {
+    pub identity: String,
+    /// The operator token. Missing, it is refused like a wrong one.
+    #[serde(default)]
+    pub operator: String,
+    /// A configured repository of this identity. Omit it to create an inbox card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// `Backlog` (default) or `Ready`. An inbox card can only be in Backlog.
+    #[serde(default = "backlog")]
+    pub column: String,
+}
+
+fn backlog() -> String {
+    "Backlog".to_owned()
+}
+
+/// Params of `card.edit`. Each supplied field replaces its old value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardEditParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    /// A configured repository of this identity. Assignment can change only in Backlog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+/// Params of `card.move`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardMoveParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    /// `Backlog`, `Ready` or `Done`, by its name on the board.
+    pub column: String,
+}
+
+/// Params of `card.rank`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardRankParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    /// Place the card directly above this card, or at the bottom when omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+}
+
+/// Params of `card.comment`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardCommentParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    pub body: String,
+}
+
+/// Params of `card.close`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardCloseParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    pub closed: bool,
+}
+
+/// Params of `card.archive`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardArchiveParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    pub archived: bool,
+}
+
+/// Params of `card.show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardShowParams {
+    pub identity: String,
+    pub card: u64,
+}
+
+/// Params of `card.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardListParams {
+    pub identity: String,
+    /// Filter by repository name. Omit it for all repositories and the inbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Filter by the column's name on the board. Omit it for every column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// List archived cards when true, visible cards otherwise.
+    #[serde(default)]
+    pub archived: bool,
+}
+
+/// Result of `card.new` and `card.move`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardPlacement {
+    pub card: u64,
+    /// `<repo>#<card>`, absent for an inbox card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// Warnings from lint on entry to Ready. On failure the RPC error data is the list of
+    /// findings, including errors.
+    pub warnings: Vec<LintFinding>,
+}
+
+/// Result of `card.edit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardEdited {
+    pub card: u64,
+    /// The card is in flight and the loop will use the edit at its next claim.
+    pub edit_pending: bool,
+}
+
+/// Result of `card.rank`, `card.comment`, `card.close` and `card.archive`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardChanged {
+    pub card: u64,
+}
+
+/// One row of `card.list`. Results are ordered by column, then rank.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardListRow {
+    pub card: u64,
+    /// Absent for an inbox card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub title: String,
+    pub column: String,
+    pub labels: Vec<String>,
+    pub rank: i64,
+}
+
+/// Result of `card.show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardDetail {
+    #[serde(flatten)]
+    pub row: CardListRow,
+    pub body: String,
+    /// `<repo>#<card>`, absent for an inbox card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// The item's recorded state, if it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_key: Option<String>,
+    pub revision: u64,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_ms: Option<i64>,
+    /// Unkeyed comments, oldest first.
+    pub journal: Vec<CardJournalEntry>,
+    /// Keyed comments written by the daemon.
+    pub daemon_comments: Vec<CardDaemonComment>,
+    /// Changes to the card, oldest first.
+    pub history: Vec<CardHistoryEntry>,
+    /// The card numbers named by the contract's `blocked-by`. Empty on a parse error.
+    pub blocked_by: Vec<u64>,
+}
+
+/// One entry in the card's journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardJournalEntry {
+    pub id: u64,
+    pub author: String,
+    pub body: String,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+/// A keyed comment such as the sticky report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardDaemonComment {
+    pub key: String,
+    pub body: String,
+}
+
+/// One entry in the card's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardHistoryEntry {
+    pub id: u64,
+    pub kind: String,
+    pub actor: String,
+    pub detail_json: String,
+    pub at_ms: i64,
+}

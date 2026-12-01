@@ -105,15 +105,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                     )
                 })?;
                 let on_board: BTreeSet<u64> = cards.iter().map(|c| c.id.0).collect();
-                let resources = crate::executor::lint_resources(&repo, &served.resources);
-                let presets = served.presets();
-                let budget = served.budget();
-                let repo_name = name.clone();
-                let lint = blocking(move || {
-                    let place = settings_place(&repo_name, &repo, &presets, &budget);
-                    static_lint(&card, place, &on_board, &resources)
-                })
-                .await;
+                let lint = lint_card(served, name.clone(), repo, card, on_board).await;
                 Ok(LintResult {
                     card: p.card,
                     item: item_id(&name, p.card),
@@ -145,11 +137,29 @@ pub(crate) fn board_of(served: &Served, name: &str) -> Result<Shared, String> {
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(f).await {
         Ok(value) => value,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
+}
+
+/// The static lint used by the loop, for one card and the current contents of its board.
+pub(crate) async fn lint_card(
+    served: &Served,
+    name: String,
+    repo: Repo,
+    card: Card,
+    on_board: BTreeSet<u64>,
+) -> Lint {
+    let resources = crate::executor::lint_resources(&repo, &served.resources);
+    let presets = served.presets();
+    let budget = served.budget();
+    blocking(move || {
+        let place = settings_place(&name, &repo, &presets, &budget);
+        static_lint(&card, place, &on_board, &resources)
+    })
+    .await
 }
 
 /// The board of one repository, with what the store and the lint say of each card.
@@ -271,7 +281,7 @@ fn edit_pending(served: &Served, card: &Card, item: &StoredItem) -> bool {
     now.map_or(true, |snapshot| snapshot.hash != stored)
 }
 
-fn findings(lint: &Lint) -> Vec<LintFinding> {
+pub(crate) fn findings(lint: &Lint) -> Vec<LintFinding> {
     lint.findings
         .iter()
         .map(|f| LintFinding {

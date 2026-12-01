@@ -196,6 +196,7 @@ pub(crate) mod outbox;
     allow(dead_code, reason = "wired into repository selection in #324")
 )]
 mod own_board;
+pub(crate) use own_board::{queue_card, queue_column, store_column};
 mod park;
 mod planner;
 pub(crate) mod provider;

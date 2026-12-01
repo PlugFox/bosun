@@ -50,6 +50,9 @@ mod agent;
 mod api;
 mod blockers;
 mod board;
+mod cards;
+#[cfg(test)]
+mod cards_tests;
 mod child;
 mod commits;
 mod config_watch;

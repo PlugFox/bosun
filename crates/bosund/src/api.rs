@@ -168,6 +168,7 @@ where
     result(&f(parsed).await?)
 }
 
+#[allow(clippy::too_many_lines)]
 async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObject> {
     match name {
         method::Hello::NAME => call::<method::Hello, _, _>(p, |_| async { Ok(hello()) }).await,
@@ -259,6 +260,7 @@ async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObj
         name if name.starts_with("notify.") => crate::notify::dispatch(state, name, p).await,
         name if name.starts_with("status.") => crate::overview::dispatch(state, name, p).await,
         name if name.starts_with("queue.") => crate::board::dispatch(state, name, p).await,
+        name if name.starts_with("card.") => crate::cards::dispatch(state, name, p).await,
         name if name.starts_with("item.") || name.starts_with("session.") => {
             crate::item::dispatch(state, name, p).await
         }

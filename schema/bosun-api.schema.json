@@ -563,6 +563,606 @@
       ],
       "type": "object"
     },
+    "CardArchiveParams": {
+      "description": "Params of `card.archive`.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "CardChanged": {
+      "description": "Result of `card.rank`, `card.comment`, `card.close` and `card.archive`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "card"
+      ],
+      "type": "object"
+    },
+    "CardCloseParams": {
+      "description": "Params of `card.close`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "closed"
+      ],
+      "type": "object"
+    },
+    "CardCommentParams": {
+      "description": "Params of `card.comment`.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CardDaemonComment": {
+      "description": "A keyed comment such as the sticky report.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CardDetail": {
+      "description": "Result of `card.show`.",
+      "properties": {
+        "archived_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "blocked_by": {
+          "description": "The card numbers named by the contract's `blocked-by`. Empty on a parse error.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "body": {
+          "type": "string"
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "closed_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "column": {
+          "type": "string"
+        },
+        "created_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "daemon_comments": {
+          "description": "Keyed comments written by the daemon.",
+          "items": {
+            "$ref": "#/$defs/CardDaemonComment"
+          },
+          "type": "array"
+        },
+        "history": {
+          "description": "Changes to the card, oldest first.",
+          "items": {
+            "$ref": "#/$defs/CardHistoryEntry"
+          },
+          "type": "array"
+        },
+        "item": {
+          "description": "`<repo>#<card>`, absent for an inbox card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "journal": {
+          "description": "Unkeyed comments, oldest first.",
+          "items": {
+            "$ref": "#/$defs/CardJournalEntry"
+          },
+          "type": "array"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "type": "string"
+        },
+        "origin_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rank": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "repo": {
+          "description": "Absent for an inbox card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "The item's recorded state, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_ms": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "card",
+        "title",
+        "column",
+        "labels",
+        "rank",
+        "body",
+        "origin",
+        "revision",
+        "created_ms",
+        "updated_ms",
+        "journal",
+        "daemon_comments",
+        "history",
+        "blocked_by"
+      ],
+      "type": "object"
+    },
+    "CardEditParams": {
+      "description": "Params of `card.edit`. Each supplied field replaces its old value.",
+      "properties": {
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        },
+        "repo": {
+          "description": "A configured repository of this identity. Assignment can change only in Backlog.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "identity",
+        "card"
+      ],
+      "type": "object"
+    },
+    "CardEdited": {
+      "description": "Result of `card.edit`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edit_pending": {
+          "description": "The card is in flight and the loop will use the edit at its next claim.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "card",
+        "edit_pending"
+      ],
+      "type": "object"
+    },
+    "CardHistoryEntry": {
+      "description": "One entry in the card's history.",
+      "properties": {
+        "actor": {
+          "type": "string"
+        },
+        "at_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "detail_json": {
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "actor",
+        "detail_json",
+        "at_ms"
+      ],
+      "type": "object"
+    },
+    "CardJournalEntry": {
+      "description": "One entry in the card's journal.",
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "created_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated_ms": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "body",
+        "created_ms",
+        "updated_ms"
+      ],
+      "type": "object"
+    },
+    "CardListParams": {
+      "description": "Params of `card.list`.",
+      "properties": {
+        "archived": {
+          "default": false,
+          "description": "List archived cards when true, visible cards otherwise.",
+          "type": "boolean"
+        },
+        "column": {
+          "description": "Filter by the column's name on the board. Omit it for every column.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "description": "Filter by repository name. Omit it for all repositories and the inbox.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "identity"
+      ],
+      "type": "object"
+    },
+    "CardListRow": {
+      "description": "One row of `card.list`. Results are ordered by column, then rank.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rank": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "repo": {
+          "description": "Absent for an inbox card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "card",
+        "title",
+        "column",
+        "labels",
+        "rank"
+      ],
+      "type": "object"
+    },
+    "CardMoveParams": {
+      "description": "Params of `card.move`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "description": "`Backlog`, `Ready` or `Done`, by its name on the board.",
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "column"
+      ],
+      "type": "object"
+    },
+    "CardNewParams": {
+      "description": "Params of `card.new`.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "column": {
+          "default": "Backlog",
+          "description": "`Backlog` (default) or `Ready`. An inbox card can only be in Backlog.",
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "labels": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "operator": {
+          "default": "",
+          "description": "The operator token. Missing, it is refused like a wrong one.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "A configured repository of this identity. Omit it to create an inbox card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "title",
+        "body"
+      ],
+      "type": "object"
+    },
+    "CardPlacement": {
+      "description": "Result of `card.new` and `card.move`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "item": {
+          "description": "`<repo>#<card>`, absent for an inbox card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "description": "Warnings from lint on entry to Ready. On failure the RPC error data is the list of\nfindings, including errors.",
+          "items": {
+            "$ref": "#/$defs/LintFinding"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "card",
+        "warnings"
+      ],
+      "type": "object"
+    },
+    "CardRankParams": {
+      "description": "Params of `card.rank`.",
+      "properties": {
+        "before": {
+          "description": "Place the card directly above this card, or at the bottom when omitted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card"
+      ],
+      "type": "object"
+    },
+    "CardShowParams": {
+      "description": "Params of `card.show`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card"
+      ],
+      "type": "object"
+    },
     "CardView": {
       "description": "One card.",
       "properties": {
@@ -6905,6 +7505,90 @@
       },
       "result": {
         "$ref": "#/$defs/AgentAck"
+      }
+    },
+    "card.archive": {
+      "description": "Archives or restores a card outside In progress and Verify. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardArchiveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.close": {
+      "description": "Closes or reopens a card. Closing cancels an item in flight. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardCloseParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.comment": {
+      "description": "Adds a user comment to a card's journal. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardCommentParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.edit": {
+      "description": "Edits the supplied fields of a card. In-flight edits apply at the next claim. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardEditParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardEdited"
+      }
+    },
+    "card.list": {
+      "description": "Lists the identity's cards in board order, with filters for repository, column and archival status.",
+      "params": {
+        "$ref": "#/$defs/CardListParams"
+      },
+      "result": {
+        "items": {
+          "$ref": "#/$defs/CardListRow"
+        },
+        "type": "array"
+      }
+    },
+    "card.move": {
+      "description": "Moves a card to Backlog, Ready or Done. Entry to Ready runs the static lint. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardMoveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardPlacement"
+      }
+    },
+    "card.new": {
+      "description": "Creates a card on the identity's board, in Backlog or linted into Ready. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardNewParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardPlacement"
+      }
+    },
+    "card.rank": {
+      "description": "Ranks a card above another or at the bottom of the board. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardRankParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.show": {
+      "description": "Shows one card, its item's recorded state, journal, daemon comments, history and blockers.",
+      "params": {
+        "$ref": "#/$defs/CardShowParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardDetail"
       }
     },
     "control.kill": {

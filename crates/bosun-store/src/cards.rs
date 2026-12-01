@@ -752,6 +752,46 @@ impl StoredCard {
     }
 }
 
+async fn find_stored_card(
+    conn: &mut SqliteConnection,
+    id: Option<i64>,
+    key: Option<&str>,
+    origin_key: Option<&str>,
+) -> Result<Option<StoredCard>, Error> {
+    Ok(sqlx::query_as!(
+        StoredCard,
+        "SELECT id, card_key, repo, title, body, column_name, rank, labels_json, note,
+                    origin, origin_key, revision, closed_ms, archived_ms, created_ms, updated_ms
+             FROM card WHERE id = coalesce(?, (SELECT id FROM card WHERE card_key = ?),
+                                               (SELECT id FROM card WHERE origin_key = ?))",
+        id,
+        key,
+        origin_key,
+    )
+    .fetch_optional(conn)
+    .await?)
+}
+
+pub(crate) async fn require_unchanged(
+    conn: &mut SqliteConnection,
+    expected: &CardRow,
+) -> Result<(), Error> {
+    let id = write_id(expected.id)?;
+    let row = find_stored_card(conn, Some(id), None, None)
+        .await?
+        .ok_or_else(|| missing_card(id))?;
+    if row.repo != expected.repo
+        || row.column_name != expected.column.as_str()
+        || row.body != expected.body
+        || read_labels(&row.labels_json)? != expected.labels
+    {
+        return Err(Error::Refused(format!(
+            "card C-{id} changed while the request was being validated"
+        )));
+    }
+    Ok(())
+}
+
 async fn live_comments(
     conn: &mut SqliteConnection,
     cards: &[StoredCard],
@@ -855,18 +895,7 @@ impl Reader {
         origin_key: Option<&str>,
     ) -> Result<Option<CardRow>, Error> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query_as!(
-            StoredCard,
-            "SELECT id, card_key, repo, title, body, column_name, rank, labels_json, note,
-                    origin, origin_key, revision, closed_ms, archived_ms, created_ms, updated_ms
-             FROM card WHERE id = coalesce(?, (SELECT id FROM card WHERE card_key = ?),
-                                               (SELECT id FROM card WHERE origin_key = ?))",
-            id,
-            key,
-            origin_key,
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
+        let row = find_stored_card(&mut tx, id, key, origin_key).await?;
         let Some(row) = row else {
             return Ok(None);
         };

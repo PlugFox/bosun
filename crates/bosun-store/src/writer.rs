@@ -19,7 +19,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
-use crate::cards::{self, CardActor, CardColumn, CardRow, Change as CardChange, NewCard};
+use crate::cards::{
+    self, CardActor, CardColumn, CardRow, Change as CardChange, ImportedCard, NewCard,
+};
 use crate::device::{self, DeviceSample};
 use crate::error::{Error, from_db, to_db};
 use crate::heat;
@@ -326,6 +328,12 @@ pub enum Write {
     ProposalFollowupPosted { key: String, at_ms: i64 },
     /// A new card at the bottom of the identity's rank order. Replays of the key are no-ops.
     CardCreated(NewCard),
+    /// Copy a board's cards in source order, with comments and new Done items in the same
+    /// transaction as their cards. `repo_key` is the configured repository's path key.
+    CardsImported {
+        repo_key: String,
+        cards: Vec<ImportedCard>,
+    },
     /// Requires a live card in the named repository before applying the rest of the batch.
     CardOnBoard { card: u64, repo: String },
     /// Requires the repository, column, body and labels read before validating an API write.
@@ -781,7 +789,8 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::ProposalFollowupPosted { key, at_ms } => {
             proposal::followup_posted(conn, &key, at_ms).await
         }
-        Write::CardCreated(new) => cards::create(conn, &new).await,
+        Write::CardCreated(new) => cards::create(conn, &new, None).await.map(drop),
+        Write::CardsImported { repo_key, cards } => cards::import(conn, &repo_key, &cards).await,
         Write::CardOnBoard { card, repo } => cards::require_on_board(conn, card, &repo).await,
         Write::CardUnchanged(expected) => cards::require_unchanged(conn, &expected).await,
         Write::CardEdited {

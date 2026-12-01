@@ -136,6 +136,9 @@ pub struct CardMigrateParams {
     pub file: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// Allocate fresh ids in source board order.
+    #[serde(default)]
+    pub renumber: bool,
 }
 
 /// Result of `card.migrate`. A dry run reports the same counts as a copy would.
@@ -151,6 +154,16 @@ pub struct CardMigration {
     /// Unnumbered drafts that stay on the old board, when the backend reports them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drafts_left_behind: Option<usize>,
+    /// Source number to destination id, including cards found by key on a replay.
+    /// Empty in a dry run because it allocates no ids.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub renumbered: BTreeMap<u64, u64>,
+    /// Blockers outside the copied board, grouped by source card number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dangling_blocked_by: BTreeMap<u64, Vec<u64>>,
+    /// Source numbers whose fenced contract could not be parsed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unparsed_contracts: Vec<u64>,
 }
 
 /// Result of `card.new` and `card.move`.
@@ -209,6 +222,9 @@ pub struct CardDetail {
     pub origin: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_key: Option<String>,
+    /// The old `<repo>#<number>` of a card imported with renumbering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migrated_from: Option<String>,
     pub revision: u64,
     pub created_ms: i64,
     pub updated_ms: i64,

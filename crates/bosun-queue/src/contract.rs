@@ -25,6 +25,7 @@
 //! A dependency can be written as an own-board card id (`"C-12"` or `"c-12"`), an issue
 //! number (`"#12"`), or a bare integer (`12`). All three forms refer to item 12.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 use std::time::Duration;
@@ -217,6 +218,10 @@ impl Contract {
     pub fn parse_block(content: &str) -> Result<Self, Vec<ContractError>> {
         let document = Document::parse(content)
             .map_err(|e| vec![ContractError::Toml(e.message().trim().to_owned())])?;
+        Self::parse_document(&document)
+    }
+
+    fn parse_document(document: &Document<&str>) -> Result<Self, Vec<ContractError>> {
         let mut errors = Vec::new();
         let mut verdict = None;
         let mut contract = Self {
@@ -274,6 +279,48 @@ impl Contract {
 }
 
 /// A non-blank string.
+/// Rewrites mapped blockers as TOML strings of the form `"C-12"`.
+///
+/// The TOML parser locates each value so the rest of the body retains its original bytes.
+/// An absent or invalid contract, or one with no values to change, yields `None`.
+#[must_use]
+pub fn rewrite_blocked_by(body: &str, map: &BTreeMap<u64, u64>) -> Option<String> {
+    let block = find_block(body).ok()?;
+    let document = Document::parse(block.content).ok()?;
+    let contract = Contract::parse_document(&document).ok()?;
+    let array = document.get("blocked-by")?.as_array()?;
+    let mut edits = Vec::new();
+    for (index, (value, old)) in array.iter().zip(contract.blocked_by).enumerate() {
+        if let Some(new) = map.get(&old.0) {
+            let span = value.span()?;
+            let replacement = Value::from(format!("C-{new}"));
+            if block.content[span.clone()] != replacement.to_string() {
+                edits.push((index, span, replacement));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+
+    let start = block.range.start + body[block.range.clone()].find('\n')? + 1;
+    let mut rewritten = body.to_owned();
+    // Mutant (`mutant_contract_rewrite_reformats`): render the whole TOML block.
+    if bosun_mutant::mutant!("mutant_contract_rewrite_reformats") {
+        let mut document = document.into_mut();
+        let array = document.get_mut("blocked-by")?.as_array_mut()?;
+        for (index, _, value) in edits {
+            array.replace(index, value);
+        }
+        rewritten.replace_range(start..start + block.content.len(), &document.to_string());
+    } else {
+        for (_, span, value) in edits.into_iter().rev() {
+            rewritten.replace_range(start + span.start..start + span.end, &value.to_string());
+        }
+    }
+    Some(rewritten)
+}
+
 fn text(item: &Item) -> Result<String, String> {
     let value = item.as_str().ok_or("expected a string")?;
     if value.trim().is_empty() {
@@ -475,6 +522,25 @@ mod tests {
                 allow_protected: vec!["tests/h.rs".into()],
                 allow_census: vec!["assertions".into()],
             }
+        );
+    }
+
+    #[test]
+    fn blocked_by_is_rewritten_and_nothing_else_changes() {
+        let original = "Before π.\r\n\r\n  ~~~bosun\r\n# keep me\r\nverdict  = 'true'\r\n\
+                        blocked-by = [\"#2\", 3, \"C-4\"]   # keep this too\r\n  ~~~\r\nAfter.\r\n";
+        let map = BTreeMap::from([(2, 12), (3, 13)]);
+        let expected = original.replace("[\"#2\", 3,", "[\"C-12\", \"C-13\",");
+        assert_eq!(rewrite_blocked_by(original, &map), Some(expected));
+        assert_eq!(rewrite_blocked_by(original, &BTreeMap::new()), None);
+        assert_eq!(rewrite_blocked_by(&body("blocked-by = [2]\n"), &map), None);
+    }
+
+    #[test]
+    fn a_body_without_a_block_is_left_alone() {
+        assert_eq!(
+            rewrite_blocked_by("blocked-by = [2]\r\n", &BTreeMap::from([(2, 12)])),
+            None
         );
     }
 

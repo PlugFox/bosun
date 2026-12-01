@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_migrate_blocked_by_stale"
+breaks = "migration copies bodies without remapping their blockers"
+package = "bosund"
+test = "cards_tests::migrate::a_colliding_board_is_copied_under_new_ids"
+
+[[mutant]]
+name = "mutant_contract_rewrite_reformats"
+breaks = "rewriting blockers re-renders the entire contract block"
+package = "bosun-queue"
+test = "contract::tests::blocked_by_is_rewritten_and_nothing_else_changes"
+
+[[mutant]]
+name = "mutant_migrate_origin_unrecorded"
+breaks = "renumbered cards have no record of their old numbers"
+package = "bosund"
+test = "cards_tests::migrate::a_renumbered_card_shows_where_it_came_from"
+
+[[mutant]]
+name = "mutant_migrate_done_without_item"
+breaks = "renumbered Done cards do not get Done items"
+package = "bosund"
+test = "cards_tests::migrate::a_renumbered_done_card_has_a_done_item"

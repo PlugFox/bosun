@@ -435,10 +435,11 @@ async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> 
             .map(|stored| stored.item.state.as_str().to_owned()),
         None => None,
     };
-    let history = reader
-        .card_events(row.id)
-        .await
-        .map_err(failed)?
+    let events = reader.card_events(row.id).await.map_err(failed)?;
+    let migrated_from = events
+        .iter()
+        .find_map(bosun_store::CardEventRow::migrated_from);
+    let history = events
         .into_iter()
         .map(|e| CardHistoryEntry {
             id: e.id,
@@ -475,6 +476,7 @@ async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> 
         note: row.note,
         origin: row.origin.as_str().to_owned(),
         origin_key: row.origin_key,
+        migrated_from,
         revision: row.revision,
         created_ms: row.created_ms,
         updated_ms: row.updated_ms,

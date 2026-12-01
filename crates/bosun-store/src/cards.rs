@@ -27,11 +27,13 @@
 
 use std::collections::BTreeMap;
 
+use bosun_core::{Ctx, Event, Item, ItemId, UserCommand, step};
 use serde_json::{Value, json};
 use sqlx::sqlite::SqliteConnection;
 
 use crate::error::{Error, from_db, to_db};
 use crate::read::Reader;
+use crate::work::{NewItem, write as work};
 
 macro_rules! card_enum {
     ($(#[$doc:meta])* pub enum $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
@@ -130,6 +132,25 @@ pub struct NewCard {
     pub at_ms: i64,
 }
 
+/// A card and the data that must be copied in the transaction that assigns its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedCard {
+    pub card: NewCard,
+    pub migrated_from: Option<u64>,
+    pub closed: bool,
+    pub comments: Vec<ImportedComment>,
+    /// Create a manually closed item if this card has no item history.
+    pub done: bool,
+}
+
+/// A source comment copied verbatim into the imported card's journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedComment {
+    pub author: String,
+    pub key: Option<String>,
+    pub body: String,
+}
+
 /// A card and its live comments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardRow {
@@ -177,6 +198,30 @@ pub struct CardEventRow {
     pub at_ms: i64,
 }
 
+impl CardEventRow {
+    /// The legacy item key in a renumbered card's creation event.
+    #[must_use]
+    pub fn migrated_from(&self) -> Option<String> {
+        if self.kind != CardEventKind::Created {
+            return None;
+        }
+        let detail: Value = serde_json::from_str(&self.detail_json).ok()?;
+        detail.get("migrated_from")?.as_str().map(str::to_owned)
+    }
+
+    /// Whether this edit changed the body.
+    #[must_use]
+    pub fn edited_body(&self) -> bool {
+        self.kind == CardEventKind::Edited
+            && serde_json::from_str::<Value>(&self.detail_json).is_ok_and(|detail| {
+                detail["fields"]
+                    .as_array()
+                    .is_some_and(|fields| fields.iter().any(|field| field == "body"))
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Change {
     pub actor: CardActor,
     pub at_ms: i64,
@@ -278,14 +323,18 @@ fn read_labels(labels: &str) -> Result<Vec<String>, Error> {
     serde_json::from_str(labels).map_err(|e| Error::Corrupt(format!("card labels: {e}")))
 }
 
-pub(crate) async fn create(conn: &mut SqliteConnection, new: &NewCard) -> Result<(), Error> {
+pub(crate) async fn create(
+    conn: &mut SqliteConnection,
+    new: &NewCard,
+    migrated_from: Option<u64>,
+) -> Result<Option<u64>, Error> {
     let existing = sqlx::query_scalar!("SELECT id FROM card WHERE card_key = ?", new.key)
         .fetch_optional(&mut *conn)
         .await?;
     // Mutant (`mutant_store_card_key_twice`): a replay gets a fresh key and creates another card.
     let replay = existing.is_some() && bosun_mutant::mutant!("mutant_store_card_key_twice");
     if existing.is_some() && !replay {
-        return Ok(());
+        return Ok(None);
     }
     let id = new.id.map(write_id).transpose()?;
     validate_title(&new.title)?;
@@ -336,17 +385,124 @@ pub(crate) async fn create(conn: &mut SqliteConnection, new: &NewCard) -> Result
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| Error::Refused(format!("card C-{} already exists", id.unwrap_or_default())))?;
+    let mut detail = json!({ "column": column });
+    if let Some(old) = migrated_from {
+        detail["migrated_from"] = json!(format!("{}#{old}", new.repo));
+    }
     Change {
         actor: new.actor,
         at_ms: new.at_ms,
     }
-    .record(
-        conn,
-        card,
-        CardEventKind::Created,
-        &json!({ "column": column }),
+    .record(conn, card, CardEventKind::Created, &detail)
+    .await?;
+    Ok(Some(from_db(card, "the card id")?))
+}
+
+pub(crate) async fn import(
+    conn: &mut SqliteConnection,
+    repo_key: &str,
+    source: &[ImportedCard],
+) -> Result<(), Error> {
+    if let Some(copy) = source.iter().find(|copy| copy.card.id.is_none()) {
+        reserve_item_numbers(conn, &copy.card.repo).await?;
+    }
+    for copy in source {
+        let new = &copy.card;
+        let Some(id) = create(conn, new, copy.migrated_from).await? else {
+            continue;
+        };
+        let change = Change {
+            actor: new.actor,
+            at_ms: new.at_ms,
+        };
+        if copy.closed {
+            close(conn, id, true, change).await?;
+        }
+        for entry in &copy.comments {
+            comment(
+                conn,
+                id,
+                &entry.author,
+                entry.key.as_deref(),
+                &entry.body,
+                false,
+                change,
+            )
+            .await?;
+        }
+        if copy.done {
+            ensure_done_item(conn, new, repo_key, id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Old item history can predate the card counter. Keep its numbers reserved when a board
+/// moves under new ids, including for later allocations after the old queue is retired.
+async fn reserve_item_numbers(conn: &mut SqliteConnection, repo: &str) -> Result<(), Error> {
+    let prefix = format!("{repo}#");
+    let end = format!("{repo}$");
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT item_key FROM item WHERE item_key >= ? AND item_key < ?")
+            .bind(&prefix)
+            .bind(end)
+            .fetch_all(&mut *conn)
+            .await?;
+    if let Some(highest) = keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(&prefix)?.parse::<i64>().ok())
+        .filter(|number| *number > 0)
+        .max()
+    {
+        // SQLite creates this row on the first regular insert. An import can be the first
+        // to allocate, so initialize the sequence too when it has no row yet.
+        sqlx::query(
+            "INSERT INTO sqlite_sequence (name, seq)
+             SELECT 'card', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'card')",
+        )
+        .bind(highest)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("UPDATE sqlite_sequence SET seq = ? WHERE name = 'card' AND seq < ?")
+            .bind(highest)
+            .bind(highest)
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn ensure_done_item(
+    conn: &mut SqliteConnection,
+    card: &NewCard,
+    repo_key: &str,
+    id: u64,
+) -> Result<(), Error> {
+    let item = ItemId::new(format!("{}#{id}", card.repo));
+    match work::item_id(conn, &item).await {
+        Ok(_) => return Ok(()),
+        Err(Error::UnknownItem(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let at_ms = card.at_ms;
+    let stepped = step(
+        &Item::new(item.clone()),
+        &Event::User(UserCommand::ManualDone),
+        &Ctx::at(at_ms),
     )
-    .await
+    .ok_or_else(|| Error::Refused(format!("could not close new item {item}")))?;
+    work::upsert_item(
+        conn,
+        &NewItem {
+            item,
+            name: card.repo.clone(),
+            repo: repo_key.to_owned(),
+            card_key: Some(id.to_string()),
+            at_ms,
+        },
+    )
+    .await?;
+    work::record_transition(conn, &stepped, at_ms).await
 }
 
 pub(crate) enum LabelEdit<'a> {

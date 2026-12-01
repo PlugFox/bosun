@@ -746,6 +746,13 @@
           },
           "type": "array"
         },
+        "migrated_from": {
+          "description": "The old `<repo>#<number>` of a card imported with renumbering.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "note": {
           "type": [
             "string",
@@ -1035,6 +1042,11 @@
           "default": "",
           "type": "string"
         },
+        "renumber": {
+          "default": false,
+          "description": "Allocate fresh ids in source board order.",
+          "type": "boolean"
+        },
         "repo": {
           "type": "string"
         }
@@ -1055,6 +1067,21 @@
             "type": "integer"
           },
           "description": "Newly copied cards by column name, excluding replays.",
+          "type": "object"
+        },
+        "dangling_blocked_by": {
+          "additionalProperties": false,
+          "description": "Blockers outside the copied board, grouped by source card number.",
+          "patternProperties": {
+            "^\\d+$": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
           "type": "object"
         },
         "drafts_left_behind": {
@@ -1080,10 +1107,31 @@
             "null"
           ]
         },
+        "renumbered": {
+          "additionalProperties": false,
+          "description": "Source number to destination id, including cards found by key on a replay.\nEmpty in a dry run because it allocates no ids.",
+          "patternProperties": {
+            "^\\d+$": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
         "skipped": {
           "format": "uint",
           "minimum": 0,
           "type": "integer"
+        },
+        "unparsed_contracts": {
+          "description": "Source numbers whose fenced contract could not be parsed.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
         }
       },
       "required": [

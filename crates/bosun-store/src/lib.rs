@@ -69,7 +69,7 @@ pub use activity::RecentSession;
 pub use annotation::AnnotationRow;
 pub use cards::{
     CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardOrigin, CardRow,
-    NewCard,
+    ImportedCard, ImportedComment, NewCard,
 };
 pub use device::{DeviceSample, DeviceState};
 pub use error::Error;

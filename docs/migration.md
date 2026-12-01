@@ -117,10 +117,16 @@ of the identity.
 
 1. Run `bosun pause --repo <name>`. Drain the repository's In progress and Verify work before
    copying, including any parked items in the store.
-2. Run `bosun card migrate <name> --dry-run`. Review the counts and resolve any card-number
-   collisions before proceeding.
-3. Run `bosun card migrate <name>`. The copy keeps each card's number and preserves the
-   order within each column. A repeated run skips cards that have already been copied.
+2. Migrate the GitHub Projects board first with its numbers kept. Add `--renumber` for each
+   local-file board after it. Run `bosun card migrate <name> --dry-run` with the same options
+   you will use for the copy. Review the counts and any reported blockers or contracts.
+3. Run `bosun card migrate <name>` with those options, dropping `--dry-run`. A copy preserves
+   the source board's order. Without `--renumber`, every source number must be free unless
+   its card was already copied. With `--renumber`, the copy uses fresh ids from the identity's
+   counter and reports the old and new numbers. It updates `blocked-by` entries that refer
+   to cards in that source board. Entries outside it and contracts that fail to parse are
+   reported and copied as written. If interrupted, run the same command with the same source
+   board before resuming. It finds the cards already copied and finishes their blocker rewrites.
 4. Set `repo.<name>.queue` to `{ kind = "board" }` and restart the daemon to load the new
    queue binding. A restart clears manual pauses and the new board can start running
    Ready cards.
@@ -131,6 +137,13 @@ The migration leaves the GitHub project frozen as it was, including drafts that 
 issue number. Numbered TOML drafts become cards in their existing columns, and the old file
 is left in place. To copy a TOML board from an explicit path, including into a repository
 already on bosun's own board, pass `--file <absolute-path>` to both migration commands.
+
+Existing item rows and transcripts stay under their original `<repo>#<number>` keys.
+On a copy that keeps its numbers, that history remains attached to the matching cards.
+A renumbered card shows its old key in `bosun card show` and starts with no item history.
+A Done copy receives a Done item with outcome `user_closed` when its destination key has
+no item, so it satisfies blockers. With `--renumber`, a card from Needs you goes to Backlog
+with an import comment recording its old column.
 
 ## Worktree mode
 

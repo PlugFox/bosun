@@ -182,6 +182,9 @@ pub(crate) struct MigrateArgs {
     /// Report what would be copied.
     #[arg(long)]
     dry_run: bool,
+    /// Allocate fresh card ids and update blockers within the imported board.
+    #[arg(long)]
+    renumber: bool,
 }
 
 pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String, Failure> {
@@ -209,6 +212,7 @@ async fn migrate(global: &Global, args: &MigrateArgs) -> Result<String, Failure>
             repo: args.repo.clone(),
             file: args.file.clone(),
             dry_run: args.dry_run,
+            renumber: args.renumber,
         })
         .await?;
     Ok(render_migration(&report, args))
@@ -232,6 +236,24 @@ fn render_migration(report: &CardMigration, args: &MigrateArgs) -> String {
     }
     if let Some(drafts) = report.drafts_left_behind {
         let _ = writeln!(out, "Unnumbered drafts staying on the old board: {drafts}");
+    }
+    for (old, new) in &report.renumbered {
+        let _ = writeln!(out, "  {}#{old} -> {}", args.repo, CardId(*new));
+    }
+    for (old, blockers) in &report.dangling_blocked_by {
+        let blockers = blockers
+            .iter()
+            .map(|&id| CardId(id).to_string())
+            .collect::<Vec<_>>();
+        let _ = writeln!(
+            out,
+            "Dangling blocked-by on {}#{old}: {}",
+            args.repo,
+            blockers.join(", ")
+        );
+    }
+    for old in &report.unparsed_contracts {
+        let _ = writeln!(out, "Could not parse the contract on {}#{old}", args.repo);
     }
     if !args.dry_run {
         let repo = &args.repo;
@@ -671,6 +693,9 @@ fn render_show(detail: &CardDetail, format: Format) -> String {
         row.labels.join(", "),
         blockers.join(", "),
     );
+    if let Some(source) = &detail.migrated_from {
+        let _ = writeln!(out, "{field}Migrated from: {source}");
+    }
     let _ = writeln!(
         out,
         "\n{section}Body\n\n{}",
@@ -745,6 +770,8 @@ fn render_list(rows: &[CardListRow], format: Format, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use bosun_api::{CardDaemonComment, CardHistoryEntry, CardJournalEntry};
     use clap::{CommandFactory as _, Parser as _};
 
@@ -771,6 +798,9 @@ mod tests {
             dropped_claim_markers: 1,
             highest_id: Some(12),
             drafts_left_behind: Some(3),
+            renumbered: BTreeMap::from([(12, 20)]),
+            dangling_blocked_by: BTreeMap::from([(12, vec![13])]),
+            unparsed_contracts: vec![2],
         };
         let dry = parse(&["--file", "legacy-board.toml", "--dry-run"]);
         assert_eq!(dry.repo, "demo");
@@ -790,6 +820,9 @@ mod tests {
             "Dropped claim markers: 1",
             "Highest source id: C-12",
             "Unnumbered drafts staying on the old board: 3",
+            "demo#12 -> C-20",
+            "Dangling blocked-by on demo#12: C-13",
+            "Could not parse the contract on demo#2",
             "repo.demo.queue = { kind = \"board\" }",
             "restart bosund",
             "bosun queue --repo demo",
@@ -797,6 +830,15 @@ mod tests {
         ] {
             assert!(output.contains(expected), "{output}");
         }
+    }
+
+    #[test]
+    fn migrate_reads_renumber() {
+        let cli = Cli::try_parse_from(["bosun", "card", "migrate", "demo", "--renumber"]).unwrap();
+        let crate::Command::Card(CardCommand::Migrate(args)) = cli.command else {
+            panic!("expected card migrate");
+        };
+        assert!(args.renumber);
     }
 
     #[test]
@@ -977,6 +1019,7 @@ mod tests {
             note: None,
             origin: "user".to_owned(),
             origin_key: None,
+            migrated_from: None,
             revision: 1,
             created_ms: 0,
             updated_ms: 1,
@@ -1006,7 +1049,10 @@ mod tests {
 
     #[test]
     fn show_renders_the_journal_the_history_and_the_blockers() {
-        let detail = detail();
+        let detail = CardDetail {
+            migrated_from: Some("demo#5".to_owned()),
+            ..detail()
+        };
         for format in [Format::Text, Format::Md] {
             let shown = render_show(&detail, format);
             for text in [
@@ -1016,6 +1062,7 @@ mod tests {
                 "Labels: urgent",
                 "Item state: waiting",
                 "Blocked-by: C-3, C-9",
+                "Migrated from: demo#5",
                 "The body of the card.",
                 "Journal",
                 "operator\n\nA journal entry.",

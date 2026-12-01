@@ -2,11 +2,12 @@
 
 use std::path::Path;
 
-use bosun_core::UserCommand;
+use bosun_core::{Outcome, State as ItemState, UserCommand};
 use bosun_queue::claim::CLAIM_KEY_PREFIX;
 use bosun_queue::projects_v2::fake::{FakeGitHub, FakeItem};
 use bosun_queue::projects_v2::{Binding as ProjectBinding, ProjectRef};
 use bosun_queue::{Column, Comment, LocalFile, ProjectsV2};
+use bosun_store::{CardActor, CardOrigin, ImportedCard, NewCard};
 
 use super::{AT, VALID_BODY, World, new_card, show, store, user, world};
 use super::{Arc, Card, Ctx, Event, Item, ItemId, NewItem, Value, Write, code, json, step};
@@ -48,6 +49,12 @@ async fn list(world: &World) -> Value {
 
 async fn migrate(world: &World, file: Option<&Path>, dry_run: bool) -> Value {
     world.ok("card.migrate", params(file, dry_run)).await
+}
+
+async fn renumber(world: &World, file: &Path, dry_run: bool) -> Value {
+    let mut request = params(Some(file), dry_run);
+    request["renumber"] = json!(true);
+    world.ok("card.migrate", request).await
 }
 
 async fn pause(world: &World) {
@@ -340,6 +347,213 @@ async fn a_colliding_number_refuses_the_whole_migration() {
         "{error}"
     );
     assert_eq!(list(&world).await, before);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn a_colliding_board_is_copied_under_new_ids() {
+    let world = world().await;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("legacy.toml");
+    let mut before = Vec::new();
+    for id in 1..=3 {
+        assert_eq!(new_card(&world, Some("alpha"), VALID_BODY).await, id);
+        before.push(show(&world, id).await);
+    }
+    let mut first = card(1, Column::Backlog);
+    first.body = "Prose only.\n".to_owned();
+    let mut second = card(2, Column::Backlog);
+    second.body = "```bosun\nblocked-by = [\n```\n".to_owned();
+    let mut third = card(3, Column::Backlog);
+    third.body = "```bosun\nverdict = 'true'\nblocked-by = [1, \"#2\"] # keep\n```\n".to_owned();
+    let mut fourth = card(4, Column::Backlog);
+    fourth.body = "```bosun\nverdict = 'true'\nblocked-by = [9]\n```\n".to_owned();
+    write_board(
+        &file,
+        &[first.clone(), second.clone(), third.clone(), fourth.clone()],
+    );
+    let preview = renumber(&world, &file, true).await;
+    assert_eq!(preview["columns"], json!({"Backlog": 4}));
+    assert_eq!(preview["dangling_blocked_by"], json!({"4": [9]}));
+    assert_eq!(preview["unparsed_contracts"], json!([2]));
+    assert!(preview.get("renumbered").is_none());
+    assert_eq!(list(&world).await.as_array().unwrap().len(), 3);
+
+    let report = renumber(&world, &file, false).await;
+    assert_eq!(
+        report["renumbered"],
+        json!({"1": 4, "2": 5, "3": 6, "4": 7})
+    );
+    assert_eq!(
+        report["dangling_blocked_by"],
+        preview["dangling_blocked_by"]
+    );
+    assert_eq!(report["unparsed_contracts"], preview["unparsed_contracts"]);
+    assert_eq!(show(&world, 4).await["body"], first.body);
+    assert_eq!(show(&world, 5).await["body"], second.body);
+    let copied = show(&world, 6).await;
+    assert_eq!(copied["blocked_by"], json!([4, 5]));
+    assert_eq!(
+        copied["body"],
+        third.body.replace("[1, \"#2\"]", "[\"C-4\", \"C-5\"]")
+    );
+    assert_eq!(show(&world, 7).await["body"], fourth.body);
+    for (id, detail) in (1..=3).zip(before) {
+        assert_eq!(show(&world, id).await, detail);
+    }
+    world.close().await;
+}
+
+#[tokio::test]
+async fn a_renumbered_card_shows_where_it_came_from() {
+    let world = world().await;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("legacy.toml");
+    write_board(&file, &[card(9, Column::Backlog)]);
+    assert_eq!(
+        renumber(&world, &file, false).await["renumbered"],
+        json!({"9": 1})
+    );
+    let detail = show(&world, 1).await;
+    assert_eq!(detail["migrated_from"], "alpha#9");
+    let created = &detail["history"][0];
+    assert_eq!(created["kind"], "created");
+    let data: Value = serde_json::from_str(created["detail_json"].as_str().unwrap()).unwrap();
+    assert_eq!(data["migrated_from"], "alpha#9");
+    world.close().await;
+}
+
+#[tokio::test]
+async fn a_renumbering_replayed_after_a_crash_finishes_the_bodies() {
+    let world = world().await;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("legacy.toml");
+    let mut dependent = card(2, Column::Backlog);
+    dependent.body = "```bosun\nverdict = 'true'\nblocked-by = [1]\n```\n".to_owned();
+    let cards = [dependent, card(1, Column::Backlog)];
+    write_board(&file, &cards);
+
+    // Commit the creation batch and leave the initial bodies in place.
+    let repo_key = world.state.identities["a"].repos.snapshot().list[0]
+        .1
+        .key
+        .clone();
+    let copies = cards
+        .iter()
+        .map(|source| ImportedCard {
+            card: NewCard {
+                key: format!("migrate:alpha:{}", source.id.0),
+                id: None,
+                repo: "alpha".to_owned(),
+                title: source.title.clone(),
+                body: source.body.clone(),
+                column: bosun_store::CardColumn::Backlog,
+                labels: Vec::new(),
+                origin: CardOrigin::Import,
+                origin_key: None,
+                actor: CardActor::Import,
+                at_ms: AT,
+            },
+            migrated_from: Some(source.id.0),
+            closed: false,
+            comments: Vec::new(),
+            done: false,
+        })
+        .collect();
+    store(&world)
+        .writer()
+        .write(vec![Write::CardsImported {
+            repo_key,
+            cards: copies,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(show(&world, 1).await["blocked_by"], json!([1]));
+    world
+        .ok("card.edit", user(json!({"card": 1, "title": "Retitled."})))
+        .await;
+    let report = renumber(&world, &file, false).await;
+    assert_eq!(report["skipped"], 2);
+    assert_eq!(report["columns"], json!({}));
+    assert_eq!(report["renumbered"], json!({"2": 1, "1": 2}));
+    let repaired = show(&world, 1).await;
+    assert_eq!(repaired["blocked_by"], json!([2]));
+    assert_eq!(repaired["title"], "Retitled.");
+    assert_eq!(list(&world).await.as_array().unwrap().len(), 2);
+
+    assert_eq!(renumber(&world, &file, false).await, report);
+    assert_eq!(show(&world, 1).await, repaired);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn a_renumbered_needs_you_card_goes_to_backlog_with_a_note() {
+    let world = world().await;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("legacy.toml");
+    write_board(&file, &[card(3, Column::NeedsYou)]);
+    let report = renumber(&world, &file, false).await;
+    assert_eq!(report["columns"], json!({"Backlog": 1}));
+    let detail = show(&world, 1).await;
+    assert_eq!(detail["column"], "Backlog");
+    assert_eq!(detail["journal"][0]["author"], "import");
+    assert_eq!(
+        detail["journal"][0]["body"],
+        "Card alpha#3 was in Needs you on the old board."
+    );
+    assert_eq!(renumber(&world, &file, false).await["skipped"], 1);
+    assert_eq!(show(&world, 1).await, detail);
+    world.close().await;
+}
+
+async fn assert_manually_done(world: &World, id: &ItemId) {
+    let reader = store(world).reader();
+    let row = reader.item(id).await.unwrap().unwrap();
+    assert_eq!(row.item.state, ItemState::Done(Outcome::UserClosed));
+    let transitions = reader.transitions(id).await.unwrap();
+    assert_eq!(transitions.len(), 1);
+    assert_eq!(transitions[0].to, "done");
+    assert_eq!(transitions[0].to_detail.as_deref(), Some("user_closed"));
+}
+
+#[tokio::test]
+async fn a_renumbered_done_card_has_a_done_item() {
+    let world = world().await;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("legacy.toml");
+    write_board(&file, &[card(3, Column::Done), card(4, Column::Backlog)]);
+    let old = existing_item(&world, &Event::User(UserCommand::ManualDone)).await;
+    let reader = store(&world).reader();
+    let before = reader.item(&old).await.unwrap().unwrap();
+    let report = renumber(&world, &file, false).await;
+    let done = report["renumbered"]["3"].as_u64().unwrap();
+    let backlog = report["renumbered"]["4"].as_u64().unwrap();
+    assert!(done > 3);
+    assert_manually_done(&world, &ItemId::new(format!("alpha#{done}"))).await;
+    assert!(
+        reader
+            .item(&ItemId::new(format!("alpha#{backlog}")))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let after = reader.item(&old).await.unwrap().unwrap();
+    assert_eq!(after.item, before.item);
+    assert_eq!(after.updated_ms, before.updated_ms);
+    assert_eq!(after.card_key, before.card_key);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn a_done_card_the_store_never_ran_gets_a_done_item_without_renumbering() {
+    let world = world().await;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("legacy.toml");
+    write_board(&file, &[card(3, Column::Done)]);
+    let id = ItemId::new("alpha#3");
+    assert!(store(&world).reader().item(&id).await.unwrap().is_none());
+    migrate(&world, Some(&file), false).await;
+    assert_manually_done(&world, &id).await;
     world.close().await;
 }
 

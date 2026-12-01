@@ -48,6 +48,7 @@ mod items;
 mod landing;
 mod metrics;
 mod reconcile;
+mod reflect;
 
 pub use detect::{
     ANY_PROVIDER, AttemptsEvidence, BUDGET_STOPS, BudgetEvidence, CommandEvidence,
@@ -74,3 +75,4 @@ pub use reconcile::{
     EVIDENCE_CAP, MAX_ACTIVE, MAX_NEW, Reconciled, Summary, name_subjects, reconcile,
     reconcile_fresh, subject_path,
 };
+pub use reflect::{reflect, reflection};

@@ -665,4 +665,4 @@ pub(crate) async fn inferred(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

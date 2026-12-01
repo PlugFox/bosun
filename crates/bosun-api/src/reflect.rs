@@ -1,0 +1,99 @@
+//! The timing and token breakdown of ended and ongoing attempts (`reflect.get`).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::RepoRef;
+
+/// Result of `reflect.get` ([`crate::ReportParams`]). Attempts are selected by start time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reflect {
+    pub identity: String,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// The repository asked for; `null` for every repository of the identity.
+    pub repo: Option<RepoRef>,
+    /// By repository path key, then provider.
+    pub groups: Vec<ReflectGroup>,
+}
+
+/// The attempts in one repository whose first session is of the same provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectGroup {
+    pub repo: RepoRef,
+    pub provider: String,
+    /// Distinct items with an attempt in this group.
+    pub items: u64,
+    pub attempts: u64,
+    /// Attempts with a stored timing row.
+    pub timed_attempts: u64,
+    /// Total time of the timed attempts, less their outermost parked time.
+    pub wall_ms: u64,
+    pub parked_ms: u64,
+    /// Wall time outside every outermost step.
+    pub other_ms: u64,
+    /// Descending by total time, then by step name and nesting.
+    pub steps: Vec<ReflectStep>,
+    /// `null` when none of the group's run sessions has a stored message.
+    pub tokens: Option<ReflectTokens>,
+    /// Up to five timed attempts, longest wall time first, then by item and attempt.
+    pub slowest: Vec<ReflectAttempt>,
+}
+
+/// One step name and nesting level across the timed attempts. Percentiles are nearest-rank.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectStep {
+    pub step: String,
+    pub nested: bool,
+    pub attempts: u64,
+    pub spans: u64,
+    pub total_ms: u64,
+    /// Parts per million of group wall time; `null` for nested steps.
+    pub share_ppm: Option<u64>,
+    pub median_ms: u64,
+    pub p90_ms: u64,
+    pub max_ms: u64,
+    /// The item and attempt in which this step took the longest.
+    pub item: String,
+    pub attempt: u32,
+    /// Git commands counted in the spans.
+    pub git: u64,
+}
+
+/// The stored token cost of the group's run sessions in whole input-equivalent tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectTokens {
+    pub eqv: u64,
+    /// Descending by eqv, then by category name.
+    pub by_category: Vec<ReflectCategory>,
+    /// Cache-read tokens as parts per million of all prompt tokens.
+    pub cache_read_share_ppm: u64,
+    /// The lower median over attempts with stored messages.
+    pub eqv_per_attempt_median: u64,
+    /// `null` when no commit is linked to the group's runs.
+    pub eqv_per_commit: Option<u64>,
+}
+
+/// A category of stored tokens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectCategory {
+    /// `input`, `output`, `cache_read` or `cache_write` (both cache write durations).
+    pub category: String,
+    pub tokens: u64,
+    pub eqv: u64,
+    /// Parts per million of the group's eqv.
+    pub share_ppm: u64,
+}
+
+/// One timed attempt among the group's slowest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectAttempt {
+    pub item: String,
+    pub attempt: u32,
+    /// Its total time less outermost parked time.
+    pub wall_ms: u64,
+    pub session_ms: u64,
+    pub verdict_ms: u64,
+    /// `null` when none of this attempt's run sessions has a stored message.
+    pub eqv: Option<u64>,
+}

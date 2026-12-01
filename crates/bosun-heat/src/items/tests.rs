@@ -9,14 +9,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use bosun_api::{CommitScan, Estimates, Evidence, RepoRef, Report};
+use bosun_api::{CommitScan, Estimates, Evidence, Reflect, RepoRef, Report};
 use bosun_core::{
     Commit, Ctx, Event, Exit, Guard, Item, ItemId, RunResult, SpawnMode, Stepped, step,
 };
 use bosun_ingest::{Ingest, Options as IngestOptions, claude, codex};
 use bosun_store::{
-    AgentCall, AgentCallKind, DenialSource, DeniedCall, NewItem, Options, RunCommits, RunDenials,
-    RunEnd, RunStart, Store, Write,
+    AgentCall, AgentCallKind, AttemptTiming, DenialSource, DeniedCall, NewItem, Options,
+    RunCommits, RunDenials, RunEnd, RunStart, StepSum, Store, Write,
 };
 use tempfile::TempDir;
 
@@ -818,7 +818,7 @@ fn golden(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn check_golden(name: &str, text: &str) {
+pub(crate) fn check_golden(name: &str, text: &str) {
     let path = golden(name);
     if std::env::var_os("BOSUN_BLESS").is_some() {
         std::fs::write(&path, text).unwrap();
@@ -831,6 +831,84 @@ fn check_golden(name: &str, text: &str) {
         "the result differs from {}; rerun with BOSUN_BLESS=1 and review the diff:\n{text}",
         path.display()
     );
+}
+
+/// The same store with timing rows, over the full range and over the first attempt's start.
+pub(crate) async fn seeded_reflections() -> (Reflect, Reflect) {
+    let seeded = Seeded::new().await;
+    let timing = |item, attempt, total_ms, seconds, steps: &[(&str, bool, u32, u64, u64)]| {
+        Write::AttemptTiming(AttemptTiming {
+            item,
+            attempt,
+            total_ms,
+            steps: steps
+                .iter()
+                .map(|&(step, nested, spans, elapsed_ms, git)| StepSum {
+                    step: step.to_owned(),
+                    nested,
+                    spans,
+                    elapsed_ms,
+                    git,
+                })
+                .collect(),
+            at_ms: at(seconds),
+        })
+    };
+    seeded
+        .store
+        .writer()
+        .write(vec![
+            timing(
+                item_a(),
+                1,
+                1_120_000,
+                1120,
+                &[
+                    ("claim", false, 1, 1_000, 5),
+                    ("base verdict", true, 1, 500, 2),
+                    ("parked", false, 1, 900_000, 0),
+                    ("session", false, 2, 199_000, 0),
+                    ("verdict", false, 2, 19_000, 3),
+                ],
+            ),
+            timing(
+                item_a(),
+                2,
+                1_010_000,
+                2130,
+                &[
+                    ("session", false, 1, 100_000, 0),
+                    ("verdict", false, 2, 19_000, 3),
+                    ("landing", false, 1, 10_000, 4),
+                ],
+            ),
+            timing(
+                item_b(),
+                1,
+                101_000,
+                3101,
+                &[
+                    ("claim", false, 1, 1_000, 5),
+                    ("session", false, 1, 99_000, 0),
+                ],
+            ),
+        ])
+        .await
+        .unwrap();
+    let reader = seeded.store.reader();
+    let full = crate::reflect(reader, "personal", Seeded::scope(), name)
+        .await
+        .unwrap();
+    let narrow_scope = Scope {
+        from_ms: at(1),
+        to_ms: at(2),
+        repo: Some(ROOT),
+    };
+    let narrow = crate::reflect(reader, "personal", narrow_scope, name)
+        .await
+        .unwrap();
+    seeded.store.close().await.unwrap();
+    (full, narrow)
 }
 
 #[tokio::test]

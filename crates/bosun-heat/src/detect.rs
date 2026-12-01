@@ -31,11 +31,11 @@ mod loops;
 mod tools;
 
 pub use context::{ANY_PROVIDER, INSTRUCTION_FILES};
-pub(crate) use tools::is_tool;
 pub use tools::{
     CommandEvidence, MIN_PARSER_VERSION, MediaEvidence, NO_TOOL_FIGURES, REINGEST_NEEDED,
     TOOL_PROVIDER, WallEvidence,
 };
+pub(crate) use tools::{is_tool, p90};
 
 /// What a detector is, apart from its numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

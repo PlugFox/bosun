@@ -248,7 +248,7 @@ const CATEGORIES: [&str; 5] = [
 
 /// Each category of `tokens` alone, with its cost at `rates`. The costs sum to
 /// `rates.cost(tokens)`: the cost is linear in each category.
-fn split(tokens: &Tokens, rates: &Rates) -> [(u64, Cost); 5] {
+pub(crate) fn split(tokens: &Tokens, rates: &Rates) -> [(u64, Cost); 5] {
     let only = |f: fn(&mut Tokens, u64), n: u64| {
         let mut alone = Tokens::default();
         f(&mut alone, n);

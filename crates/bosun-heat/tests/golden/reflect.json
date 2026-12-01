@@ -1,0 +1,151 @@
+{
+  "identity": "personal",
+  "from_ms": 947462400000,
+  "to_ms": 947548800000,
+  "repo": null,
+  "groups": [
+    {
+      "repo": {
+        "name": "a",
+        "path": "/fixture/repo-a"
+      },
+      "provider": "claude",
+      "items": 2,
+      "attempts": 3,
+      "timed_attempts": 3,
+      "wall_ms": 1331000,
+      "parked_ms": 900000,
+      "other_ms": 883000,
+      "steps": [
+        {
+          "step": "session",
+          "nested": false,
+          "attempts": 3,
+          "spans": 4,
+          "total_ms": 398000,
+          "share_ppm": 299023,
+          "median_ms": 100000,
+          "p90_ms": 199000,
+          "max_ms": 199000,
+          "item": "local:demo#1",
+          "attempt": 1,
+          "git": 0
+        },
+        {
+          "step": "verdict",
+          "nested": false,
+          "attempts": 2,
+          "spans": 4,
+          "total_ms": 38000,
+          "share_ppm": 28549,
+          "median_ms": 19000,
+          "p90_ms": 19000,
+          "max_ms": 19000,
+          "item": "local:demo#1",
+          "attempt": 1,
+          "git": 6
+        },
+        {
+          "step": "landing",
+          "nested": false,
+          "attempts": 1,
+          "spans": 1,
+          "total_ms": 10000,
+          "share_ppm": 7513,
+          "median_ms": 10000,
+          "p90_ms": 10000,
+          "max_ms": 10000,
+          "item": "local:demo#1",
+          "attempt": 2,
+          "git": 4
+        },
+        {
+          "step": "claim",
+          "nested": false,
+          "attempts": 2,
+          "spans": 2,
+          "total_ms": 2000,
+          "share_ppm": 1502,
+          "median_ms": 1000,
+          "p90_ms": 1000,
+          "max_ms": 1000,
+          "item": "local:demo#1",
+          "attempt": 1,
+          "git": 10
+        },
+        {
+          "step": "base verdict",
+          "nested": true,
+          "attempts": 1,
+          "spans": 1,
+          "total_ms": 500,
+          "share_ppm": null,
+          "median_ms": 500,
+          "p90_ms": 500,
+          "max_ms": 500,
+          "item": "local:demo#1",
+          "attempt": 1,
+          "git": 2
+        }
+      ],
+      "tokens": {
+        "eqv": 3283,
+        "by_category": [
+          {
+            "category": "output",
+            "tokens": 375,
+            "eqv": 1470,
+            "share_ppm": 447761
+          },
+          {
+            "category": "cache_write",
+            "tokens": 1250,
+            "eqv": 1225,
+            "share_ppm": 373134
+          },
+          {
+            "category": "cache_read",
+            "tokens": 12500,
+            "eqv": 490,
+            "share_ppm": 149253
+          },
+          {
+            "category": "input",
+            "tokens": 125,
+            "eqv": 98,
+            "share_ppm": 29850
+          }
+        ],
+        "cache_read_share_ppm": 900900,
+        "eqv_per_attempt_median": 1139,
+        "eqv_per_commit": 820
+      },
+      "slowest": [
+        {
+          "item": "local:demo#1",
+          "attempt": 2,
+          "wall_ms": 1010000,
+          "session_ms": 100000,
+          "verdict_ms": 19000,
+          "eqv": 653
+        },
+        {
+          "item": "local:demo#1",
+          "attempt": 1,
+          "wall_ms": 220000,
+          "session_ms": 199000,
+          "verdict_ms": 19000,
+          "eqv": 1490
+        },
+        {
+          "item": "local:demo#2",
+          "attempt": 1,
+          "wall_ms": 101000,
+          "session_ms": 99000,
+          "verdict_ms": 0,
+          "eqv": 1139
+        }
+      ]
+    }
+  ]
+}

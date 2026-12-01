@@ -527,7 +527,10 @@ fn per(total: u64, sample: u64) -> u64 {
 }
 
 /// `total / sample` in parts per million, rounded down.
-fn ppm(total: u64, sample: u64) -> u64 {
+pub(crate) fn ppm(total: u64, sample: u64) -> u64 {
+    if sample == 0 {
+        return 0;
+    }
     let share = u128::from(total) * 1_000_000 / u128::from(sample);
     u64::try_from(share).unwrap_or(u64::MAX)
 }

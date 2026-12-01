@@ -33,6 +33,7 @@
 //! | `report.exact` | [`ReportParams`] | [`Report`] |
 //! | `report.estimates` | [`ReportParams`] | [`Estimates`] |
 //! | `heat.metrics` | [`ReportParams`] | [`HeatMetrics`] |
+//! | `reflect.get` | [`ReportParams`] | [`Reflect`] |
 //! | `heat.evaluate` | [`HeatEvaluateParams`] | [`HeatEvaluation`] |
 //! | `heat.list` | [`HeatListParams`] | [`HeatProposals`] |
 //! | `heat.dismiss` | [`HeatDismissParams`] | [`ProposalView`] |
@@ -98,6 +99,7 @@ pub mod lease;
 pub mod notify;
 pub mod pace;
 pub mod queue;
+mod reflect;
 mod report;
 pub mod rpc;
 pub mod status;
@@ -156,6 +158,9 @@ pub use pace::{Pace, PaceParams, PaceReference};
 pub use queue::{
     CardView, ColumnView, ExplainResult, LintFinding, LintParams, LintResult, QueueParams,
     QueueView, RepoQueue, SettingView,
+};
+pub use reflect::{
+    Reflect, ReflectAttempt, ReflectCategory, ReflectGroup, ReflectStep, ReflectTokens,
 };
 pub use report::{
     AbsentModel, Agreement, CategoryRow, CheckTokens, CommitPeriod, CommitRow, CommitScan,
@@ -284,6 +289,14 @@ pub mod method {
          session, the share of cache reads, the tool error rate, time parked and the flaky verdict \
          rate per closed item. Each says whether it is exact or an estimate and whether it compares \
          across providers."
+    );
+    method!(
+        ReflectGet,
+        "reflect.get",
+        crate::ReportParams,
+        crate::Reflect,
+        "Ranks attempt steps by wall time and reports token costs per repository and provider. \
+         The range selects attempts by their start. Parked time is reported separately."
     );
     method!(
         HeatEvaluate,
@@ -644,6 +657,7 @@ pub const METHODS: &[&str] = &[
     method::ReportExact::NAME,
     method::ReportEstimates::NAME,
     method::HeatMetrics::NAME,
+    method::ReflectGet::NAME,
     method::HeatEvaluate::NAME,
     method::HeatList::NAME,
     method::HeatDismiss::NAME,
@@ -993,6 +1007,7 @@ pub fn schema() -> Value {
     add_method::<method::ReportExact>(&mut generator, &mut methods);
     add_method::<method::ReportEstimates>(&mut generator, &mut methods);
     add_method::<method::HeatMetrics>(&mut generator, &mut methods);
+    add_method::<method::ReflectGet>(&mut generator, &mut methods);
     add_method::<method::HeatEvaluate>(&mut generator, &mut methods);
     add_method::<method::HeatList>(&mut generator, &mut methods);
     add_method::<method::HeatDismiss>(&mut generator, &mut methods);

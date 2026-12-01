@@ -194,7 +194,7 @@ fn ppm(part: u64, whole: u64) -> u64 {
 }
 
 /// The nearest-rank 90th percentile of `sorted`: the value at `ceil(0.9 n) - 1`; 0 when empty.
-fn p90(sorted: &[u64]) -> u64 {
+pub(crate) fn p90(sorted: &[u64]) -> u64 {
     let n = sorted.len();
     if n == 0 {
         return 0;

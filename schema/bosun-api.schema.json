@@ -5421,6 +5421,332 @@
       ],
       "type": "object"
     },
+    "Reflect": {
+      "description": "Result of `reflect.get` ([`crate::ReportParams`]). Attempts are selected by start time.",
+      "properties": {
+        "from_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "groups": {
+          "description": "By repository path key, then provider.",
+          "items": {
+            "$ref": "#/$defs/ReflectGroup"
+          },
+          "type": "array"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The repository asked for; `null` for every repository of the identity."
+        },
+        "to_ms": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "identity",
+        "from_ms",
+        "to_ms",
+        "groups"
+      ],
+      "type": "object"
+    },
+    "ReflectAttempt": {
+      "description": "One timed attempt among the group's slowest.",
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eqv": {
+          "description": "`null` when none of this attempt's run sessions has a stored message.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "item": {
+          "type": "string"
+        },
+        "session_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verdict_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Its total time less outermost parked time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "item",
+        "attempt",
+        "wall_ms",
+        "session_ms",
+        "verdict_ms"
+      ],
+      "type": "object"
+    },
+    "ReflectCategory": {
+      "description": "A category of stored tokens.",
+      "properties": {
+        "category": {
+          "description": "`input`, `output`, `cache_read` or `cache_write` (both cache write durations).",
+          "type": "string"
+        },
+        "eqv": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "share_ppm": {
+          "description": "Parts per million of the group's eqv.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "category",
+        "tokens",
+        "eqv",
+        "share_ppm"
+      ],
+      "type": "object"
+    },
+    "ReflectGroup": {
+      "description": "The attempts in one repository whose first session is of the same provider.",
+      "properties": {
+        "attempts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "Distinct items with an attempt in this group.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "other_ms": {
+          "description": "Wall time outside every outermost step.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parked_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoRef"
+        },
+        "slowest": {
+          "description": "Up to five timed attempts, longest wall time first, then by item and attempt.",
+          "items": {
+            "$ref": "#/$defs/ReflectAttempt"
+          },
+          "type": "array"
+        },
+        "steps": {
+          "description": "Descending by total time, then by step name and nesting.",
+          "items": {
+            "$ref": "#/$defs/ReflectStep"
+          },
+          "type": "array"
+        },
+        "timed_attempts": {
+          "description": "Attempts with a stored timing row.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReflectTokens"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`null` when none of the group's run sessions has a stored message."
+        },
+        "wall_ms": {
+          "description": "Total time of the timed attempts, less their outermost parked time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "repo",
+        "provider",
+        "items",
+        "attempts",
+        "timed_attempts",
+        "wall_ms",
+        "parked_ms",
+        "other_ms",
+        "steps",
+        "slowest"
+      ],
+      "type": "object"
+    },
+    "ReflectStep": {
+      "description": "One step name and nesting level across the timed attempts. Percentiles are nearest-rank.",
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "attempts": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "git": {
+          "description": "Git commands counted in the spans.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "item": {
+          "description": "The item and attempt in which this step took the longest.",
+          "type": "string"
+        },
+        "max_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "median_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nested": {
+          "type": "boolean"
+        },
+        "p90_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "share_ppm": {
+          "description": "Parts per million of group wall time; `null` for nested steps.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "spans": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "type": "string"
+        },
+        "total_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "step",
+        "nested",
+        "attempts",
+        "spans",
+        "total_ms",
+        "median_ms",
+        "p90_ms",
+        "max_ms",
+        "item",
+        "attempt",
+        "git"
+      ],
+      "type": "object"
+    },
+    "ReflectTokens": {
+      "description": "The stored token cost of the group's run sessions in whole input-equivalent tokens.",
+      "properties": {
+        "by_category": {
+          "description": "Descending by eqv, then by category name.",
+          "items": {
+            "$ref": "#/$defs/ReflectCategory"
+          },
+          "type": "array"
+        },
+        "cache_read_share_ppm": {
+          "description": "Cache-read tokens as parts per million of all prompt tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eqv": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eqv_per_attempt_median": {
+          "description": "The lower median over attempts with stored messages.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eqv_per_commit": {
+          "description": "`null` when no commit is linked to the group's runs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "eqv",
+        "by_category",
+        "cache_read_share_ppm",
+        "eqv_per_attempt_median"
+      ],
+      "type": "object"
+    },
     "RefusedEdit": {
       "description": "An attempt refused because its commits touched a protected path.",
       "properties": {
@@ -8048,6 +8374,15 @@
       },
       "result": {
         "$ref": "#/$defs/LintResult"
+      }
+    },
+    "reflect.get": {
+      "description": "Ranks attempt steps by wall time and reports token costs per repository and provider. The range selects attempts by their start. Parked time is reported separately.",
+      "params": {
+        "$ref": "#/$defs/ReportParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Reflect"
       }
     },
     "report.estimates": {

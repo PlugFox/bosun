@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_reflect_nested_in_share"
+breaks = "Reflect counts nested steps as additional wall time coverage and gives them shares"
+package = "bosun-heat"
+test = "reflect::tests::a_nested_step_has_no_share_and_is_not_counted_twice"
+
+[[mutant]]
+name = "mutant_reflect_parked_in_wall"
+breaks = "Reflect includes parked time in wall time"
+package = "bosun-heat"
+test = "reflect::tests::the_time_parked_is_outside_the_wall_time"
+
+[[mutant]]
+name = "mutant_reflect_uncounted_is_zero"
+breaks = "Reflect reports zero token costs for a provider without stored messages"
+package = "bosun-heat"
+test = "reflect::tests::a_provider_without_messages_has_no_token_figures"
+
+[[mutant]]
+name = "mutant_reflect_providers_summed"
+breaks = "Reflect groups attempts by repository alone"
+package = "bosun-heat"
+test = "reflect::tests::a_provider_without_messages_has_no_token_figures"

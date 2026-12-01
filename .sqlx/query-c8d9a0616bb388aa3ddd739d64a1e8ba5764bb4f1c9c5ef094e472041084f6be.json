@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT i.item_key,\n                      coalesce(i.park_reason, i.outcome, i.reason) AS \"detail?: String\"\n               FROM item i\n               JOIN repo r ON r.id = i.repo_id\n               WHERE (? IS NULL OR r.path = ?)\n                 AND EXISTS (SELECT 1 FROM attempt a WHERE a.item_id = i.id\n                             AND a.started_ms >= ? AND a.started_ms < ?)\n               ORDER BY i.item_key",
+  "describe": {
+    "columns": [
+      {
+        "name": "item_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "item",
+            "name": "item_key"
+          }
+        }
+      },
+      {
+        "name": "detail?: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "c8d9a0616bb388aa3ddd739d64a1e8ba5764bb4f1c9c5ef094e472041084f6be"
+}

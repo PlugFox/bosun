@@ -251,6 +251,7 @@ async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObj
             })
             .await
         }
+        method::ReflectGet::NAME => reflect_get(state, p).await,
         name if name.starts_with("heat.") => crate::heat::dispatch(state, name, p).await,
         method::TokensPace::NAME => crate::pace::dispatch(state, name, p).await,
         method::LeaseList::NAME => lease_list(state, p).await,
@@ -543,6 +544,21 @@ pub(crate) async fn heat_metrics(state: &State, p: Value) -> Result<Value, Error
     .await
 }
 
+/// The attempt timings and token costs of one identity. Reads only.
+async fn reflect_get(state: &State, p: Value) -> Result<Value, ErrorObject> {
+    call::<method::ReflectGet, _, _>(p, |p| async move {
+        let served = state.identity(&p.identity)?;
+        let snapshot = served.repos.snapshot();
+        let (_, scope) = report_scope(served, &snapshot, &p)?;
+        bosun_heat::reflect(served.store.reader(), &served.name, scope, |key| {
+            served.repo(key)
+        })
+        .await
+        .map_err(failed)
+    })
+    .await
+}
+
 /// The bills of one identity in the range, and their summary.
 async fn tokens(
     state: &State,
@@ -679,6 +695,10 @@ mod tests {
             ),
             (
                 r#"{"jsonrpc":"2.0","id":1,"method":"ingest.status","params":{"identity":"x"}}"#,
+                code::UNKNOWN_IDENTITY,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"reflect.get","params":{"identity":"x","from_ms":0,"to_ms":1}}"#,
                 code::UNKNOWN_IDENTITY,
             ),
             (

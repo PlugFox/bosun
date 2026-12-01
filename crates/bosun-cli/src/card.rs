@@ -1,0 +1,982 @@
+//! The commands of the identity's own board. The daemon reads card contracts and applies writes.
+
+use std::fmt::{self, Write as _};
+use std::fs;
+use std::io::{self, IsTerminal as _, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::str::FromStr;
+
+use bosun_api::rpc::{ErrorObject, code};
+use bosun_api::{
+    CardArchiveParams, CardCloseParams, CardCommentParams, CardDetail, CardEditParams,
+    CardListParams, CardListRow, CardMoveParams, CardNewParams, CardPlacement, CardRankParams,
+    CardShowParams, LintFinding, method,
+};
+use bosun_client::{Client, Error};
+use clap::{ArgGroup, Args, Subcommand};
+
+use crate::control::connect_operator;
+use crate::work::{json, render_findings};
+use crate::{Failure, Format, Global, Section, connect, exit, identities, output};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CardId(u64);
+
+impl fmt::Display for CardId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "C-{}", self.0)
+    }
+}
+
+impl FromStr for CardId {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let number = value
+            .strip_prefix("C-")
+            .or_else(|| value.strip_prefix("c-"))
+            .unwrap_or(value);
+        if number.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(number) = number.parse()
+        {
+            return Ok(Self(number));
+        }
+        Err(format!("{value:?} is not a card id; use C-12 or 12"))
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum CardCommand {
+    /// Create a card in a repository or in the identity's inbox.
+    New(NewArgs),
+    /// Change a card's fields, or open its body in the editor.
+    Edit(EditArgs),
+    /// Move a card to a column.
+    Move(MoveArgs),
+    /// Change a card's rank.
+    Rank(RankArgs),
+    /// Add a journal entry.
+    Comment(CommentArgs),
+    /// Close or reopen a card.
+    Close(CloseArgs),
+    /// Archive or restore a card.
+    Archive(ArchiveArgs),
+    /// Show a card, including its journal and history.
+    Show(IdArgs),
+    /// List cards in board order.
+    List(ListArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct NewArgs {
+    /// Repository name in the configuration. The default is the inbox.
+    #[arg(long, value_name = "NAME")]
+    repo: Option<String>,
+    #[arg(long)]
+    title: String,
+    #[arg(long = "label")]
+    labels: Vec<String>,
+    /// Create the card in Ready.
+    #[arg(long)]
+    ready: bool,
+    /// Read the body from a file, or from stdin with '-'. Otherwise open the editor.
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct EditArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    #[arg(long)]
+    title: Option<String>,
+    /// Replace the card's labels with the supplied labels.
+    #[arg(long = "label")]
+    labels: Vec<String>,
+    /// Clear the card's labels.
+    #[arg(long, conflicts_with = "labels")]
+    no_labels: bool,
+    /// Assign the card to a repository.
+    #[arg(long, value_name = "NAME")]
+    repo: Option<String>,
+    /// Read the body from a file, or from stdin with '-'. With no changes, open the editor.
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct MoveArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    column: String,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("position").args(["before", "top", "bottom"]).required(true)))]
+pub(crate) struct RankArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    #[arg(long, value_name = "CARD")]
+    before: Option<CardId>,
+    #[arg(long)]
+    top: bool,
+    #[arg(long)]
+    bottom: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CommentArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    /// The journal entry's text.
+    #[arg(short = 'm', conflicts_with = "file")]
+    message: Option<String>,
+    /// Read the entry from a file, or from stdin with '-'. Otherwise open the editor.
+    #[arg(long, value_name = "PATH")]
+    file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct CloseArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    #[arg(long)]
+    reopen: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ArchiveArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    #[arg(long)]
+    restore: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct IdArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct ListArgs {
+    #[arg(long, value_name = "NAME")]
+    repo: Option<String>,
+    #[arg(long)]
+    column: Option<String>,
+    /// List archived cards.
+    #[arg(long)]
+    archived: bool,
+}
+
+pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String, Failure> {
+    match command {
+        CardCommand::New(args) => new(global, args).await,
+        CardCommand::Edit(args) => edit(global, args).await,
+        CardCommand::Move(args) => move_card(global, args).await,
+        CardCommand::Rank(args) => rank(global, args).await,
+        CardCommand::Comment(args) => comment(global, args).await,
+        CardCommand::Close(args) => close(global, args).await,
+        CardCommand::Archive(args) => archive(global, args).await,
+        CardCommand::Show(args) => show(global, args).await,
+        CardCommand::List(args) => list(global, args).await,
+    }
+}
+
+async fn ask_card(client: &mut Client, identity: &str, card: CardId) -> Result<CardDetail, Error> {
+    client
+        .call::<method::CardShow>(&CardShowParams {
+            identity: identity.to_owned(),
+            card: card.0,
+        })
+        .await
+}
+
+async fn find_card(
+    client: &mut Client,
+    global: &Global,
+    card: CardId,
+) -> Result<(String, CardDetail), Failure> {
+    let mut answers = Vec::new();
+    for identity in identities(global, None)? {
+        let answer = ask_card(client, &identity, card).await;
+        answers.push((identity, answer));
+    }
+    choose_card(card, answers)
+}
+
+fn choose_card(
+    card: CardId,
+    answers: Vec<(String, Result<CardDetail, Error>)>,
+) -> Result<(String, CardDetail), Failure> {
+    let mut matches = Vec::new();
+    for (name, answer) in answers {
+        match answer {
+            Ok(detail) => matches.push((name, detail)),
+            Err(Error::Rpc(e)) if e.code == code::NOT_FOUND => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match matches.len() {
+        0 => Err(Error::Rpc(ErrorObject::new(code::NOT_FOUND, format!("no card {card}"))).into()),
+        // Mutant (`mutant_cli_card_first_identity`): take the first match even when ambiguous.
+        n if n == 1 || bosun_mutant::mutant!("mutant_cli_card_first_identity") => {
+            Ok(matches.remove(0))
+        }
+        _ => {
+            let names: Vec<_> = matches.iter().map(|(name, _)| name.as_str()).collect();
+            Err(Failure::new(
+                exit::USAGE,
+                format!(
+                    "{card} exists in {}. Pass --identity <name>",
+                    names.join(", ")
+                ),
+            ))
+        }
+    }
+}
+
+async fn card_identity(
+    client: &mut Client,
+    global: &Global,
+    card: CardId,
+) -> Result<String, Failure> {
+    match &global.identity {
+        Some(name) => Ok(name.clone()),
+        None => Ok(find_card(client, global, card).await?.0),
+    }
+}
+
+fn new_identity(global: &Global, repo: Option<&str>) -> Result<String, Failure> {
+    let mut names = identities(global, repo)?;
+    match names.len() {
+        0 => Err(Failure::new(
+            exit::CONFIG,
+            "the configuration names no identity",
+        )),
+        1 => Ok(names.remove(0)),
+        _ => Err(Failure::new(
+            exit::USAGE,
+            format!(
+                "choose the inbox with --identity <name> ({})",
+                names.join(", ")
+            ),
+        )),
+    }
+}
+
+enum BodySource<'a> {
+    File(&'a Path),
+    Editor(Process),
+}
+
+impl<'a> BodySource<'a> {
+    fn select(file: Option<&'a Path>) -> Result<Self, Failure> {
+        if let Some(path) = file {
+            return Ok(Self::File(path));
+        }
+        if !io::stdin().is_terminal() {
+            return Err(Failure::new(
+                exit::USAGE,
+                "no terminal for the editor. Pass --file <path> or use --file - to read stdin",
+            ));
+        }
+        Ok(Self::Editor(editor()?))
+    }
+
+    fn read(self, filename: &str, initial: &str) -> Result<Option<String>, Failure> {
+        match self {
+            Self::File(path) => read_file(path, io::stdin()).map(Some),
+            Self::Editor(program) => edit_file(program, filename, initial),
+        }
+    }
+}
+
+fn read_file(path: &Path, mut stdin: impl Read) -> Result<String, Failure> {
+    if path == Path::new("-") {
+        let mut body = String::new();
+        stdin
+            .read_to_string(&mut body)
+            .map_err(|e| Failure::new(exit::FAILED, format!("cannot read stdin: {e}")))?;
+        Ok(body)
+    } else {
+        fs::read_to_string(path)
+            .map_err(|e| Failure::new(exit::FAILED, format!("cannot read {}: {e}", path.display())))
+    }
+}
+
+fn editor() -> Result<Process, Failure> {
+    let setting = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|value| !value.is_empty());
+    let default = if cfg!(windows) { "notepad" } else { "vi" };
+    let setting = setting
+        .as_deref()
+        .map_or_else(|| default.into(), |s| s.to_string_lossy());
+    let mut words = setting.split_whitespace();
+    let program = words
+        .next()
+        .ok_or_else(|| Failure::new(exit::USAGE, "VISUAL or EDITOR must name an editor program"))?;
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the CLI editor shares the terminal"
+    )]
+    let mut command = Process::new(program);
+    command.args(words);
+    Ok(command)
+}
+
+fn edit_file(
+    mut program: Process,
+    filename: &str,
+    initial: &str,
+) -> Result<Option<String>, Failure> {
+    let dir = tempfile::tempdir().map_err(|e| {
+        Failure::new(
+            exit::FAILED,
+            format!("cannot create an editor directory: {e}"),
+        )
+    })?;
+    let path = dir.path().join(filename);
+    fs::write(&path, initial).map_err(|e| {
+        Failure::new(
+            exit::FAILED,
+            format!("cannot write {}: {e}", path.display()),
+        )
+    })?;
+    let status = program.arg(&path).status().map_err(|e| {
+        Failure::new(
+            exit::FAILED,
+            format!(
+                "cannot run {}: {e}",
+                Path::new(program.get_program()).display()
+            ),
+        )
+    })?;
+    if !status.success() {
+        return Ok(None);
+    }
+    read_file(&path, io::empty()).map(Some)
+}
+
+fn new_body(source: BodySource<'_>, title: &str) -> Result<Option<String>, Failure> {
+    let title = title.replace(['\r', '\n'], " ");
+    let initial = format!("<!-- {title} -->\n\n```bosun\nverdict = \"\"\n```\n");
+    // Mutant (`mutant_cli_card_empty_body_created`): send an empty body to card.new.
+    Ok(source.read("card-new.md", &initial)?.filter(|body| {
+        bosun_mutant::mutant!("mutant_cli_card_empty_body_created") || !body.trim().is_empty()
+    }))
+}
+
+fn edit_body(
+    source: BodySource<'_>,
+    card: CardId,
+    current: &str,
+) -> Result<Option<String>, Failure> {
+    let from_editor = matches!(source, BodySource::Editor(_));
+    // Mutant (`mutant_cli_card_unchanged_edit_sent`): send the unmodified editor file to card.edit.
+    Ok(source
+        .read(&format!("card-{card}.md"), current)?
+        .filter(|body| {
+            bosun_mutant::mutant!("mutant_cli_card_unchanged_edit_sent")
+                || !from_editor
+                || body != current
+        }))
+}
+
+async fn new(global: &Global, args: &NewArgs) -> Result<String, Failure> {
+    let source = BodySource::select(args.file.as_deref())?;
+    let identity = new_identity(global, args.repo.as_deref())?;
+    let (mut client, operator) = connect_operator(global).await?;
+    let Some(body) = new_body(source, &args.title)? else {
+        return Ok("No body was saved. No card was created.\n".to_owned());
+    };
+    let result = client
+        .call::<method::CardNew>(&CardNewParams {
+            identity,
+            operator,
+            repo: args.repo.clone(),
+            title: args.title.clone(),
+            body,
+            labels: args.labels.clone(),
+            column: if args.ready { "Ready" } else { "Backlog" }.to_owned(),
+        })
+        .await
+        .map_err(placement_failure)?;
+    Ok(render_placement(&result))
+}
+
+async fn edit(global: &Global, args: &EditArgs) -> Result<String, Failure> {
+    let card = args.card;
+    let labels = (args.no_labels || !args.labels.is_empty()).then(|| args.labels.clone());
+    let has_fields = args.title.is_some() || args.repo.is_some() || labels.is_some();
+    let source = if args.file.is_some() || !has_fields {
+        Some(BodySource::select(args.file.as_deref())?)
+    } else {
+        None
+    };
+    let (mut client, operator) = connect_operator(global).await?;
+    let (identity, current) = if matches!(source, Some(BodySource::Editor(_))) {
+        let (identity, detail) = find_card(&mut client, global, card).await?;
+        (identity, detail.body)
+    } else {
+        (
+            card_identity(&mut client, global, card).await?,
+            String::new(),
+        )
+    };
+    let body = match source {
+        Some(source) => {
+            let Some(body) = edit_body(source, card, &current)? else {
+                return Ok(format!("{card} was left unchanged.\n"));
+            };
+            Some(body)
+        }
+        None => None,
+    };
+    let result = client
+        .call::<method::CardEdit>(&CardEditParams {
+            identity,
+            operator,
+            card: card.0,
+            title: args.title.clone(),
+            body,
+            labels,
+            repo: args.repo.clone(),
+        })
+        .await?;
+    let pending = if result.edit_pending {
+        " (applies at the next claim)"
+    } else {
+        ""
+    };
+    Ok(format!("{}{pending}\n", CardId(result.card)))
+}
+
+async fn move_card(global: &Global, args: &MoveArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = card_identity(&mut client, global, args.card).await?;
+    let result = client
+        .call::<method::CardMove>(&CardMoveParams {
+            identity,
+            operator,
+            card: args.card.0,
+            column: args.column.clone(),
+        })
+        .await
+        .map_err(placement_failure)?;
+    Ok(render_placement(&result))
+}
+
+fn placement_failure(error: Error) -> Failure {
+    let findings = match &error {
+        Error::Rpc(rpc) if rpc.code == code::FAILED => rpc
+            .data
+            .clone()
+            .and_then(|data| serde_json::from_value::<Vec<LintFinding>>(data).ok()),
+        _ => None,
+    };
+    let mut out = String::new();
+    if let Some(findings) = findings {
+        render_findings(&findings, &mut out);
+    }
+    Failure::from(error).with_stdout(out)
+}
+
+fn render_placement(result: &CardPlacement) -> String {
+    let mut out = CardId(result.card).to_string();
+    if let Some(item) = &result.item {
+        let _ = write!(out, " {item}");
+    }
+    out.push('\n');
+    render_findings(&result.warnings, &mut out);
+    out
+}
+
+async fn rank(global: &Global, args: &RankArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = card_identity(&mut client, global, args.card).await?;
+    let before = if args.top {
+        client
+            .call::<method::CardList>(&CardListParams {
+                identity: identity.clone(),
+                repo: None,
+                column: None,
+                archived: false,
+            })
+            .await?
+            .first()
+            .map(|row| row.card)
+    } else {
+        args.before.map(|card| card.0)
+    };
+    let result = client
+        .call::<method::CardRank>(&CardRankParams {
+            identity,
+            operator,
+            card: args.card.0,
+            before,
+        })
+        .await?;
+    Ok(format!("{}\n", CardId(result.card)))
+}
+
+async fn comment(global: &Global, args: &CommentArgs) -> Result<String, Failure> {
+    let source = if args.message.is_none() {
+        Some(BodySource::select(args.file.as_deref())?)
+    } else {
+        None
+    };
+    let card = args.card;
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = card_identity(&mut client, global, card).await?;
+    let body = match source {
+        Some(source) => edit_body(source, card, "")?,
+        None => args.message.clone(),
+    };
+    let Some(body) = body else {
+        return Ok(format!("No comment was saved for {card}.\n"));
+    };
+    let result = client
+        .call::<method::CardComment>(&CardCommentParams {
+            identity,
+            operator,
+            card: card.0,
+            body,
+        })
+        .await?;
+    Ok(format!("{}\n", CardId(result.card)))
+}
+
+async fn close(global: &Global, args: &CloseArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = card_identity(&mut client, global, args.card).await?;
+    let result = client
+        .call::<method::CardClose>(&CardCloseParams {
+            identity,
+            operator,
+            card: args.card.0,
+            closed: !args.reopen,
+        })
+        .await?;
+    Ok(format!("{}\n", CardId(result.card)))
+}
+
+async fn archive(global: &Global, args: &ArchiveArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = card_identity(&mut client, global, args.card).await?;
+    let result = client
+        .call::<method::CardArchive>(&CardArchiveParams {
+            identity,
+            operator,
+            card: args.card.0,
+            archived: !args.restore,
+        })
+        .await?;
+    Ok(format!("{}\n", CardId(result.card)))
+}
+
+async fn show(global: &Global, args: &IdArgs) -> Result<String, Failure> {
+    let mut client = connect(global).await?;
+    let (_, detail) = find_card(&mut client, global, args.card).await?;
+    Ok(match global.format {
+        Format::Json => json(&detail),
+        format => render_show(&detail, format),
+    })
+}
+
+fn render_show(detail: &CardDetail, format: Format) -> String {
+    let row = &detail.row;
+    let (title, field, section, entry) = if format == Format::Md {
+        ("# ", "- ", "## ", "### ")
+    } else {
+        ("", "", "", "")
+    };
+    let repo = row.repo.as_deref().unwrap_or("inbox");
+    let state = detail.state.as_deref().unwrap_or("-");
+    let blockers: Vec<_> = detail
+        .blocked_by
+        .iter()
+        .map(|&n| CardId(n).to_string())
+        .collect();
+    let mut out = format!(
+        "{title}{} {}\n\n{field}Repository: {repo}\n{field}Column: {}\n\
+         {field}Labels: {}\n{field}Item state: {state}\n{field}Blocked-by: {}\n",
+        CardId(row.card),
+        row.title,
+        row.column,
+        row.labels.join(", "),
+        blockers.join(", "),
+    );
+    let _ = writeln!(
+        out,
+        "\n{section}Body\n\n{}",
+        detail.body.trim_end_matches('\n')
+    );
+    let _ = writeln!(out, "\n{section}Journal");
+    for comment in &detail.journal {
+        let time = crate::time::format(comment.created_ms);
+        let _ = writeln!(
+            out,
+            "\n{entry}{time} {}\n\n{}",
+            comment.author, comment.body
+        );
+    }
+    let _ = writeln!(out, "\n{section}Daemon comments");
+    for comment in &detail.daemon_comments {
+        let _ = writeln!(out, "\n{entry}{}\n\n{}", comment.key, comment.body);
+    }
+    let _ = writeln!(out, "\n{section}History\n");
+    for event in &detail.history {
+        let time = crate::time::format(event.at_ms);
+        let _ = writeln!(out, "{field}{time} {} {}", event.actor, event.kind);
+    }
+    out
+}
+
+async fn list(global: &Global, args: &ListArgs) -> Result<String, Failure> {
+    let names = identities(global, args.repo.as_deref())?;
+    let mut client = connect(global).await?;
+    let mut sections = Vec::new();
+    for identity in &names {
+        let result = client
+            .call::<method::CardList>(&CardListParams {
+                identity: identity.clone(),
+                repo: args.repo.clone(),
+                column: args.column.clone(),
+                archived: args.archived,
+            })
+            .await?;
+        sections.push(Section::of(identity, &result, |rows, out| {
+            if names.len() > 1 {
+                if global.format == Format::Md {
+                    let _ = writeln!(out, "## {identity}\n");
+                } else {
+                    out.push_str(&crate::render::header(identity));
+                }
+            }
+            render_list(rows, global.format, out);
+        })?);
+    }
+    if global.format == Format::Json
+        && let [section] = sections.as_slice()
+    {
+        return Ok(json(&section.json));
+    }
+    Ok(output(global, sections))
+}
+
+fn render_list(rows: &[CardListRow], format: Format, out: &mut String) {
+    let prefix = if format == Format::Md { "- " } else { "" };
+    for row in rows {
+        let _ = writeln!(
+            out,
+            "{prefix}{}  {}  {}  {}",
+            CardId(row.card),
+            row.column,
+            row.repo.as_deref().unwrap_or("inbox"),
+            row.title.replace(['\r', '\n'], " "),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bosun_api::{CardDaemonComment, CardHistoryEntry, CardJournalEntry};
+    use clap::{CommandFactory as _, Parser as _};
+
+    use super::*;
+    use crate::Cli;
+
+    #[test]
+    fn a_card_id_is_read_in_three_spellings() {
+        for spelling in ["C-12", "c-12", "12"] {
+            let card: CardId = spelling.parse().unwrap();
+            assert_eq!(card, CardId(12));
+            assert_eq!(card.to_string(), "C-12");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        for bad in [
+            "",
+            "C-",
+            "C12",
+            "D-12",
+            "C--12",
+            "C-+12",
+            "+12",
+            "-12",
+            "#12",
+            "１２",
+            " 12",
+            "12 ",
+            "C-1.2",
+            "demo#12",
+            "18446744073709551616",
+        ] {
+            assert!(bad.parse::<CardId>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_subcommands_parse() {
+        let parse = |args: &str| {
+            Cli::try_parse_from(["bosun", "card"].into_iter().chain(args.split_whitespace()))
+        };
+        assert!(Cli::command().find_subcommand("card").is_some());
+        for command in [
+            "new --repo demo --title Work --label a --label b --ready --file -",
+            "edit C-12",
+            "edit C-12 --title Work --no-labels --repo demo --file -",
+            "move c-12 Ready",
+            "rank 12 --before c-13",
+            "rank 12 --top",
+            "rank 12 --bottom",
+            "comment C-12 -m Updated",
+            "comment C-12 --file -",
+            "comment C-12",
+            "close C-12 --reopen",
+            "archive C-12 --restore",
+            "show C-12 --format md",
+            "list --repo demo --column Ready --archived --format md",
+        ] {
+            let cli = parse(&format!("{command} --identity team")).unwrap();
+            assert_eq!(cli.global.identity.as_deref(), Some("team"), "{command}");
+            assert!(crate::check_report_args(&cli, 0).is_ok(), "{command}");
+        }
+        for bad in [
+            "show demo#12",
+            "new --file -",
+            "edit C-12 --label a --no-labels",
+            "comment 12 --file - -m conflict",
+            "rank 12",
+            "rank 12 --top --bottom",
+            "rank 12 --before 13 --top",
+            "rank 12 --before 13 --bottom",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_body_comes_from_a_file_or_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("body.md");
+        let body = "Keep the contract.\n\n```bosun\nblocked-by = [\"C-3\"]\n```\n";
+        fs::write(&path, body).unwrap();
+        assert_eq!(read_file(&path, &b"unused stdin"[..]).unwrap(), body);
+        assert_eq!(read_file(Path::new("-"), body.as_bytes()).unwrap(), body);
+    }
+
+    fn stand_in(dir: &Path, shell: &str, batch: &str) -> BodySource<'static> {
+        let program = if cfg!(windows) {
+            let path = dir.join("editor.cmd");
+            fs::write(&path, batch.replace('\n', "\r\n")).unwrap();
+            let mut command = Process::new("cmd.exe");
+            command.args(["/D", "/C", "call"]).arg(path);
+            command
+        } else {
+            let path = dir.join("editor.sh");
+            fs::write(&path, shell).unwrap();
+            let mut command = Process::new("sh");
+            command.arg(path);
+            command
+        };
+        BodySource::Editor(program)
+    }
+
+    #[test]
+    fn the_editor_gets_the_current_body_and_its_result_is_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = stand_in(
+            dir.path(),
+            concat!(
+                "set -e\n",
+                "test \"${1##*/}\" = card-C-12.md\n",
+                "test \"$(cat \"$1\")\" = 'Current body'\n",
+                "printf '%s' 'New body' > \"$1\"\n",
+            ),
+            concat!(
+                "@echo off\n",
+                "if not \"%~nx1\"==\"card-C-12.md\" exit /b 8\n",
+                "set /p body=<\"%~1\"\n",
+                "if not \"%body%\"==\"Current body\" exit /b 9\n",
+                ">\"%~1\" <nul set /p \"=New body\"\n",
+                "exit /b 0\n",
+            ),
+        );
+        assert_eq!(
+            edit_body(source, CardId(12), "Current body\n")
+                .unwrap()
+                .as_deref(),
+            Some("New body")
+        );
+    }
+
+    #[test]
+    fn an_unchanged_or_failed_edit_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let unchanged = stand_in(dir.path(), "exit 0\n", "@exit /b 0\n");
+        assert_eq!(
+            edit_body(unchanged, CardId(12), "Current body").unwrap(),
+            None
+        );
+
+        let failed = stand_in(
+            dir.path(),
+            "printf '%s' 'Discard this' > \"$1\"\nexit 1\n",
+            "@echo off\n> \"%~1\" echo Discard this\nexit /b 1\n",
+        );
+        assert_eq!(edit_body(failed, CardId(12), "Current body").unwrap(), None);
+    }
+
+    #[test]
+    fn an_empty_new_body_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = stand_in(dir.path(), ": > \"$1\"\n", "@type nul > \"%~1\"\n");
+        assert_eq!(new_body(empty, "First card").unwrap(), None);
+
+        let template = stand_in(
+            dir.path(),
+            "test \"${1##*/}\" = card-new.md\n",
+            "@if not \"%~nx1\"==\"card-new.md\" exit /b 8\n@exit /b 0\n",
+        );
+        let body = new_body(template, "First card").unwrap().unwrap();
+        assert_eq!(
+            body,
+            "<!-- First card -->\n\n```bosun\nverdict = \"\"\n```\n"
+        );
+    }
+
+    fn detail() -> CardDetail {
+        CardDetail {
+            row: CardListRow {
+                card: 12,
+                repo: Some("demo".to_owned()),
+                title: "First card".to_owned(),
+                column: "Ready".to_owned(),
+                labels: vec!["urgent".to_owned()],
+                rank: 1,
+            },
+            body: "The body of the card.\n".to_owned(),
+            item: Some("demo#12".to_owned()),
+            state: Some("waiting".to_owned()),
+            note: None,
+            origin: "user".to_owned(),
+            origin_key: None,
+            revision: 1,
+            created_ms: 0,
+            updated_ms: 1,
+            closed_ms: None,
+            archived_ms: None,
+            journal: vec![CardJournalEntry {
+                id: 1,
+                author: "operator".to_owned(),
+                body: "A journal entry.".to_owned(),
+                created_ms: 1,
+                updated_ms: 1,
+            }],
+            daemon_comments: vec![CardDaemonComment {
+                key: "sticky-report".to_owned(),
+                body: "A daemon report.".to_owned(),
+            }],
+            history: vec![CardHistoryEntry {
+                id: 1,
+                kind: "created".to_owned(),
+                actor: "user".to_owned(),
+                detail_json: "{}".to_owned(),
+                at_ms: 0,
+            }],
+            blocked_by: vec![3, 9],
+        }
+    }
+
+    #[test]
+    fn show_renders_the_journal_the_history_and_the_blockers() {
+        let detail = detail();
+        for format in [Format::Text, Format::Md] {
+            let shown = render_show(&detail, format);
+            for text in [
+                "C-12 First card",
+                "Repository: demo",
+                "Column: Ready",
+                "Labels: urgent",
+                "Item state: waiting",
+                "Blocked-by: C-3, C-9",
+                "The body of the card.",
+                "Journal",
+                "operator\n\nA journal entry.",
+                "sticky-report\n\nA daemon report.",
+                "History",
+                "1970-01-01T00:00:00Z user created",
+            ] {
+                assert!(shown.contains(text), "{text:?} missing from {shown:?}");
+            }
+        }
+        let md = render_show(&detail, Format::Md);
+        assert!(md.starts_with("# C-12 First card\n"));
+        assert!(md.contains("\n## Journal\n"));
+        assert!(md.contains("\n### sticky-report\n"));
+        assert!(md.contains("\n## History\n"));
+    }
+
+    #[test]
+    fn a_refused_move_prints_its_findings() {
+        let error = Error::Rpc(ErrorObject {
+            code: code::FAILED,
+            message: "the card failed static lint".to_owned(),
+            data: Some(serde_json::json!([
+                {"severity": "error", "message": "a verdict is required"},
+                {"severity": "warning", "message": "check the scope"},
+            ])),
+        });
+        let failure = placement_failure(error);
+        assert_eq!(failure.code, exit::FAILED);
+        assert!(failure.message.contains("static lint"));
+        assert_eq!(
+            failure.stdout,
+            "  error: a verdict is required\n  warning: check the scope\n"
+        );
+    }
+
+    #[test]
+    fn a_card_in_two_identities_asks_for_the_identity() {
+        let card = CardId(12);
+        let missing = || {
+            Err(Error::Rpc(ErrorObject::new(
+                code::NOT_FOUND,
+                "no card C-12",
+            )))
+        };
+        let failure = choose_card(
+            card,
+            vec![
+                ("alpha".to_owned(), Ok(detail())),
+                ("beta".to_owned(), missing()),
+                ("gamma".to_owned(), Ok(detail())),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(failure.code, exit::USAGE);
+        assert!(failure.message.contains("C-12 exists in alpha, gamma"));
+        assert!(failure.message.contains("--identity"));
+
+        let (name, _) = choose_card(
+            card,
+            vec![
+                ("alpha".to_owned(), missing()),
+                ("gamma".to_owned(), Ok(detail())),
+            ],
+        )
+        .unwrap();
+        assert_eq!(name, "gamma");
+
+        let failure = choose_card(card, vec![("alpha".to_owned(), missing())]).unwrap_err();
+        assert_eq!(failure.code, exit::FAILED);
+        assert!(failure.message.contains("no card C-12"));
+    }
+}

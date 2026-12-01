@@ -17,6 +17,7 @@
 //! bosun resume [--repo <name>] [--identity <name>]
 //! bosun kill [--release]
 //! bosun restart-item <repo>#<card>
+//! bosun card <new|edit|move|rank|comment|close|archive|show|list> [--identity <name>]
 //! bosun status [--identity <name>]
 //! bosun queue [--repo <name>] [--identity <name>]
 //! bosun item <repo>#<card>
@@ -36,8 +37,8 @@
 //! bosun hook uninstall --identity <name>
 //! ```
 //!
-//! Every command also takes `--format text|json` (default `text`; `report` and `heat` also
-//! take `md`, and their text is Markdown either way), `--config <file>` (default
+//! Every command also takes `--format text|json` (default `text`; `report`, `heat`, `card show`
+//! and `card list` also take `md`), `--config <file>` (default
 //! `bosun_config::default_path`: `BOSUN_CONFIG`, else the platform's location) and
 //! `--endpoint <socket or pipe>` (default `bosun_client::Endpoint::resolve`: `BOSUN_ENDPOINT`,
 //! else per user).
@@ -242,6 +243,7 @@
 
 mod admin;
 mod artefact;
+mod card;
 mod control;
 mod doctor;
 mod heat;
@@ -316,8 +318,7 @@ struct Cli {
 
 #[derive(Debug, Args)]
 struct Global {
-    /// Output format. JSON with --identity is one document; without it, an object keyed by
-    /// identity name. md is for report and heat only, whose text is Markdown either way.
+    /// Output format. JSON results for multiple identities are keyed by identity name.
     #[arg(long, global = true, value_enum, default_value_t = Format::Text)]
     format: Format,
     /// The identity to ask about. Without it, every identity of the configuration, each in a
@@ -336,7 +337,7 @@ struct Global {
 enum Format {
     Text,
     Json,
-    /// Markdown: `report` and `heat` only, whose text is Markdown too.
+    /// Markdown for report, heat, card show and card list.
     Md,
 }
 
@@ -393,6 +394,9 @@ enum Command {
     /// Restarts an item in flight: kills its session, takes a new snapshot, starts again.
     #[command(name = RESTART_ITEM, hide = RESTART_ITEM != "restart-item", after_help = EXIT_CODES)]
     RestartItem(control::RestartArgs),
+    /// Create, edit and inspect cards on an identity's board.
+    #[command(subcommand, after_help = EXIT_CODES)]
+    Card(card::CardCommand),
     /// Per repository: its state, the item in flight, the last verdict and the hold.
     #[command(after_help = EXIT_CODES)]
     Status,
@@ -754,7 +758,7 @@ impl Section {
     }
 }
 
-/// The usage errors of `report` and `heat`, and of `--format md`, which only they take.
+/// Checks the report and heat time range and whether the command renders Markdown.
 fn check_report_args(cli: &Cli, now_ms: i64) -> Result<(), Failure> {
     let range = match &cli.command {
         Command::Report(args) => Some(args.range(now_ms)),
@@ -770,11 +774,16 @@ fn check_report_args(cli: &Cli, now_ms: i64) -> Result<(), Failure> {
         ));
     }
     if cli.global.format == Format::Md
-        && !matches!(cli.command, Command::Report(_) | Command::Heat(_))
+        && !matches!(
+            cli.command,
+            Command::Report(_)
+                | Command::Heat(_)
+                | Command::Card(card::CardCommand::Show(_) | card::CardCommand::List(_))
+        )
     {
         return Err(Failure::new(
             exit::USAGE,
-            "--format md applies to report and heat only; use text or json",
+            "--format md applies to report, heat, card show and card list; use text or json",
         ));
     }
     Ok(())
@@ -814,6 +823,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Resume(args) => control::pause(global, args, false).await,
         Command::Kill(args) => control::kill(global, args).await,
         Command::RestartItem(args) => control::restart_item(global, args).await,
+        Command::Card(command) => card::run(global, command).await,
         Command::Status => work::status(global).await,
         Command::Queue(args) => work::queue(global, args).await,
         Command::Item(args) => work::item(global, args).await,
@@ -870,7 +880,6 @@ async fn run(cli: Cli, now_ms: i64) -> Result<String, Failure> {
             "--since must be before --until: the range is empty",
         ));
     }
-    // Refuses `--format md` outside `report` and `heat` before any command runs.
     check_report_args(&cli, now_ms)?;
     if let Some(done) = own_terms(global, &cli.command).await {
         return done;

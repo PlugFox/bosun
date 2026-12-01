@@ -87,7 +87,7 @@ fn owner(global: &Global, repo: &str) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new(exit::CONFIG, "the configuration names no identity"))
 }
 
-fn json<T: serde::Serialize>(value: &T) -> String {
+pub(crate) fn json<T: serde::Serialize>(value: &T) -> String {
     let mut text = serde_json::to_string_pretty(value).unwrap_or_default();
     text.push('\n');
     text
@@ -616,10 +616,14 @@ fn render_lint(result: &LintResult) -> String {
         "not claimable"
     };
     let _ = writeln!(out, "{}: {verdict}", result.item);
-    for f in &result.findings {
+    render_findings(&result.findings, &mut out);
+    out
+}
+
+pub(crate) fn render_findings(findings: &[bosun_api::LintFinding], out: &mut String) {
+    for f in findings {
         let _ = writeln!(out, "  {}: {}", f.severity, f.message);
     }
-    out
 }
 
 /// Writes one line to stdout now: a tail is read while it runs.

@@ -23,12 +23,12 @@ bosun-tui = { path = "../bosun-tui" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 
 # The tests start a real `bosund` and run `recount`; both are built by the tests themselves
 # (`cargo build -p bosund -p recount`), never linked.
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 
 [lints]

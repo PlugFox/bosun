@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_cli_card_unchanged_edit_sent"
+breaks = "an unchanged editor file is sent as a card edit"
+package = "bosun-cli"
+test = "card::tests::an_unchanged_or_failed_edit_changes_nothing"
+
+[[mutant]]
+name = "mutant_cli_card_empty_body_created"
+breaks = "card.new sends a creation request with an empty body"
+package = "bosun-cli"
+test = "card::tests::an_empty_new_body_creates_nothing"
+
+[[mutant]]
+name = "mutant_cli_card_first_identity"
+breaks = "an ambiguous card lookup takes the first identity"
+package = "bosun-cli"
+test = "card::tests::a_card_in_two_identities_asks_for_the_identity"

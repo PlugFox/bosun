@@ -47,6 +47,9 @@ client shares (`bosun-api`), storage, queue backends, runners, the CLI (`bosun`)
 the daemon's release binary; its API types are generated from `bosun-api`. A plain
 `cargo build` needs only the pinned Rust toolchain.
 
+Use `bosun queue` and `bosun item` to inspect work, `bosun restart-item` to restart an item in
+flight, and `bosun card` to create, edit and inspect cards on an identity's board.
+
 ## Stages
 
 | Stage | Delivers | Issue |

@@ -1,5 +1,6 @@
 //! The optional IPv4-loopback HTTP listener for the board shell and read-only RPC.
 
+mod assets;
 #[cfg(test)]
 mod tests;
 
@@ -27,12 +28,12 @@ use tokio::task::JoinSet;
 
 use crate::{api, control, private_file, state::State};
 
+use self::assets::Bundle;
+
 const BODY_LIMIT: usize = 64 << 10;
 const HEADER_BUFFER: usize = 16 << 10;
 const CONNECTION_LIMIT: usize = 32;
 const CONNECTION_TIME: Duration = Duration::from_secs(10);
-const SHELL: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
-                     <title>Bosun</title><body><main id=\"app\"></main></body></html>";
 
 type Reply = Response<Full<Bytes>>;
 
@@ -67,6 +68,7 @@ impl Server {
             host: addr.to_string(),
             origin: format!("http://{addr}"),
             digest: token.digest,
+            assets: Bundle::built(),
         });
         Ok(Some(Self {
             listener,
@@ -177,6 +179,7 @@ struct Access {
     host: String,
     origin: String,
     digest: [u8; 32],
+    assets: Bundle,
 }
 
 impl Access {
@@ -198,7 +201,6 @@ impl Access {
             return refused(StatusCode::BAD_REQUEST);
         }
         match (request.method(), uri.path()) {
-            (&Method::GET, "/") => reply(StatusCode::OK, "text/html; charset=utf-8", SHELL),
             (&Method::POST, "/rpc") => {
                 // Mutant (`mutant_board_web_no_bearer_check`): RPC admits any caller.
                 if !bosun_mutant::mutant!("mutant_board_web_no_bearer_check")
@@ -212,15 +214,8 @@ impl Access {
                 }
                 rpc(state, request.into_body()).await
             }
-            (_, path @ ("/" | "/rpc")) => {
-                let mut reply = refused(StatusCode::METHOD_NOT_ALLOWED);
-                reply.headers_mut().insert(
-                    header::ALLOW,
-                    HeaderValue::from_static(if path == "/" { "GET" } else { "POST" }),
-                );
-                reply
-            }
-            _ => refused(StatusCode::NOT_FOUND),
+            (_, "/rpc") => method_not_allowed("POST"),
+            (method, path) => self.assets.serve(method, path),
         }
     }
 
@@ -335,6 +330,14 @@ fn refused(status: StatusCode) -> Reply {
         "text/plain; charset=utf-8",
         status.canonical_reason().unwrap_or(""),
     )
+}
+
+fn method_not_allowed(allow: &'static str) -> Reply {
+    let mut response = refused(StatusCode::METHOD_NOT_ALLOWED);
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    response
 }
 
 fn reply(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Reply {

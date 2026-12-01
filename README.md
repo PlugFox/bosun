@@ -52,15 +52,34 @@ flight, and `bosun card` to create, edit and inspect cards on an identity's boar
 
 ### Local board HTTP
 
-Build the daemon with `cargo build -p bosund --features web`. Set the listening port in the
-`[daemon]` table.
+For the SolidJS shell, use Node **26.4.0** and npm **11.17.0**, pinned in `mise.toml`. Run these
+commands from the worktree root.
+
+```sh
+mise exec -- cargo xtask web
+cargo build -p bosund --features web
+```
+
+With the pinned tools already on PATH, use `cargo xtask web` directly. It runs `npm ci` from the
+committed lockfile, checks the generated wire types and TypeScript, and runs the Vite production
+build. The staging package, npm cache, `node_modules` and `dist` live under the worktree's
+`target/web`. After changing the board RPC schema, run `cargo xtask web --gen-wire` with the same
+tools and commit the updated `web/src/wire.ts`.
+
+The `web` feature embeds `target/web/dist` at compile time. Set `BOSUN_WEB_DIST` for the Cargo
+build to select an already-built bundle by absolute path or by path relative to the worktree
+root. The feature build uses an embedded stub if the selected directory has no `index.html`.
+The Rust-only and `--features web` builds work with Node absent. The binaries serve the compiled
+files independently of the build directory.
+
+Set the listening port in the `[daemon]` table.
 
 ```toml
 [daemon]
 web_port = 8765
 ```
 
-Start that `bosund` binary and open `http://127.0.0.1:8765/` for the empty app shell. The
+Start that `bosund` binary and open `http://127.0.0.1:8765/` for the board shell. The
 listener binds only to IPv4 loopback. Set `web_port = 0` to let the OS pick a port, then read
 the bound address from the daemon log. Removing `web_port` and restarting the daemon disables
 it. Stopping the daemon also closes the listener.

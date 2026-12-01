@@ -9,13 +9,24 @@ use super::*;
 use crate::view_tests::{TOKEN, World};
 
 async fn with_server(world: World, test: impl AsyncFnOnce(SocketAddr, &str)) {
+    with_server_assets(world, None, test).await;
+}
+
+async fn with_server_assets(
+    world: World,
+    assets: Option<Bundle>,
+    test: impl AsyncFnOnce(SocketAddr, &str),
+) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = world.config();
     config.daemon.web_port = Some(0);
-    let server = Server::configured(&config, &dir.path().join("operator.token"))
+    let mut server = Server::configured(&config, &dir.path().join("operator.token"))
         .await
         .unwrap()
         .unwrap();
+    if let Some(assets) = assets {
+        Arc::get_mut(&mut server.access).unwrap().assets = assets;
+    }
     let addr = server.addr;
     assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
     assert_ne!(addr.port(), 0);
@@ -66,7 +77,11 @@ async fn post(addr: SocketAddr, target: &str, headers: &str, body: &str) -> Stri
 }
 
 async fn get(addr: SocketAddr, headers: &str) -> String {
-    exchange(addr, format!("GET / HTTP/1.1\r\n{headers}\r\n")).await
+    get_path(addr, "/", headers).await
+}
+
+async fn get_path(addr: SocketAddr, path: &str, headers: &str) -> String {
+    exchange(addr, format!("GET {path} HTTP/1.1\r\n{headers}\r\n")).await
 }
 
 fn auth(addr: SocketAddr, token: &str) -> String {
@@ -157,7 +172,7 @@ async fn web_http_rejects_oversized_body() {
 }
 
 #[tokio::test]
-async fn web_http_reads_synthetic_cards_and_serves_an_empty_shell() {
+async fn web_http_reads_synthetic_cards_and_serves_the_shell() {
     let world = World::with_queue("", true).await;
     for (identity, title) in [
         ("a", "Synthetic board card"),
@@ -169,7 +184,6 @@ async fn web_http_reads_synthetic_cards_and_serves_an_empty_shell() {
         let shell = get(addr, &format!("Host: {addr}\r\n")).await;
         status(&shell, 200);
         assert!(!shell.contains(token) && !shell.contains(TOKEN));
-        assert_eq!(shell.split_once("\r\n\r\n").unwrap().1, SHELL);
 
         let headers = format!("{}Origin: http://{addr}\r\n", auth(addr, token));
         let list = post(
@@ -206,6 +220,88 @@ async fn web_http_reads_synthetic_cards_and_serves_an_empty_shell() {
             bosun_api::API_VERSION
         );
     })
+    .await;
+}
+
+const FIXTURE_JS: &str = "/assets/index-Nw4kGm7B.js";
+
+#[tokio::test]
+async fn web_assets_serve_fixture_without_build_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let dist = dir.path().join("dist");
+    let assets = Bundle::fixture(dist.clone());
+    std::fs::rename(&dist, dir.path().join("moved")).unwrap();
+    assert!(!dist.exists());
+    with_server_assets(
+        World::with_queue("", true).await,
+        Some(assets),
+        async |addr, _| {
+            let headers = format!("Host: {addr}\r\n");
+            let shell = get(addr, &headers).await;
+            status(&shell, 200);
+            assert!(shell.contains(&format!("src=\"{FIXTURE_JS}\"")));
+            assert!(shell.contains("script-src 'self'"));
+            let script = get_path(addr, FIXTURE_JS, &headers).await;
+            status(&script, 200);
+            assert_eq!(
+                script.split_once("\r\n\r\n").unwrap().1,
+                include_str!("fixture/assets/index-Nw4kGm7B.js")
+            );
+            status(
+                &get_path(addr, "/assets/../index.html", &headers).await,
+                404,
+            );
+            status(&get_path(addr, "/assets/missing.js", &headers).await, 404);
+            let wrong_origin = format!("{headers}Origin: https://example.invalid\r\n");
+            status(&get_path(addr, FIXTURE_JS, &wrong_origin).await, 403);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn web_assets_serve_javascript_with_its_media_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let assets = Bundle::fixture(dir.path().join("dist"));
+    with_server_assets(
+        World::with_queue("", true).await,
+        Some(assets),
+        async |addr, _| {
+            let response = get_path(addr, FIXTURE_JS, &format!("Host: {addr}\r\n")).await;
+            status(&response, 200);
+            let (headers, _) = response.split_once("\r\n\r\n").unwrap();
+            assert!(
+                headers
+                    .lines()
+                    .any(|line| line == "content-type: text/javascript; charset=utf-8"),
+                "{headers}"
+            );
+            assert!(
+                headers
+                    .lines()
+                    .any(|line| line == "x-content-type-options: nosniff")
+            );
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn web_assets_serve_the_stub_without_a_bundle() {
+    with_server_assets(
+        World::with_queue("", true).await,
+        Some(Bundle::empty()),
+        async |addr, _| {
+            let headers = format!("Host: {addr}\r\n");
+            let shell = get(addr, &headers).await;
+            status(&shell, 200);
+            let (head, body) = shell.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains("content-type: text/html; charset=utf-8"));
+            assert!(body.contains("<title>Bosun</title><body><main id=\"app\"></main>"));
+            assert!(!body.contains("<script"));
+            status(&get_path(addr, FIXTURE_JS, &headers).await, 404);
+        },
+    )
     .await;
 }
 

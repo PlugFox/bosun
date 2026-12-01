@@ -1,0 +1,77 @@
+//! Build the web package inside this worktree's target directory.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use crate::mutants::workspace_root;
+
+pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    let generate = match args {
+        [] => false,
+        [flag] if flag == "--gen-wire" => true,
+        _ => return Err("usage: cargo xtask web [--gen-wire]".to_owned()),
+    };
+    let root = workspace_root();
+    let source = root.join("web");
+    let stage = root.join("target/web");
+    stage_file(&source, &stage, "package.json")?;
+    stage_file(&source, &stage, "package-lock.json")?;
+    stage_file(&source, &stage, "generate-wire.mjs")?;
+    npm(
+        &stage,
+        &source,
+        &[
+            "ci",
+            "--include=dev",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+        ],
+    )?;
+    if generate {
+        return npm(&stage, &source, &["run", "wire:generate"]);
+    }
+    npm(&stage, &source, &["run", "wire:check"])?;
+    for name in [
+        "index.html",
+        "tsconfig.json",
+        "vite.config.ts",
+        "src/main.tsx",
+        "src/style.css",
+        "src/wire.ts",
+    ] {
+        stage_file(&source, &stage, name)?;
+    }
+    npm(&stage, &source, &["run", "type-check"])?;
+    npm(&stage, &source, &["run", "build"])?;
+    println!("Web assets in {}", stage.join("dist").display());
+    Ok(())
+}
+
+fn stage_file(source: &Path, stage: &Path, name: &str) -> Result<(), String> {
+    let dest = stage.join(name);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let from = source.join(name);
+    fs::copy(&from, &dest).map_err(|e| format!("{} to {}: {e}", from.display(), dest.display()))?;
+    Ok(())
+}
+
+fn npm(stage: &Path, source: &Path, args: &[&str]) -> Result<(), String> {
+    let program = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let status = Command::new(program)
+        .args(args)
+        .current_dir(stage)
+        .env("BOSUN_WEB_SOURCE", source)
+        .env("NPM_CONFIG_CACHE", stage.join("npm-cache"))
+        .env("NPM_CONFIG_UPDATE_NOTIFIER", "false")
+        .status()
+        .map_err(|e| format!("{program}: {e}; see the web build instructions in README.md"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("npm {}: {status}", args.join(" ")))
+    }
+}

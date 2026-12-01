@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_board_web_assets_not_embedded"
+breaks = "The board listener reads the web assets from the build directory at runtime"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::web_assets_serve_fixture_without_build_tree", "--exact"]
+
+[[mutant]]
+name = "mutant_board_web_wrong_content_type"
+breaks = "The board listener serves JavaScript as HTML"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::web_assets_serve_javascript_with_its_media_type", "--exact"]

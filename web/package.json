@@ -1,0 +1,21 @@
+{
+  "name": "bosun-board-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wire:generate": "node generate-wire.mjs",
+    "wire:check": "node generate-wire.mjs --check",
+    "type-check": "tsc --noEmit",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "solid-js": "1.9.20"
+  },
+  "devDependencies": {
+    "json-schema-to-typescript": "16.0.0",
+    "typescript": "6.0.3",
+    "vite": "8.4.0",
+    "vite-plugin-solid": "2.11.17"
+  }
+}

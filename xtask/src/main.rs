@@ -11,6 +11,7 @@ mod mutants;
 mod sqlx;
 mod test_setup;
 mod unsafe_code;
+mod web;
 
 use std::process::ExitCode;
 
@@ -36,7 +37,9 @@ tasks:
                       the store's migrations, or check that it is current (#19)
   test-setup <helpers|daemon>
                       nextest's setup scripts: build the binaries a set of tests runs, once
-                      per run, and export their paths through $NEXTEST_ENV";
+                      per run, and export their paths through $NEXTEST_ENV
+  web [--gen-wire]    install the frozen web dependencies, check the wire types and build
+                      the shell, or regenerate the committed TypeScript wire types";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,6 +50,7 @@ fn main() -> ExitCode {
         Some("mutants") => mutants::run(&args[1..]),
         Some("sqlx-prepare") => sqlx::run(&args[1..]),
         Some("test-setup") => test_setup::run(&args[1..]),
+        Some("web") => web::run(&args[1..]),
         Some("help" | "-h" | "--help") => {
             println!("{USAGE}");
             Ok(())

@@ -1,5 +1,5 @@
 //! The MCP side: JSON-RPC 2.0 over newline-delimited stdio, as the MCP specification's stdio
-//! transport defines it, with the three tools of #7, and a fourth, `commit`, only when asked.
+//! transport defines it. The tool inventory belongs to the startup mode.
 //!
 //! `commit` (#299) is offered only by a server started with `--commit-tool`: the daemon passes
 //! it to a session whose agent cannot commit itself, a Codex session, whose sandbox refuses
@@ -22,6 +22,7 @@
 
 use bosun_api::AgentAck;
 use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The MCP protocol versions this server speaks, newest first. `initialize` echoes the
 /// client's version when it is one of these, otherwise it answers with the first.
@@ -227,6 +228,15 @@ fn text_result(text: &str, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
+/// Carry structured data as text as well, for hosts that only render text content.
+pub(crate) fn structured_result(data: &Value) -> Value {
+    json!({
+        "structuredContent": data,
+        "content": [{"type": "text", "text": data.to_string()}],
+        "isError": false
+    })
+}
+
 fn acknowledged(call: &Call, ack: &AgentAck) -> String {
     if let (Call::Commit { .. }, Some(sha)) = (call, &ack.head_sha) {
         return format!("Committed {sha} for attempt {}.", ack.attempt);
@@ -245,28 +255,89 @@ fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
 }
 
-/// The server's state: where its tool calls go.
+/// An argument error belongs to JSON-RPC; a failed operation belongs to the tool result.
 #[derive(Debug)]
-pub(crate) struct Server<A> {
+pub(crate) enum ToolError {
+    InvalidArguments(String),
+    Failed(String),
+}
+
+pub(crate) trait Tools {
+    const INSTRUCTIONS: &str;
+
+    fn list(&self) -> Vec<Value>;
+
+    async fn call(&mut self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError>;
+}
+
+#[derive(Debug)]
+pub(crate) struct AgentTools<A> {
     agent: A,
-    version: String,
     /// `commit` is offered (`--commit-tool`, #299).
     commit_tool: bool,
 }
 
-impl<A: Agent> Server<A> {
-    pub(crate) fn new(agent: A, version: impl Into<String>) -> Self {
+impl<A> AgentTools<A> {
+    pub(crate) const fn new(agent: A, commit_tool: bool) -> Self {
+        Self { agent, commit_tool }
+    }
+}
+
+impl<A: Agent> Tools for AgentTools<A> {
+    const INSTRUCTIONS: &str = INSTRUCTIONS;
+
+    fn list(&self) -> Vec<Value> {
+        tools(self.commit_tool)
+    }
+
+    async fn call(&mut self, name: &str, args: &Map<String, Value>) -> Result<Value, ToolError> {
+        let call = parse_call(name, args, self.commit_tool).map_err(ToolError::InvalidArguments)?;
+        let ack = self
+            .agent
+            .call(call.clone())
+            .await
+            .map_err(ToolError::Failed)?;
+        Ok(text_result(&acknowledged(&call, &ack), false))
+    }
+}
+
+/// A stdio MCP server with one mode's tools.
+#[derive(Debug)]
+pub(crate) struct Server<T> {
+    tools: T,
+    version: String,
+}
+
+impl<T: Tools> Server<T> {
+    pub(crate) fn new(tools: T, version: impl Into<String>) -> Self {
         Self {
-            agent,
+            tools,
             version: version.into(),
-            commit_tool: false,
         }
     }
 
-    /// Offers `commit` too when `on`.
-    pub(crate) const fn with_commit_tool(mut self, on: bool) -> Self {
-        self.commit_tool = on;
-        self
+    /// Serves newline-delimited messages until the host closes its input.
+    pub(crate) async fn serve(
+        &mut self,
+        input: impl AsyncBufRead + Unpin,
+        mut output: impl AsyncWrite + Unpin,
+    ) -> Result<(), String> {
+        let mut lines = input.lines();
+        while let Some(line) = lines.next_line().await.map_err(|e| format!("stdin: {e}"))? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if let Some(answer) = self.handle(&line).await {
+                let mut text = answer.to_string();
+                text.push('\n');
+                output
+                    .write_all(text.as_bytes())
+                    .await
+                    .map_err(|e| format!("stdout: {e}"))?;
+                output.flush().await.map_err(|e| format!("stdout: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Answers one line from the client; `None` for a notification or a response.
@@ -296,7 +367,7 @@ impl<A: Agent> Server<A> {
         Some(match method {
             "initialize" => response(&id, &self.initialize(&params)),
             "ping" => response(&id, &json!({})),
-            "tools/list" => response(&id, &json!({"tools": tools(self.commit_tool)})),
+            "tools/list" => response(&id, &json!({"tools": self.tools.list()})),
             "tools/call" => self.tools_call(id, &params).await,
             other => error(&id, code::METHOD_NOT_FOUND, format!("no method {other:?}")),
         })
@@ -311,7 +382,7 @@ impl<A: Agent> Server<A> {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": SERVER_NAME, "version": self.version},
-            "instructions": INSTRUCTIONS,
+            "instructions": T::INSTRUCTIONS,
         })
     }
 
@@ -324,15 +395,11 @@ impl<A: Agent> Server<A> {
             Some(Value::Object(args)) => args.clone(),
             Some(_) => return error(&id, code::INVALID_PARAMS, "`arguments` must be an object"),
         };
-        let call = match parse_call(name, &args, self.commit_tool) {
-            Ok(call) => call,
-            Err(e) => return error(&id, code::INVALID_PARAMS, e),
-        };
-        let result = match self.agent.call(call.clone()).await {
-            Ok(ack) => text_result(&acknowledged(&call, &ack), false),
-            Err(reason) => text_result(&reason, true),
-        };
-        response(&id, &result)
+        match self.tools.call(name, &args).await {
+            Ok(result) => response(&id, &result),
+            Err(ToolError::InvalidArguments(reason)) => error(&id, code::INVALID_PARAMS, reason),
+            Err(ToolError::Failed(reason)) => response(&id, &text_result(&reason, true)),
+        }
     }
 }
 
@@ -366,13 +433,17 @@ mod tests {
         }
     }
 
-    async fn ask(server: &mut Server<Fake>, request: Value) -> Value {
+    fn session(version: &str, commit_tool: bool) -> Server<AgentTools<Fake>> {
+        Server::new(AgentTools::new(Fake::default(), commit_tool), version)
+    }
+
+    async fn ask(server: &mut Server<AgentTools<Fake>>, request: Value) -> Value {
         server.handle(&request.to_string()).await.unwrap()
     }
 
     #[tokio::test]
     async fn tools_list_is_exactly_the_three_tools() {
-        let mut server = Server::new(Fake::default(), "0.0.0");
+        let mut server = session("0.0.0", false);
         let listed = ask(
             &mut server,
             json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
@@ -412,7 +483,7 @@ mod tests {
         let commit = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                             "params": {"name": "commit", "arguments": {"message": "Add x"}}});
 
-        let mut plain = Server::new(Fake::default(), "0");
+        let mut plain = session("0", false);
         assert!(!names(&ask(&mut plain, list.clone()).await).contains(&"commit"));
         let refused = ask(&mut plain, commit.clone()).await;
         assert_eq!(refused["error"]["code"], code::INVALID_PARAMS, "{refused}");
@@ -423,9 +494,9 @@ mod tests {
                 .contains("no tool named \"commit\""),
             "{refused}"
         );
-        assert_eq!(plain.agent.calls, []);
+        assert_eq!(plain.tools.agent.calls, []);
 
-        let mut asked = Server::new(Fake::default(), "0").with_commit_tool(true);
+        let mut asked = session("0", true);
         let listed = ask(&mut asked, list).await;
         assert_eq!(
             names(&listed),
@@ -441,7 +512,7 @@ mod tests {
         let committed = ask(&mut asked, commit).await;
         assert_eq!(committed["result"]["isError"], false, "{committed}");
         assert_eq!(
-            asked.agent.calls,
+            asked.tools.agent.calls,
             [Call::Commit {
                 message: "Add x".to_owned()
             }]
@@ -450,7 +521,7 @@ mod tests {
 
     #[tokio::test]
     async fn initialize_echoes_a_known_version_and_offers_tools() {
-        let mut server = Server::new(Fake::default(), "1.2.3");
+        let mut server = session("1.2.3", false);
         // What the Claude CLI sent when this was written (2.1.329).
         let init = ask(
             &mut server,
@@ -478,7 +549,7 @@ mod tests {
 
     #[tokio::test]
     async fn notifications_and_responses_get_no_answer_and_unknown_methods_an_error() {
-        let mut server = Server::new(Fake::default(), "0");
+        let mut server = session("0", false);
         for line in [
             json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             json!({"jsonrpc": "2.0", "id": 4, "result": {}}),
@@ -508,7 +579,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_tool_maps_to_its_call_and_a_refusal_is_a_tool_error() {
-        let mut server = Server::new(Fake::default(), "0").with_commit_tool(true);
+        let mut server = session("0", true);
         let call = |id: u32, name: &str, arguments: Value| {
             json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
                    "params": {"name": name, "arguments": arguments}})
@@ -559,7 +630,7 @@ mod tests {
             "{committed}"
         );
         assert_eq!(
-            server.agent.calls,
+            server.tools.agent.calls,
             [
                 Call::Question {
                     text: "Which?".to_owned(),
@@ -585,7 +656,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_tool_or_bad_arguments_are_refused_before_the_daemon() {
-        let mut server = Server::new(Fake::default(), "0");
+        let mut server = session("0", false);
         for (name, arguments) in [
             ("done", json!({})),
             ("report_verdict", json!({"passed": true})),
@@ -608,6 +679,6 @@ mod tests {
                 "{name}: {refused}"
             );
         }
-        assert_eq!(server.agent.calls, []);
+        assert_eq!(server.tools.agent.calls, []);
     }
 }

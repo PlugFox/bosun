@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_board_mcp_identity_override"
+breaks = "Board MCP takes the identity from tool arguments"
+package = "bosun-mcp"
+test = "board::tests::board_mcp_pins_identity_and_rejects_extra_arguments"
+
+[[mutant]]
+name = "mutant_board_mcp_accepts_agent_credential"
+breaks = "Board MCP starts with a session credential present"
+package = "bosun-mcp"
+test = "board::tests::board_mcp_refuses_agent_credentials"
+
+[[mutant]]
+name = "mutant_board_mcp_lists_session_tool"
+breaks = "Board MCP advertises a session tool"
+package = "bosun-mcp"
+test = "board::tests::board_mcp_discovers_only_board_tools_and_maps_reads"

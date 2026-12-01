@@ -50,6 +50,38 @@ the daemon's release binary; its API types are generated from `bosun-api`. A pla
 Use `bosun queue` and `bosun item` to inspect work, `bosun restart-item` to restart an item in
 flight, and `bosun card` to create, edit and inspect cards on an identity's board.
 
+### Board MCP for an interactive host
+
+Add this stdio server to your MCP host, replacing `work` with the name of an identity served
+by your local daemon. Use an absolute path for `command` if `bosun-mcp` is outside the host's
+`PATH`.
+
+```json
+{
+  "mcpServers": {
+    "bosun-board": {
+      "command": "bosun-mcp",
+      "args": ["board", "--identity", "work"]
+    }
+  }
+}
+```
+
+The server uses the daemon's owner-only named pipe or Unix socket. Add `--endpoint` and its
+value to the argument array for an explicit endpoint. Otherwise the server uses
+`BOSUN_ENDPOINT` when set, followed by the per-user default.
+
+`board_list_cards` reads visible cards, with optional `repo` and `column` filters.
+`board_show_card` takes `card` (for example, `12` or `"C-12"`) and returns the card's details,
+including its `blocked_by` dependencies. Both results include the identity selected on the
+command line. The board server exposes only these two reads and requires
+`BOSUN_AGENT_CREDENTIAL` to be unset, even if its value would be empty. Its reads use the
+daemon's local access checks without an operator token.
+
+The runner starts a separate `bosun-mcp --item …` server for each agent session. That server
+authenticates with `agent.hello` using its session credential and exposes the session's
+reporting tools and, when configured, `commit`.
+
 ## Stages
 
 | Stage | Delivers | Issue |

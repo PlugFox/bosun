@@ -1,8 +1,9 @@
-//! `bosun-mcp`, the stdio MCP server an agent session talks to (#7, #64).
+//! `bosun-mcp`, the stdio MCP server for agent sessions (#7, #64) and local board reads.
 //!
 //! ```text
 //! bosun-mcp --item <item id> [--session <session id>] [--endpoint <socket or pipe>]
 //!           [--commit-tool]
+//! bosun-mcp board --identity <name> [--endpoint <socket or pipe>]
 //! ```
 //!
 //! The daemon writes it into the session's MCP configuration; the agent CLI starts it. The
@@ -34,32 +35,41 @@
 //! (`UNAUTHORIZED`: a revoked credential, another item's; a rate cap; bad params) and every
 //! other error is returned at once. The startup handshake is not retried.
 //!
+//! Board mode refuses a session credential at startup. An operator's host can discover its
+//! read-only tools over the same stdio transport. Reads use the named identity and the local
+//! daemon's API handshake and access checks.
+//!
 //! A client of the local API (#4): it depends on `bosun-client` and `bosun-api` only and never
 //! links `bosun-store` (#12).
 
+mod board;
 mod server;
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use bosun_api::method;
 use bosun_api::rpc::code;
 use bosun_api::{
-    AgentAck, AgentCommitParams, AgentHelloParams, AskQuestionParams, NoteParams,
+    AgentAck, AgentCommitParams, AgentHelloParams, AskQuestionParams, Method, NoteParams,
     SubmitSummaryParams,
 };
 use bosun_client::{Client, Endpoint, Error};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::BufReader;
 
-use crate::server::{Agent, Call, Server};
+use crate::server::{Agent, AgentTools, Call, Server, Tools};
 
 /// The variable that carries the session's credential (the daemon's `session::CREDENTIAL_VAR`).
 const CREDENTIAL_VAR: &str = "BOSUN_AGENT_CREDENTIAL";
 
-const USAGE: &str = "usage: bosun-mcp --item <item id> [--session <session id>] \
-                     [--endpoint <socket or pipe>] [--commit-tool]";
+const USAGE: &str = concat!(
+    "usage: bosun-mcp --item <item id> [--session <session id>] ",
+    "[--endpoint <socket or pipe>] [--commit-tool]\n",
+    "       bosun-mcp board --identity <name> [--endpoint <socket or pipe>]",
+);
 
-/// The command line.
+/// The generated session command line.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
     item: String,
@@ -91,6 +101,42 @@ fn parse(args: &[String]) -> Result<Args, String> {
     Ok(parsed)
 }
 
+enum Startup {
+    Agent(Args, String),
+    Board(board::Args),
+}
+
+fn startup(
+    args: &[String],
+    read_credential: impl FnOnce() -> Option<OsString>,
+) -> Result<Startup, String> {
+    let usage = |reason| format!("{reason}\n{USAGE}");
+    if let Some((command, options)) = args.split_first()
+        && command == "board"
+    {
+        let args = board::Args::parse(options).map_err(usage)?;
+        // Mutant (`mutant_board_mcp_accepts_agent_credential`): allow a session to start board mode.
+        if read_credential().is_some()
+            && !bosun_mutant::mutant!("mutant_board_mcp_accepts_agent_credential")
+        {
+            return Err(format!("board mode requires {CREDENTIAL_VAR} to be unset"));
+        }
+        return Ok(Startup::Board(args));
+    }
+    let args = parse(args).map_err(usage)?;
+    let credential = read_credential()
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            format!("{CREDENTIAL_VAR} is not set: run from a session the daemon started")
+        })?;
+    Ok(Startup::Agent(args, credential))
+}
+
+fn resolve_endpoint(endpoint: Option<String>) -> Result<Endpoint, String> {
+    endpoint.map_or_else(Endpoint::resolve, |endpoint| Ok(Endpoint::new(endpoint)))
+}
+
 /// How a connection to the daemon is opened: its endpoint, or a fake in the tests.
 trait Connect {
     async fn connect(&self) -> Result<Client, Error>;
@@ -99,6 +145,38 @@ trait Connect {
 impl Connect for Endpoint {
     async fn connect(&self) -> Result<Client, Error> {
         Client::connect(self).await
+    }
+}
+
+/// Open a version-checked connection on demand and discard it if the exchange fails.
+struct Connection<C> {
+    connect: C,
+    client: Option<Client>,
+}
+
+impl<C: Connect> Connection<C> {
+    const fn new(connect: C) -> Self {
+        Self {
+            connect,
+            client: None,
+        }
+    }
+
+    async fn call<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, Error> {
+        if self.client.is_none() {
+            self.client = Some(self.connect.connect().await?);
+        }
+        let result = self
+            .client
+            .as_mut()
+            .expect("connected above")
+            .call::<M>(params)
+            .await;
+        // An RPC refusal leaves the connection usable.
+        if matches!(&result, Err(e) if !matches!(e, Error::Rpc(_))) {
+            self.client = None;
+        }
+        result
     }
 }
 
@@ -135,42 +213,39 @@ fn spoken(d: Duration) -> String {
 /// (a transport error), or has not re-admitted the credential yet (`RECOVERING`).
 fn retryable(e: &Error) -> bool {
     match e {
-        Error::NotRunning { .. } | Error::Closed | Error::Timeout | Error::Io(_) => true,
         // Mutant (`mutant_mcp_retry_unauthorized`): a refused credential is retried too.
         Error::Rpc(e) => {
             e.code == code::RECOVERING
                 || (bosun_mutant::mutant!("mutant_mcp_retry_unauthorized")
                     && e.code == code::UNAUTHORIZED)
         }
-        _ => false,
+        _ => transport_error(e),
     }
+}
+
+fn transport_error(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::NotRunning { .. } | Error::Closed | Error::Timeout | Error::Io(_)
+    )
 }
 
 /// The daemon behind the tools: one connection, opened again after it was lost.
 struct Daemon<C> {
-    connect: C,
+    connection: Connection<C>,
     credential: String,
     item: String,
-    client: Option<Client>,
     retry: Retry,
 }
 
 impl<C: Connect> Daemon<C> {
     fn new(connect: C, credential: String, item: String, retry: Retry) -> Self {
         Self {
-            connect,
+            connection: Connection::new(connect),
             credential,
             item,
-            client: None,
             retry,
         }
-    }
-
-    async fn client(&mut self) -> Result<&mut Client, Error> {
-        if self.client.is_none() {
-            self.client = Some(self.connect.connect().await?);
-        }
-        Ok(self.client.as_mut().expect("connected above"))
     }
 
     /// `agent.hello`: the handshake.
@@ -179,10 +254,7 @@ impl<C: Connect> Daemon<C> {
             credential: self.credential.clone(),
             item: self.item.clone(),
         };
-        self.client()
-            .await?
-            .call::<method::AgentHello>(&params)
-            .await
+        self.connection.call::<method::AgentHello>(&params).await
     }
 }
 
@@ -217,10 +289,10 @@ impl<C: Connect> Daemon<C> {
     /// One try of `call` on the connection, opened first when there is none.
     async fn try_call(&mut self, call: Call) -> Result<AgentAck, Error> {
         let (credential, item) = (self.credential.clone(), self.item.clone());
-        let client = self.client().await?;
-        let result = match call {
+        let connection = &mut self.connection;
+        match call {
             Call::Question { text, blocking } => {
-                client
+                connection
                     .call::<method::AgentAskQuestion>(&AskQuestionParams {
                         credential,
                         item,
@@ -234,7 +306,7 @@ impl<C: Connect> Daemon<C> {
                 decisions,
                 followups,
             } => {
-                client
+                connection
                     .call::<method::AgentSubmitSummary>(&SubmitSummaryParams {
                         credential,
                         item,
@@ -245,7 +317,7 @@ impl<C: Connect> Daemon<C> {
                     .await
             }
             Call::Note { text } => {
-                client
+                connection
                     .call::<method::AgentNote>(&NoteParams {
                         credential,
                         item,
@@ -253,7 +325,7 @@ impl<C: Connect> Daemon<C> {
                     })
                     .await
             }
-            Call::Commit { message } => client
+            Call::Commit { message } => connection
                 .call::<method::AgentCommit>(&AgentCommitParams {
                     credential,
                     item,
@@ -264,22 +336,12 @@ impl<C: Connect> Daemon<C> {
                     attempt: made.attempt,
                     head_sha: Some(made.sha),
                 }),
-        };
-        result.map_err(|e| {
-            // A refusal leaves the connection usable; anything else ends it.
-            if !matches!(e, Error::Rpc(_)) {
-                self.client = None;
-            }
-            e
-        })
+        }
     }
 }
 
-async fn run(args: Args, credential: String) -> Result<(), String> {
-    let endpoint = match args.endpoint {
-        Some(endpoint) => Endpoint::new(endpoint),
-        None => Endpoint::resolve()?,
-    };
+async fn run_agent(args: Args, credential: String) -> Result<(), String> {
+    let endpoint = resolve_endpoint(args.endpoint)?;
     let mut daemon = Daemon::new(endpoint, credential, args.item, Retry::default());
     let bound = daemon
         .hello()
@@ -291,39 +353,33 @@ async fn run(args: Args, credential: String) -> Result<(), String> {
         bound.attempt,
         args.session.as_deref().unwrap_or(&bound.session)
     );
-    let mut server =
-        Server::new(daemon, env!("CARGO_PKG_VERSION")).with_commit_tool(args.commit_tool);
-    let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdout = tokio::io::stdout();
-    while let Some(line) = stdin.next_line().await.map_err(|e| format!("stdin: {e}"))? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Some(answer) = server.handle(&line).await {
-            let mut text = answer.to_string();
-            text.push('\n');
-            stdout
-                .write_all(text.as_bytes())
-                .await
-                .map_err(|e| format!("stdout: {e}"))?;
-            stdout.flush().await.map_err(|e| format!("stdout: {e}"))?;
+    stdio(AgentTools::new(daemon, args.commit_tool)).await
+}
+
+async fn stdio(tools: impl Tools) -> Result<(), String> {
+    Server::new(tools, env!("CARGO_PKG_VERSION"))
+        .serve(BufReader::new(tokio::io::stdin()), tokio::io::stdout())
+        .await
+}
+
+async fn run(start: Startup) -> Result<(), String> {
+    match start {
+        Startup::Agent(args, credential) => run_agent(args, credential).await,
+        Startup::Board(args) => {
+            let endpoint = resolve_endpoint(args.endpoint)?;
+            stdio(board::Board::new(endpoint, args.identity)).await
         }
     }
-    Ok(())
 }
 
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let args = match parse(&raw) {
-        Ok(args) => args,
+    let start = match startup(&raw, || std::env::var_os(CREDENTIAL_VAR)) {
+        Ok(start) => start,
         Err(e) => {
-            eprintln!("bosun-mcp: {e}\n{USAGE}");
+            eprintln!("bosun-mcp: {e}");
             return ExitCode::from(2);
         }
-    };
-    let Some(credential) = std::env::var(CREDENTIAL_VAR).ok().filter(|c| !c.is_empty()) else {
-        eprintln!("bosun-mcp: {CREDENTIAL_VAR} is not set: run from a session the daemon started");
-        return ExitCode::from(2);
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -335,7 +391,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(args, credential)) {
+    match runtime.block_on(run(start)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("bosun-mcp: {e}");
@@ -354,6 +410,7 @@ mod tests {
     use bosun_api::{API_VERSION, HelloResult};
     use bosun_client::framing;
     use serde_json::{Value, json};
+    use tokio::io::AsyncWriteExt;
 
     use super::*;
 
@@ -465,7 +522,7 @@ mod tests {
             "demo#1".to_owned(),
             retry,
         );
-        let mut server = Server::new(daemon, "0");
+        let mut server = Server::new(AgentTools::new(daemon, false), "0");
         let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                           "params": {"name": "note", "arguments": {"text": "x"}}});
         let answer = server.handle(&line.to_string()).await.unwrap();
@@ -523,15 +580,15 @@ mod tests {
 
     #[test]
     fn the_command_line_needs_an_item() {
-        let parsed = parse(&args(&[
-            "--item",
-            "demo#1",
-            "--session",
-            "s",
-            "--endpoint",
-            "e",
-        ]))
-        .unwrap();
+        let raw = args(&["--item", "demo#1", "--session", "s", "--endpoint", "e"]);
+        assert!(startup(&raw, || None).is_err());
+        let Startup::Agent(parsed, credential) = startup(&raw, || {
+            Some(OsString::from("synthetic-session-credential"))
+        })
+        .unwrap() else {
+            panic!("--item must select agent mode");
+        };
+        assert_eq!(credential, "synthetic-session-credential");
         assert_eq!(
             parsed,
             Args {

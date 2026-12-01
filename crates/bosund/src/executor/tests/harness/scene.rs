@@ -5,7 +5,7 @@ use bosun_queue::projects_v2::fake::FakeItem;
 use bosun_queue::projects_v2::{Binding, ProjectRef};
 use bosun_store::{
     CachedIssue, CardActor, CardLinkRole, CardLinkTarget, CardOrigin, NewCard,
-    Options as StoreOptions, Store, Write,
+    Options as StoreOptions, Reader, Store, Write, Writer,
 };
 use tokio::runtime::Handle;
 use tokio::task::block_in_place;
@@ -29,6 +29,30 @@ impl Root {
     }
 }
 
+pub(crate) struct SceneStore {
+    reader: Reader,
+    writer: Writer,
+    owner: Option<Store>,
+}
+
+impl SceneStore {
+    fn handles(store: &Store) -> Self {
+        Self {
+            reader: store.reader().clone(),
+            writer: store.writer().clone(),
+            owner: None,
+        }
+    }
+
+    pub(crate) fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    pub(crate) fn writer(&self) -> &Writer {
+        &self.writer
+    }
+}
+
 /// One scenario's world.
 pub(crate) struct Scene {
     pub(crate) dir: Root,
@@ -37,7 +61,7 @@ pub(crate) struct Scene {
     pub(crate) config_path: PathBuf,
     pub(crate) scripts: PathBuf,
     pub(crate) gitconfig: PathBuf,
-    pub(crate) store: Store,
+    pub(crate) store: SceneStore,
     pub(crate) spawner: Arc<Counting>,
     pub(crate) credentials: crate::agent::Credentials,
     pub(crate) clock: Arc<TestClock>,
@@ -257,6 +281,20 @@ impl Scene {
         scene
     }
 
+    /// Give the queue API ownership of the store before starting the loop. The scene,
+    /// the API and the loop then use handles of the same writer.
+    pub(crate) async fn open_queue_api(&mut self) -> crate::state::State {
+        assert!(self.own_board);
+        self.store.owner.take().unwrap().close().await.unwrap();
+        let mut api = crate::state::State::empty();
+        api.identities = crate::state::open(&self.config(), "scene-queue", EventOptions::default())
+            .await
+            .map_err(|(_, error)| error)
+            .unwrap();
+        self.store = SceneStore::handles(&api.identities["test"].store);
+        api
+    }
+
     /// A scene in worktree mode (#8): the same configuration plus `repo.demo.worktree`, its
     /// root at `<scene>/wt`, with `setup` as its setup command.
     ///
@@ -349,13 +387,15 @@ impl Scene {
         tokio::spawn(async move {
             crate::state::serve(listener, &api, std::future::pending()).await;
         });
+        let mut store_handles = SceneStore::handles(&store);
+        store_handles.owner = Some(store);
         Self {
             repo: d.join("repo"),
             board: d.join("board.toml"),
             config_path: d.join("config.toml"),
             scripts: d.join("scripts"),
             gitconfig,
-            store,
+            store: store_handles,
             spawner: Arc::new(Counting::default()),
             clock: Arc::new(TestClock {
                 system: SystemClock::new(),

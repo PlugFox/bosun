@@ -327,7 +327,7 @@ async fn a_card_of_a_closed_issue_is_not_claimed_and_runs_after_it_reopens() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_issue_synced_after_the_claim_is_a_pending_edit() {
-    let scene = Scene::on_own_board().await;
+    let mut scene = Scene::on_own_board().await;
     scene.write_board(&[card(1, "One", "test -f one.txt", "Item one.")]);
     let mut issue = issue(&scene);
     scene.link_issue(1, issue.clone()).await;
@@ -341,11 +341,7 @@ async fn an_issue_synced_after_the_claim_is_a_pending_edit() {
         ],
     );
 
-    let mut api = daemon_state::State::empty();
-    api.identities = daemon_state::open(&scene.config(), "linked-edit", EventOptions::default())
-        .await
-        .map_err(|(_, error)| error)
-        .unwrap();
+    let api = scene.open_queue_api().await;
     let queue = board_api::board_of(&api.identities["test"], "demo").unwrap();
     let (task, watcher) = scene.start_with(None, queue);
     wait_file(&first_prompt).await;

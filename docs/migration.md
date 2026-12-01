@@ -107,6 +107,31 @@ with `bosun card`.
 The policy and the repository's configuration are hashed at claim; a change of either during a
 session sends the item to Needs you.
 
+## Moving a repository to bosun's own board
+
+Before the first migration, stop the daemon and copy the database file named by
+`identity.<name>.database` to a backup location. Start the daemon again with the old queue
+configuration. Migrate the Projects board before creating any cards with `bosun card new` in
+that identity, so its issue numbers are still free. Card numbers are shared by all repositories
+of the identity.
+
+1. Run `bosun pause --repo <name>`. Drain the repository's In progress and Verify work before
+   copying, including any parked items in the store.
+2. Run `bosun card migrate <name> --dry-run`. Review the counts and resolve any card-number
+   collisions before proceeding.
+3. Run `bosun card migrate <name>`. The copy keeps each card's number and preserves the
+   order within each column. A repeated run skips cards that have already been copied.
+4. Set `repo.<name>.queue` to `{ kind = "board" }` and restart the daemon to load the new
+   queue binding. A restart clears manual pauses and the new board can start running
+   Ready cards.
+5. Run `bosun queue --repo <name>` to check that the repository is using its own board and
+   the cards are there, then run `bosun resume --repo <name>`.
+
+The migration leaves the GitHub project frozen as it was, including drafts that have no
+issue number. Numbered TOML drafts become cards in their existing columns, and the old file
+is left in place. To copy a TOML board from an explicit path, including into a repository
+already on bosun's own board, pass `--file <absolute-path>` to both migration commands.
+
 ## Worktree mode
 
 Once a repository runs under bosun as above, it can move on from the main checkout: with

@@ -56,7 +56,7 @@ use bosun_api::{ControlStatus, EventBody, KillResult, Method, RepoControl, metho
 use bosun_core::{Gates, Hold};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
 
 use crate::api::call;
 use crate::executor::DEFAULT_PROVIDER;
@@ -210,6 +210,8 @@ struct Trip {
 #[derive(Debug)]
 struct Inner {
     flags: Mutex<Flags>,
+    /// Serializes a repository's new claim with a board import.
+    claim_locks: Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>>,
     /// The identities' session slots (#9, #10, [`crate::slots`]). Not in [`Flags`], and a
     /// change does not bump: a slot moving must not wake every loop's `on_control`.
     slots: Mutex<Slots>,
@@ -257,6 +259,7 @@ impl Control {
         Self {
             inner: Arc::new(Inner {
                 flags: Mutex::new(Flags::default()),
+                claim_locks: Mutex::default(),
                 slots: Mutex::new(Slots::default()),
                 stopped: AtomicBool::new(false),
                 changed: watch::Sender::new(0),
@@ -278,6 +281,25 @@ impl Control {
             .slots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits for a repository's claim or import to finish before starting another.
+    pub(crate) async fn lock_claims(&self, repo: &str) -> OwnedMutexGuard<()> {
+        let lock = self
+            .inner
+            .claim_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(repo.to_owned())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
+    /// The operator's pause, which lasts until a resume or daemon restart.
+    pub(crate) fn manually_paused(&self, identity: &str, repo: &str) -> bool {
+        let flags = self.flags();
+        flags.paused.contains(identity) || flags.paused_repos.contains(repo)
     }
 
     /// Seats repository `repo`'s loop in `identity`'s session slots, unknown until its first

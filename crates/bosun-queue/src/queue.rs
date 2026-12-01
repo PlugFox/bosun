@@ -142,6 +142,8 @@ pub struct Changes {
     pub cursor: Cursor,
     /// Every card on the board, in board order: by column, and in each column top to bottom.
     pub cards: Vec<Card>,
+    /// Unnumbered drafts omitted from the cards, if the backend counts them.
+    pub unnumbered_drafts: Option<usize>,
     /// Cards that were not on the board at the cursor.
     pub added: Vec<ItemId>,
     /// Cards whose title, body, labels, draft or closed flag or dependencies changed since the cursor. Comments are not
@@ -172,6 +174,7 @@ impl Changes {
         let mut changes = Self {
             cursor: Cursor(Mark::write_all(&now)),
             cards: Vec::new(),
+            unnumbered_drafts: None,
             added: Vec::new(),
             edited: Vec::new(),
             moved: Vec::new(),

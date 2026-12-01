@@ -336,6 +336,12 @@ impl Loop {
         {
             return;
         }
+        let control = &self.shared.deps.control;
+        let _claim_lock = control.lock_claims(&repo_name).await;
+        // A manual pause may have arrived while readiness and probes were being checked.
+        if control.manually_paused(&repo.identity, &repo_name) {
+            return;
+        }
         // The session slots of the identity (#9, #10): refused, the card stays in Ready with
         // nothing written, and the loop wants the next free slot.
         if !self.take_slot(repo, identity) {

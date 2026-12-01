@@ -10,8 +10,8 @@ use std::str::FromStr;
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     CardArchiveParams, CardCloseParams, CardCommentParams, CardDetail, CardEditParams,
-    CardListParams, CardListRow, CardMoveParams, CardNewParams, CardPlacement, CardRankParams,
-    CardShowParams, LintFinding, method,
+    CardListParams, CardListRow, CardMigrateParams, CardMigration, CardMoveParams, CardNewParams,
+    CardPlacement, CardRankParams, CardShowParams, LintFinding, method,
 };
 use bosun_client::{Client, Error};
 use clap::{ArgGroup, Args, Subcommand};
@@ -66,6 +66,8 @@ pub(crate) enum CardCommand {
     Show(IdArgs),
     /// List cards in board order.
     List(ListArgs),
+    /// Copy a legacy board into bosun's own board.
+    Migrate(MigrateArgs),
 }
 
 #[derive(Debug, Args)]
@@ -170,6 +172,18 @@ pub(crate) struct ListArgs {
     archived: bool,
 }
 
+#[derive(Debug, Args)]
+pub(crate) struct MigrateArgs {
+    #[arg(value_name = "REPO")]
+    repo: String,
+    /// Read this absolute TOML path instead of the repository's served board.
+    #[arg(long, value_name = "PATH")]
+    file: Option<String>,
+    /// Report what would be copied.
+    #[arg(long)]
+    dry_run: bool,
+}
+
 pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String, Failure> {
     match command {
         CardCommand::New(args) => new(global, args).await,
@@ -181,7 +195,54 @@ pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String
         CardCommand::Archive(args) => archive(global, args).await,
         CardCommand::Show(args) => show(global, args).await,
         CardCommand::List(args) => list(global, args).await,
+        CardCommand::Migrate(args) => migrate(global, args).await,
     }
+}
+
+async fn migrate(global: &Global, args: &MigrateArgs) -> Result<String, Failure> {
+    let identity = new_identity(global, Some(&args.repo))?;
+    let (mut client, operator) = connect_operator(global).await?;
+    let report = client
+        .call::<method::CardMigrate>(&CardMigrateParams {
+            identity,
+            operator,
+            repo: args.repo.clone(),
+            file: args.file.clone(),
+            dry_run: args.dry_run,
+        })
+        .await?;
+    Ok(render_migration(&report, args))
+}
+
+fn render_migration(report: &CardMigration, args: &MigrateArgs) -> String {
+    let action = if args.dry_run { "Would copy" } else { "Copied" };
+    let total: usize = report.columns.values().sum();
+    let mut out = format!("{action} {total} cards.\n");
+    for (column, count) in &report.columns {
+        let _ = writeln!(out, "  {column}: {count}");
+    }
+    let _ = writeln!(out, "Already copied: {}", report.skipped);
+    let _ = writeln!(
+        out,
+        "Dropped claim markers: {}",
+        report.dropped_claim_markers
+    );
+    if let Some(id) = report.highest_id {
+        let _ = writeln!(out, "Highest source id: {}", CardId(id));
+    }
+    if let Some(drafts) = report.drafts_left_behind {
+        let _ = writeln!(out, "Unnumbered drafts staying on the old board: {drafts}");
+    }
+    if !args.dry_run {
+        let repo = &args.repo;
+        let _ = writeln!(
+            out,
+            "\nIf the repository still uses its old queue, set repo.{repo}.queue = {{ kind = \"board\" }} \
+             and restart bosund.\nCheck the board with bosun queue --repo {repo}.\n\
+             Resume with bosun resume --repo {repo}."
+        );
+    }
+    out
 }
 
 async fn ask_card(client: &mut Client, identity: &str, card: CardId) -> Result<CardDetail, Error> {
@@ -689,6 +750,54 @@ mod tests {
 
     use super::*;
     use crate::Cli;
+
+    #[test]
+    fn migrate_parses_and_prints_the_next_steps() {
+        let parse = |flags: &[&str]| {
+            let cli = Cli::try_parse_from(
+                ["bosun", "card", "migrate", "demo"]
+                    .into_iter()
+                    .chain(flags.iter().copied()),
+            )
+            .unwrap();
+            let crate::Command::Card(CardCommand::Migrate(args)) = cli.command else {
+                panic!("expected card migrate");
+            };
+            args
+        };
+        let report = CardMigration {
+            columns: [("Ready".to_owned(), 2)].into(),
+            skipped: 1,
+            dropped_claim_markers: 1,
+            highest_id: Some(12),
+            drafts_left_behind: Some(3),
+        };
+        let dry = parse(&["--file", "legacy-board.toml", "--dry-run"]);
+        assert_eq!(dry.repo, "demo");
+        assert_eq!(dry.file.as_deref(), Some("legacy-board.toml"));
+        assert!(dry.dry_run);
+        let preview = render_migration(&report, &dry);
+        assert!(preview.contains("Would copy 2 cards"));
+        assert!(!preview.contains("bosun resume"));
+        let real = parse(&[]);
+        assert!(real.file.is_none());
+        assert!(!real.dry_run);
+        let output = render_migration(&report, &real);
+        for expected in [
+            "Copied 2 cards",
+            "Ready: 2",
+            "Already copied: 1",
+            "Dropped claim markers: 1",
+            "Highest source id: C-12",
+            "Unnumbered drafts staying on the old board: 3",
+            "repo.demo.queue = { kind = \"board\" }",
+            "restart bosund",
+            "bosun queue --repo demo",
+            "bosun resume --repo demo",
+        ] {
+            assert!(output.contains(expected), "{output}");
+        }
+    }
 
     #[test]
     fn a_card_id_is_read_in_three_spellings() {

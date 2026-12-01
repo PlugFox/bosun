@@ -1186,8 +1186,10 @@ impl<T: GraphQl> Queue for ProjectsV2<T> {
             .collect();
         drop(cache);
         stats.requests = self.requests() - requests_before;
+        let mut changes = Changes::since(cursor, cards);
+        changes.unnumbered_drafts = Some(stats.drafts);
         *self.stats.lock().unwrap_or_else(PoisonError::into_inner) = stats;
-        Ok(Changes::since(cursor, cards))
+        Ok(changes)
     }
 
     fn project(&self, item: ItemId, state: Owned, _note: Option<&str>) -> Result<(), QueueError> {

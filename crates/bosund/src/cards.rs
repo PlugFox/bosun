@@ -2,6 +2,8 @@
 //! and record the user as the actor. The loop sees the writes and publishes `queue_changed`
 //! when its next poll detects a board change.
 
+mod migrate;
+
 use std::fmt::Write as _;
 
 use bosun_api::rpc::{ErrorObject, code};
@@ -19,6 +21,7 @@ use crate::board::{blocking, board_of, findings, item_id, lint_card, repo_named}
 use crate::executor::{now_ms, queue_card, queue_column, store_column};
 use crate::state::{Served, State};
 
+#[allow(clippy::too_many_lines, reason = "one arm per card method")]
 pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObject> {
     match name {
         method::CardNew::NAME => {
@@ -110,6 +113,13 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::CardList::NAME => {
             call::<method::CardList, _, _>(p, |p| async move {
                 list(state.identity(&p.identity)?, &p).await
+            })
+            .await
+        }
+        method::CardMigrate::NAME => {
+            call::<method::CardMigrate, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                migrate::run(state, state.identity(&p.identity)?, p).await
             })
             .await
         }

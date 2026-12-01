@@ -1014,6 +1014,85 @@
       ],
       "type": "object"
     },
+    "CardMigrateParams": {
+      "description": "Params of `card.migrate`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "type": "boolean"
+        },
+        "file": {
+          "description": "An absolute TOML board path. Omit it to read the repository's served board.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "CardMigration": {
+      "description": "Result of `card.migrate`. A dry run reports the same counts as a copy would.",
+      "properties": {
+        "columns": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Newly copied cards by column name, excluding replays.",
+          "type": "object"
+        },
+        "drafts_left_behind": {
+          "description": "Unnumbered drafts that stay on the old board, when the backend reports them.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "dropped_claim_markers": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "highest_id": {
+          "description": "Highest source number, including replays. Absent for an empty source.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "skipped": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "columns",
+        "skipped",
+        "dropped_claim_markers"
+      ],
+      "type": "object"
+    },
     "CardMoveParams": {
       "description": "Params of `card.move`.",
       "properties": {
@@ -7553,6 +7632,15 @@
           "$ref": "#/$defs/CardListRow"
         },
         "type": "array"
+      }
+    },
+    "card.migrate": {
+      "description": "Copies a repository's old board with the original card numbers, or previews the copy. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardMigrateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardMigration"
       }
     },
     "card.move": {

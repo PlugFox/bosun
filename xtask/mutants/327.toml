@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_migrate_in_flight_allowed"
+breaks = "migration allows an item in flight"
+package = "bosund"
+test = "cards_tests::migrate::a_migration_is_refused_while_an_item_is_in_flight"
+
+[[mutant]]
+name = "mutant_migrate_collision_skipped"
+breaks = "migration skips a colliding card and writes the rest"
+package = "bosund"
+test = "cards_tests::migrate::a_colliding_number_refuses_the_whole_migration"
+
+[[mutant]]
+name = "mutant_migrate_claim_marker_kept"
+breaks = "migration copies old claim markers"
+package = "bosund"
+test = "cards_tests::migrate::a_local_file_board_is_copied_with_its_numbers_columns_order_and_comments"
+
+[[mutant]]
+name = "mutant_migrate_dry_run_writes"
+breaks = "migration writes its batch during a dry run"
+package = "bosund"
+test = "cards_tests::migrate::a_dry_run_writes_nothing_and_answers_the_same_counts"

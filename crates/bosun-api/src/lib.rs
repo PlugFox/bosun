@@ -59,6 +59,7 @@
 //! | `card.archive` | [`CardArchiveParams`] | [`CardChanged`] |
 //! | `card.show` | [`CardShowParams`] | [`CardDetail`] |
 //! | `card.list` | [`CardListParams`] | List of [`CardListRow`] |
+//! | `card.migrate` | [`CardMigrateParams`] | [`CardMigration`] |
 //! | `item.get` | [`ItemParams`] | [`ItemDetail`] |
 //! | `item.restart` | [`RestartParams`] | [`RestartResult`] |
 //! | `session.get` | [`SessionParams`] | [`SessionInfo`] |
@@ -114,7 +115,8 @@ pub use agent::{
 pub use card::{
     CardArchiveParams, CardChanged, CardCloseParams, CardCommentParams, CardDaemonComment,
     CardDetail, CardEditParams, CardEdited, CardHistoryEntry, CardJournalEntry, CardListParams,
-    CardListRow, CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardShowParams,
+    CardListRow, CardMigrateParams, CardMigration, CardMoveParams, CardNewParams, CardPlacement,
+    CardRankParams, CardShowParams,
 };
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
 pub use doctor::ProbeResult;
@@ -487,6 +489,13 @@ pub mod method {
         "Lists the identity's cards in board order, with filters for repository, column and archival status."
     );
     method!(
+        CardMigrate,
+        "card.migrate",
+        crate::CardMigrateParams,
+        crate::CardMigration,
+        "Copies a repository's old board with the original card numbers, or previews the copy. Takes the operator token."
+    );
+    method!(
         ItemGet,
         "item.get",
         crate::ItemParams,
@@ -650,6 +659,7 @@ pub const METHODS: &[&str] = &[
     method::CardArchive::NAME,
     method::CardShow::NAME,
     method::CardList::NAME,
+    method::CardMigrate::NAME,
     method::ItemGet::NAME,
     method::ItemRestart::NAME,
     method::SessionGet::NAME,
@@ -997,6 +1007,7 @@ pub fn schema() -> Value {
     add_method::<method::CardArchive>(&mut generator, &mut methods);
     add_method::<method::CardShow>(&mut generator, &mut methods);
     add_method::<method::CardList>(&mut generator, &mut methods);
+    add_method::<method::CardMigrate>(&mut generator, &mut methods);
     add_method::<method::ItemGet>(&mut generator, &mut methods);
     add_method::<method::ItemRestart>(&mut generator, &mut methods);
     add_method::<method::SessionGet>(&mut generator, &mut methods);

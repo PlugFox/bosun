@@ -1,6 +1,8 @@
 //! The identity's own cards (#300). The identity and card number identify a card, including
 //! one in the inbox. The operator token authorizes each write.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -120,6 +122,35 @@ pub struct CardListParams {
     /// List archived cards when true, visible cards otherwise.
     #[serde(default)]
     pub archived: bool,
+}
+
+/// Params of `card.migrate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardMigrateParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub repo: String,
+    /// An absolute TOML board path. Omit it to read the repository's served board.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Result of `card.migrate`. A dry run reports the same counts as a copy would.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardMigration {
+    /// Newly copied cards by column name, excluding replays.
+    pub columns: BTreeMap<String, usize>,
+    pub skipped: usize,
+    pub dropped_claim_markers: usize,
+    /// Highest source number, including replays. Absent for an empty source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highest_id: Option<u64>,
+    /// Unnumbered drafts that stay on the old board, when the backend reports them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drafts_left_behind: Option<usize>,
 }
 
 /// Result of `card.new` and `card.move`.

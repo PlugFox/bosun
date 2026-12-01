@@ -47,6 +47,14 @@ use crate::state::{Served, State};
 /// How often a repository's loop polls its board and wakes a parked item.
 pub(crate) const LOOP_POLL: Duration = Duration::from_secs(2);
 
+/// Finds the runners once at daemon startup, for both the loops and the API.
+pub(crate) fn find_runners() -> executor::provider::Runners {
+    executor::provider::Runners {
+        codex: bosun_config::tools::find_program("codex", std::env::var_os("PATH").as_deref()),
+        ..executor::provider::Runners::default()
+    }
+}
+
 /// How long (ms) a removed repository's loop waits for its board writes before it stops
 /// anyway (#10): the board may be down, or the kill switch holds the writes (#67). The rows
 /// left wait in the store and go out if the repository is configured again.
@@ -90,8 +98,7 @@ pub(crate) trait Make: Send + Sync {
 pub(crate) struct Kit {
     /// The agent CLI, `claude` on `PATH`.
     agent: Option<PathBuf>,
-    /// The Codex CLI, `codex` on `PATH` (#299).
-    codex: Option<PathBuf>,
+    runners: executor::provider::Runners,
     mcp: PathBuf,
     shim: PathBuf,
     daemon_id: String,
@@ -112,7 +119,7 @@ impl Kit {
     pub(crate) fn new(state: &State, endpoint: &Endpoint, daemon_dir: &Path) -> Self {
         Self {
             agent: bosun_config::tools::find_program("claude", std::env::var_os("PATH").as_deref()),
-            codex: bosun_config::tools::find_program("codex", std::env::var_os("PATH").as_deref()),
+            runners: state.runners.clone(),
             mcp: executor::find_mcp(),
             shim: executor::find_shim(),
             daemon_id: daemon_id(),
@@ -151,9 +158,7 @@ impl Make for Kit {
             repo: name.to_owned(),
             daemon_id: self.daemon_id.clone(),
             agent: self.agent.clone(),
-            codex: self.codex.clone(),
-            // Test providers only (#299): the daemon's runners are its own.
-            providers: std::collections::BTreeMap::new(),
+            runners: self.runners.clone(),
             work_dir,
             poll,
             idle_backoff,
@@ -767,6 +772,7 @@ mod tests {
                     .unwrap();
             let state = State {
                 started_ms: 0,
+                runners: executor::provider::Runners::default(),
                 identities,
                 credentials: crate::agent::Credentials::default(),
                 control: crate::control::Control::default(),

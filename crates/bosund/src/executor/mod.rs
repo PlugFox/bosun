@@ -344,15 +344,8 @@ pub(crate) struct Options {
     /// The agent CLI (`claude`, resolved on `PATH`); `None` refuses every claim. The program of
     /// the provider `claude` ([`provider::agent_of`]).
     pub(crate) agent: Option<PathBuf>,
-    /// The Codex CLI (`codex`, resolved on `PATH` when the daemon started): the program of the
-    /// provider `codex` ([`provider::agent_of`], #299). `None`: a Codex card is refused at
-    /// lint, and a stored Codex claim's session dies at spawn as a missing `claude` does.
-    pub(crate) codex: Option<PathBuf>,
-    /// Test only in effect: the programs of providers other than `claude` whose sessions the
-    /// Claude runner runs and reads, as a runner that does not assign session ids
-    /// ([`provider::agent_of`], [`provider::AgentRunner`]), winning over the provider's own
-    /// runner. Empty in the daemon; the scene harness serves `codex` with the fake agent here.
-    pub(crate) providers: BTreeMap<String, PathBuf>,
+    /// The runners whose availability the loop and the API check at lint.
+    pub(crate) runners: provider::Runners,
     /// The identity's directory for session files (system prompt, MCP configuration) and the
     /// empty `gh` configuration of agent sessions.
     pub(crate) work_dir: PathBuf,

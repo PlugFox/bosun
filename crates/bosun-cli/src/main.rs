@@ -121,9 +121,10 @@
 //!   state, the last verdict and the hold (`status.overview`). `queue`: each board's columns
 //!   with each card's state, snapshot hash, a pending edit and the lint findings of Ready
 //!   cards (`queue.get`). `item`: one item's state, snapshot, attempts, sessions, verdict runs,
-//!   agent calls and transitions (`item.get`). `lint`: the static lint of one card, through
-//!   the daemon (`queue.lint`); a card that is not claimable exits 1 with its findings on
-//!   stdout. `session tail`: follows a session's output lines until it ends (`session.get`,
+//!   agent calls and transitions (`item.get`). `lint`: the lint of one card through the daemon
+//!   (`queue.lint`). `explain`: the same lint with each setting a new claim would use and its
+//!   source (`queue.explain`). Both exit 1 for a card that is not claimable. `session tail`:
+//!   follows a session's output lines until it ends (`session.get`,
 //!   then the event stream's live tail). See `work.rs`.
 //! - `tui`: the terminal client (`bosun-tui`): the Overview and the Queue of each identity,
 //!   kept current by the event stream across daemon restarts, with the actions of the shared
@@ -206,6 +207,7 @@
 //! | --- | --- |
 //! | `item` | the result of `item.get` |
 //! | `lint` | the result of `queue.lint` |
+//! | `explain` | the result of `queue.explain` |
 //! | `restart-item` | the result of `item.restart` |
 //! | `heat dismiss` | the result of `heat.dismiss` |
 //! | `heat land` | the result of `heat.land` |
@@ -406,9 +408,12 @@ enum Command {
     /// One item: its state, snapshot, attempts, sessions, verdict runs and transitions.
     #[command(after_help = EXIT_CODES)]
     Item(work::ItemArgs),
-    /// The static lint of one card, through the daemon; exits 1 when it is not claimable.
+    /// The lint of one card through the daemon. Exits 1 when the card is not claimable.
     #[command(after_help = EXIT_CODES)]
     Lint(work::LintArgs),
+    /// The lint of one card and its settings for a new claim, with their sources.
+    #[command(after_help = EXIT_CODES)]
+    Explain(work::LintArgs),
     /// The sessions bosun spawned.
     #[command(subcommand, after_help = EXIT_CODES)]
     Session(work::SessionCommand),
@@ -828,6 +833,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Queue(args) => work::queue(global, args).await,
         Command::Item(args) => work::item(global, args).await,
         Command::Lint(args) => work::lint(global, args).await,
+        Command::Explain(args) => work::explain(global, args).await,
         Command::Session(work::SessionCommand::Tail(args)) => work::tail(global, args).await,
         Command::Tui => tui(global).await,
         Command::Notify(command) => notify::run(global, command).await,
@@ -1207,10 +1213,16 @@ mod tests {
             Command::Lint(_)
         ));
         assert!(matches!(
+            parse(&["explain", "demo#4", "--format", "json"])
+                .unwrap()
+                .command,
+            Command::Explain(_)
+        ));
+        assert!(matches!(
             parse(&["status"]).unwrap().command,
             Command::Status
         ));
-        for bad in [&["item"][..], &["session"], &["lint"]] {
+        for bad in [&["item"][..], &["session"], &["lint"], &["explain"]] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
     }

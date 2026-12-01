@@ -188,6 +188,7 @@ async fn agent_calls_are_bound_capped_recorded_and_a_blocking_question_ends_the_
     assert!(credential.starts_with("bosun-agent-"), "{credential}");
     let state = crate::state::State {
         started_ms: 0,
+        runners: crate::executor::provider::Runners::default(),
         identities: BTreeMap::new(),
         credentials: scene.credentials.clone(),
         control: scene.control.clone(),

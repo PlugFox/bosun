@@ -1,30 +1,32 @@
-//! The `queue.*` methods (#4, #5, #70): each board as the Queue tab shows it, and the static
-//! lint of one card.
+//! The `queue.*` methods (#4, #5, #70): each board as the Queue tab shows it, and the lint and
+//! effective settings of one card.
 //!
 //! The board is read through the backend the loop reads (#111: the repository's
 //! [`crate::executor::board::Board`]), so the answer is the board now, not the loop's last poll.
 //! Only the repositories of the identity the request names are read (#2, rule 4): their boards
 //! and their items live in that identity's configuration and store only.
 //!
-//! The lint is the loop's static lint ([`static_lint`]): programs resolve through the
-//! repository's verdict shell in its checkout, and `blocked-by` targets must be on the board.
+//! The loop and the API run the same [card lint][provider::card_lint], including provider
+//! refusals. Programs resolve through the repository's verdict shell in its checkout, and
+//! `blocked-by` targets must be on the board.
 //! It runs on the blocking pool, as the loop's does.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    CardView, ColumnView, LintFinding, LintResult, Method, QueueView, RepoQueue, method,
+    CardView, ColumnView, ExplainResult, LintFinding, LintParams, LintResult, Method, QueueView,
+    RepoQueue, SettingView, method,
 };
 use bosun_config::Repo;
-use bosun_queue::{Card, Column, Lint, OPERATOR_AUTHOR, Severity, Snapshot};
+use bosun_queue::{Card, Column, Lint, OPERATOR_AUTHOR, Snapshot};
 use bosun_store::StoredItem;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::api::{call, failed};
 use crate::executor::board::Shared;
-use crate::executor::{settings_place, static_lint};
+use crate::executor::{provider, settings_place, static_lint};
 use crate::overview::queue_kind;
 use crate::state::{Served, State};
 
@@ -86,32 +88,43 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         }
         method::QueueLint::NAME => {
             call::<method::QueueLint, _, _>(p, |p| async move {
-                let served = state.identity(&p.identity)?;
-                let (name, repo) = repo_named(state, served, &p.repo)?;
-                let board =
-                    board_of(served, &name).map_err(|e| ErrorObject::new(code::FAILED, e))?;
-                let card_id = bosun_queue::ItemId(p.card);
-                let (cards, card) = blocking(move || {
-                    let changes = board.poll(None)?;
-                    let card = changes.card(card_id).cloned();
-                    Ok::<_, bosun_queue::QueueError>((changes.cards, card))
-                })
-                .await
-                .map_err(failed)?;
-                let card = card.ok_or_else(|| {
-                    ErrorObject::new(
-                        code::NOT_FOUND,
-                        format!("repository {name} has no card {}", p.card),
-                    )
-                })?;
-                let on_board: BTreeSet<u64> = cards.iter().map(|c| c.id.0).collect();
-                let lint = lint_card(served, name.clone(), repo, card, on_board).await;
+                let lint = read_card_lint(state, &p).await?;
                 Ok(LintResult {
                     card: p.card,
-                    item: item_id(&name, p.card),
-                    repo: name,
-                    claimable: lint.claimable(),
-                    findings: findings(&lint),
+                    item: item_id(&p.repo, p.card),
+                    repo: p.repo,
+                    claimable: lint.claimable,
+                    findings: lint.findings,
+                })
+            })
+            .await
+        }
+        method::QueueExplain::NAME => {
+            call::<method::QueueExplain, _, _>(p, |p| async move {
+                let lint = read_card_lint(state, &p).await?;
+                let settings = lint
+                    .settings
+                    .map_or_else(Vec::new, |settings| settings.rows());
+                let settings = settings
+                    .into_iter()
+                    .map(|(key, value, source)| SettingView {
+                        key: key.to_owned(),
+                        value,
+                        // Mutant (`mutant_explain_sources_dropped`): the API drops every source.
+                        source: if bosun_mutant::mutant!("mutant_explain_sources_dropped") {
+                            String::new()
+                        } else {
+                            source
+                        },
+                    })
+                    .collect();
+                Ok(ExplainResult {
+                    card: p.card,
+                    item: item_id(&p.repo, p.card),
+                    repo: p.repo,
+                    claimable: lint.claimable,
+                    findings: lint.findings,
+                    settings,
                 })
             })
             .await
@@ -144,22 +157,65 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
     }
 }
 
-/// The static lint used by the loop, for one card and the current contents of its board.
+/// The static lint used when placing a candidate card in Ready on the identity's own board.
 pub(crate) async fn lint_card(
     served: &Served,
     name: String,
-    repo: Repo,
+    admitted: Repo,
     card: Card,
     on_board: BTreeSet<u64>,
 ) -> Lint {
+    let (repo, identity, budget) = served.lint_config(&name, &admitted);
     let resources = crate::executor::lint_resources(&repo, &served.resources);
-    let presets = served.presets();
-    let budget = served.budget();
     blocking(move || {
-        let place = settings_place(&name, &repo, &presets, &budget);
+        let place = settings_place(&name, &repo, &identity.presets, &budget);
         static_lint(&card, place, &on_board, &resources)
     })
     .await
+}
+
+/// Reads and lints a card in any column against the current contents of its board.
+async fn read_card_lint(state: &State, p: &LintParams) -> Result<provider::CardLint, ErrorObject> {
+    let served = state.identity(&p.identity)?;
+    let (name, admitted) = repo_named(state, served, &p.repo)?;
+    let board = board_of(served, &name).map_err(|e| ErrorObject::new(code::FAILED, e))?;
+    let id = bosun_queue::ItemId(p.card);
+    let (repo, identity, budget) = served.lint_config(&name, &admitted);
+    let resources = crate::executor::lint_resources(&repo, &served.resources);
+    let runners = state.runners.clone();
+    blocking(move || {
+        let changes = board.poll(None).map_err(failed)?;
+        let card = changes.card(id).ok_or_else(|| {
+            ErrorObject::new(
+                code::NOT_FOUND,
+                format!("repository {name} has no card {}", id.0),
+            )
+        })?;
+        let on_board = changes.cards.iter().map(|c| c.id.0).collect();
+        let place = provider::Place {
+            settings: settings_place(&name, &repo, &identity.presets, &budget),
+            has_codex_home: identity.codex_home.is_some(),
+        };
+        Ok(check_card(card, place, &on_board, &resources, &runners))
+    })
+    .await
+}
+
+fn check_card(
+    card: &Card,
+    place: provider::Place<'_>,
+    on_board: &BTreeSet<u64>,
+    resources: &BTreeSet<String>,
+    runners: &provider::Runners,
+) -> provider::CardLint {
+    let lint = static_lint(card, place.settings, on_board, resources);
+    let mut checked = provider::card_lint(card, &lint, place, runners);
+    // Mutant (`mutant_lint_api_skips_provider_refusal`): the API reports only the static lint.
+    if bosun_mutant::mutant!("mutant_lint_api_skips_provider_refusal") {
+        checked.findings.truncate(lint.findings.len());
+        checked.claimable = lint.claimable();
+    }
+    checked
 }
 
 /// The board of one repository, with what the store and the lint say of each card.
@@ -203,19 +259,21 @@ async fn repo_queue(
         .filter(|c| c.column == Column::Ready)
         .cloned()
         .collect();
-    let lint_repo = repo.clone();
+    let (lint_repo, identity, budget) = served.lint_config(name, repo);
     let lint_repo_name = name.clone();
-    let resources = crate::executor::lint_resources(repo, &served.resources);
-    let presets = served.presets();
-    let budget = served.budget();
+    let resources = crate::executor::lint_resources(&lint_repo, &served.resources);
+    let runners = state.runners.clone();
     let lints: BTreeMap<u64, Vec<LintFinding>> = blocking(move || {
-        let place = settings_place(&lint_repo_name, &lint_repo, &presets, &budget);
+        let place = provider::Place {
+            settings: settings_place(&lint_repo_name, &lint_repo, &identity.presets, &budget),
+            has_codex_home: identity.codex_home.is_some(),
+        };
         ready
             .iter()
             .map(|card| {
                 (
                     card.id.0,
-                    findings(&static_lint(card, place, &on_board, &resources)),
+                    check_card(card, place, &on_board, &resources, &runners).findings,
                 )
             })
             .collect()
@@ -279,24 +337,6 @@ fn edit_pending(served: &Served, card: &Card, item: &StoredItem) -> bool {
                     .contains(&c.author.to_ascii_lowercase()))
     });
     now.map_or(true, |snapshot| snapshot.hash != stored)
-}
-
-pub(crate) fn findings(lint: &Lint) -> Vec<LintFinding> {
-    lint.findings
-        .iter()
-        .map(|f| LintFinding {
-            severity: match f.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
-            }
-            .to_owned(),
-            // The text is the loop's, which says "error: " or "warning: " first.
-            message: f
-                .to_string()
-                .split_once(": ")
-                .map_or_else(|| f.to_string(), |(_, rest)| rest.to_owned()),
-        })
-        .collect()
 }
 
 /// The board's hash as `queue_changed` carries it: the loop's `text_hash` of the poll's cursor.

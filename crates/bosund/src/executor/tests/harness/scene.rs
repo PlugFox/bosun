@@ -335,6 +335,7 @@ impl Scene {
         let control = crate::control::Control::with_token(control::TOKEN, None);
         let api = Arc::new(crate::state::State {
             started_ms: 0,
+            runners: crate::executor::provider::Runners::default(),
             identities: BTreeMap::new(),
             credentials: credentials.clone(),
             control: control.clone(),
@@ -629,12 +630,14 @@ impl Scene {
             agent: Some(self.agent_program.clone().unwrap_or_else(|| self.agent())),
             // The scenes never run the real `codex`: a Codex card's sessions are served by
             // `providers` ([`Scene::providers`]), and without it Codex has no program.
-            codex: None,
-            providers: self
-                .providers
-                .iter()
-                .map(|provider| (provider.clone(), self.agent_of(provider)))
-                .collect(),
+            runners: crate::executor::provider::Runners {
+                codex: None,
+                providers: self
+                    .providers
+                    .iter()
+                    .map(|provider| (provider.clone(), self.agent_of(provider)))
+                    .collect(),
+            },
             work_dir: self.path("work"),
             poll: Duration::from_millis(50),
             idle_backoff: false,

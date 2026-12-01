@@ -1,12 +1,12 @@
-//! The loop's commands (#4, #70): `status`, `queue`, `item`, `lint` and `session tail`.
+//! The loop's commands (#4, #70): `status`, `queue`, `item`, `lint`, `explain` and `session tail`.
 //!
 //! - `status` and `queue` ask each identity (`--identity`, else every identity of the
 //!   configuration) and show each in a section of its own (`status.overview`, `queue.get`).
-//! - `item <id>`, `lint <card>` and `session tail <id>` name one item of one repository; the
+//! - `item <id>`, `lint <card>`, `explain <card>` and `session tail <id>` name one item. The
 //!   identity is the one that owns the repository (`--identity`, else the configuration's).
-//! - `lint` goes through the daemon (`queue.lint`): the board, the checkout and the verdict
-//!   shell are the daemon's, and a client links no queue backend (#12). A card that fails
-//!   exits 1, with its findings on stdout.
+//! - `lint` and `explain` go through the daemon (`queue.lint` and `queue.explain`): the board,
+//!   the checkout and the verdict shell are the daemon's. A card that fails exits 1, with its
+//!   findings on stdout. `explain` also prints the settings of a new claim and their sources.
 //! - `session tail` subscribes to the identity's events with the live tail of the item
 //!   (`events.subscribe`), then asks which session to follow (`session.get`), so no line
 //!   printed after the answer is missed; it ends when that session ends.
@@ -16,9 +16,9 @@ use std::io::Write as _;
 
 use bosun_api::rpc::code;
 use bosun_api::{
-    EventBody, EventFilter, IdentityParams, ItemDetail, ItemParams, Items, LintParams, LintResult,
-    Overview, QueueParams, QueueView, ReportParams, SessionInfo, SessionParams, Tail, TokenSums,
-    WaitingFor, method,
+    EventBody, EventFilter, ExplainResult, IdentityParams, ItemDetail, ItemParams, Items,
+    LintFinding, LintParams, Overview, QueueParams, QueueView, ReportParams, SessionInfo,
+    SessionParams, Tail, TokenSums, WaitingFor, method,
 };
 use bosun_client::{Client, Delivery, Error, Subscription};
 use clap::{Args, Subcommand};
@@ -564,8 +564,7 @@ fn render_attempt_cost(sums: &TokenSums, commits: u32, out: &mut String) {
     out.push('\n');
 }
 
-/// `lint <card>`: exits 1 with the findings when the card is not claimable.
-pub(crate) async fn lint(global: &Global, args: &LintArgs) -> Result<String, Failure> {
+fn lint_params(global: &Global, args: &LintArgs) -> Result<LintParams, Failure> {
     let (repo, card) = match (&args.repo, split_item(&args.card)) {
         (None, Some((repo, card))) => (repo.to_owned(), card),
         (Some(repo), None) => {
@@ -584,39 +583,84 @@ pub(crate) async fn lint(global: &Global, args: &LintArgs) -> Result<String, Fai
         }
         (None, None) => return Err(usage_item(&args.card)),
     };
-    let identity = owner(global, &repo)?;
+    Ok(LintParams {
+        identity: owner(global, &repo)?,
+        repo,
+        card,
+    })
+}
+
+/// `lint <card>`: exits 1 with the findings when the card is not claimable.
+pub(crate) async fn lint(global: &Global, args: &LintArgs) -> Result<String, Failure> {
+    let params = lint_params(global, args)?;
     let mut client = connect(global).await?;
-    let result = client
-        .call::<method::QueueLint>(&LintParams {
-            identity,
-            repo,
-            card,
-        })
-        .await?;
+    let result = client.call::<method::QueueLint>(&params).await?;
     let text = match global.format {
         Format::Json => json(&result),
-        _ => render_lint(&result),
+        _ => render_lint(&result.item, result.claimable, &result.findings),
     };
-    if result.claimable {
+    lint_exit(&result.item, result.claimable, text)
+}
+
+/// `explain <card>`: the lint and effective settings of a new claim.
+pub(crate) async fn explain(global: &Global, args: &LintArgs) -> Result<String, Failure> {
+    let params = lint_params(global, args)?;
+    let mut client = connect(global).await?;
+    let result = client.call::<method::QueueExplain>(&params).await?;
+    let text = match global.format {
+        Format::Json => json(&result),
+        _ => render_explain(&result),
+    };
+    lint_exit(&result.item, result.claimable, text)
+}
+
+fn lint_exit(item: &str, claimable: bool, text: String) -> Result<String, Failure> {
+    if claimable {
         Ok(text)
     } else {
         Err(Failure::new(
             exit::FAILED,
-            format!("{} fails lint: it is not claimable", result.item),
+            format!("{item} fails lint: it is not claimable"),
         )
         .with_stdout(text))
     }
 }
 
-fn render_lint(result: &LintResult) -> String {
+fn render_lint(item: &str, claimable: bool, findings: &[LintFinding]) -> String {
     let mut out = String::new();
-    let verdict = if result.claimable {
+    let verdict = if claimable {
         "claimable"
     } else {
         "not claimable"
     };
-    let _ = writeln!(out, "{}: {verdict}", result.item);
-    render_findings(&result.findings, &mut out);
+    let _ = writeln!(out, "{item}: {verdict}");
+    render_findings(findings, &mut out);
+    out
+}
+
+fn render_explain(result: &ExplainResult) -> String {
+    let mut out = render_lint(&result.item, result.claimable, &result.findings);
+    // Mutant (`mutant_cli_explain_none_as_empty`): a missing value has an empty cell.
+    let missing = if bosun_mutant::mutant!("mutant_cli_explain_none_as_empty") {
+        ""
+    } else {
+        "-"
+    };
+    let (key_width, value_width) = result.settings.iter().fold((0, 0), |(key, value), row| {
+        (
+            key.max(row.key.chars().count()),
+            value.max(row.value.as_deref().unwrap_or(missing).chars().count()),
+        )
+    });
+    for row in &result.settings {
+        let key = &row.key;
+        let value = row.value.as_deref().unwrap_or(missing);
+        let _ = writeln!(
+            out,
+            "  {key:<key_width$}  {value:<value_width$}  {}",
+            row.source
+        );
+    }
     out
 }
 
@@ -736,6 +780,41 @@ fn ended(global: &Global, session: &SessionInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explain_prints_the_verdict_line_the_findings_and_aligned_settings() {
+        let result = ExplainResult {
+            repo: "demo".into(),
+            card: 4,
+            item: "demo#4".into(),
+            claimable: false,
+            findings: vec![LintFinding {
+                severity: "error".into(),
+                message: "the card names two providers".into(),
+            }],
+            settings: vec![
+                bosun_api::SettingView {
+                    key: "model".into(),
+                    value: Some("opus".into()),
+                    source: "the card's `model`".into(),
+                },
+                bosun_api::SettingView {
+                    key: "budget.wall".into(),
+                    value: None,
+                    source: "the default".into(),
+                },
+            ],
+        };
+        assert_eq!(
+            render_explain(&result),
+            concat!(
+                "demo#4: not claimable\n",
+                "  error: the card names two providers\n",
+                "  model        opus  the card's `model`\n",
+                "  budget.wall  -     the default\n",
+            )
+        );
+    }
 
     #[test]
     fn item_ids_are_split() {

@@ -73,7 +73,7 @@ pub struct CardView {
     /// The card was edited since its snapshot was taken: the edit applies at the item's next
     /// claim (a requeue or a restart), not to the attempt in flight.
     pub edit_pending: bool,
-    /// The static lint of a card in Ready (empty elsewhere): errors keep it from being
+    /// The lint of a card in Ready (empty elsewhere): errors keep it from being
     /// claimed, warnings do not.
     pub lint: Vec<LintFinding>,
     /// While it waits in Ready on open blockers (#5): their item ids, in its `blocked-by`
@@ -90,7 +90,7 @@ pub struct LintFinding {
     pub message: String,
 }
 
-/// Params of `queue.lint`.
+/// Params of `queue.lint` and `queue.explain`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LintParams {
     pub identity: String,
@@ -100,7 +100,7 @@ pub struct LintParams {
     pub card: u64,
 }
 
-/// Result of `queue.lint`: the static lint of one card, read fresh from the board.
+/// Result of `queue.lint`: the lint of one card, read fresh from the board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LintResult {
     pub repo: String,
@@ -111,4 +111,27 @@ pub struct LintResult {
     pub claimable: bool,
     /// Every finding, errors and warnings, in check order.
     pub findings: Vec<LintFinding>,
+}
+
+/// Result of `queue.explain`: the card's lint and the settings a new claim would use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExplainResult {
+    pub repo: String,
+    pub card: u64,
+    /// `<repo>#<card>`.
+    pub item: String,
+    /// No finding is an error: the card may be claimed.
+    pub claimable: bool,
+    /// Every finding, errors and warnings, in check order.
+    pub findings: Vec<LintFinding>,
+    /// Effective settings in display order, empty if the card has no valid contract.
+    pub settings: Vec<SettingView>,
+}
+
+/// One effective setting of a card and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingView {
+    pub key: String,
+    pub value: Option<String>,
+    pub source: String,
 }

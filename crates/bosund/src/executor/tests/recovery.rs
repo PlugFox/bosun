@@ -911,6 +911,7 @@ pub(super) fn end_agent(record: &bosun_proc::shim::Record) {
 pub(super) fn api_of(scene: &Scene) -> crate::state::State {
     crate::state::State {
         started_ms: 0,
+        runners: crate::executor::provider::Runners::default(),
         identities: BTreeMap::new(),
         credentials: scene.credentials.clone(),
         control: scene.control.clone(),

@@ -200,15 +200,17 @@ pub(crate) async fn claim(
     // repository and identity can run it (#299): refused where a lint refusal goes, never
     // spawned, so Codex never runs in the user's own checkout.
     let place = super::provider::Place {
-        repo_name: &shared.options.repo,
-        repo,
-        identity_name: &repo.identity,
-        identity,
+        settings: place,
+        has_codex_home: identity.codex_home.is_some(),
     };
-    if let Some(reason) =
-        super::provider::refusal(&asked, &snapshot.contract, &shared.options, place)
-    {
-        return ClaimOutcome::Lint(vec![reason]);
+    if let Some(reason) = super::provider::refusal(
+        &asked.provider,
+        asked.preset.as_deref(),
+        &snapshot.contract,
+        &shared.options.runners,
+        place,
+    ) {
+        return ClaimOutcome::Lint(vec![format!("error: {reason}")]);
     }
 
     // Worktree mode (#8, E19): the item's leases, then its worktree off the daemon's clone;

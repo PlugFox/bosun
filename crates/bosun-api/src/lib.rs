@@ -50,6 +50,7 @@
 //! | `status.overview` | [`IdentityParams`] | [`Overview`] |
 //! | `queue.get` | [`QueueParams`] | [`QueueView`] |
 //! | `queue.lint` | [`LintParams`] | [`LintResult`] |
+//! | `queue.explain` | [`LintParams`] | [`ExplainResult`] |
 //! | `card.new` | [`CardNewParams`] | [`CardPlacement`] |
 //! | `card.edit` | [`CardEditParams`] | [`CardEdited`] |
 //! | `card.move` | [`CardMoveParams`] | [`CardPlacement`] |
@@ -153,7 +154,8 @@ pub use notify::{
 };
 pub use pace::{Pace, PaceParams, PaceReference};
 pub use queue::{
-    CardView, ColumnView, LintFinding, LintParams, LintResult, QueueParams, QueueView, RepoQueue,
+    CardView, ColumnView, ExplainResult, LintFinding, LintParams, LintResult, QueueParams,
+    QueueView, RepoQueue, SettingView,
 };
 pub use report::{
     AbsentModel, Agreement, CategoryRow, CheckTokens, CommitPeriod, CommitRow, CommitScan,
@@ -423,7 +425,16 @@ pub mod method {
         "queue.lint",
         crate::LintParams,
         crate::LintResult,
-        "The static lint of one card of a repository of the identity, read fresh from its board."
+        "The lint of one card of a repository of the identity, read fresh from its board."
+    );
+    method!(
+        QueueExplain,
+        "queue.explain",
+        crate::LintParams,
+        crate::ExplainResult,
+        "The lint and effective settings of a card, read fresh from the board in any column. \
+     For a Ready card these are the settings its next claim would request. An already claimed \
+     item keeps the settings stored by its claim, which `bosun item` displays."
     );
     method!(
         CardNew,
@@ -650,6 +661,7 @@ pub const METHODS: &[&str] = &[
     method::StatusOverview::NAME,
     method::QueueGet::NAME,
     method::QueueLint::NAME,
+    method::QueueExplain::NAME,
     method::CardNew::NAME,
     method::CardEdit::NAME,
     method::CardMove::NAME,
@@ -998,6 +1010,7 @@ pub fn schema() -> Value {
     add_method::<method::StatusOverview>(&mut generator, &mut methods);
     add_method::<method::QueueGet>(&mut generator, &mut methods);
     add_method::<method::QueueLint>(&mut generator, &mut methods);
+    add_method::<method::QueueExplain>(&mut generator, &mut methods);
     add_method::<method::CardNew>(&mut generator, &mut methods);
     add_method::<method::CardEdit>(&mut generator, &mut methods);
     add_method::<method::CardMove>(&mut generator, &mut methods);

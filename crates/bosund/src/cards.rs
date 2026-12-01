@@ -17,7 +17,8 @@ use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Write};
 use serde_json::Value;
 
 use crate::api::{call, failed, result};
-use crate::board::{blocking, board_of, findings, item_id, lint_card, repo_named};
+use crate::board::{blocking, board_of, item_id, lint_card, repo_named};
+use crate::executor::provider::static_findings;
 use crate::executor::{now_ms, queue_card, queue_column, store_column};
 use crate::state::{Served, State};
 
@@ -341,7 +342,7 @@ async fn ready(
     .await
     .map_err(failed)?;
     let lint = lint_card(served, name, config, candidate, on_board).await;
-    let findings = findings(&lint);
+    let findings = static_findings(&lint);
     if !lint.claimable() {
         return Err(ErrorObject {
             code: code::FAILED,

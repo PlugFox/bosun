@@ -185,6 +185,7 @@ async fn lease_api(scene: &Scene, leases: &Arc<Leases>) -> crate::state::State {
         .unwrap();
     crate::state::State {
         started_ms: 0,
+        runners: crate::executor::provider::Runners::default(),
         identities,
         credentials: scene.credentials.clone(),
         control: scene.control.clone(),

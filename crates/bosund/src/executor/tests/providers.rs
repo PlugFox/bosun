@@ -62,7 +62,7 @@ async fn a_codex_card_with_an_unreadable_prompt_starts_nothing() {
     with_codex(&mut scene, false);
     scene.write_board(&[labelled(1, &["fast"])]);
     let (mut options, deps) = scene.options_and_deps(None, scene.queue());
-    options.codex = Some(scene.agent_of("codex"));
+    options.runners.codex = Some(scene.agent_of("codex"));
     options.before_agent_command = Some(|system| std::fs::remove_file(system).unwrap());
     let (_config, rx) = watch::channel(Arc::new(scene.config()));
     let task = tokio::spawn(Loop::new(options, deps, rx).run());

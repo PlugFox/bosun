@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_explain_sources_dropped"
+breaks = "queue.explain drops the sources of the resolved settings"
+package = "bosund"
+test = "view_tests::queue_explain_names_each_setting_and_its_source"
+
+[[mutant]]
+name = "mutant_lint_api_skips_provider_refusal"
+breaks = "the queue API reports only the static lint"
+package = "bosund"
+test = "view_tests::queue_lint_tells_the_providers_refusal"
+
+[[mutant]]
+name = "mutant_cli_explain_none_as_empty"
+breaks = "bosun explain prints a missing setting as an empty cell"
+package = "bosun-cli"
+cargo = ["test", "-p", "bosun-cli", "--bin", "bosun", "--", "work::tests::explain_prints_the_verdict_line_the_findings_and_aligned_settings", "--exact"]

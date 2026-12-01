@@ -10,7 +10,7 @@ use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{EventBody, Wide};
 use bosun_client::framing;
 use bosun_client::{Endpoint, Stream};
-use bosun_config::{Budget, Config, Preset, SystemProbe};
+use bosun_config::{Budget, Config, Identity, Repo, SystemProbe};
 use bosun_ingest::{Handle, Ingest, Options as IngestOptions, claude, codex};
 use bosun_store::{Options as StoreOptions, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -50,9 +50,8 @@ pub(crate) struct Served {
     /// The names of `[resource.<name>]` as read at start (#8): what the lint of a repository
     /// in worktree mode admits in `needs`.
     pub(crate) resources: std::collections::BTreeSet<String>,
-    /// The identity's presets (#9) as in force: what `queue.lint` and `queue.get` check a
-    /// card's labels against. Kept at their last value if the identity is removed.
-    presets: Mutex<BTreeMap<String, Preset>>,
+    /// The configuration in force for card lint and budget reads.
+    config: Mutex<ServedConfig>,
     pub(crate) store: Store,
     pub(crate) ingest: Handle,
     pub(crate) codex_ingest: Option<Handle>,
@@ -68,12 +67,16 @@ pub(crate) struct Served {
     pub(crate) events: Events,
     /// This start's number in the identity's store: what crash recovery (#68) runs under.
     pub(crate) boot: u32,
-    /// `[budget]` as in force: `tokens.pace` reads its reference from it (#74). Replaced by
-    /// each valid edit of the configuration ([`follow_config`]).
-    pub(crate) budget: Mutex<Budget>,
     /// The identity's notification channels' credential store (#9): the OS's, one in memory
     /// in tests; and the drainer of its notification outbox.
     pub(crate) notify: crate::notify::Handle,
+}
+
+#[derive(Debug)]
+struct ServedConfig {
+    current: Arc<Config>,
+    /// Kept at its last value if the identity is removed.
+    identity: Identity,
 }
 
 impl Served {
@@ -103,18 +106,29 @@ impl Served {
 
     /// `[budget]` as in force now.
     pub(crate) fn budget(&self) -> Budget {
-        self.budget
+        self.config
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .current
+            .budget
             .clone()
     }
 
-    /// The identity's presets as in force now.
-    pub(crate) fn presets(&self) -> BTreeMap<String, Preset> {
-        self.presets
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// The live settings of a served repository and identity, read from one configuration.
+    /// A repository still served during removal or reassignment uses its admitted settings.
+    pub(crate) fn lint_config(&self, name: &str, admitted: &Repo) -> (Repo, Identity, Budget) {
+        let config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        let repo = config
+            .current
+            .repos
+            .get(name)
+            .filter(|repo| repo.identity == self.name)
+            .unwrap_or(admitted);
+        (
+            repo.clone(),
+            config.identity.clone(),
+            config.current.budget.clone(),
+        )
     }
 }
 
@@ -125,21 +139,20 @@ fn spawn_config_follower(
     tokio::spawn(async move { follow_config(&state, config).await })
 }
 
-/// Keeps the served budgets and presets on the configuration in force until its sender is
-/// dropped.
+/// Keeps the served card settings and budgets on the configuration in force.
 pub(super) async fn follow_config(state: &State, mut config: watch::Receiver<Arc<Config>>) {
     while config.changed().await.is_ok() {
         let current = config.borrow_and_update().clone();
         for served in state.identities.values() {
-            *served.budget.lock().unwrap_or_else(PoisonError::into_inner) = current.budget.clone();
-            // Mutant (`mutant_api_presets_at_start`): the API keeps the presets read at start.
-            if !bosun_mutant::mutant!("mutant_api_presets_at_start")
-                && let Some(identity) = current.identities.get(&served.name)
-            {
-                *served
-                    .presets
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = identity.presets.clone();
+            let mut config = served.config.lock().unwrap_or_else(PoisonError::into_inner);
+            config.current = current.clone();
+            if let Some(identity) = current.identities.get(&served.name) {
+                let mut identity = identity.clone();
+                // Mutant (`mutant_api_presets_at_start`): the API keeps the presets read at start.
+                if bosun_mutant::mutant!("mutant_api_presets_at_start") {
+                    identity.presets.clone_from(&config.identity.presets);
+                }
+                config.identity = identity;
             }
         }
     }
@@ -149,6 +162,8 @@ pub(super) async fn follow_config(state: &State, mut config: watch::Receiver<Arc
 #[derive(Debug)]
 pub(crate) struct State {
     pub(crate) started_ms: i64,
+    /// The runners available to the API and the loops.
+    pub(crate) runners: executor::provider::Runners,
     pub(crate) identities: BTreeMap<String, Served>,
     /// The live agent credentials of every identity's sessions (#63).
     pub(crate) credentials: Credentials,
@@ -168,6 +183,7 @@ impl State {
     pub(crate) fn empty() -> Self {
         Self {
             started_ms: 0,
+            runners: executor::provider::Runners::default(),
             identities: BTreeMap::new(),
             credentials: Credentials::default(),
             control: Control::default(),
@@ -287,6 +303,7 @@ pub(crate) async fn run(
     let control = operator.clone();
     let state = Arc::new(State {
         started_ms: now_ms(),
+        runners: crate::loops::find_runners(),
         identities,
         credentials: Credentials::default(),
         control: operator,
@@ -394,6 +411,7 @@ pub(crate) async fn open(
     options: events::Options,
 ) -> Result<BTreeMap<String, Served>, (BTreeMap<String, Served>, String)> {
     let mut identities = BTreeMap::new();
+    let current = Arc::new(config.clone());
     // Every opened identity's reader: what `mutant_notify_shared_channel` reaches across.
     let everyone = crate::notify_outbox::Everyone::default();
     for plan in bosun_ingest::plans(config) {
@@ -475,19 +493,12 @@ pub(crate) async fn open(
         let heat_task = heat.spawn(plan.identity.clone());
         // The identity's notification drainer (#9): its own store and credential store only.
         let notify = crate::notify::Handle::started(&plan.identity, &store, &everyone);
-        let presets = config
-            .identities
-            .get(&plan.identity)
-            .map_or_else(BTreeMap::new, |i| i.presets.clone());
-        let author_allowlist = config
-            .identities
-            .get(&plan.identity)
-            .map_or_else(Vec::new, |i| {
-                i.author_allowlist
-                    .iter()
-                    .map(|a| a.to_ascii_lowercase())
-                    .collect()
-            });
+        let identity = config.identities[&plan.identity].clone();
+        let author_allowlist = identity
+            .author_allowlist
+            .iter()
+            .map(|a| a.to_ascii_lowercase())
+            .collect();
         // Mutant (`mutant_state_codex_ingest_not_started`): skip the configured Codex ingest.
         let codex_ingest = if bosun_mutant::mutant!("mutant_state_codex_ingest_not_started") {
             None
@@ -512,7 +523,10 @@ pub(crate) async fn open(
                 repos,
                 author_allowlist,
                 resources: config.resources.keys().cloned().collect(),
-                presets: Mutex::new(presets),
+                config: Mutex::new(ServedConfig {
+                    current: current.clone(),
+                    identity,
+                }),
                 store,
                 ingest: bosun_ingest::spawn(ingest),
                 codex_ingest,
@@ -520,7 +534,6 @@ pub(crate) async fn open(
                 commit_task,
                 events: Events::new(epoch, options),
                 boot,
-                budget: Mutex::new(config.budget.clone()),
                 notify,
             },
         );

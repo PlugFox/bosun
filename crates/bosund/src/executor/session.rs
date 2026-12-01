@@ -798,7 +798,11 @@ pub(crate) fn settings_place<'a>(
 }
 
 /// Resolves a contract. Two matching preset labels (refused at lint) count as none.
-fn settings_of(contract: &bosun_queue::Contract, labels: &[String], place: Place<'_>) -> Settings {
+pub(super) fn settings_of(
+    contract: &bosun_queue::Contract,
+    labels: &[String],
+    place: Place<'_>,
+) -> Settings {
     let names: BTreeSet<String> = place.presets.keys().cloned().collect();
     let card = CardKeys {
         preset_label: bosun_queue::preset_label(labels, &names).ok().flatten(),

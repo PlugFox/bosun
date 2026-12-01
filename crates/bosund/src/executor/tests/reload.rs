@@ -77,6 +77,7 @@ async fn state_of(scene: &Scene, start: &Config, epoch: &str) -> Arc<crate::stat
         .unwrap();
     Arc::new(crate::state::State {
         started_ms: 0,
+        runners: crate::executor::provider::Runners::default(),
         identities,
         credentials: scene.credentials.clone(),
         control: scene.control.clone(),

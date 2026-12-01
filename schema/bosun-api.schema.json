@@ -1269,7 +1269,7 @@
           "type": "array"
         },
         "lint": {
-          "description": "The static lint of a card in Ready (empty elsewhere): errors keep it from being\nclaimed, warnings do not.",
+          "description": "The lint of a card in Ready (empty elsewhere): errors keep it from being\nclaimed, warnings do not.",
           "items": {
             "$ref": "#/$defs/LintFinding"
           },
@@ -2945,6 +2945,50 @@
         }
       ]
     },
+    "ExplainResult": {
+      "description": "Result of `queue.explain`: the card's lint and the settings a new claim would use.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "claimable": {
+          "description": "No finding is an error: the card may be claimed.",
+          "type": "boolean"
+        },
+        "findings": {
+          "description": "Every finding, errors and warnings, in check order.",
+          "items": {
+            "$ref": "#/$defs/LintFinding"
+          },
+          "type": "array"
+        },
+        "item": {
+          "description": "`<repo>#<card>`.",
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "settings": {
+          "description": "Effective settings in display order, empty if the card has no valid contract.",
+          "items": {
+            "$ref": "#/$defs/SettingView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "repo",
+        "card",
+        "item",
+        "claimable",
+        "findings",
+        "settings"
+      ],
+      "type": "object"
+    },
     "FailedFile": {
       "description": "A file a pass could not read.",
       "properties": {
@@ -4509,7 +4553,7 @@
       "type": "object"
     },
     "LintParams": {
-      "description": "Params of `queue.lint`.",
+      "description": "Params of `queue.lint` and `queue.explain`.",
       "properties": {
         "card": {
           "description": "The card's number on the board.",
@@ -4533,7 +4577,7 @@
       "type": "object"
     },
     "LintResult": {
-      "description": "Result of `queue.lint`: the static lint of one card, read fresh from the board.",
+      "description": "Result of `queue.lint`: the lint of one card, read fresh from the board.",
       "properties": {
         "card": {
           "format": "uint64",
@@ -6626,6 +6670,28 @@
       ],
       "type": "object"
     },
+    "SettingView": {
+      "description": "One effective setting of a card and where it came from.",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "source"
+      ],
+      "type": "object"
+    },
     "SnapshotView": {
       "description": "The snapshot of an item (#5).",
       "properties": {
@@ -7904,6 +7970,15 @@
         "$ref": "#/$defs/HookAnswer"
       }
     },
+    "queue.explain": {
+      "description": "The lint and effective settings of a card, read fresh from the board in any column. For a Ready card these are the settings its next claim would request. An already claimed item keeps the settings stored by its claim, which `bosun item` displays.",
+      "params": {
+        "$ref": "#/$defs/LintParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ExplainResult"
+      }
+    },
     "queue.get": {
       "description": "The board of one repository of the identity, or of each: its columns in board order, its hash, each card's state and snapshot hash, whether an edit waits for the next claim, and the lint findings of the cards in Ready.",
       "params": {
@@ -7914,7 +7989,7 @@
       }
     },
     "queue.lint": {
-      "description": "The static lint of one card of a repository of the identity, read fresh from its board.",
+      "description": "The lint of one card of a repository of the identity, read fresh from its board.",
       "params": {
         "$ref": "#/$defs/LintParams"
       },

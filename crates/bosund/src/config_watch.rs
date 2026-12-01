@@ -10,9 +10,9 @@
 //! A loop reads its repository's configuration live from the channel (`executor::lookup`), so
 //! a repository's policy, model, verdict, worktree, landing, sweep and the rest (and
 //! `[budget]` and an identity's `budget.reserve`, read at the loop's next usage read, #10) take
-//! effect at the next item or the next check. An identity's presets (#9) are also read live by
-//! the loop's lint and claim and by `queue.lint` and `queue.get`. Some state is built once at
-//! start, from the configuration as read then:
+//! effect at the next item or the next check. The queue methods use live settings for lint
+//! and explanation, including the identity's presets (#9), as the loop's lint and claim do.
+//! Some state is built once at start, from the configuration as read then:
 //!
 //! - `state::open` builds one store and one ingest per identity (`bosun_ingest::plans`: its
 //!   `database`, its `claude_config_dir`, the `path` of each of its repositories), the list of

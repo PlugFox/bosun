@@ -165,6 +165,7 @@ async fn a_pause_lets_the_attempt_finish_and_starts_nothing_until_resume() {
     let credential = credential_of_session(&scene.path("work"));
     let state = crate::state::State {
         started_ms: 0,
+        runners: crate::executor::provider::Runners::default(),
         identities: BTreeMap::new(),
         credentials: scene.credentials.clone(),
         control: scene.control.clone(),

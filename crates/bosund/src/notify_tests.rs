@@ -89,6 +89,7 @@ impl World {
         Self {
             state: State {
                 started_ms: 0,
+                runners: crate::executor::provider::Runners::default(),
                 identities,
                 credentials: crate::agent::Credentials::default(),
                 control,

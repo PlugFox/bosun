@@ -297,6 +297,7 @@ async fn one_sticky_report_holds_the_summary_and_each_question_is_one_comment() 
     let (task, watcher) = scene.start(None);
     let state = crate::state::State {
         started_ms: 0,
+        runners: crate::executor::provider::Runners::default(),
         identities: BTreeMap::new(),
         credentials: scene.credentials.clone(),
         control: scene.control.clone(),
@@ -427,6 +428,7 @@ async fn the_sticky_report_of_a_done_item_holds_the_agents_summary() {
     let credential = latest_credential(&scene, 1).await;
     let state = crate::state::State {
         started_ms: 0,
+        runners: crate::executor::provider::Runners::default(),
         identities: BTreeMap::new(),
         credentials: scene.credentials.clone(),
         control: scene.control.clone(),

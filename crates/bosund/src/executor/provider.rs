@@ -7,7 +7,7 @@
 //!
 //! [`agent_of`] and [`reader_of`] are the one place that maps a provider to its runner and its
 //! program: `claude` to the Claude runner over [`super::Options::agent`], [`CODEX`] to
-//! [`CodexRunner`] over [`super::Options::codex`] (`codex` as found on `PATH` when the daemon
+//! [`CodexRunner`] over [`Runners::codex`] (`codex` as found on `PATH` when the daemon
 //! started) with the claim's identity's `codex_home`. The spawn, the resume and the re-attach
 //! after a restart all go through them with the claim's provider, so a claim keeps the runner
 //! it started with. A provider without a runner refuses its card where a lint refusal goes,
@@ -39,7 +39,7 @@
 //!
 //! # Tests
 //!
-//! [`super::Options::providers`] gives a provider a program the Claude runner runs and reads,
+//! [`Runners::providers`] gives a provider a program the Claude runner runs and reads,
 //! and wins over the provider's own runner: the daemon leaves it empty, and the scene harness
 //! serves `codex` there with the fake agent, which speaks Claude's stream. Such a runner
 //! ([`AgentRunner`]) reports that it does not assign session ids, as Codex's CLI does not: the
@@ -50,8 +50,12 @@
 //! own command and stream are `bosun-runner`'s tests, over the captured `codex-stream`
 //! fixtures.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use bosun_api::LintFinding;
+use bosun_config::settings::Settings;
+use bosun_queue::{Card, Contract, Lint, Severity};
 use bosun_runner::claude::ClaudeRunner;
 use bosun_runner::codex::CodexRunner;
 use bosun_runner::{
@@ -60,7 +64,7 @@ use bosun_runner::{
 };
 
 use super::Options;
-use super::session::Asked;
+use super::session::settings_of;
 
 pub(crate) use bosun_config::settings::DEFAULT_PROVIDER;
 
@@ -94,7 +98,7 @@ pub(crate) fn unread_provider(
 
 /// The runner of a provider's sessions: the Claude runner, which takes the daemon's session id,
 /// for `claude`; [`CodexRunner`] for [`CODEX`]; for a test provider of
-/// [`super::Options::providers`] the Claude runner reporting that it does not assign
+/// [`Runners::providers`] the Claude runner reporting that it does not assign
 /// ([`Runner::assigns_session_id`]), so the scenes run a provider whose CLI assigns its own id.
 #[derive(Debug, Clone)]
 pub(crate) struct AgentRunner {
@@ -174,38 +178,108 @@ fn codex_runner(program: &Path, codex_home: &Path) -> AgentRunner {
     }
 }
 
-/// Whether this daemon has a runner for `provider`: `claude`, [`CODEX`] when its program was
-/// found, or a test provider of [`super::Options::providers`].
-pub(crate) fn has_runner(options: &Options, provider: &str) -> bool {
-    provider == DEFAULT_PROVIDER
-        || options.providers.contains_key(provider)
-        || (provider == CODEX && options.codex.is_some())
+/// Runner availability shared by the loops and the API. Claude always has a runner.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Runners {
+    /// The Codex CLI as found on `PATH` at boot. Its absence refuses new Codex claims at lint.
+    pub(crate) codex: Option<PathBuf>,
+    /// Test providers, served by the Claude runner over these programs.
+    pub(crate) providers: BTreeMap<String, PathBuf>,
 }
 
-/// What a claim's refusal is checked against: the repository and its identity, by name, and
-/// the identity's presets.
+/// Whether this daemon has a runner for `provider`: `claude`, [`CODEX`] when its program was
+/// found, or a test provider of [`Runners::providers`].
+fn has_runner(runners: &Runners, provider: &str) -> bool {
+    provider == DEFAULT_PROVIDER
+        || runners.providers.contains_key(provider)
+        || (provider == CODEX && runners.codex.is_some())
+}
+
+/// What a claim's refusal is checked against: its settings context and its identity's
+/// ability to supply a Codex home.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place<'a> {
-    pub(crate) repo_name: &'a str,
-    pub(crate) repo: &'a bosun_config::Repo,
-    pub(crate) identity_name: &'a str,
-    pub(crate) identity: &'a bosun_config::Identity,
+    pub(crate) settings: bosun_config::settings::Place<'a>,
+    pub(crate) has_codex_home: bool,
 }
 
-/// Why a card whose sessions ask for `asked` cannot be claimed in `place`, as a lint error: its
+/// What the loop and API report about a card's next claim.
+pub(crate) struct CardLint {
+    pub(crate) claimable: bool,
+    pub(crate) findings: Vec<LintFinding>,
+    pub(crate) settings: Option<Settings>,
+}
+
+/// Completes [the static lint][super::static_lint] for the loop and the API. Provider checks
+/// use the same resolved settings that the API explains, and append their refusal after the
+/// static findings. Only a card with a parsed contract has settings.
+pub(crate) fn card_lint(card: &Card, lint: &Lint, place: Place<'_>, runners: &Runners) -> CardLint {
+    let settings = lint
+        .contract
+        .as_ref()
+        .map(|contract| settings_of(contract, &card.labels, place.settings));
+    let refusal = lint
+        .contract
+        .as_ref()
+        .zip(settings.as_ref())
+        .and_then(|(contract, settings)| {
+            refusal(
+                &settings.provider.value,
+                settings.preset.as_ref().map(|preset| preset.value.as_str()),
+                contract,
+                runners,
+                place,
+            )
+        });
+    let claimable = lint.claimable() && refusal.is_none();
+    let mut findings = static_findings(lint);
+    findings.extend(refusal.map(|reason| LintFinding {
+        severity: "error".to_owned(),
+        message: reason,
+    }));
+    CardLint {
+        claimable,
+        findings,
+        settings,
+    }
+}
+
+/// The static findings in check order, with severity and message as separate fields.
+pub(crate) fn static_findings(lint: &Lint) -> Vec<LintFinding> {
+    lint.findings
+        .iter()
+        .map(|f| {
+            let severity = match f.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            let text = f.to_string();
+            let (_, message) = text
+                .split_once(": ")
+                .expect("a finding starts with its severity");
+            LintFinding {
+                severity: severity.to_owned(),
+                message: message.to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// Why a card whose sessions ask for `provider` and `preset` cannot be claimed in `place`: its
 /// preset and its `runner` name two providers, a Codex card's own refusal
 /// ([`codex_refusal`]), or its provider has no runner. `None`: it can.
 pub(crate) fn refusal(
-    asked: &Asked,
-    contract: &bosun_queue::Contract,
-    options: &Options,
+    provider: &str,
+    preset: Option<&str>,
+    contract: &Contract,
+    runners: &Runners,
     place: Place<'_>,
 ) -> Option<String> {
-    if let (Some(preset), Some(runner)) = (&asked.preset, &contract.runner)
-        && *runner != asked.provider
+    if let (Some(preset), Some(runner)) = (preset, &contract.runner)
+        && runner != provider
     {
         let theirs: Vec<String> = place
-            .identity
+            .settings
             .presets
             .iter()
             .filter(|(_, p)| p.provider == *runner)
@@ -214,7 +288,7 @@ pub(crate) fn refusal(
         let labels = if theirs.is_empty() {
             format!(
                 "the identity `{}` has no preset of `{runner}`",
-                place.identity_name
+                place.settings.identity_name
             )
         } else {
             format!(
@@ -223,26 +297,24 @@ pub(crate) fn refusal(
             )
         };
         return Some(format!(
-            "error: the preset `{preset}` runs under the provider `{}` and the card's `runner` \
+            "the preset `{preset}` runs under the provider `{provider}` and the card's `runner` \
              names `{runner}` ({labels}); label the card with a preset of `{runner}`, drop \
-             one, or make them name the same provider",
-            asked.provider
+             one, or make them name the same provider"
         ));
     }
-    if asked.provider == CODEX
-        && let Some(reason) = codex_refusal(asked, contract, place)
+    if provider == CODEX
+        && let Some(reason) = codex_refusal(preset, contract, place)
     {
         return Some(reason);
     }
-    if !has_runner(options, &asked.provider) {
-        let why = if asked.provider == CODEX {
+    if !has_runner(runners, provider) {
+        let why = if provider == CODEX {
             "its program `codex` was not found on PATH when the daemon started".to_owned()
         } else {
             "which has no runner in this daemon".to_owned()
         };
         return Some(format!(
-            "error: the card's sessions run under the provider `{}`, {why}",
-            asked.provider
+            "the card's sessions run under the provider `{provider}`, {why}"
         ));
     }
     None
@@ -253,39 +325,37 @@ pub(crate) fn refusal(
 /// user's own checkout, and Codex is never spawned there), its repository's policy lets a
 /// session push, or it has no preset and no `model` (the repository's `model` is a Claude
 /// model). `None`: it can.
-pub(crate) fn codex_refusal(
-    asked: &Asked,
-    contract: &bosun_queue::Contract,
-    place: Place<'_>,
-) -> Option<String> {
-    let (repo, identity) = (place.repo_name, place.identity_name);
-    if place.identity.codex_home.is_none() {
+fn codex_refusal(preset: Option<&str>, contract: &Contract, place: Place<'_>) -> Option<String> {
+    let (repo, identity) = (place.settings.repo_name, place.settings.identity_name);
+    if !place.has_codex_home {
         return Some(format!(
-            "error: the card's sessions run under the provider `codex` and the identity \
+            "the card's sessions run under the provider `codex` and the identity \
              `{identity}` has no `codex_home`; set `identity.{identity}.codex_home` to the \
              CODEX_HOME of its Codex account"
         ));
     }
     // Mutant (`mutant_codex_without_worktree`): the worktree check is skipped, and Codex runs
     // in the user's own checkout.
-    if place.repo.worktree.is_none() && !bosun_mutant::mutant!("mutant_codex_without_worktree") {
+    if place.settings.repo.worktree.is_none()
+        && !bosun_mutant::mutant!("mutant_codex_without_worktree")
+    {
         return Some(format!(
-            "error: the card's sessions run under the provider `codex` and the repository \
+            "the card's sessions run under the provider `codex` and the repository \
              `{repo}` is not in worktree mode: Codex's sandbox writes its working tree, which \
              would be your own checkout; set `repo.{repo}.worktree`"
         ));
     }
     // Mutant (`mutant_codex_push_allowed`): `push = true` is accepted.
-    if place.repo.policy.push && !bosun_mutant::mutant!("mutant_codex_push_allowed") {
+    if place.settings.repo.policy.push && !bosun_mutant::mutant!("mutant_codex_push_allowed") {
         return Some(format!(
-            "error: the card's sessions run under the provider `codex` and the repository \
+            "the card's sessions run under the provider `codex` and the repository \
              `{repo}` sets `push = true`: Codex has no rule that denies a push, so a Codex \
              session never runs where one may push; set `push = false`"
         ));
     }
-    if asked.preset.is_none() && contract.model.is_none() {
+    if preset.is_none() && contract.model.is_none() {
         return Some(format!(
-            "error: the card's sessions run under the provider `codex` with no preset and no \
+            "the card's sessions run under the provider `codex` with no preset and no \
              `model`; label the card with a Codex preset of the identity `{identity}`, or set \
              the card's `model`"
         ));
@@ -306,11 +376,11 @@ pub(crate) fn agent_of(
         let program = options.agent.clone().ok_or(None)?;
         return Ok(claude_runner(provider, &program));
     }
-    if let Some(program) = options.providers.get(provider) {
+    if let Some(program) = options.runners.providers.get(provider) {
         return Ok(claude_runner(provider, program));
     }
     if provider == CODEX {
-        let program = options.codex.clone().ok_or(None)?;
+        let program = options.runners.codex.clone().ok_or(None)?;
         let home = codex_home.ok_or_else(|| Some(no_codex_home()))?;
         return Ok(codex_runner(&program, home));
     }
@@ -332,11 +402,12 @@ pub(crate) fn reader_of(
             .unwrap_or_else(|| PathBuf::from(DEFAULT_PROVIDER));
         return Some(claude_runner(provider, &program));
     }
-    if let Some(program) = options.providers.get(provider) {
+    if let Some(program) = options.runners.providers.get(provider) {
         return Some(claude_runner(provider, program));
     }
     if provider == CODEX {
         let program = options
+            .runners
             .codex
             .clone()
             .unwrap_or_else(|| PathBuf::from(CODEX));

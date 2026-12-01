@@ -66,6 +66,17 @@ impl World {
         Self::with_queue(extra, false).await
     }
 
+    fn config(&self) -> bosun_config::Config {
+        bosun_config::load(&self.dir.path().join("config.toml"), &SystemProbe::new()).unwrap()
+    }
+
+    async fn reload(&self, config: bosun_config::Config) {
+        let (tx, mut rx) = tokio::sync::watch::channel(std::sync::Arc::new(config));
+        rx.mark_changed();
+        drop(tx);
+        state::follow_config(&self.state, rx).await;
+    }
+
     pub(crate) async fn with_queue(extra: &str, own_board: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
@@ -111,6 +122,7 @@ impl World {
         let world = Self {
             state: State {
                 started_ms: T0,
+                runners: crate::executor::provider::Runners::default(),
                 identities,
                 credentials: crate::agent::Credentials::default(),
                 control: crate::control::Control::with_token(TOKEN, None),
@@ -391,6 +403,106 @@ async fn queue_lint_reads_the_presets_in_force() {
     );
     let view = world.ok("queue.get", json!({"identity": "a"})).await;
     assert_eq!(card_of(&view, "Ready", 1)["lint"], lint["findings"]);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn queue_explain_names_each_setting_and_its_source() {
+    let world = World::with_config(
+        "[repo.alpha.verdict]\ntimeout = '20m'\n\
+         [identity.a.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\neffort = 'medium'\n\
+         [identity.a.preset.high]\nprovider = 'claude'\nmodel = 'preset-model'\neffort = 'high'\n\
+         [budget]\nitem_eqv = 5_000_000\n",
+    )
+    .await;
+    let mut config = world.config();
+    let repo = config.repos.get_mut("alpha").unwrap();
+    repo.effort = Some("low".into());
+    repo.verdict.timeout = std::time::Duration::from_mins(45);
+    world.reload(config).await;
+
+    let mut cards = world.cards("alpha");
+    cards[0].labels.push("high".into());
+    cards[0].body = "Run a test.\n\n```bosun\nverdict = 'true'\nmodel = 'card-model'\n\
+                     budget = { wall = '3h' }\n```"
+        .into();
+    world.board("alpha", &cards);
+    let explain = world
+        .ok(
+            "queue.explain",
+            json!({"identity": "a", "repo": "alpha", "card": 1}),
+        )
+        .await;
+    assert_eq!(
+        explain,
+        json!({
+            "repo": "alpha",
+            "card": 1,
+            "item": "alpha#1",
+            "claimable": true,
+            "findings": [],
+            "settings": [
+                {"key": "preset", "value": "high", "source": "`identity.a.preset.high` (the card's label)"},
+                {"key": "provider", "value": "claude", "source": "`identity.a.preset.high.provider` (the card's label)"},
+                {"key": "model", "value": "card-model", "source": "the card's `model`"},
+                {"key": "effort", "value": "high", "source": "`identity.a.preset.high.effort` (the card's label)"},
+                {"key": "verdict-timeout", "value": "45m", "source": "`repo.alpha.verdict.timeout`"},
+                {"key": "budget.eqv", "value": "5000000", "source": "`[budget] item_eqv`"},
+                {"key": "budget.wall", "value": "3h", "source": "the card's `budget.wall`"},
+                {"key": "landing", "value": "local", "source": "`repo.alpha.landing.mode`"}
+            ]
+        })
+    );
+    world.close().await;
+}
+
+#[tokio::test]
+async fn queue_lint_tells_the_providers_refusal() {
+    let world =
+        World::with_config("[identity.a.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\n")
+            .await;
+    let mut cards = world.cards("alpha");
+    cards[0].body = "Run a test.\n\n```bosun\nverdict = 'true'\nrunner = 'codex'\n```".into();
+    world.board("alpha", &cards);
+    let params = json!({"identity": "a", "repo": "alpha", "card": 1});
+    let lint = world.ok("queue.lint", params.clone()).await;
+    assert_eq!(lint["claimable"], false);
+    assert_eq!(
+        lint["findings"],
+        json!([{
+            "severity": "error",
+            "message": "the preset `medium` runs under the provider `claude` and the card's `runner` \
+                        names `codex` (the identity `a` has no preset of `codex`); label the card with \
+                        a preset of `codex`, drop one, or make them name the same provider"
+        }])
+    );
+    let explain = world.ok("queue.explain", params).await;
+    assert_eq!(explain["claimable"], false);
+    assert_eq!(explain["findings"], lint["findings"]);
+    assert_eq!(explain["settings"][1]["value"], "claude");
+    let view = world.ok("queue.get", json!({"identity": "a"})).await;
+    assert_eq!(card_of(&view, "Ready", 1)["lint"], lint["findings"]);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn queue_explain_of_a_card_without_a_contract_has_findings_and_no_settings() {
+    let world = World::new().await;
+    let mut cards = world.cards("alpha");
+    cards[1].column = Column::Backlog;
+    world.board("alpha", &cards);
+    let explain = world
+        .ok(
+            "queue.explain",
+            json!({"identity": "a", "repo": "alpha", "card": 2}),
+        )
+        .await;
+    assert_eq!(explain["claimable"], false);
+    assert_eq!(explain["settings"], json!([]));
+    assert_eq!(
+        explain["findings"],
+        json!([{"severity": "error", "message": "the body has no ```bosun block"}])
+    );
     world.close().await;
 }
 
@@ -784,13 +896,22 @@ async fn lint_warns_about_an_unread_providers_eqv_budget() {
                 json!({"identity": "a", "repo": "alpha", "card": n}),
             )
             .await;
-        assert_eq!(lint["claimable"], true, "{lint}");
+        assert_eq!(lint["claimable"], n == 2, "{lint}");
+        let warnings: Vec<_> = lint["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["severity"] == "warning")
+            .cloned()
+            .collect();
         let expected = if n == 1 {
-            json!([{"severity": "warning", "message": "the `eqv` budget is not enforced because there is no transcript reader for `agy`. The wall-clock cap still applies."}])
+            vec![
+                json!({"severity": "warning", "message": "the `eqv` budget is not enforced because there is no transcript reader for `agy`. The wall-clock cap still applies."}),
+            ]
         } else {
-            json!([])
+            Vec::new()
         };
-        assert_eq!(lint["findings"], expected, "{lint}");
+        assert_eq!(warnings, expected, "{lint}");
     }
     world.close().await;
 }
@@ -964,11 +1085,10 @@ async fn tokens_pace_measures_against_the_configured_budget() {
         .write(message(3, "t", now - 10_000, 50_000, 0))
         .await
         .unwrap();
-    {
-        let mut budget = served.budget.lock().unwrap();
-        budget.daily_eqv = Some(2_000_000);
-        budget.reserve_eqv = 500_000;
-    }
+    let mut config = world.config();
+    config.budget.daily_eqv = Some(2_000_000);
+    config.budget.reserve_eqv = 500_000;
+    world.reload(config).await;
     let pace = world.ok("tokens.pace", ask).await;
     let buckets: Vec<f64> = pace["buckets"]
         .as_array()

@@ -542,31 +542,29 @@ impl Loop {
             claim::static_lint(&card_owned, place, &on_board, &resources)
         })
         .await;
-        // The provider its sessions would run under (#299), and whether it can run here.
-        let (provider, refusal) = match lint.contract.as_ref() {
-            Some(contract) => {
-                let asked = super::session::session_asked(contract, &card.labels, place);
-                let place = super::provider::Place {
-                    repo_name: &self.shared.options.repo,
-                    repo,
-                    identity_name: &repo.identity,
-                    identity,
-                };
-                let refusal =
-                    super::provider::refusal(&asked, contract, &self.shared.options, place);
-                (asked.provider, refusal)
-            }
-            None => (super::DEFAULT_PROVIDER.to_owned(), None),
-        };
-        let mut findings: Vec<String> = lint.findings.iter().map(ToString::to_string).collect();
-        findings.extend(refusal.clone());
+        let checked = super::provider::card_lint(
+            card,
+            &lint,
+            super::provider::Place {
+                settings: place,
+                has_codex_home: identity.codex_home.is_some(),
+            },
+            &self.shared.options.runners,
+        );
         let linted = Linted {
             body: card.body.clone(),
             labels: card.labels.clone(),
             config: config.clone(),
-            claimable: lint.claimable() && refusal.is_none(),
-            findings,
-            provider,
+            claimable: checked.claimable,
+            findings: checked
+                .findings
+                .iter()
+                .map(|f| format!("{}: {}", f.severity, f.message))
+                .collect(),
+            provider: checked.settings.map_or_else(
+                || super::DEFAULT_PROVIDER.to_owned(),
+                |settings| settings.provider.value,
+            ),
             blockers: lint
                 .contract
                 .as_ref()

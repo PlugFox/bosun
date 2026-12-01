@@ -2,15 +2,20 @@
 //! `metrics::tests`), in `/fixture/demo` unless said otherwise, provider `claude`, a 14-day
 //! baseline window `[day 0, day 14)`, without a store.
 
-use bosun_core::proposal::{FollowupOutcome, LandedHow, ProposalState};
+use bosun_core::proposal::{FollowupOutcome, LandedHow, ProposalState, SubjectKind};
 use bosun_core::{Outcome, TouchKind};
-use bosun_store::{Guard, ItemHistory, ProposalRow, ProposalStep, ToolRow, UsageRow, Write};
+use bosun_store::{
+    AttemptTimingRow, Guard, ItemHistory, ProposalRow, ProposalStep, StepSum, ToolRow, UsageRow,
+    Write,
+};
 use serde_json::Value;
 
 use super::{
     DIR_READ_BYTES_PER_CLOSED_ITEM, Decision, DetectorStanding, decision, measure, standings,
 };
-use crate::detect::{FILE_READ_ACROSS_RUNS, FILE_REREAD_IN_SESSION, Finding, Thresholds, detect};
+use crate::detect::{
+    FILE_READ_ACROSS_RUNS, FILE_REREAD_IN_SESSION, Finding, SLOW_STEP, Thresholds, detect,
+};
 use crate::exact::Scope;
 use crate::metrics::Inputs;
 use crate::metrics::tests::{T, call, closed, inputs, message, tokens};
@@ -433,6 +438,48 @@ fn too_few_sessions_after_the_landing_is_insufficient_not_moved() {
     let m = measured(followup(&proposal, &before_rows, &after, LAST));
     assert_eq!(m.outcome, FollowupOutcome::Insufficient);
     assert_eq!(m.after_value, None);
+}
+
+#[test]
+fn a_slow_steps_followup_measures_the_median_without_a_file_guard() {
+    fn timed(rows: &mut Rows, times: &[Option<u64>]) {
+        for (history, &ms) in rows.histories.iter_mut().zip(times) {
+            history.runs[0].started_ms = rows.from_ms + 1;
+            history.timings.push(AttemptTimingRow {
+                attempt: 1,
+                total_ms: 100_000,
+                steps: ms
+                    .into_iter()
+                    .map(|elapsed_ms| StepSum {
+                        step: "setup".to_owned(),
+                        nested: true,
+                        spans: 1,
+                        elapsed_ms,
+                        git: 0,
+                    })
+                    .collect(),
+            });
+        }
+    }
+
+    let mut before = Rows::new(REPO, T);
+    before.closed(5);
+    timed(&mut before, &[Some(16_000); 5]);
+    let mut proposal = landed(&finding(&before, SLOW_STEP.id, "setup (nested)"));
+    proposal.subject_kind = SubjectKind::Step;
+
+    let mut after = Rows::new(REPO, LANDED);
+    after.closed(5);
+    let times = [Some(4_000), Some(6_000), Some(8_000), Some(10_000), None];
+    timed(&mut after, &times[..4]);
+    assert!(followup(&proposal, &before, &after, DUE).is_none());
+
+    after.histories.iter_mut().for_each(|h| h.timings.clear());
+    timed(&mut after, &times);
+    let m = measured(followup(&proposal, &before, &after, DUE));
+    assert_eq!((m.after_value, m.after_sample), (Some(7_000), 4));
+    assert_eq!(m.guard, None);
+    assert_eq!(m.outcome, FollowupOutcome::Reached);
 }
 
 /// A detector whose measured proposals rarely moved, or which the user mostly dismissed, is a

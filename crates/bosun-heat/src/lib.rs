@@ -22,9 +22,9 @@
 //!
 //! [`detect`] runs the detectors of heat (#11 D) over the same rows: deterministic rules, each
 //! with a threshold and a named remedy class, silent below a minimum sample: D1-D3 over the
-//! files read, F1, F2, R1, V1, B1 and A1 over the items' histories (flaky tests, refused calls,
-//! slow verdicts, budget stops, items that needed another attempt), C1, N1 and U1 over the
-//! context, X1, T1 and M1 over the tool calls.
+//! files read, F1, F2, R1, V1, S1, B1 and A1 over the items' histories (flaky tests, refused
+//! calls, slow verdicts, slow loop steps, budget stops, items that needed another attempt),
+//! C1, N1 and U1 over the context, X1, T1 and M1 over the tool calls.
 //!
 //! [`reconcile`] turns one evaluation's findings into the writes of heat's proposals: a
 //! finding is a proposal at the second evaluation that saw a newly finished session of its
@@ -57,9 +57,9 @@ pub use detect::{
     FINDING_BY_DIRECTORY, FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE, FailedItem,
     FileEvidence, Finding, INSTRUCTION_FILES, ITEMS_WITH_FAILED_ATTEMPTS, Insufficient,
     MEDIA_SHARE, MIN_PARSER_VERSION, MediaEvidence, NO_TOOL_FIGURES, REINGEST_NEEDED,
-    REPEATED_COMMAND, SLOW_VERDICT, START_CONTEXT, SlowRun, StartEvidence, TOOL_PROVIDER,
-    TOOL_WALL_TIME, TestAttempt, TestEvidence, Thresholds, UNCHANGED_FILE_READ_BYTES,
-    UNOPENED_DOCUMENTS, VerdictEvidence, WallEvidence, detect,
+    REPEATED_COMMAND, SLOW_STEP, SLOW_VERDICT, START_CONTEXT, SlowRun, StartEvidence, StepAttempt,
+    StepEvidence, TOOL_PROVIDER, TOOL_WALL_TIME, TestAttempt, TestEvidence, Thresholds,
+    UNCHANGED_FILE_READ_BYTES, UNOPENED_DOCUMENTS, VerdictEvidence, WallEvidence, detect,
 };
 pub use estimate::{BYTES_PER_TOKEN, estimates};
 pub use evaluate::{Evaluation, SETTLE_MS, WINDOW_MS, evaluate, newest_session};

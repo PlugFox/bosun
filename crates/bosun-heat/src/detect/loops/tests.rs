@@ -1,14 +1,16 @@
 //! The loop detectors over synthetic item histories built in memory (the builders of
 //! `metrics::tests`), in `/fixture/demo` over a 14-day window, without a store and without a
-//! message: the run sessions are 0, so the minimum sample is the closed items alone.
+//! message: the run sessions are 0, so only closed items and timed attempts make a sample.
 
 use bosun_core::{Attempt, AttemptState, Outcome, RunResult};
-use bosun_store::{AttemptRow, DenialRow, DenialSource, ItemHistory, VerdictRow};
+use bosun_store::{
+    AttemptRow, AttemptTimingRow, DenialRow, DenialSource, ItemHistory, StepSum, VerdictRow,
+};
 
 use crate::detect::{
     BUDGET_STOPS, DENIED_TARGET_ACROSS_ITEMS, Detection, Detector, Evidence,
     FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE, Finding, ITEMS_WITH_FAILED_ATTEMPTS,
-    SLOW_VERDICT, Thresholds, detect, value_of,
+    SLOW_STEP, SLOW_VERDICT, StepAttempt, StepEvidence, Thresholds, detect, value_of,
 };
 use crate::exact::Scope;
 use crate::metrics::tests::{T, closed, inputs, transition};
@@ -98,6 +100,23 @@ fn verdict(items: &mut [ItemHistory], n: u32, command: &str, duration_ms: u64, r
         verdict_line: None,
         tail: None,
     });
+}
+
+fn timing(attempt: u32, total_ms: u64, steps: &[(&str, bool, u64)]) -> AttemptTimingRow {
+    AttemptTimingRow {
+        attempt,
+        total_ms,
+        steps: steps
+            .iter()
+            .map(|&(name, nested, elapsed_ms)| StepSum {
+                step: name.to_owned(),
+                nested,
+                elapsed_ms,
+                spans: 2,
+                git: 0,
+            })
+            .collect(),
+    }
 }
 
 /// An arrow of `local:demo#n` to `needs_you` for its budget, in the window (it was resumed and
@@ -359,6 +378,173 @@ fn a_verdict_slower_than_the_threshold_fires() {
     budget_stop(&mut scene, 1);
     let detection = run(&scene);
     assert!(detection.findings.is_empty(), "{:#?}", detection.findings);
+}
+
+fn slow_closes(wall_ms: u64) -> Vec<ItemHistory> {
+    let mut scene = items(6);
+    for (history, elapsed_ms) in scene.iter_mut().zip([12, 14, 15, 17, 18, 20]) {
+        history.timings.push(timing(
+            1,
+            wall_ms,
+            &[("worktree close", false, elapsed_ms * 1000)],
+        ));
+    }
+    scene
+}
+
+#[test]
+fn a_step_slow_in_every_attempt_fires_with_its_median_and_its_slowest_attempts() {
+    let scene = slow_closes(300_000);
+    let detection = run(&scene);
+    let found = of(&detection, SLOW_STEP);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let finding = found[0];
+    assert_eq!(
+        (finding.subject_kind, finding.subject.as_str()),
+        ("step", "worktree close")
+    );
+    assert_eq!(finding.detector.remedy, "faster_loop_step");
+    assert_eq!(finding.detector.metric, "step_ms_per_attempt");
+    assert_eq!(finding.detector.unit, "ms_per_attempt");
+    assert_eq!(
+        (finding.value, finding.threshold, finding.target),
+        (16_000, 10_000, 8_000)
+    );
+    assert_eq!((finding.sample, finding.sample_unit), (6, "attempt"));
+    assert_eq!(
+        (finding.impact_bytes, finding.impact_eqv_estimate),
+        (0, None)
+    );
+    assert_eq!(
+        finding.evidence,
+        Evidence::Steps(StepEvidence {
+            total_ms: 96_000,
+            share_ppm: 53_333,
+            attempts: [(6, 20_000), (5, 18_000), (4, 17_000)]
+                .map(|(n, ms)| StepAttempt {
+                    item: id(n),
+                    attempt: 1,
+                    ms
+                })
+                .to_vec(),
+        })
+    );
+    assert_eq!(
+        finding.evidence.lines(),
+        [
+            "96000 ms in the window (53333 ppm of wall time excluding parks)".to_owned(),
+            format!("{} attempt 1: 20000 ms", id(6)),
+            format!("{} attempt 1: 18000 ms", id(5)),
+            format!("{} attempt 1: 17000 ms", id(4)),
+        ]
+    );
+}
+
+#[test]
+fn a_slow_step_under_one_percent_of_the_wall_time_is_silent() {
+    let detection = run(&slow_closes(3_600_000));
+    assert!(of(&detection, SLOW_STEP).is_empty(), "{detection:#?}");
+    assert!(
+        !detection
+            .insufficient
+            .iter()
+            .any(|i| i.detector == SLOW_STEP.id)
+    );
+}
+
+#[test]
+fn the_session_and_the_verdict_are_never_a_slow_step() {
+    let mut scene = items(5);
+    for history in &mut scene {
+        history.timings.push(timing(
+            1,
+            300_000,
+            &[
+                ("session", false, 120_000),
+                ("verdict", false, 60_000),
+                ("base verdict", true, 59_000),
+                ("parked", false, 30_000),
+                ("store write", false, 11_000),
+            ],
+        ));
+    }
+    let detection = run(&scene);
+    assert!(of(&detection, SLOW_STEP).is_empty(), "{detection:#?}");
+    assert!(
+        !detection
+            .insufficient
+            .iter()
+            .any(|i| i.detector == SLOW_STEP.id)
+    );
+}
+
+#[test]
+fn only_the_largest_slow_step_of_a_group_is_reported() {
+    let mut scene = items(6);
+    for (i, history) in scene.iter_mut().enumerate() {
+        let mut steps = vec![("claim", false, 15_000), ("setup", false, 16_000)];
+        if i < 4 {
+            steps.push(("setup", true, 25_000));
+        }
+        if i < 2 {
+            steps.push(("worktree close", false, 50_000));
+        }
+        history.timings.push(timing(1, 300_000, &steps));
+    }
+    let detection = run(&scene);
+    let found = of(&detection, SLOW_STEP);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].subject, "setup (nested)");
+    assert_eq!((found[0].value, found[0].sample), (25_000, 4));
+
+    let table = bosun_core::default_table();
+    let inputs = inputs(&table, &[], &[], &scene, &[]);
+    let measure = value_of(SLOW_STEP.id, &inputs, scope(), "claude", "setup (nested)").unwrap();
+    assert_eq!((measure.value, measure.sample), (25_000, 4));
+    assert!(measure.sufficient);
+}
+
+#[test]
+fn fewer_than_five_timed_attempts_are_insufficient_for_a_slow_step() {
+    let scene = slow_closes(300_000);
+    let detection = run(&scene[..4]);
+    assert!(of(&detection, SLOW_STEP).is_empty(), "{detection:#?}");
+    assert!(
+        detection
+            .insufficient
+            .iter()
+            .any(|i| i.detector == SLOW_STEP.id)
+    );
+}
+
+#[test]
+fn only_outermost_parks_are_removed_from_the_wall_time() {
+    let mut scene = items(1);
+    for attempt in 1..=5 {
+        attempt_at(&mut scene, 1, attempt, T + DAY);
+        scene[0].timings.push(timing(
+            attempt,
+            3_600_000,
+            &[
+                ("parked", false, 2_600_000),
+                ("parked", true, 20_000),
+                ("claim", false, 10_000),
+            ],
+        ));
+    }
+    attempt_at(&mut scene, 1, 6, T - DAY);
+    scene[0]
+        .timings
+        .push(timing(6, 3_600_000, &[("claim", false, 60_000)]));
+
+    let detection = run(&scene);
+    let found = of(&detection, SLOW_STEP);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!((found[0].value, found[0].sample), (10_000, 5));
+    let Evidence::Steps(evidence) = &found[0].evidence else {
+        panic!("{:#?}", found[0].evidence);
+    };
+    assert_eq!((evidence.total_ms, evidence.share_ppm), (50_000, 10_000));
 }
 
 /// An item flaky in its attempts 1 and 2 before the window, then resumed in it: only the attempt

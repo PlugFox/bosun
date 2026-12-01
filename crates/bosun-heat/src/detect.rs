@@ -6,13 +6,13 @@
 //! - Only `run` sessions trigger; interactive ones are shown in the metrics and never count.
 //! - Below the minimum sample (fewer than [`Thresholds::min_closed_items`] closed items and
 //!   fewer than [`Thresholds::min_run_sessions`] run sessions) a detector answers
-//!   [`Insufficient`] and stays silent.
-//! - The trigger, the target and the evidence are exact (counts and bytes);
+//!   [`Insufficient`] and stays silent. S1 has its own minimum of timed attempts.
+//! - The trigger, the target and the evidence are exact (counts, bytes and milliseconds);
 //!   [`Finding::impact_eqv_estimate`] is an estimate, for ranking and display only.
 //!
-//! The file detectors (D1, D2, D3) are in [`files`]; the loop detectors (F1, F2, R1, V1, B1,
-//! A1: flaky tests, refused calls, slow verdicts, budget stops, items that needed another
-//! attempt) in [`loops`]; the context detectors
+//! The file detectors (D1, D2, D3) are in [`files`]; the loop detectors (F1, F2, R1, V1, S1,
+//! B1, A1: flaky tests, refused calls, slow verdicts, slow loop steps, budget stops, items
+//! that needed another attempt) in [`loops`]; the context detectors
 //! (C1 the start context, N1 the cost of finding by directory, U1 the documents nobody opened)
 //! in [`context`]; the tool detectors (X1 a command run verbatim again and again, T1 the wall
 //! time per tool, M1 the media share), over the columns of parser version 4, in [`tools`].
@@ -118,6 +118,15 @@ pub const SLOW_VERDICT: Detector = Detector {
     unit: "runs",
 };
 
+/// S1 (#340): a loop step with a high median time and a significant share of the wall time.
+pub const SLOW_STEP: Detector = Detector {
+    id: "slow_step",
+    version: 1,
+    remedy: "faster_loop_step",
+    metric: "step_ms_per_attempt",
+    unit: "ms_per_attempt",
+};
+
 /// B1 (#210): items stopped by their budget cap (a detector of its own, for its own metric).
 pub const BUDGET_STOPS: Detector = Detector {
     id: "budget_stops",
@@ -195,7 +204,7 @@ pub const MEDIA_SHARE: Detector = Detector {
 };
 
 /// Every detector, in the order of their findings: the byte detectors first.
-const DETECTORS: [Detector; 15] = [
+const DETECTORS: [Detector; 16] = [
     FILE_READ_ACROSS_RUNS,
     FILE_REREAD_IN_SESSION,
     UNCHANGED_FILE_READ_BYTES,
@@ -203,6 +212,7 @@ const DETECTORS: [Detector; 15] = [
     FLAKY_TESTS_IN_ONE_MODULE,
     DENIED_TARGET_ACROSS_ITEMS,
     SLOW_VERDICT,
+    SLOW_STEP,
     BUDGET_STOPS,
     ITEMS_WITH_FAILED_ATTEMPTS,
     FINDING_BY_DIRECTORY,
@@ -235,6 +245,12 @@ pub struct Thresholds {
     pub v1_slow_ms: u64,
     /// V1: the slow or timed-out runs of one verdict command.
     pub v1_runs: u64,
+    /// S1: the median time of a loop step per attempt, in ms, ...
+    pub s1_ms: u64,
+    /// ... its minimum share of the group's wall time excluding parks, in ppm, ...
+    pub s1_share_ppm: u64,
+    /// ... and the minimum number of timed attempts in the group.
+    pub s1_min_attempts: u64,
     /// B1: the items stopped by their budget cap.
     pub b1_items: u64,
     /// A1: the items with a failed attempt.
@@ -289,6 +305,9 @@ impl Default for Thresholds {
             r1_items: 2,
             v1_slow_ms: 600_000,
             v1_runs: 2,
+            s1_ms: 10_000,
+            s1_share_ppm: 10_000,
+            s1_min_attempts: 5,
             b1_items: 2,
             a1_items: 2,
             c1_tokens: 30_000,
@@ -344,6 +363,8 @@ pub enum Evidence {
     Denials(DenialEvidence),
     /// V1: the slow verdict runs.
     Verdicts(VerdictEvidence),
+    /// S1: the time spent in the step and the slowest attempts.
+    Steps(StepEvidence),
     /// B1: the items stopped by their budget.
     Budget(BudgetEvidence),
     /// A1: the items with a failed attempt, and those attempts.
@@ -447,6 +468,24 @@ pub struct SlowRun {
     pub duration_ms: Option<u64>,
     /// `pass`, `fail`, `timeout` or `unready`; `None` while it runs.
     pub result: Option<&'static str>,
+}
+
+/// The time spent in one step in the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepEvidence {
+    pub total_ms: u128,
+    /// The step's share of the group's wall time excluding parks, rounded down in ppm.
+    pub share_ppm: u128,
+    /// Up to three attempts, slowest first, ties by item and attempt number.
+    pub attempts: Vec<StepAttempt>,
+}
+
+/// The time spent in the step in one attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepAttempt {
+    pub item: String,
+    pub attempt: u32,
+    pub ms: u64,
 }
 
 /// The items stopped by their budget cap.
@@ -578,6 +617,19 @@ impl Evidence {
                     )
                 }));
                 more(&mut lines, verdicts.runs_total, verdicts.runs.len(), "runs");
+                lines
+            }
+            Self::Steps(steps) => {
+                let mut lines = vec![format!(
+                    "{} ms in the window ({} ppm of wall time excluding parks)",
+                    steps.total_ms, steps.share_ppm
+                )];
+                lines.extend(
+                    steps
+                        .attempts
+                        .iter()
+                        .map(|a| format!("{} attempt {}: {} ms", a.item, a.attempt, a.ms)),
+                );
                 lines
             }
             Self::Budget(budget) => {
@@ -844,8 +896,8 @@ pub(crate) struct Measure {
     pub(crate) value: u64,
     /// The sample the value is over, in the detector's sample unit.
     pub(crate) sample: u64,
-    pub(crate) closed_items: u64,
-    pub(crate) run_sessions: u64,
+    /// Whether the group has enough rows for the follow-up.
+    pub(crate) sufficient: bool,
 }
 
 /// The metric of the detector `detector_id` for `subject` in the group of `provider` in
@@ -887,19 +939,19 @@ pub(crate) fn value_of(
         return Some(Measure {
             value,
             sample,
-            closed_items: groups.values().map(|g| g.closed_items).sum(),
-            run_sessions: sample,
+            sufficient: sample >= thresholds.min_run_sessions
+                || groups.values().map(|g| g.closed_items).sum::<u64>()
+                    >= thresholds.min_closed_items,
         });
     }
     if tools::is_tool(detector) {
         // A group of an older parser counts as one without a sample: its follow-up waits, then
         // records `insufficient`. Closed items do not make a tool detector's sample.
-        let current = context.tools.current();
         return Some(Measure {
             value: tools::value(detector, &context, subject),
             sample: tools::sample(&context).0,
-            closed_items: 0,
-            run_sessions: if current { context.run_sessions } else { 0 },
+            sufficient: context.tools.current()
+                && context.run_sessions >= thresholds.min_run_sessions,
         });
     }
     let (value, sample) = if context::is_context(detector) {
@@ -917,7 +969,7 @@ pub(crate) fn value_of(
     } else if loops::is_loop(detector) {
         (
             loops::value(detector, &context, subject),
-            loops::sample(&context).0,
+            loops::sample(detector, &context, subject).0,
         )
     } else {
         (
@@ -928,8 +980,12 @@ pub(crate) fn value_of(
     Some(Measure {
         value,
         sample,
-        closed_items: context.closed_items,
-        run_sessions: context.run_sessions,
+        sufficient: if detector == SLOW_STEP {
+            loops::s1_sufficient(&context)
+        } else {
+            context.closed_items >= thresholds.min_closed_items
+                || context.run_sessions >= thresholds.min_run_sessions
+        },
     })
 }
 
@@ -1004,6 +1060,8 @@ pub fn detect(inputs: &Inputs<'_>, scope: Scope<'_>, thresholds: &Thresholds) ->
             } else if context::is_context(detector) {
                 let sessions = context::sample(detector, &context, start).0;
                 (sessions >= thresholds.min_run_sessions, None)
+            } else if detector == SLOW_STEP {
+                (loops::s1_sufficient(&context), None)
             } else {
                 (sufficient, None)
             };

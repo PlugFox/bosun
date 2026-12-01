@@ -323,7 +323,7 @@ fn a_window_below_the_minimum_sample_fires_nothing() {
     };
     // The file detectors first; the loop detectors (`detect::loops`), the context ones
     // (`detect::context`) and the tool ones (`detect::tools`) are silent too.
-    assert_eq!(detection.insufficient.len(), 15, "{detection:#?}");
+    assert_eq!(detection.insufficient.len(), 16, "{detection:#?}");
     assert_eq!(
         detection.insufficient[..3],
         [
@@ -345,7 +345,7 @@ fn a_window_below_the_minimum_sample_fires_nothing() {
             .iter()
             .all(|i| i.detector != FILE_REREAD_IN_SESSION.id)
     );
-    assert_eq!(detection.insufficient.len(), 14);
+    assert_eq!(detection.insufficient.len(), 15);
 
     // One more run session reaches the minimum.
     rows.run("s10");
@@ -360,14 +360,17 @@ fn a_window_below_the_minimum_sample_fires_nothing() {
         d2.iter().any(|f| f.subject == "docs/big.md"),
         "{detection:#?}"
     );
-    // But U1, which has no listing of the documents here.
+    // S1 still has no timed attempts, and U1 has no document listing.
     assert_eq!(
         detection
             .insufficient
             .iter()
             .map(|i| i.detector)
             .collect::<Vec<_>>(),
-        [crate::detect::UNOPENED_DOCUMENTS.id]
+        [
+            crate::detect::SLOW_STEP.id,
+            crate::detect::UNOPENED_DOCUMENTS.id
+        ]
     );
 
     let detection = rows.detect(&off);

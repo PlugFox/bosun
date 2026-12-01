@@ -47,7 +47,7 @@ use bosun_core::{PathStyle, style_of};
 use bosun_store::{Guard, ProposalRow, ProposalStep, Write};
 use serde_json::{Map, Value};
 
-use crate::detect::{FILE_READ_ACROSS_RUNS, Measure, Thresholds, read_bytes, value_of};
+use crate::detect::{FILE_READ_ACROSS_RUNS, read_bytes, value_of};
 use crate::exact::Scope;
 use crate::metrics::Inputs;
 
@@ -123,12 +123,6 @@ fn models(inputs: &Inputs<'_>, scope: Scope<'_>, provider: &str) -> BTreeSet<Str
         .collect()
 }
 
-/// Whether a group's sample is below the detectors' minimum.
-fn short(measure: &Measure) -> bool {
-    let min = Thresholds::default();
-    measure.closed_items < min.min_closed_items && measure.run_sessions < min.min_run_sessions
-}
-
 /// The follow-up of the `landed` proposal `proposal` at `now_ms`: its `Measured` step, or
 /// `None` while it is not due or waits for a sample (and for any other state). `before` holds
 /// the rows of the frozen window, `after` those of the after window (see the module
@@ -189,7 +183,7 @@ pub fn measure(
         Some((0, 0))
     };
 
-    let Some((guard_baseline, guard_after)) = guard.filter(|_| !short(&a)) else {
+    let Some((guard_baseline, guard_after)) = guard.filter(|_| a.sufficient) else {
         if !final_call {
             return None;
         }

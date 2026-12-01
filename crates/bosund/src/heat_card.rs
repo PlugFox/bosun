@@ -40,6 +40,30 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// A duration in hours, minutes and seconds, retaining any subsecond milliseconds.
+fn duration(ms: u128) -> String {
+    if ms < 1000 {
+        return format!("{ms} ms");
+    }
+    let seconds = ms / 1000;
+    let remainder = ms % 1000;
+    let fraction = if remainder == 0 {
+        String::new()
+    } else {
+        format!(".{remainder:03}")
+    };
+    match seconds {
+        1..60 => format!("{seconds}{fraction}s"),
+        60..3600 => format!("{}m {:02}{fraction}s", seconds / 60, seconds % 60),
+        _ => format!(
+            "{}h {:02}m {:02}{fraction}s",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+    }
+}
+
 /// The draft of proposal `row` whose subject is shown as `subject` (as `heat.list` shows it):
 /// its idempotence key (`proposal:<key>`), its title and its body.
 pub(crate) fn draft(row: &ProposalRow, subject: &str) -> (String, String, String) {
@@ -82,6 +106,15 @@ pub(crate) fn draft(row: &ProposalRow, subject: &str) -> (String, String, String
         row.target_value,
         if row.estimate { "estimate" } else { "exact" }
     ));
+    // Mutant (`mutant_heat_card_without_saving`): the draft leaves out the expected saving.
+    if row.unit == "ms_per_attempt" && !bosun_mutant::mutant!("mutant_heat_card_without_saving") {
+        let per_attempt = i128::from(row.baseline_value) - i128::from(row.target_value);
+        let saving_ms = u128::try_from(per_attempt).unwrap_or_default() * u128::from(row.sample);
+        lines.push(format!(
+            "- Expected saving: {} over the window's {} attempts, if the target is reached (exact, from the stored rows)",
+            duration(saving_ms), row.sample
+        ));
+    }
     lines.push(format!(
         "- Window: {} to {} (UTC), sample {}",
         date(row.window_from_ms),
@@ -312,6 +345,27 @@ mod tests {
             dismiss_reason: None,
             followup_posted_ms: None,
         }
+    }
+
+    #[test]
+    fn a_draft_of_a_time_metric_names_its_expected_saving() {
+        let mut row = row();
+        let (_, _, body) = draft(&row, &row.subject);
+        assert!(!body.contains("Expected saving"), "{body}");
+
+        row.unit = "ms_per_attempt".to_owned();
+        row.baseline_value = 16_000;
+        row.target_value = 8_000;
+        row.sample = 12;
+        let (_, _, body) = draft(&row, "worktree close");
+        let mut lines = body.lines();
+        assert!(lines.any(|line| line.starts_with("- Metric: ")), "{body}");
+        assert_eq!(
+            lines.next(),
+            Some(
+                "- Expected saving: 1m 36s over the window's 12 attempts, if the target is reached (exact, from the stored rows)"
+            )
+        );
     }
 
     /// #252: the body names its proposal on a line of its own (what links the landing), carries

@@ -114,18 +114,21 @@ pub enum SubjectKind {
     ToolTarget,
     /// A command line.
     Command,
+    /// A timed step in the attempt loop, by name and nesting.
+    Step,
     /// The whole repository.
     Repo,
 }
 
 impl SubjectKind {
     /// Every kind.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::File,
         Self::Dir,
         Self::Test,
         Self::ToolTarget,
         Self::Command,
+        Self::Step,
         Self::Repo,
     ];
 
@@ -138,6 +141,7 @@ impl SubjectKind {
             Self::Test => "test",
             Self::ToolTarget => "tool_target",
             Self::Command => "command",
+            Self::Step => "step",
             Self::Repo => "repo",
         }
     }

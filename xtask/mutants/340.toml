@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_heat_s1_counts_session"
+breaks = "S1 treats the session as a slow attempt step."
+package = "bosun-heat"
+test = "detect::loops::tests::the_session_and_the_verdict_are_never_a_slow_step"
+
+[[mutant]]
+name = "mutant_heat_s1_ignores_share"
+breaks = "S1 skips the wall time share threshold."
+package = "bosun-heat"
+test = "detect::loops::tests::a_slow_step_under_one_percent_of_the_wall_time_is_silent"
+
+[[mutant]]
+name = "mutant_heat_s1_reports_every_step"
+breaks = "S1 reports every qualifying step in the group."
+package = "bosun-heat"
+test = "detect::loops::tests::only_the_largest_slow_step_of_a_group_is_reported"
+
+[[mutant]]
+name = "mutant_heat_card_without_saving"
+breaks = "The draft omits the expected saving of a time metric."
+package = "bosund"
+test = "heat_card::tests::a_draft_of_a_time_metric_names_its_expected_saving"

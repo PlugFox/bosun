@@ -1237,6 +1237,90 @@ async fn a_tick_publishes_what_its_evaluation_promoted() {
     world.close().await;
 }
 
+#[tokio::test]
+async fn slow_attempt_steps_become_a_draft_with_their_expected_saving() {
+    use bosun_core::proposal::SubjectKind;
+    use bosun_heat::SETTLE_MS;
+    use bosun_store::{AttemptTiming, StepSum};
+
+    let world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let served = &world.state.identities["b"];
+    let repo = served.repos.snapshot().list[0].1.key.clone();
+    let now = crate::overview::now_ms();
+    let start = now - DAY;
+    let mut writes = Vec::new();
+    for n in 1..=5 {
+        let item = Item::new(ItemId::new(format!("beta#{n}")));
+        let claimed = step(&item, &Event::Claim, &Ctx::at(start)).unwrap();
+        let running = step(&claimed.item, &Event::ClaimConfirmed, &Ctx::at(start + 1)).unwrap();
+        writes.extend([
+            Write::Item(NewItem {
+                item: item.id.clone(),
+                name: "beta".to_owned(),
+                repo: repo.clone(),
+                card_key: Some(n.to_string()),
+                at_ms: start,
+            }),
+            Write::Transition {
+                stepped: claimed,
+                at_ms: start,
+            },
+            Write::Transition {
+                stepped: running,
+                at_ms: start + 1,
+            },
+            Write::Run(RunStart {
+                item: item.id.clone(),
+                attempt: 1,
+                spawn: 1,
+                mode: SpawnMode::Fresh,
+                provider: "claude".to_owned(),
+                session_key: session(n),
+                started_ms: start + 2,
+                start_sha: None,
+                effort: None,
+                preset: None,
+            }),
+            Write::AttemptTiming(AttemptTiming {
+                item: item.id,
+                attempt: 1,
+                total_ms: 300_000,
+                at_ms: start + 300_000,
+                steps: vec![StepSum {
+                    step: "worktree close".to_owned(),
+                    nested: false,
+                    spans: 1,
+                    elapsed_ms: 16_000,
+                    git: 0,
+                }],
+            }),
+        ]);
+    }
+    served.store.writer().write(writes).await.unwrap();
+
+    let first = served.heat.tick("b", now).await;
+    assert_eq!(first[0].1.sightings, 1, "{first:?}");
+    end_session_at(&world, 0, now).await;
+    let second = served.heat.tick("b", now + SETTLE_MS).await;
+    assert_eq!(second[0].1.promoted, 1, "{second:?}");
+
+    let listed = only(&world).await;
+    let stored = row(&world, "b", listed["key"].as_str().unwrap()).await;
+    assert_eq!(stored.subject_kind, SubjectKind::Step);
+    assert_eq!(
+        (stored.baseline_value, stored.target_value, stored.sample),
+        (16_000, 8_000, 5)
+    );
+    let cards = cards(&world, "beta");
+    assert_eq!(cards.len(), 1, "{}", world.board("beta"));
+    assert!(
+        cards[0]
+            .body
+            .contains("- Expected saving: 40s over the window's 5 attempts")
+    );
+    world.close().await;
+}
+
 /// Creates a card on repository `repo`'s local-file board, as the planner would; its number.
 fn add_card(world: &World, repo: &str, title: &str) -> u64 {
     use bosun_queue::Queue;

@@ -1,19 +1,21 @@
 //! The loop detectors, over the items' histories rather than the transcripts: F1 and F2 (#44 D,
 //! flaky tests that share state), R1 (#210, a target the permission lists refuse across items),
-//! V1 (#210, slow or timed-out verdict runs), B1 (#210, items stopped by their budget) and A1
-//! (#11 D, items that needed another attempt).
+//! V1 (#210, slow or timed-out verdict runs), S1 (#340, slow loop steps), B1 (#210, items
+//! stopped by their budget) and A1 (#11 D, items that needed another attempt).
 //!
 //! - An item belongs to the provider of its last session, as [`closed_items`] decides; an item
 //!   without a session is skipped. An item counts when it has an arrow in the window; of it, a
-//!   flaky test and a denial count when their attempt started in the window (its attempt row's
-//!   start, or else its first session's; an attempt of neither does not count), so the attempts
+//!   flaky test, a denial and a timing count when their attempt started in the window (its
+//!   attempt row's start, or else its first session's), so the attempts
 //!   of an item resumed after a fix landed do not count again in the follow-up's window; a
 //!   verdict run when it started in the window; a budget stop when its arrow to `needs_you` is
 //!   in the window; a failed attempt (stored state `fail` or `timeout`) when it started in the
 //!   window. `pass` and `flaky` passed, `killed` and `limited` were parks that resume the same
 //!   attempt, the other states are in flight: none of them is a failed attempt.
-//! - Every value is an exact count, over the group's closed items: a loop finding has no bytes
-//!   (`impact_bytes` 0, no estimate), so it ranks after every byte detector.
+//! - S1 measures the median step time over attempts with the step. The group's timed attempts
+//!   supply the minimum sample and the wall time, less time parked at the outermost level.
+//! - A loop finding has no bytes (`impact_bytes` 0, no estimate), so it ranks after every byte
+//!   detector.
 //! - What a subject names is scrubbed here ([`bosun_core::publish::scrub`]: invisible
 //!   characters out, then redacted, #138; then cut to [`SUBJECT_CAP`] bytes): no raw refused
 //!   target, refusal or verdict command reaches a finding, not even a token split by a zero-width
@@ -21,17 +23,19 @@
 //!
 //! [`closed_items`]: crate::metrics::closed_items
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use bosun_core::proposal::SubjectKind;
 use bosun_core::publish::{redact, scrub};
 use bosun_core::{AttemptState, RunResult};
-use bosun_store::{DenialSource, ItemHistory};
+use bosun_store::{AttemptTimingRow, DenialSource, ItemHistory};
 
 use super::{
     AttemptsEvidence, BUDGET_STOPS, BudgetEvidence, Context, DENIED_TARGET_ACROSS_ITEMS,
     DenialEvidence, Detector, Evidence, FLAKY_TEST_ACROSS_ATTEMPTS, FLAKY_TESTS_IN_ONE_MODULE,
-    FailedItem, Finding, ITEMS_WITH_FAILED_ATTEMPTS, MAX_SESSIONS, SLOW_VERDICT, SlowRun,
-    TestAttempt, TestEvidence, VerdictEvidence,
+    FailedItem, Finding, ITEMS_WITH_FAILED_ATTEMPTS, MAX_SESSIONS, SLOW_STEP, SLOW_VERDICT,
+    SlowRun, StepAttempt, StepEvidence, TestAttempt, TestEvidence, VerdictEvidence,
 };
 use crate::exact::Scope;
 
@@ -51,6 +55,14 @@ struct Verdict<'a> {
     result: Option<RunResult>,
 }
 
+/// One step's elapsed time in an attempt.
+#[derive(Debug, Clone, Copy)]
+struct Step<'a> {
+    item: &'a str,
+    attempt: u32,
+    ms: u64,
+}
+
 /// What the loop detectors count of one group's items.
 #[derive(Debug, Default)]
 pub(crate) struct LoopRows<'a> {
@@ -62,6 +74,11 @@ pub(crate) struct LoopRows<'a> {
     denials: BTreeMap<String, BTreeMap<&'a str, u64>>,
     /// Per redacted verdict command, its runs in the window.
     verdicts: BTreeMap<String, Vec<Verdict<'a>>>,
+    /// Per step subject (including nesting), its timings in the window.
+    steps: BTreeMap<String, Vec<Step<'a>>>,
+    timed_attempts: u64,
+    /// Timed attempts' wall time, less their outermost parked steps.
+    active_ms: u128,
     /// The items with an arrow to `needs_you` for their budget in the window.
     budget: BTreeSet<&'a str>,
     /// Per item, its failed attempts of the window.
@@ -214,6 +231,9 @@ impl<'a> LoopRows<'a> {
                     result: verdict.result,
                 });
         }
+        for timing in history.timings.iter().filter(|t| counted(t.attempt)) {
+            self.add_timing(item, timing);
+        }
         let budget = history.transitions.iter().any(|t| {
             t.to == "needs_you" && t.to_detail.as_deref() == Some("budget") && in_range(t.ts_ms)
         });
@@ -244,11 +264,42 @@ impl<'a> LoopRows<'a> {
         Some((repo, provider))
     }
 
+    fn add_timing(&mut self, item: &'a str, timing: &AttemptTimingRow) {
+        self.timed_attempts += 1;
+        let mut active_ms = timing.total_ms;
+        for step in &timing.steps {
+            match step.step.as_str() {
+                "parked" => {
+                    if !step.nested {
+                        active_ms = active_ms.saturating_sub(step.elapsed_ms);
+                    }
+                    continue;
+                }
+                "verdict" | "base verdict" | "store write" => continue,
+                // Mutant (`mutant_heat_s1_counts_session`): the session is a subject.
+                "session" if !bosun_mutant::mutant!("mutant_heat_s1_counts_session") => continue,
+                _ => {}
+            }
+            let subject = if step.nested {
+                format!("{} (nested)", step.step)
+            } else {
+                step.step.clone()
+            };
+            self.steps.entry(subject).or_default().push(Step {
+                item,
+                attempt: timing.attempt,
+                ms: step.elapsed_ms,
+            });
+        }
+        self.active_ms += u128::from(active_ms);
+    }
+
     /// Whether nothing was counted.
     pub(crate) fn is_empty(&self) -> bool {
         self.flaky.is_empty()
             && self.denials.is_empty()
             && self.verdicts.is_empty()
+            && self.timed_attempts == 0
             && self.budget.is_empty()
             && self.failed.is_empty()
     }
@@ -270,6 +321,11 @@ impl<'a> LoopRows<'a> {
         for (command, runs) in other.verdicts {
             self.verdicts.entry(command).or_default().extend(runs);
         }
+        for (subject, attempts) in other.steps {
+            self.steps.entry(subject).or_default().extend(attempts);
+        }
+        self.timed_attempts += other.timed_attempts;
+        self.active_ms += other.active_ms;
         self.budget.extend(other.budget);
         for (item, failed) in other.failed {
             let mine = self.failed.entry(item).or_default();
@@ -299,15 +355,36 @@ pub(crate) fn is_loop(detector: Detector) -> bool {
         FLAKY_TESTS_IN_ONE_MODULE,
         DENIED_TARGET_ACROSS_ITEMS,
         SLOW_VERDICT,
+        SLOW_STEP,
         BUDGET_STOPS,
         ITEMS_WITH_FAILED_ATTEMPTS,
     ]
     .contains(&detector)
 }
 
-/// The sample of every loop detector: the group's closed items.
-pub(crate) fn sample(context: &Context<'_, '_>) -> (u64, &'static str) {
-    (context.closed_items, "closed_item")
+/// S1's sample counts attempts with the step. Other loop detectors count closed items.
+pub(crate) fn sample(
+    detector: Detector,
+    context: &Context<'_, '_>,
+    subject: &str,
+) -> (u64, &'static str) {
+    if detector == SLOW_STEP {
+        (
+            context
+                .loops
+                .steps
+                .get(subject)
+                .map_or(0, |a| a.len() as u64),
+            "attempt",
+        )
+    } else {
+        (context.closed_items, "closed_item")
+    }
+}
+
+/// Whether the group has enough timed attempts for S1.
+pub(crate) fn s1_sufficient(context: &Context<'_, '_>) -> bool {
+    context.loops.timed_attempts >= context.thresholds.s1_min_attempts
 }
 
 /// Whether a verdict run is slow: longer than the threshold, or timed out.
@@ -318,10 +395,23 @@ fn slow(run: &Verdict<'_>, context: &Context<'_, '_>) -> bool {
             .is_some_and(|ms| ms > context.thresholds.v1_slow_ms)
 }
 
+fn slowest_first<'a>(attempts: &[Step<'a>]) -> Vec<Step<'a>> {
+    let mut sorted = attempts.to_vec();
+    sorted.sort_unstable_by_key(|a| (Reverse(a.ms), a.item, a.attempt));
+    sorted
+}
+
+/// The median of the sorted step times, rounded down to a whole millisecond.
+fn step_median(sorted: &[Step<'_>]) -> u64 {
+    let n = sorted.len();
+    u64::midpoint(sorted[(n - 1) / 2].ms, sorted[n / 2].ms)
+}
+
 /// The value of `detector` for `subject` in `context`'s group (0 for a subject it never saw):
 /// F1 the attempts the test was flaky in, F2 the most flaky tests under the prefix in one
-/// attempt, R1 the permission denials of the subject, V1 the slow runs of the command, B1 the
-/// items stopped by their budget, A1 the items with a failed attempt.
+/// attempt, R1 the permission denials of the subject, V1 the slow runs of the command, S1 the
+/// median time of the step, B1 the items stopped by their budget, A1 the items with a failed
+/// attempt.
 pub(crate) fn value(detector: Detector, context: &Context<'_, '_>, subject: &str) -> u64 {
     let rows = context.loops;
     match detector.id {
@@ -340,6 +430,10 @@ pub(crate) fn value(detector: Detector, context: &Context<'_, '_>, subject: &str
         id if id == SLOW_VERDICT.id => rows.verdicts.get(subject).map_or(0, |runs| {
             runs.iter().filter(|r| slow(r, context)).count() as u64
         }),
+        id if id == SLOW_STEP.id => rows
+            .steps
+            .get(subject)
+            .map_or(0, |attempts| step_median(&slowest_first(attempts))),
         id if id == BUDGET_STOPS.id => rows.budget.len() as u64,
         id if id == ITEMS_WITH_FAILED_ATTEMPTS.id => rows.failed.len() as u64,
         _ => 0,
@@ -353,6 +447,7 @@ pub(crate) fn run(detector: Detector, context: &Context<'_, '_>) -> Vec<Finding>
         id if id == FLAKY_TESTS_IN_ONE_MODULE.id => f2(context),
         id if id == DENIED_TARGET_ACROSS_ITEMS.id => r1(context),
         id if id == SLOW_VERDICT.id => v1(context),
+        id if id == SLOW_STEP.id => s1(context),
         id if id == BUDGET_STOPS.id => b1(context),
         id if id == ITEMS_WITH_FAILED_ATTEMPTS.id => a1(context),
         _ => Vec::new(),
@@ -367,7 +462,7 @@ fn finding(
     (value, threshold, target): (u64, u64, u64),
     evidence: Evidence,
 ) -> Finding {
-    let (sample, sample_unit) = sample(context);
+    let (sample, sample_unit) = sample(detector, context, &subject);
     Finding {
         detector,
         repo: context.repo.to_owned(),
@@ -554,6 +649,60 @@ fn v1(context: &Context<'_, '_>) -> Vec<Finding> {
         ));
     }
     out
+}
+
+/// S1: the qualifying step that took the most time in the window, ties by subject name.
+fn s1(context: &Context<'_, '_>) -> Vec<Finding> {
+    let rows = context.loops;
+    let threshold = context.thresholds.s1_ms;
+    let mut candidates = Vec::new();
+    for (subject, attempts) in &rows.steps {
+        let total_ms: u128 = attempts.iter().map(|a| u128::from(a.ms)).sum();
+        let share_ppm = (total_ms * 1_000_000)
+            .checked_div(rows.active_ms)
+            .unwrap_or(0);
+        // Mutant (`mutant_heat_s1_ignores_share`): the step's share does not gate the finding.
+        if share_ppm < u128::from(context.thresholds.s1_share_ppm)
+            && !bosun_mutant::mutant!("mutant_heat_s1_ignores_share")
+        {
+            continue;
+        }
+        let sorted = slowest_first(attempts);
+        let value = step_median(&sorted);
+        if value >= threshold {
+            candidates.push((total_ms, subject, value, share_ppm, sorted));
+        }
+    }
+    candidates.sort_unstable_by_key(|(total, subject, ..)| (Reverse(*total), *subject));
+    // Mutant (`mutant_heat_s1_reports_every_step`): every qualifying step is a finding.
+    if !bosun_mutant::mutant!("mutant_heat_s1_reports_every_step") {
+        candidates.truncate(1);
+    }
+    candidates
+        .into_iter()
+        .map(|(total_ms, subject, value, share_ppm, sorted)| {
+            let evidence = StepEvidence {
+                total_ms,
+                share_ppm,
+                attempts: sorted
+                    .into_iter()
+                    .take(3)
+                    .map(|a| StepAttempt {
+                        item: a.item.to_owned(),
+                        attempt: a.attempt,
+                        ms: a.ms,
+                    })
+                    .collect(),
+            };
+            finding(
+                context,
+                SLOW_STEP,
+                (SubjectKind::Step.as_str(), subject.clone()),
+                (value, threshold, value / 2),
+                Evidence::Steps(evidence),
+            )
+        })
+        .collect()
 }
 
 /// B1: the items of the group stopped by their budget.

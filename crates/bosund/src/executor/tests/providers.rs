@@ -21,7 +21,7 @@
 //! `session_id`, [`REPORTED`] in the scene's own lines) is the provider's, kept on the run row
 //! and resumed by, while bosun's own id names the session's files and trailer.
 
-use super::effort::{flag_of, run_to_done};
+use super::effort::{flag_of, report_of, run_to_done};
 use super::shim::{LIMIT, Reap, causes, processes};
 use super::*;
 
@@ -552,6 +552,80 @@ const OTHER: &str = "00000000-0000-4000-8000-052200000000";
 /// The init line of a session that reports `id`.
 pub(super) fn init_line(id: &str) -> String {
     format!(r#"print {{"type":"system","subtype":"init","session_id":"{id}","model":"gpt"}}"#)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_codex_cards_cost_is_read_from_its_thread() {
+    use super::control::{bodies, provider_message};
+
+    let mut scene = Scene::with_worktrees(None).await;
+    with_codex(&mut scene, true);
+    let mut card = labelled(1, &["fast"]);
+    card.body = card
+        .body
+        .replace("\n```\n", "\nbudget = { eqv = '1M' }\n```\n");
+    scene.write_board(&[card]);
+    let release = scene.path("release");
+    scene.script(
+        1,
+        &[
+            init_line(REPORTED),
+            format!("wait {}", release.display()),
+            "commit file1.txt under-budget".to_owned(),
+        ],
+    );
+    let mut events = scene.subscribe("budget_exceeded");
+    let (task, watcher) = scene.start(None);
+    wait_for("the Codex thread id", Duration::from_secs(30), async || {
+        scene.runs(1).await.first().is_some_and(|run| {
+            run.provider_session.as_deref() == Some(REPORTED) && run.session_key != REPORTED
+        })
+    })
+    .await;
+
+    // Sol's input price is half the eqv reference's. A same-named session from another
+    // provider must not add to the charge.
+    let input = 3_000_000;
+    let now = scene.clock.wall_ms();
+    let mut writes = provider_message(
+        ("codex", "gpt-6.2-sol"),
+        1,
+        REPORTED,
+        now,
+        input,
+        &scene.repo,
+    );
+    writes.extend(provider_message(
+        ("claude", bosun_core::DEFAULT_REFERENCE_MODEL),
+        2,
+        REPORTED,
+        now,
+        input,
+        &scene.repo,
+    ));
+    scene.store.writer().write(writes).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && !terminal(scene.state(1).await) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::fs::write(release, "").unwrap();
+    let state = ended(&scene, 1, Duration::from_secs(60)).await;
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::NeedsYou(Reason::Budget));
+    let figures = bodies(&mut events);
+    assert_eq!(figures.len(), 1, "{figures:?}");
+    assert_eq!(figures[0]["cap"], "item_eqv");
+    assert_eq!(figures[0]["item"], "demo#1");
+    assert_eq!(figures[0]["used"], "1500000");
+    assert_eq!(figures[0]["limit"], "1000000");
+    let report = report_of(&scene, 1);
+    assert!(
+        report.contains("Cost: eqv 1,500,000; tokens 3,000,000 in"),
+        "{report}"
+    );
 }
 
 /// The window-limit stream, written to the scene as `name`: its reset a second before the

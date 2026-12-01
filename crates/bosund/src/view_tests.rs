@@ -700,21 +700,28 @@ async fn the_queue_methods_and_restart_item_work_on_a_projects_v2_board() {
 }
 
 #[tokio::test]
-async fn lint_warns_about_a_codex_cards_eqv_budget() {
+async fn lint_warns_about_an_unread_providers_eqv_budget() {
     let world = World::new().await;
     let budget = "Item.\n\n```bosun\nverdict = 'true'\nrunner = 'codex'\nmodel = 'gpt'\n\
                   budget = { eqv = '2M', wall = '2h' }\n```";
-    let codex = card(1, Column::Ready, None, budget);
+    let agy_budget = budget.replace("runner = 'codex'", "runner = 'agy'");
+    let agy = card(1, Column::Ready, None, &agy_budget);
     let claude = card(
         2,
         Column::Ready,
         None,
         &budget.replace("runner = 'codex'", "runner = 'claude'"),
     );
-    let wall_only = card(3, Column::Ready, None, &budget.replace("eqv = '2M', ", ""));
-    world.board("alpha", &[codex, claude, wall_only]);
+    let wall_only = card(
+        3,
+        Column::Ready,
+        None,
+        &agy_budget.replace("eqv = '2M', ", ""),
+    );
+    let codex = card(4, Column::Ready, None, budget);
+    world.board("alpha", &[agy, claude, wall_only, codex]);
 
-    for n in 1..=3 {
+    for n in 1..=4 {
         let lint = world
             .ok(
                 "queue.lint",
@@ -723,7 +730,7 @@ async fn lint_warns_about_a_codex_cards_eqv_budget() {
             .await;
         assert_eq!(lint["claimable"], true, "{lint}");
         let expected = if n == 1 {
-            json!([{"severity": "warning", "message": "the `eqv` budget is not enforced because there is no transcript reader for `codex`. The wall-clock cap still applies."}])
+            json!([{"severity": "warning", "message": "the `eqv` budget is not enforced because there is no transcript reader for `agy`. The wall-clock cap still applies."}])
         } else {
             json!([])
         };
@@ -736,14 +743,11 @@ async fn lint_warns_about_a_codex_cards_eqv_budget() {
 async fn an_items_unread_provider_is_visible_before_and_after_spawn() {
     for spawned in [false, true] {
         let world = World::new().await;
-        world.claim_three_as("codex", spawned).await;
+        world.claim_three_as("agy", spawned).await;
         let detail = world
             .ok("item.get", json!({"identity": "a", "item": "alpha#3"}))
             .await;
-        assert_eq!(
-            detail["attempts"][0]["unread_provider"], "codex",
-            "{detail}"
-        );
+        assert_eq!(detail["attempts"][0]["unread_provider"], "agy", "{detail}");
         let facts = crate::executor::outbox::report_facts(
             world.state.identities["a"].store.reader(),
             &ItemId::new("alpha#3"),
@@ -753,7 +757,7 @@ async fn an_items_unread_provider_is_visible_before_and_after_spawn() {
         )
         .await
         .unwrap();
-        assert_eq!(facts.attempts[0].unread_provider.as_deref(), Some("codex"));
+        assert_eq!(facts.attempts[0].unread_provider.as_deref(), Some("agy"));
         world.close().await;
     }
 }

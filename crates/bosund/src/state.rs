@@ -11,7 +11,7 @@ use bosun_api::{EventBody, Wide};
 use bosun_client::framing;
 use bosun_client::{Endpoint, Stream};
 use bosun_config::{Budget, Config, Preset, SystemProbe};
-use bosun_ingest::{Handle, Ingest, Options as IngestOptions, Report, claude};
+use bosun_ingest::{Handle, Ingest, Options as IngestOptions, claude, codex};
 use bosun_store::{Options as StoreOptions, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
@@ -34,7 +34,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_secs(1);
 /// The most events written to a subscriber in one batch.
 const BATCH: usize = 256;
 
-/// One identity: its own store, its own ingest and its own event stream.
+/// One identity: its own store, transcript ingests and event stream.
 #[derive(Debug)]
 pub(crate) struct Served {
     pub(crate) name: String,
@@ -55,6 +55,7 @@ pub(crate) struct Served {
     presets: Mutex<BTreeMap<String, Preset>>,
     pub(crate) store: Store,
     pub(crate) ingest: Handle,
+    pub(crate) codex_ingest: Option<Handle>,
     /// The commit reader of the repositories.
     pub(crate) commits: Commits,
     /// Its timer task; aborted at shutdown.
@@ -76,6 +77,20 @@ pub(crate) struct Served {
 }
 
 impl Served {
+    pub(crate) fn ingests(&self) -> impl Iterator<Item = (&'static str, &Handle)> {
+        std::iter::once((claude::PROVIDER, &self.ingest)).chain(
+            self.codex_ingest
+                .as_ref()
+                .map(|handle| (codex::PROVIDER, handle)),
+        )
+    }
+
+    pub(crate) fn parsed_bytes(&self) -> u64 {
+        self.ingests()
+            .map(|(_, handle)| handle.parsed_bytes())
+            .sum()
+    }
+
     /// The names of the repositories the identity serves now, in name order.
     pub(crate) fn repo_names(&self) -> Vec<String> {
         self.repos
@@ -369,7 +384,7 @@ pub(crate) async fn register_named(
     Ok(lines)
 }
 
-/// Opens each identity's store and starts its ingest. On failure, what was opened is returned
+/// Opens each identity's store and starts its ingests. On failure, what was opened is returned
 /// with the error so it can be closed.
 // Long: one step per part of an identity, each with its failure.
 #[allow(clippy::too_many_lines)]
@@ -465,6 +480,19 @@ pub(crate) async fn open(
                     .map(|a| a.to_ascii_lowercase())
                     .collect()
             });
+        // Mutant (`mutant_state_codex_ingest_not_started`): skip the configured Codex ingest.
+        let codex_ingest = if bosun_mutant::mutant!("mutant_state_codex_ingest_not_started") {
+            None
+        } else {
+            plan.codex_sessions.map(|root| {
+                bosun_ingest::spawn(Ingest::new(
+                    codex::Parser,
+                    root,
+                    &store,
+                    IngestOptions::default(),
+                ))
+            })
+        };
         identities.insert(
             plan.identity.clone(),
             Served {
@@ -479,6 +507,7 @@ pub(crate) async fn open(
                 presets: Mutex::new(presets),
                 store,
                 ingest: bosun_ingest::spawn(ingest),
+                codex_ingest,
                 commits,
                 commit_task,
                 events: Events::new(epoch, options),
@@ -498,8 +527,12 @@ pub(crate) async fn shut_down(identities: BTreeMap<String, Served>) {
         served.heat_task.abort();
         let _ = served.heat_task.await;
         served.notify.stop().await;
-        if let Err(e) = served.ingest.shutdown().await {
-            crate::log::log!("bosund: identity {name}: ingest: {e}");
+        for (provider, handle) in std::iter::once((claude::PROVIDER, served.ingest))
+            .chain(served.codex_ingest.map(|handle| (codex::PROVIDER, handle)))
+        {
+            if let Err(e) = handle.shutdown().await {
+                crate::log::log!("bosund: identity {name}: {provider} ingest: {e}");
+            }
         }
         if let Err(e) = served.store.close().await {
             crate::log::log!("bosund: identity {name}: closing the store: {e}");
@@ -614,29 +647,30 @@ async fn stream_events(
 }
 
 /// Publishes each identity's ingest progress: `ingest_progress` when it parsed more bytes,
-/// `ingest_pass` or `ingest_failed` when the outcome of its last timed pass changed.
+/// `ingest_pass` or `ingest_failed` for each provider's timed pass.
 async fn watch_ingest(state: Arc<State>) {
-    /// What was last published of an identity: bytes parsed, and the last pass's outcome.
-    type Seen = (u64, Option<Result<Report, String>>);
-    let mut seen: BTreeMap<&str, Seen> = BTreeMap::new();
+    let mut parsed = BTreeMap::<&str, u64>::new();
+    let mut passes = BTreeMap::<(&str, &str), u64>::new();
     let mut tick = tokio::time::interval(PROGRESS_INTERVAL);
     loop {
         tick.tick().await;
         for (name, served) in &state.identities {
-            let (parsed, last) = seen.entry(name.as_str()).or_default();
-            let now = served.ingest.parsed_bytes();
-            if now != *parsed {
-                *parsed = now;
+            let seen = parsed.entry(name).or_default();
+            let now = served.parsed_bytes();
+            if now != *seen {
+                *seen = now;
                 served.events.publish(EventBody::IngestProgress {
                     parsed_since_start: Wide(now),
                 });
             }
-            let pass = served.ingest.last_pass();
-            if pass != *last {
-                if let Some(outcome) = &pass {
-                    served.events.publish(api::pass_event(false, outcome));
+            for (provider, handle) in served.ingests() {
+                let seen = passes.entry((name, provider)).or_default();
+                if let Some((number, outcome)) = handle.last_timed_pass()
+                    && number != *seen
+                {
+                    *seen = number;
+                    served.events.publish(api::pass_event(false, &outcome));
                 }
-                *last = pass;
             }
         }
     }
@@ -671,6 +705,90 @@ mod tests {
             .unwrap();
         }
         bosun_config::parse(&text, &SystemProbe::new()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_identity_with_a_codex_home_ingests_its_rollouts() {
+        const THREAD: &str = "00000000-0000-4000-8000-014100000000";
+        const CLAUDE_FILE: &str =
+            "projects/-fixture-repo-a/00000000-0000-4000-8000-001100000000.jsonl";
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config(dir.path(), &[]);
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let home = dir.path().join("codex");
+        let relative = format!("sessions/2000/01/14/rollout-2000-01-14T00-00-00-{THREAD}.jsonl");
+        let rollout = home.join(&relative);
+        std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+        let codex_size =
+            std::fs::copy(fixtures.join("codex/two-turns").join(relative), &rollout).unwrap();
+        let claude_file = config.identities["test"]
+            .claude_config_dir
+            .join(CLAUDE_FILE);
+        std::fs::create_dir_all(claude_file.parent().unwrap()).unwrap();
+        let claude_size = std::fs::copy(
+            fixtures.join("claude/split-message").join(CLAUDE_FILE),
+            claude_file,
+        )
+        .unwrap();
+        let other = dir.path().join("other-claude");
+        std::fs::create_dir(&other).unwrap();
+        let mut without_codex = config.identities["test"].clone();
+        without_codex.database = dir.path().join("other.db");
+        without_codex.claude_config_dir = other;
+        config.identities.insert("other".to_owned(), without_codex);
+        config.identities.get_mut("test").unwrap().codex_home = Some(home);
+
+        let identities = open(&config, "test-epoch", events::Options::default())
+            .await
+            .unwrap();
+        let own = &identities["test"];
+        let pass = own.codex_ingest.as_ref().unwrap().rescan().await.unwrap();
+        assert_eq!(pass.files, 1);
+        assert!(pass.failed.is_empty(), "{pass:?}");
+        let keys = [(codex::PROVIDER.to_owned(), THREAD.to_owned())];
+        let (_, rows) = own.store.reader().session_usage(&keys).await.unwrap();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows.iter().all(|row| row.kind == "interactive"));
+        assert_eq!(rows.iter().map(|row| row.tokens.input).sum::<u64>(), 58);
+
+        let other = &identities["other"];
+        assert!(other.codex_ingest.is_none());
+        let (_, rows) = other.store.reader().session_usage(&keys).await.unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+
+        let state = State {
+            identities,
+            ..State::empty()
+        };
+        let request = async |method: &str| {
+            let line = serde_json::json!({
+                "jsonrpc": "2.0", "method": method, "params": {"identity": "test"}, "id": 1,
+            });
+            let Answer::Reply(Some(response)) =
+                api::handle_line(&state, &mut api::Connection::default(), &line.to_string()).await
+            else {
+                panic!("expected an RPC reply");
+            };
+            response
+                .result
+                .unwrap_or_else(|| panic!("{:?}", response.error))
+        };
+        let reingest: bosun_api::ReingestResult =
+            serde_json::from_value(request("ingest.reingest").await).unwrap();
+        assert_eq!(reingest.pass.files, 2);
+        assert_eq!(reingest.pass.restarted, 2);
+        assert_eq!(reingest.pass.failed, []);
+        let status: bosun_api::IngestStatus =
+            serde_json::from_value(request("ingest.status").await).unwrap();
+        assert_eq!(status.files, 2);
+        assert_eq!(status.size, Wide(claude_size + codex_size));
+        let own = &state.identities["test"];
+        assert_eq!(status.transcripts, own.transcripts.display().to_string());
+        assert_eq!(
+            status.parsed_since_start.0,
+            own.ingest.parsed_bytes() + own.codex_ingest.as_ref().unwrap().parsed_bytes()
+        );
+        shut_down(state.identities).await;
     }
 
     /// #132: registering the configured repositories says a move once, in the line it returns

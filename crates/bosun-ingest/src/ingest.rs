@@ -125,6 +125,15 @@ pub struct Report {
     pub failed: Vec<(PathBuf, String)>,
 }
 
+impl std::ops::AddAssign for Report {
+    fn add_assign(&mut self, other: Self) {
+        self.files += other.files;
+        self.parsed_bytes += other.parsed_bytes;
+        self.restarted += other.restarted;
+        self.failed.extend(other.failed);
+    }
+}
+
 /// The ingest of one provider's transcripts into one identity's store.
 ///
 /// Clones share the counters and the stored offsets. One ingest (and its clones) is the only

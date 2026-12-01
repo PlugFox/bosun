@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE session SET\n             kind = CASE WHEN ? = 'run' OR kind = 'run' OR EXISTS (\n                     SELECT 1 FROM run r\n                     WHERE r.provider = session.provider\n                       AND (CASE WHEN ? THEN r.session_key ELSE coalesce(r.provider_session, r.session_key) END)\n                           = session.session_key)\n                 THEN 'run' ELSE 'interactive' END,\n             root_id = ?,\n             parent_id = coalesce(?, parent_id),\n             agent_type = coalesce(?, agent_type),\n             spawn_depth = coalesce(?, spawn_depth),\n             spawn_tool_use_id = coalesce(?, spawn_tool_use_id)\n         WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "e71f2d1bdf36d4bae2d05e5b8484091982b5f23b91f7e00626536eb738283d1e"
+}

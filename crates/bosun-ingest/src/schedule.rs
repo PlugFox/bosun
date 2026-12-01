@@ -322,7 +322,8 @@ enum Command {
     Shutdown(oneshot::Sender<()>),
 }
 
-type Last = Arc<Mutex<Option<Result<Report, String>>>>;
+type TimedPass = (u64, Result<Report, String>);
+type Last = Arc<Mutex<Option<TimedPass>>>;
 
 /// Who waits for a pass: callers of [`Handle::rescan`], and the timer (whose outcome is kept
 /// as [`Handle::last_pass`]).
@@ -350,7 +351,8 @@ impl Waiting {
         if self.timed
             && let Ok(mut last) = last.lock()
         {
-            *last = Some(copy.clone());
+            let number = last.as_ref().map_or(1, |(number, _)| number + 1);
+            *last = Some((number, copy.clone()));
         }
         // The first caller gets the result; any other a copy, an error as its text.
         let mut callers = self.callers.into_iter();
@@ -543,6 +545,12 @@ impl Handle {
     /// The outcome of the last timed pass, if one has run.
     #[must_use]
     pub fn last_pass(&self) -> Option<Result<Report, String>> {
+        self.last_timed_pass().map(|(_, result)| result)
+    }
+
+    /// The last timed pass and its sequence number, beginning at one.
+    #[must_use]
+    pub fn last_timed_pass(&self) -> Option<TimedPass> {
         self.last.lock().ok().and_then(|last| last.clone())
     }
 

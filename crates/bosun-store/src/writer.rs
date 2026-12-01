@@ -134,9 +134,9 @@ pub enum Write {
         reasons: Vec<String>,
     },
     /// The id the provider reported for a session whose runner does not take bosun's (#299),
-    /// kept on its run row (`provider_session`) to resume it by. Keyed by (attempt, spawn):
-    /// writing the same id again changes nothing; another id than the stored one is refused
-    /// ([`crate::Error::Refused`]), never re-bound.
+    /// kept on its run row (`provider_session`) for resuming and matching transcripts. Any
+    /// matching session is marked as a run. Keyed by (attempt, spawn). Rebinding to a
+    /// different id is refused ([`crate::Error::Refused`]).
     RunProviderSession {
         item: ItemId,
         attempt: u32,
@@ -1141,7 +1141,9 @@ async fn upsert_session(
         "UPDATE session SET
              kind = CASE WHEN ? = 'run' OR kind = 'run' OR EXISTS (
                      SELECT 1 FROM run r
-                     WHERE r.provider = session.provider AND r.session_key = session.session_key)
+                     WHERE r.provider = session.provider
+                       AND (CASE WHEN ? THEN r.session_key ELSE coalesce(r.provider_session, r.session_key) END)
+                           = session.session_key)
                  THEN 'run' ELSE 'interactive' END,
              root_id = ?,
              parent_id = coalesce(?, parent_id),
@@ -1150,6 +1152,7 @@ async fn upsert_session(
              spawn_tool_use_id = coalesce(?, spawn_tool_use_id)
          WHERE id = ?",
         kind,
+        crate::work::run_by_session_key(),
         root,
         parent,
         meta.agent_type,

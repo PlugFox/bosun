@@ -99,14 +99,29 @@ pub struct RunRow {
     /// that does not read it.
     pub background_out: Option<u32>,
     /// The id the provider reported for the session, when its runner does not take bosun's
-    /// ([`crate::Write::RunProviderSession`], #299): the id a resume names. `None` for a runner
-    /// that takes bosun's id (`session_key` is the provider's then) and for a session that
-    /// never reported one.
+    /// ([`crate::Write::RunProviderSession`], #299): the id used to resume the session and match
+    /// its transcript. `None` when the runner takes bosun's id or the session never reported
+    /// an id.
     pub provider_session: Option<String>,
     /// Why the session ended as it did ([`crate::RunEnd::reason`], #308): a crash's reason, or
     /// why the daemon killed it. `None` while it runs, for an end without one, and for a run
     /// ended before this was recorded.
     pub end_reason: Option<String>,
+}
+
+impl RunRow {
+    /// The session id used to match this run's transcript within its provider.
+    /// The `Session:` trailer, credential, tail file and session directory use `session_key`.
+    #[must_use]
+    pub fn transcript_key(&self) -> &str {
+        if super::run_by_session_key() {
+            &self.session_key
+        } else {
+            self.provider_session
+                .as_deref()
+                .unwrap_or(&self.session_key)
+        }
+    }
 }
 
 /// One verdict run.
@@ -773,9 +788,11 @@ impl Reader {
     /// A database error.
     pub async fn is_run_session(&self, provider: &str, session_key: &str) -> Result<bool, Error> {
         Ok(sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM run WHERE provider = ? AND session_key = ?)
+            r#"SELECT EXISTS (SELECT 1 FROM run r WHERE r.provider = ?
+                 AND (CASE WHEN ? THEN r.session_key ELSE coalesce(r.provider_session, r.session_key) END) = ?)
                 AS "found!: bool""#,
             provider,
+            super::run_by_session_key(),
             session_key,
         )
         .fetch_one(&self.pool)

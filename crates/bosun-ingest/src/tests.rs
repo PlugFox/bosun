@@ -948,6 +948,36 @@ impl bosun_config::DiskProbe for Local {
     }
 }
 
+#[test]
+fn an_identity_with_a_codex_home_plans_its_sessions_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("personal").join("codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut text = String::new();
+    for name in ["personal", "work"] {
+        let root = dir.path().join(name);
+        let claude = root.join("claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        writeln!(
+            text,
+            "[identity.{name}]\nclaude_config_dir = '{}'\ndatabase = '{}'",
+            claude.display(),
+            root.join("bosun.db").display(),
+        )
+        .unwrap();
+        if name == "personal" {
+            writeln!(text, "codex_home = '{}'", home.display()).unwrap();
+        }
+    }
+    let config = bosun_config::parse(&text, &Local).unwrap();
+    let plans = crate::plans(&config);
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0].identity, "personal");
+    assert_eq!(plans[0].codex_sessions, Some(home.join("sessions")));
+    assert_eq!(plans[1].identity, "work");
+    assert_eq!(plans[1].codex_sessions, None);
+}
+
 #[tokio::test]
 async fn each_identity_holds_only_its_own_sessions() {
     let dir = tempfile::tempdir().unwrap();

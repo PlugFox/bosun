@@ -13,7 +13,7 @@ use bosun_api::{CommitScan, Estimates, Evidence, RepoRef, Report};
 use bosun_core::{
     Commit, Ctx, Event, Exit, Guard, Item, ItemId, RunResult, SpawnMode, Stepped, step,
 };
-use bosun_ingest::{Ingest, Options as IngestOptions, claude};
+use bosun_ingest::{Ingest, Options as IngestOptions, claude, codex};
 use bosun_store::{
     AgentCall, AgentCallKind, DenialSource, DeniedCall, NewItem, Options, RunCommits, RunDenials,
     RunEnd, RunStart, Store, Write,
@@ -588,6 +588,71 @@ async fn an_items_sums_are_its_run_sessions_messages() {
         }]
     );
     seeded.store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_folds_the_messages_of_its_providers_session() {
+    const THREAD: &str = "00000000-0000-4000-8000-014100000000";
+    const SESSION: &str = "bosun-session";
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("sessions");
+    let relative = format!("2000/01/14/rollout-2000-01-14T00-00-00-{THREAD}.jsonl");
+    let rollout = sessions.join(&relative);
+    std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/codex/two-turns/sessions")
+            .join(relative),
+        rollout,
+    )
+    .unwrap();
+    let store = Store::open(dir.path().join("bosun.db"), Options::default())
+        .await
+        .unwrap();
+    let ingest = Ingest::new(codex::Parser, sessions, &store, IngestOptions::default());
+    assert_eq!(ingest.scan().await.unwrap().failed, []);
+
+    let id = item_a();
+    let mut run = Machine::new(id.clone());
+    run.go(0, &Event::Claim);
+    run.go(1, &Event::ClaimConfirmed);
+    let (attempt, spawn, _) = run.attempt();
+    run.writes.push(Write::Run(RunStart {
+        item: id.clone(),
+        attempt,
+        spawn,
+        mode: SpawnMode::Fresh,
+        provider: codex::PROVIDER.to_owned(),
+        session_key: SESSION.to_owned(),
+        started_ms: at(1),
+        start_sha: None,
+        effort: None,
+        preset: None,
+    }));
+    run.writes.push(Write::RunProviderSession {
+        item: id.clone(),
+        attempt,
+        spawn,
+        provider_session: THREAD.to_owned(),
+    });
+    store.writer().write(run.writes).await.unwrap();
+
+    let reader = store.reader();
+    let detail = super::item_row(reader, &id, name(ROOT))
+        .await
+        .unwrap()
+        .unwrap();
+    let items = super::items(reader, Seeded::scope(), &name).await.unwrap();
+    assert_eq!(items.rows.len(), 1);
+    for row in [&detail, &items.rows[0]] {
+        assert_eq!(raw(&row.runs), (3, 58, 13, 26, 35));
+        assert!(row.runs.eqv > 0.0);
+        let attempt = &row.attempts[0];
+        assert_eq!(attempt.models.len(), 2);
+        assert_eq!(attempt.sessions[0].session, SESSION);
+        assert_eq!(attempt.sessions[0].sums.messages, 3);
+    }
+    store.close().await.unwrap();
 }
 
 #[tokio::test]

@@ -29,6 +29,11 @@ pub use report::{ItemHistory, RunCommitRow};
 
 use bosun_core::{Exit, ItemId, RunResult, SpawnMode};
 
+// Mutant (`mutant_store_run_by_session_key`): match every run's transcript by bosun's id.
+pub(crate) fn run_by_session_key() -> bool {
+    bosun_mutant::mutant!("mutant_store_run_by_session_key")
+}
+
 /// A new item, or new metadata for a known one. Keyed by the item id: writing it again updates
 /// the card key and leaves the state alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +76,8 @@ pub struct Snapshot {
     pub base_stash_json: Option<String>,
 }
 
-/// A session about to be spawned for an attempt, with the provider session id bosun assigned to
-/// it. Written before the spawn, so a transcript of the session, whenever it is ingested, is a
-/// run session. Keyed by (attempt, spawn).
+/// A session about to be spawned for an attempt. Written before the spawn, keyed by (attempt,
+/// spawn). A runner that assigns its own id records it with [`crate::Write::RunProviderSession`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunStart {
     pub item: ItemId,
@@ -82,7 +86,7 @@ pub struct RunStart {
     pub spawn: u32,
     pub mode: SpawnMode,
     pub provider: String,
-    /// The pre-assigned provider session id.
+    /// Bosun's session id, also used by the provider when its runner accepts an assigned id.
     pub session_key: String,
     pub started_ms: i64,
     /// HEAD when the session started, the start of its commit range (#8); `None` when it could

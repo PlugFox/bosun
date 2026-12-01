@@ -132,7 +132,7 @@ pub(crate) async fn items(
     let sessions: BTreeSet<SessionKey> = histories
         .iter()
         .flat_map(|h| &h.runs)
-        .map(|r| (r.provider.clone(), r.session_key.clone()))
+        .map(|r| (r.provider.clone(), r.transcript_key().to_owned()))
         .collect();
     let (table, folds, _) = fold_sessions(reader, &sessions).await?;
     let inferred = if bosun_mutant::mutant!("mutant_report_merge_inferred") {
@@ -353,7 +353,7 @@ pub async fn item_row(
     let sessions: BTreeSet<SessionKey> = history
         .runs
         .iter()
-        .map(|r| (r.provider.clone(), r.session_key.clone()))
+        .map(|r| (r.provider.clone(), r.transcript_key().to_owned()))
         .collect();
     let (table, folds, _) = fold_sessions(reader, &sessions).await?;
     let Folded {
@@ -406,7 +406,7 @@ fn attempts(
         let mut models: BTreeMap<&str, Fold> = BTreeMap::new();
         let mut runs = Vec::new();
         for run in history.runs.iter().filter(|r| r.attempt == number) {
-            let id = (run.provider.clone(), run.session_key.clone());
+            let id = (run.provider.clone(), run.transcript_key().to_owned());
             let mut sums = Fold::default();
             if seen.insert(id.clone())
                 && let Some(found) = folds.get(&id)

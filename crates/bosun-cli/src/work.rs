@@ -16,8 +16,9 @@ use std::io::Write as _;
 
 use bosun_api::rpc::code;
 use bosun_api::{
-    EventBody, EventFilter, IdentityParams, ItemDetail, ItemParams, LintParams, LintResult,
-    Overview, QueueParams, QueueView, SessionInfo, SessionParams, Tail, WaitingFor, method,
+    EventBody, EventFilter, IdentityParams, ItemDetail, ItemParams, Items, LintParams, LintResult,
+    Overview, QueueParams, QueueView, ReportParams, SessionInfo, SessionParams, Tail, TokenSums,
+    WaitingFor, method,
 };
 use bosun_client::{Client, Delivery, Error, Subscription};
 use clap::{Args, Subcommand};
@@ -378,8 +379,31 @@ pub(crate) async fn item(global: &Global, args: &ItemArgs) -> Result<String, Fai
     if global.format == Format::Json {
         return Ok(json(&detail));
     }
+    let items = if detail
+        .attempts
+        .iter()
+        .any(|a| a.unread_provider.is_none() && !a.sessions.is_empty())
+    {
+        // The report folds an item's whole transcript history if a transition falls in scope.
+        // Include the item's lifetime to pick up the commits of its attempts as well.
+        let (from_ms, last_ms) = detail.transitions.iter().map(|t| t.ts_ms).fold(
+            (detail.created_ms, detail.updated_ms),
+            |(first, last), ts| (first.min(ts), last.max(ts)),
+        );
+        client
+            .call::<method::ReportExact>(&ReportParams {
+                identity: detail.identity.clone(),
+                from_ms,
+                to_ms: last_ms.max(from_ms).saturating_add(1),
+                repo: detail.repo.name.clone(),
+            })
+            .await?
+            .items
+    } else {
+        Items::default()
+    };
     let mut out = String::new();
-    render_item(&detail, &mut out);
+    render_item(&detail, &items, &mut out);
     Ok(out)
 }
 
@@ -419,7 +443,7 @@ fn remark(detail: Option<&str>, waiting: &[WaitingFor]) -> String {
 /// The most characters of one refusal reason `bosun item` prints; the rest is counted.
 const REASON_CAP: usize = 2_000;
 
-fn render_item(d: &ItemDetail, out: &mut String) {
+fn render_item(d: &ItemDetail, items: &Items, out: &mut String) {
     let detail = remark(d.detail.as_deref(), &d.waiting);
     let _ = writeln!(
         out,
@@ -448,12 +472,28 @@ fn render_item(d: &ItemDetail, out: &mut String) {
             time::format(s.taken_ms)
         );
     }
+    let row = items.rows.iter().find(|row| row.item == d.item);
     for a in &d.attempts {
         let _ = writeln!(out, "attempt {}: {}", a.number, a.state);
         if let Some(provider) = &a.unread_provider {
             let _ = writeln!(
                 out,
                 "  cost: not counted (no transcript reader for `{provider}`)"
+            );
+        } else if let Some(attempt) = row.and_then(|row| {
+            row.attempts
+                .iter()
+                .find(|attempt| attempt.number == a.number)
+        }) {
+            let commits = items
+                .commits
+                .iter()
+                .filter(|commit| commit.item == d.item && commit.attempt == a.number)
+                .count();
+            render_attempt_cost(
+                &attempt.sums,
+                u32::try_from(commits).unwrap_or(u32::MAX),
+                out,
             );
         }
         for s in &a.sessions {
@@ -506,6 +546,22 @@ fn render_item(d: &ItemDetail, out: &mut String) {
             t.cause
         );
     }
+}
+
+fn render_attempt_cost(sums: &TokenSums, commits: u32, out: &mut String) {
+    let _ = write!(
+        out,
+        "  cost: eqv {:.0}; tokens {} in, {} out, {} cache read, {} cache write",
+        sums.eqv,
+        sums.input,
+        sums.output,
+        sums.cache_read,
+        sums.cache_write_5m + sums.cache_write_1h
+    );
+    if commits > 0 {
+        let _ = write!(out, "; eqv per commit {:.0}", sums.eqv / f64::from(commits));
+    }
+    out.push('\n');
 }
 
 /// `lint <card>`: exits 1 with the findings when the card is not claimable.
@@ -686,6 +742,24 @@ mod tests {
         assert_eq!(split_item("demo#x"), None);
     }
 
+    #[test]
+    fn an_attempt_cost_shows_tokens_and_eqv_per_commit() {
+        let sums = TokenSums {
+            input: 58,
+            cache_write_5m: 13,
+            cache_read: 26,
+            output: 35,
+            eqv: 94.24,
+            ..TokenSums::default()
+        };
+        let mut out = String::new();
+        render_attempt_cost(&sums, 2, &mut out);
+        assert_eq!(
+            out,
+            "  cost: eqv 94; tokens 58 in, 35 out, 26 cache read, 13 cache write; eqv per commit 47\n"
+        );
+    }
+
     /// #10: `bosun status` shows the identity's session slots in use, a repository's priority
     /// when it is not 0, and which repository waits for a slot.
     #[test]
@@ -785,7 +859,7 @@ mod tests {
         }))
         .unwrap();
         let mut out = String::new();
-        render_item(&detail, &mut out);
+        render_item(&detail, &Items::default(), &mut out);
         assert!(
             out.contains(
                 "
@@ -854,7 +928,7 @@ waits on demo#1 (needs_you)
         }))
         .unwrap();
         let mut out = String::new();
-        render_item(&detail, &mut out);
+        render_item(&detail, &Items::default(), &mut out);
         assert!(
             out.contains(&format!(
                 "\nwaits on rig: probe failing since {since}: exit 1: no device\n"
@@ -917,7 +991,7 @@ waits on demo#1 (needs_you)
         }))
         .unwrap();
         let mut out = String::new();
-        render_item(&detail, &mut out);
+        render_item(&detail, &Items::default(), &mut out);
         assert!(
             out.starts_with(
                 "demo#4 in demo: claimed (waiting for rig: held by busy; cache/demo: held by \
@@ -1134,7 +1208,7 @@ waits on demo#1 (needs_you)
         }))
         .unwrap();
         let mut out = String::new();
-        render_item(&detail, &mut out);
+        render_item(&detail, &Items::default(), &mut out);
         assert!(out.chars().count() < 2_200, "{} characters", out.len());
         assert!(
             out.contains(
@@ -1170,7 +1244,7 @@ waits on demo#1 (needs_you)
         }))
         .unwrap();
         let mut out = String::new();
-        render_item(&detail, &mut out);
+        render_item(&detail, &Items::default(), &mut out);
         assert!(
             out.contains(
                 "attempt 1: fail\n  refused before its verdict: the working tree is not clean: \

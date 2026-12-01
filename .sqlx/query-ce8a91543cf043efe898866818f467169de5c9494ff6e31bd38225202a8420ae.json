@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE session SET kind = 'run'\n         WHERE provider = ? AND session_key = ? AND kind <> 'run'\n           AND EXISTS (SELECT 1 FROM run r WHERE r.provider = session.provider\n               AND (CASE WHEN ? THEN r.session_key ELSE coalesce(r.provider_session, r.session_key) END)\n                   = session.session_key)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "ce8a91543cf043efe898866818f467169de5c9494ff6e31bd38225202a8420ae"
+}

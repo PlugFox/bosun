@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_ingest_codex_home_shared"
+breaks = "Every identity reads the first identity's Codex home."
+package = "bosun-ingest"
+test = "tests::an_identity_with_a_codex_home_plans_its_sessions_directory"
+
+[[mutant]]
+name = "mutant_store_run_by_session_key"
+breaks = "Matches run transcripts by bosun's session key alone."
+package = "bosun-store"
+test = "work::tests::a_run_is_matched_to_the_session_its_provider_assigned"
+
+[[mutant]]
+name = "mutant_store_thread_id_marks_nothing"
+breaks = "Binding a thread id leaves an already ingested rollout interactive."
+package = "bosun-store"
+test = "work::tests::a_thread_id_stored_after_its_rollout_marks_the_session_a_run"
+
+[[mutant]]
+name = "mutant_state_codex_ingest_not_started"
+breaks = "Opens the identity without starting its configured Codex ingest."
+package = "bosund"
+test = "state::tests::an_identity_with_a_codex_home_ingests_its_rollouts"

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM run r WHERE r.provider = ?\n                 AND (CASE WHEN ? THEN r.session_key ELSE coalesce(r.provider_session, r.session_key) END) = ?)\n                AS \"found!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "found!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "216fb1de2960f5db8c80ef79f755f65b3d9ba992a26ff9c018c37a6404a23b1c"
+}

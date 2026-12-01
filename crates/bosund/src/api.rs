@@ -331,12 +331,14 @@ pub(crate) fn hello() -> HelloResult {
 }
 
 async fn ingest_status(served: &Served) -> Result<IngestStatus, ErrorObject> {
-    let files = served
-        .store
-        .reader()
-        .source_files(bosun_ingest::claude::PROVIDER)
-        .await
-        .map_err(failed)?;
+    let reader = served.store.reader();
+    let mut files = Vec::new();
+    for provider in [
+        bosun_ingest::claude::PROVIDER,
+        bosun_ingest::codex::PROVIDER,
+    ] {
+        files.extend(reader.source_files(provider).await.map_err(failed)?);
+    }
     Ok(IngestStatus {
         identity: served.name.clone(),
         database: served.database.display().to_string(),
@@ -344,12 +346,8 @@ async fn ingest_status(served: &Served) -> Result<IngestStatus, ErrorObject> {
         files: files.len() as u64,
         size: Wide(files.iter().map(|f| f.size).sum()),
         parsed: Wide(files.iter().map(|f| f.parsed_offset).sum()),
-        parsed_since_start: Wide(served.ingest.parsed_bytes()),
-        last_pass: match served.ingest.last_pass() {
-            None => LastPass::Pending,
-            Some(Ok(report)) => LastPass::Done(pass_report(&report)),
-            Some(Err(error)) => LastPass::Failed { error },
-        },
+        parsed_since_start: Wide(served.parsed_bytes()),
+        last_pass: last_pass(served),
         drift: if bosun_mutant::mutant!("mutant_api_ingest_drift_unsummed") {
             // Mutant (`mutant_api_ingest_drift_unsummed`): the drift counts are not summed.
             IngestDrift::default()
@@ -357,6 +355,23 @@ async fn ingest_status(served: &Served) -> Result<IngestStatus, ErrorObject> {
             ingest_drift(&files)
         },
     })
+}
+
+fn last_pass(served: &Served) -> LastPass {
+    let mut pending = false;
+    let mut total = bosun_ingest::Report::default();
+    for (_, handle) in served.ingests() {
+        match handle.last_pass() {
+            None => pending = true,
+            Some(Ok(report)) => total += report,
+            Some(Err(error)) => return LastPass::Failed { error },
+        }
+    }
+    if pending {
+        LastPass::Pending
+    } else {
+        LastPass::Done(pass_report(&total))
+    }
 }
 
 /// The drift counts of `files`, summed over those whose lines and drift are all counted.
@@ -417,7 +432,17 @@ fn pass_report(report: &bosun_ingest::Report) -> PassReport {
 /// Re-reads every transcript, then the new commits, so that a report after a reingest sees
 /// both.
 async fn reingest(served: &Served) -> Result<ReingestResult, ErrorObject> {
-    let outcome = served.ingest.reingest().await.map_err(|e| e.to_string());
+    let mut total = bosun_ingest::Report::default();
+    let mut error = None;
+    for (_, handle) in served.ingests() {
+        match handle.reingest().await {
+            Ok(report) => total += report,
+            Err(e) => {
+                error.get_or_insert_with(|| e.to_string());
+            }
+        }
+    }
+    let outcome = error.map_or(Ok(total), Err);
     served.events.publish(pass_event(true, &outcome));
     let report = outcome.map_err(failed)?;
     served.commits.refresh().await;

@@ -150,18 +150,18 @@ fn an_unread_providers_cost_is_not_counted() {
     );
     assert!(claude.contains("eqv per commit 0"), "{claude}");
 
-    facts.attempts[0].unread_provider = Some("codex".to_owned());
-    let codex = render_report(&facts, options);
+    facts.attempts[0].unread_provider = Some("agy".to_owned());
+    let agy = render_report(&facts, options);
     assert!(
-        codex.contains("Cost: not counted (no transcript reader for `codex`); wall clock"),
-        "{codex}"
+        agy.contains("Cost: not counted (no transcript reader for `agy`); wall clock"),
+        "{agy}"
     );
-    assert!(!codex.contains("eqv per commit"), "{codex}");
+    assert!(!agy.contains("eqv per commit"), "{agy}");
     assert!(
-        codex.contains(
+        agy.contains(
             "The item eqv cap is not enforced for this provider. The wall-clock cap still applies."
         ),
-        "{codex}"
+        "{agy}"
     );
 }
 

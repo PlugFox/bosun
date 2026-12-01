@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use bosun_api::{EventBody, Wide};
 use bosun_core::{Event, Hold, ItemId, State};
-use bosun_store::{By, Group, LimitWindow, Write};
+use bosun_store::{LimitWindow, Write};
 
 use super::{Loop, Signal};
 
@@ -440,27 +440,23 @@ impl Loop {
     /// The eqv of the item's sessions (sub-agents included) since `from_ms`.
     async fn item_eqv(&self, item: &ItemId, from_ms: i64) -> Result<u64, bosun_store::Error> {
         let reader = &self.shared.deps.reader;
-        let sessions: Vec<String> = reader
+        let sessions: Vec<(String, String)> = reader
             .runs(item)
             .await?
             .into_iter()
-            .map(|r| r.session_key)
+            .map(|r| (r.provider.clone(), r.transcript_key().to_owned()))
             .collect();
         if sessions.is_empty() {
             return Ok(0);
         }
         // A minute of slack for a clock set back a little.
-        let (table, bills) = reader
-            .bills(from_ms.saturating_sub(60_000), i64::MAX, By::Session)
-            .await?;
-        let mut cost = bosun_core::Cost::ZERO;
-        for (group, bill) in bills {
-            if let Group::Session { session, .. } = group
-                && sessions.contains(&session)
-            {
-                cost = cost + bill.cost;
-            }
-        }
+        let from_ms = from_ms.saturating_sub(60_000);
+        let (table, messages) = reader.session_usage(&sessions).await?;
+        let cost = messages
+            .into_iter()
+            .filter(|row| row.ts_ms >= from_ms && row.ts_ms < i64::MAX)
+            .filter_map(|row| table.cost(&row.model, row.ts_ms, &row.tokens).ok())
+            .fold(bosun_core::Cost::ZERO, |total, cost| total + cost);
         Ok(whole(table.eqv(cost).tokens()))
     }
 }

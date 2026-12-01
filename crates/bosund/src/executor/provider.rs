@@ -32,6 +32,10 @@
 //!
 //! The account holds (the window limit and the reserve, `crate::control`) are per identity and
 //! provider: a held provider holds only its own cards (`Loop::plan_and_claim` skips them).
+//! The identity's own `codex_home` supplies its rollouts, including interactive Codex sessions
+//! (interactive windows, as for a person's Claude sessions). A Codex card's eqv budget is
+//! enforced from its rollout, which the tailer reads within its debounce or at the next
+//! rescan (every 45 seconds).
 //!
 //! # Tests
 //!
@@ -65,7 +69,10 @@ pub(crate) const CODEX: &str = "codex";
 
 /// Providers for which the daemon ingests usage from transcripts. This is independent of
 /// the ability to read CLI output or look up a limit in a rollout.
-const TRANSCRIPT_READERS: &[&str] = &[bosun_ingest::claude::PROVIDER];
+const TRANSCRIPT_READERS: &[&str] = &[
+    bosun_ingest::claude::PROVIDER,
+    bosun_ingest::codex::PROVIDER,
+];
 
 pub(crate) fn reads_transcripts(provider: &str) -> bool {
     TRANSCRIPT_READERS.contains(&provider)

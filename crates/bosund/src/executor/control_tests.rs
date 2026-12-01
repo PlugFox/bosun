@@ -18,10 +18,28 @@ const KILL_LIMIT: Duration = Duration::from_secs(5);
 /// A message of session `session` at `ts_ms` with `input` tokens of the reference model
 /// (`input` eqv), in `cwd`.
 fn message(n: u64, session: &str, ts_ms: i64, input: u64, cwd: &Path) -> Vec<Write> {
+    provider_message(
+        ("claude", bosun_core::DEFAULT_REFERENCE_MODEL),
+        n,
+        session,
+        ts_ms,
+        input,
+        cwd,
+    )
+}
+
+pub(super) fn provider_message(
+    (provider, model): (&str, &str),
+    n: u64,
+    session: &str,
+    ts_ms: i64,
+    input: u64,
+    cwd: &Path,
+) -> Vec<Write> {
     let file = format!("file-{n}");
     vec![
         Write::SourceFile(SourceFile {
-            provider: "claude".to_owned(),
+            provider: provider.to_owned(),
             file_key: file.clone(),
             path: format!("projects/p/{file}.jsonl"),
             size: 100,
@@ -37,7 +55,7 @@ fn message(n: u64, session: &str, ts_ms: i64, input: u64, cwd: &Path) -> Vec<Wri
         }),
         Write::Message {
             message: Message {
-                provider: "claude".to_owned(),
+                provider: provider.to_owned(),
                 id: format!("msg-{n}"),
                 origin: Origin {
                     ts_ms,
@@ -47,7 +65,7 @@ fn message(n: u64, session: &str, ts_ms: i64, input: u64, cwd: &Path) -> Vec<Wri
                         agent_id: None,
                     },
                 },
-                model: bosun_core::DEFAULT_REFERENCE_MODEL.to_owned(),
+                model: model.to_owned(),
                 cwd: cwd.display().to_string(),
                 usage: Usage {
                     tokens: Tokens {
@@ -90,7 +108,7 @@ impl Scene {
         self.store.writer().write(writes).await.unwrap();
     }
 
-    fn subscribe(&self, kind: &str) -> Subscriber {
+    pub(super) fn subscribe(&self, kind: &str) -> Subscriber {
         let filter = EventFilter {
             kinds: Some(vec![kind.to_owned()]),
             tail: None,
@@ -100,7 +118,7 @@ impl Scene {
 }
 
 /// The bodies of the events `sub` has received so far.
-fn bodies(sub: &mut Subscriber) -> Vec<serde_json::Value> {
+pub(super) fn bodies(sub: &mut Subscriber) -> Vec<serde_json::Value> {
     match sub.take(1_000) {
         Batch::Events(events) => events
             .iter()

@@ -12,7 +12,10 @@
 //! - Each provider is a module ([`claude`], [`codex`], and [`stub`] for a synthetic provider)
 //!   that implements [`LineParser`] and [`Provider`] and emits only the provider-neutral types
 //!   of [`Record`], so a second provider adds a module, not a field.
-//! - [`plans`] maps the configuration to one ingest per identity (#2, rule 4).
+//! - [`plans`] maps each identity to its own database and transcript directories (#2, rule 4).
+//!   An identity with a `codex_home` reads the rollouts under its `sessions` directory too.
+//!   Interactive Codex sessions in that home are interactive windows, as are a person's
+//!   Claude sessions.
 #![cfg_attr(
     test,
     allow(clippy::disallowed_methods, reason = "a test's own children")

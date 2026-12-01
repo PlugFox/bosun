@@ -436,18 +436,125 @@ async fn running(store: &Store) -> (u32, u32) {
 }
 
 fn run_start(attempt: u32, spawn: u32, session_key: &str) -> Write {
+    run_start_for(PROVIDER, attempt, spawn, session_key)
+}
+
+fn run_start_for(provider: &str, attempt: u32, spawn: u32, session_key: &str) -> Write {
     Write::Run(RunStart {
         item: id(),
         attempt,
         spawn,
         mode: SpawnMode::Fresh,
-        provider: PROVIDER.to_owned(),
+        provider: provider.to_owned(),
         session_key: session_key.to_owned(),
         started_ms: T0,
         start_sha: None,
         effort: None,
         preset: None,
     })
+}
+
+fn session_meta(provider: &str, session: &str, agent: Option<&str>) -> Write {
+    Write::Session {
+        provider: provider.to_owned(),
+        meta: bosun_core::WindowMeta {
+            window: bosun_core::ContextWindow {
+                key: bosun_core::WindowKey {
+                    session_id: session.to_owned(),
+                    agent_id: agent.map(str::to_owned),
+                },
+                parent: None,
+                kind: bosun_core::WindowKind::Interactive,
+            },
+            agent_type: None,
+            spawn_depth: None,
+            spawned_by: None,
+        },
+    }
+}
+
+fn bind_thread(attempt: u32, spawn: u32, thread: &str) -> Write {
+    Write::RunProviderSession {
+        item: id(),
+        attempt,
+        spawn,
+        provider_session: thread.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_run_is_matched_to_the_session_its_provider_assigned() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let (attempt, spawn) = running(&store).await;
+    store
+        .writer()
+        .write(vec![
+            run_start_for("codex", attempt, spawn, "bosun-codex"),
+            bind_thread(attempt, spawn, "codex-thread"),
+            run_start_for("claude", attempt, spawn + 1, "bosun-claude"),
+        ])
+        .await
+        .unwrap();
+
+    let reader = store.reader();
+    assert!(
+        reader
+            .is_run_session("codex", "codex-thread")
+            .await
+            .unwrap()
+    );
+    assert!(!reader.is_run_session("codex", "bosun-codex").await.unwrap());
+    assert!(
+        !reader
+            .is_run_session("claude", "codex-thread")
+            .await
+            .unwrap()
+    );
+    assert!(
+        reader
+            .is_run_session("claude", "bosun-claude")
+            .await
+            .unwrap()
+    );
+    let runs = reader.runs(&id()).await.unwrap();
+    assert_eq!(runs[0].transcript_key(), "codex-thread");
+    assert_eq!(runs[1].transcript_key(), "bosun-claude");
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_thread_id_stored_after_its_rollout_marks_the_session_a_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let (attempt, spawn) = running(&store).await;
+    store
+        .writer()
+        .write(vec![
+            run_start_for("codex", attempt, spawn, "bosun-before"),
+            session_meta("codex", "thread-before", None),
+            run_start_for("codex", attempt, spawn + 1, "bosun-after"),
+            bind_thread(attempt, spawn + 1, "thread-after"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        kinds(&store).await,
+        [("thread-before".to_owned(), None, "interactive".to_owned())]
+    );
+    store
+        .writer()
+        .write(vec![
+            bind_thread(attempt, spawn, "thread-before"),
+            session_meta("codex", "thread-after", None),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        kinds(&store).await,
+        ["thread-after", "thread-before"].map(|key| (key.to_owned(), None, "run".to_owned()))
+    );
+    store.close().await.unwrap();
 }
 
 async fn kinds(store: &Store) -> Vec<(String, Option<String>, String)> {
@@ -482,27 +589,11 @@ async fn a_transcript_is_a_run_session_in_either_order() {
     // run row of a resumed session of the same attempt.
     let mut sub = record("m2", "b", T0, 5, &[]);
     sub.origin.window.agent_id = Some("agent-1".to_owned());
-    let meta = |agent: Option<&str>| Write::Session {
-        provider: PROVIDER.to_owned(),
-        meta: bosun_core::WindowMeta {
-            window: bosun_core::ContextWindow {
-                key: bosun_core::WindowKey {
-                    session_id: "session-b".to_owned(),
-                    agent_id: agent.map(str::to_owned),
-                },
-                parent: None,
-                kind: bosun_core::WindowKind::Interactive,
-            },
-            agent_type: None,
-            spawn_depth: None,
-            spawned_by: None,
-        },
-    };
     store
         .writer()
         .write(vec![
             source_file("b"),
-            meta(None),
+            session_meta(PROVIDER, "session-b", None),
             write(record("m3", "b", T0, 5, &[])),
             write(sub),
             // An interactive session nobody spawned.
@@ -528,7 +619,10 @@ async fn a_transcript_is_a_run_session_in_either_order() {
     // The transcript is read again afterwards: ingest says interactive, the run row wins.
     store
         .writer()
-        .write(vec![meta(None), meta(Some("agent-1"))])
+        .write(vec![
+            session_meta(PROVIDER, "session-b", None),
+            session_meta(PROVIDER, "session-b", Some("agent-1")),
+        ])
         .await
         .unwrap();
     assert_eq!(kinds(&store).await, expected);
@@ -1745,12 +1839,7 @@ async fn a_run_keeps_the_provider_session_it_was_first_given() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir).await;
     let (attempt, spawn) = running(&store).await;
-    let bind = |spawn, thread: &str| Write::RunProviderSession {
-        item: id(),
-        attempt,
-        spawn,
-        provider_session: thread.to_owned(),
-    };
+    let bind = |spawn, thread: &str| bind_thread(attempt, spawn, thread);
     store
         .writer()
         .write(vec![

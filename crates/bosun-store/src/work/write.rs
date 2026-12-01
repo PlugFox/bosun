@@ -436,11 +436,12 @@ pub(crate) async fn mark_run_session(
     sqlx::query!(
         "UPDATE session SET kind = 'run'
          WHERE provider = ? AND session_key = ? AND kind <> 'run'
-           AND EXISTS (SELECT 1 FROM run r WHERE r.provider = ? AND r.session_key = ?)",
+           AND EXISTS (SELECT 1 FROM run r WHERE r.provider = session.provider
+               AND (CASE WHEN ? THEN r.session_key ELSE coalesce(r.provider_session, r.session_key) END)
+                   = session.session_key)",
         provider,
         session_key,
-        provider,
-        session_key,
+        super::run_by_session_key(),
     )
     .execute(conn)
     .await?;
@@ -584,7 +585,8 @@ pub(crate) async fn end_run(conn: &mut SqliteConnection, end: &RunEnd) -> Result
 }
 
 /// Keeps the id the provider reported for session `spawn` of `attempt` (#299): set when the row
-/// has none, unchanged when it has the same, refused when it has another.
+/// has none, unchanged when it has the same, refused when it has another. Marks the thread's
+/// transcript as a run session if it has already been ingested.
 pub(crate) async fn run_provider_session(
     conn: &mut SqliteConnection,
     item: &ItemId,
@@ -593,20 +595,22 @@ pub(crate) async fn run_provider_session(
     provider_session: &str,
 ) -> Result<(), Error> {
     let attempt_row = attempt_id(conn, item, attempt).await?;
-    let stored = sqlx::query_scalar!(
-        "SELECT provider_session FROM run WHERE attempt_id = ? AND spawn = ?",
+    let row = sqlx::query!(
+        "SELECT provider, provider_session FROM run WHERE attempt_id = ? AND spawn = ?",
         attempt_row,
         spawn,
     )
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| Error::UnknownRow(format!("session {spawn} of attempt {attempt} of {item}")))?;
-    match stored {
-        Some(stored) if stored == provider_session => Ok(()),
-        Some(stored) => Err(Error::Refused(format!(
-            "session {spawn} of attempt {attempt} of {item} is bound to the provider's session \
+    match row.provider_session {
+        Some(stored) if stored == provider_session => {}
+        Some(stored) => {
+            return Err(Error::Refused(format!(
+                "session {spawn} of attempt {attempt} of {item} is bound to the provider's session \
              {stored}, not {provider_session}"
-        ))),
+            )));
+        }
         None => {
             sqlx::query!(
                 "UPDATE run SET provider_session = ? WHERE attempt_id = ? AND spawn = ?",
@@ -614,11 +618,16 @@ pub(crate) async fn run_provider_session(
                 attempt_row,
                 spawn,
             )
-            .execute(conn)
+            .execute(&mut *conn)
             .await?;
-            Ok(())
         }
     }
+    // Mutant (`mutant_store_thread_id_marks_nothing`): binding the id leaves its sessions
+    // interactive.
+    if !bosun_mutant::mutant!("mutant_store_thread_id_marks_nothing") {
+        mark_run_session(conn, &row.provider, provider_session).await?;
+    }
+    Ok(())
 }
 
 /// Records a session's commit range and links each commit of it to the session.

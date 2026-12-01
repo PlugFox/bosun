@@ -166,6 +166,55 @@ pub struct CardMigration {
     pub unparsed_contracts: Vec<u64>,
 }
 
+/// Params of `card.export`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardExportParams {
+    pub identity: String,
+    /// Filter by repository name. Omit it for every repository and the inbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Include archived cards as well as visible cards. Defaults to true.
+    #[serde(default = "include_archived")]
+    pub archived: bool,
+}
+
+fn include_archived() -> bool {
+    true
+}
+
+/// One Markdown backup file, with the card's metadata in TOML front matter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardBackupFile {
+    pub name: String,
+    pub text: String,
+}
+
+/// Result of `card.export`, with one file per card in id order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardExport {
+    pub files: Vec<CardBackupFile>,
+}
+
+/// Params of `card.restore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardRestoreParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub files: Vec<CardBackupFile>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Result of `card.restore`. A dry run reports the cards it would restore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardRestore {
+    pub cards: usize,
+    pub dry_run: bool,
+    /// Repository names in the backup that are absent from this identity's configuration.
+    pub unconfigured_repos: Vec<String>,
+}
+
 /// Result of `card.new` and `card.move`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardPlacement {

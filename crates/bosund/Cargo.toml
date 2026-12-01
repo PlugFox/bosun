@@ -42,6 +42,7 @@ tokio = { workspace = true, features = [
   "sync",
   "time",
 ] }
+toml_edit = { workspace = true, features = ["display"] }
 
 [dev-dependencies]
 # The fake GitHub of the Projects v2 backend, for the loop's scenarios on a board (#99).

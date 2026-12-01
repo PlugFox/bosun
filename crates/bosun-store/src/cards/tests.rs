@@ -106,6 +106,79 @@ async fn a_card_gets_the_next_id_and_an_id_is_never_reused() {
 }
 
 #[tokio::test]
+async fn a_restored_card_keeps_its_id_comments_and_events() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = open_store(&source_dir).await;
+    let id = create(&source, imported("source", 41)).await.id;
+    apply(&source, comment(id, None, "Journal", false, 20)).await;
+    apply(&source, comment(id, Some("sticky"), "Removed", true, 21)).await;
+    let sticky = card(&source, id).await.comments[1].id;
+    apply(&source, remove(id, sticky, 22)).await;
+    let mut image = source
+        .reader()
+        .card_images(None, true)
+        .await
+        .unwrap()
+        .remove(0);
+    image.card.note = Some("Preserve this note.".into());
+    image.card.closed_ms = Some(23);
+    image.card.archived_ms = Some(24);
+    image.card.revision = 3;
+    image.card.origin_key = Some("original:41".into());
+    image.events.push(CardEventRow {
+        id: 5,
+        card_id: id,
+        kind: CardEventKind::Restored,
+        actor: CardActor::Import,
+        detail_json: "{ \"from\": \"an earlier backup\" }".into(),
+        at_ms: 25,
+    });
+
+    let destination_dir = tempfile::tempdir().unwrap();
+    let destination = open_store(&destination_dir).await;
+    apply(&destination, Write::CardRestored(image.clone())).await;
+    let live = card(&destination, id).await;
+    assert_eq!(live.key, "restore:41");
+    assert_eq!(live.comments.len(), 1);
+    image.card.key = live.key;
+    let copies = destination.reader().card_images(None, true).await.unwrap();
+    assert_eq!(copies, [image]);
+    let history = events(&destination, id).await;
+    assert_eq!(&history[..copies[0].events.len()], copies[0].events);
+    let audit = history.last().unwrap();
+    assert_eq!(audit.kind, CardEventKind::Restored);
+    assert_eq!(audit.actor, CardActor::Import);
+}
+
+#[tokio::test]
+async fn a_restore_of_an_existing_id_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let original = create(&store, new_card("original")).await;
+    let mut image = store
+        .reader()
+        .card_images(None, true)
+        .await
+        .unwrap()
+        .remove(0);
+    let mut fresh = image.clone();
+    fresh.card.id = 2;
+    image.card.title = "Overwrite".into();
+    let error = store
+        .writer()
+        .write(vec![Write::CardRestored(fresh), Write::CardRestored(image)])
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("C-1.md: card C-1 already exists")
+    );
+    assert_eq!(card(&store, original.id).await, original);
+    assert!(store.reader().card(2).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn a_board_guard_checks_the_repository_and_visibility_in_the_batch() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(&dir).await;

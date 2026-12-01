@@ -589,6 +589,22 @@
       ],
       "type": "object"
     },
+    "CardBackupFile": {
+      "description": "One Markdown backup file, with the card's metadata in TOML front matter.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "type": "object"
+    },
     "CardChanged": {
       "description": "Result of `card.rank`, `card.comment`, `card.close` and `card.archive`.",
       "properties": {
@@ -883,6 +899,45 @@
       "required": [
         "card",
         "edit_pending"
+      ],
+      "type": "object"
+    },
+    "CardExport": {
+      "description": "Result of `card.export`, with one file per card in id order.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/CardBackupFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "CardExportParams": {
+      "description": "Params of `card.export`.",
+      "properties": {
+        "archived": {
+          "default": true,
+          "description": "Include archived cards as well as visible cards. Defaults to true.",
+          "type": "boolean"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "description": "Filter by repository name. Omit it for every repository and the inbox.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "identity"
       ],
       "type": "object"
     },
@@ -1269,6 +1324,59 @@
       "required": [
         "identity",
         "card"
+      ],
+      "type": "object"
+    },
+    "CardRestore": {
+      "description": "Result of `card.restore`. A dry run reports the cards it would restore.",
+      "properties": {
+        "cards": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "unconfigured_repos": {
+          "description": "Repository names in the backup that are absent from this identity's configuration.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cards",
+        "dry_run",
+        "unconfigured_repos"
+      ],
+      "type": "object"
+    },
+    "CardRestoreParams": {
+      "description": "Params of `card.restore`.",
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "type": "boolean"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/CardBackupFile"
+          },
+          "type": "array"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "files"
       ],
       "type": "object"
     },
@@ -8242,6 +8350,15 @@
         "$ref": "#/$defs/CardEdited"
       }
     },
+    "card.export": {
+      "description": "Exports one identity's board as Markdown backup files.",
+      "params": {
+        "$ref": "#/$defs/CardExportParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardExport"
+      }
+    },
     "card.list": {
       "description": "Lists the identity's cards in board order, with filters for repository, column and archival status.",
       "params": {
@@ -8288,6 +8405,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.restore": {
+      "description": "Restores Markdown backup files in one batch, or previews the restore. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardRestoreParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardRestore"
       }
     },
     "card.show": {

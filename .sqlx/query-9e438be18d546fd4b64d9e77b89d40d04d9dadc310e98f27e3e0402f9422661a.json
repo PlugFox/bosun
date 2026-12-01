@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, card_id, author, comment_key, body, created_ms, updated_ms, removed_ms, recreated\n         FROM card_comment\n         WHERE removed_ms IS NULL AND card_id IN (SELECT value FROM json_each(?))\n         ORDER BY card_id, created_ms, id",
+  "query": "SELECT id, card_id, author, comment_key, body, created_ms, updated_ms, removed_ms, recreated\n         FROM card_comment\n         WHERE (? OR removed_ms IS NULL) AND card_id IN (SELECT value FROM json_each(?))\n         ORDER BY card_id, created_ms, id",
   "describe": {
     "columns": [
       {
@@ -104,7 +104,7 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       false,
@@ -118,5 +118,5 @@
       false
     ]
   },
-  "hash": "2def85e8444d9dea1113f16622777bda7e6aed314c7f73c3f66efa3417f4712d"
+  "hash": "9e438be18d546fd4b64d9e77b89d40d04d9dadc310e98f27e3e0402f9422661a"
 }

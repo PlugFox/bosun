@@ -2,16 +2,17 @@
 
 use std::fmt::{self, Write as _};
 use std::fs;
-use std::io::{self, IsTerminal as _, Read};
+use std::io::{self, IsTerminal as _, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::str::FromStr;
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    CardArchiveParams, CardCloseParams, CardCommentParams, CardDetail, CardEditParams,
-    CardListParams, CardListRow, CardMigrateParams, CardMigration, CardMoveParams, CardNewParams,
-    CardPlacement, CardRankParams, CardShowParams, LintFinding, method,
+    CardArchiveParams, CardBackupFile, CardCloseParams, CardCommentParams, CardDetail,
+    CardEditParams, CardExportParams, CardListParams, CardListRow, CardMigrateParams,
+    CardMigration, CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardRestore,
+    CardRestoreParams, CardShowParams, LintFinding, method,
 };
 use bosun_client::{Client, Error};
 use clap::{ArgGroup, Args, Subcommand};
@@ -68,6 +69,10 @@ pub(crate) enum CardCommand {
     List(ListArgs),
     /// Copy a legacy board into bosun's own board.
     Migrate(MigrateArgs),
+    /// Write the identity's cards to a directory of Markdown files.
+    Export(ExportArgs),
+    /// Restore cards from a Markdown backup.
+    Restore(RestoreArgs),
 }
 
 #[derive(Debug, Args)]
@@ -187,6 +192,24 @@ pub(crate) struct MigrateArgs {
     renumber: bool,
 }
 
+#[derive(Debug, Args)]
+pub(crate) struct ExportArgs {
+    #[arg(long, value_name = "PATH")]
+    dir: PathBuf,
+    /// Back up the cards of this repository only.
+    #[arg(long, value_name = "NAME")]
+    repo: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct RestoreArgs {
+    #[arg(long, value_name = "PATH")]
+    dir: PathBuf,
+    /// Validate the backup and report what would be restored.
+    #[arg(long)]
+    dry_run: bool,
+}
+
 pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String, Failure> {
     match command {
         CardCommand::New(args) => new(global, args).await,
@@ -199,7 +222,149 @@ pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String
         CardCommand::Show(args) => show(global, args).await,
         CardCommand::List(args) => list(global, args).await,
         CardCommand::Migrate(args) => migrate(global, args).await,
+        CardCommand::Export(args) => export(global, args).await,
+        CardCommand::Restore(args) => restore(global, args).await,
     }
+}
+
+async fn export(global: &Global, args: &ExportArgs) -> Result<String, Failure> {
+    let identity = new_identity(global, None)?;
+    let _lock = export_directory(&args.dir)?;
+    let mut client = connect(global).await?;
+    let result = client
+        .call::<method::CardExport>(&CardExportParams {
+            identity,
+            repo: args.repo.clone(),
+            archived: true,
+        })
+        .await?;
+    for file in &result.files {
+        write_backup_file(&args.dir, file)?;
+    }
+    let count = result.files.len();
+    if global.format == Format::Json {
+        return Ok(json(&serde_json::json!({"files": count})));
+    }
+    Ok(format!(
+        "Exported {count} card(s) to {}\n",
+        args.dir.display()
+    ))
+}
+
+async fn restore(global: &Global, args: &RestoreArgs) -> Result<String, Failure> {
+    let identity = new_identity(global, None)?;
+    let (files, ignored) = read_backup(&args.dir)?;
+    let (mut client, operator) = connect_operator(global).await?;
+    let result = client
+        .call::<method::CardRestore>(&CardRestoreParams {
+            identity,
+            operator,
+            files,
+            dry_run: args.dry_run,
+        })
+        .await?;
+    Ok(render_restore(global.format, &result, ignored))
+}
+
+fn render_restore(format: Format, result: &CardRestore, ignored: usize) -> String {
+    if format == Format::Json {
+        return json(&serde_json::json!({
+            "cards": result.cards,
+            "dry_run": result.dry_run,
+            "unconfigured_repos": result.unconfigured_repos,
+            "ignored_files": ignored,
+        }));
+    }
+    let verb = if result.dry_run {
+        "Would restore"
+    } else {
+        "Restored"
+    };
+    let mut out = format!(
+        "{verb} {} card(s)\nIgnored {ignored} other file(s)\n",
+        result.cards
+    );
+    if !result.unconfigured_repos.is_empty() {
+        let _ = writeln!(
+            out,
+            "Unconfigured repositories: {}",
+            result.unconfigured_repos.join(", ")
+        );
+    }
+    out
+}
+
+fn backup_number(name: &str) -> Option<&str> {
+    name.strip_prefix("C-")?.strip_suffix(".md")
+}
+
+fn backup_io(path: &Path, error: impl fmt::Display) -> Failure {
+    Failure::new(exit::FAILED, format!("{}: {error}", path.display()))
+}
+
+fn export_directory(dir: &Path) -> Result<tempfile::TempPath, Failure> {
+    fs::create_dir_all(dir).map_err(|e| backup_io(dir, e))?;
+    // Keep concurrent exports from merging even if their sets of card ids are disjoint.
+    let dir = fs::canonicalize(dir).map_err(|e| backup_io(dir, e))?;
+    let lock_path = dir.join(".bosun-card-export");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_path)
+        .map_err(|e| backup_io(&lock_path, e))?;
+    let lock =
+        tempfile::TempPath::try_from_path(&lock_path).map_err(|e| backup_io(&lock_path, e))?;
+    for entry in fs::read_dir(&dir).map_err(|e| backup_io(&dir, e))? {
+        let entry = entry.map_err(|e| backup_io(&dir, e))?;
+        let kind = entry.file_type().map_err(|e| backup_io(&entry.path(), e))?;
+        if !kind.is_dir() && backup_number(&entry.file_name().to_string_lossy()).is_some() {
+            return Err(Failure::new(
+                exit::USAGE,
+                format!(
+                    "{} already holds a card file ({})",
+                    dir.display(),
+                    entry.file_name().display()
+                ),
+            ));
+        }
+    }
+    Ok(lock)
+}
+
+fn write_backup_file(dir: &Path, file: &CardBackupFile) -> Result<(), Failure> {
+    // Only accept numeric card names from the daemon before using them as paths.
+    if backup_number(&file.name).is_none_or(|s| s.parse::<u64>().is_err()) {
+        return Err(Failure::new(
+            exit::FAILED,
+            format!("invalid backup name {:?}", file.name),
+        ));
+    }
+    let path = dir.join(&file.name);
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| backup_io(dir, e))?;
+    temp.write_all(file.text.as_bytes())
+        .map_err(|e| backup_io(&path, e))?;
+    temp.persist_noclobber(&path)
+        .map_err(|e| backup_io(&path, e.error))?;
+    Ok(())
+}
+
+fn read_backup(dir: &Path) -> Result<(Vec<CardBackupFile>, usize), Failure> {
+    let mut files = Vec::new();
+    let mut ignored = 0;
+    for entry in fs::read_dir(dir).map_err(|e| backup_io(dir, e))? {
+        let entry = entry.map_err(|e| backup_io(dir, e))?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| backup_io(&path, e))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if kind.is_file() && backup_number(&name).is_some() {
+            let text = fs::read_to_string(&path).map_err(|e| backup_io(&path, e))?;
+            files.push(CardBackupFile { name, text });
+        } else if !kind.is_dir() {
+            ignored += 1;
+        }
+    }
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((files, ignored))
 }
 
 async fn migrate(global: &Global, args: &MigrateArgs) -> Result<String, Failure> {
@@ -342,7 +507,7 @@ fn new_identity(global: &Global, repo: Option<&str>) -> Result<String, Failure> 
         _ => Err(Failure::new(
             exit::USAGE,
             format!(
-                "choose the inbox with --identity <name> ({})",
+                "choose an identity with --identity <name> ({})",
                 names.join(", ")
             ),
         )),
@@ -777,6 +942,56 @@ mod tests {
 
     use super::*;
     use crate::Cli;
+
+    #[test]
+    fn export_refuses_a_directory_that_holds_cards() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("backup");
+        let lock = export_directory(&dir).unwrap();
+        assert!(dir.is_dir());
+        assert!(export_directory(&dir).is_err());
+        write_backup_file(
+            &dir,
+            &CardBackupFile {
+                name: "C-1.md".into(),
+                text: "A body.\r\n+++".into(),
+            },
+        )
+        .unwrap();
+        drop(lock);
+        let error = export_directory(&dir).unwrap_err();
+        assert_eq!(error.code, exit::USAGE);
+        assert!(error.message.contains("C-1.md"));
+        assert_eq!(fs::read(dir.join("C-1.md")).unwrap(), b"A body.\r\n+++");
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restore_reads_only_card_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::write(dir.join("C-4.md"), "Two\r\nlines.").unwrap();
+        fs::write(dir.join("C-2.md"), "A draft.").unwrap();
+        fs::write(dir.join("notes.md"), [0xff]).unwrap();
+        fs::write(dir.join("C-5.md.tmp"), [0xff]).unwrap();
+        fs::create_dir(dir.join("C-6.md")).unwrap();
+
+        let (files, ignored) = read_backup(dir).unwrap();
+        assert_eq!(ignored, 2);
+        assert_eq!(
+            files,
+            [
+                CardBackupFile {
+                    name: "C-2.md".into(),
+                    text: "A draft.".into()
+                },
+                CardBackupFile {
+                    name: "C-4.md".into(),
+                    text: "Two\r\nlines.".into()
+                },
+            ]
+        );
+    }
 
     #[test]
     fn migrate_parses_and_prints_the_next_steps() {

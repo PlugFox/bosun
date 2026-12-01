@@ -2,6 +2,7 @@
 //! and record the user as the actor. The loop sees the writes and publishes `queue_changed`
 //! when its next poll detects a board change.
 
+mod export;
 mod migrate;
 
 use std::fmt::Write as _;
@@ -121,6 +122,19 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             call::<method::CardMigrate, _, _>(p, |p| async move {
                 state.control.authorize(&p.operator)?;
                 migrate::run(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
+        method::CardExport::NAME => {
+            call::<method::CardExport, _, _>(p, |p| async move {
+                export::export(state, state.identity(&p.identity)?, &p).await
+            })
+            .await
+        }
+        method::CardRestore::NAME => {
+            call::<method::CardRestore, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                export::restore(state.identity(&p.identity)?, p).await
             })
             .await
         }

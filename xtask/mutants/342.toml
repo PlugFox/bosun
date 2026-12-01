@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_card_export_drops_journal"
+breaks = "export leaves out the card journal"
+package = "bosund"
+test = "cards_tests::export::export_then_restore_then_export_gives_the_same_files"
+
+[[mutant]]
+name = "mutant_card_restore_overwrites"
+breaks = "restore replaces a card under an occupied id"
+package = "bosund"
+test = "cards_tests::export::a_restore_over_an_existing_card_writes_nothing"
+
+[[mutant]]
+name = "mutant_card_restore_keeps_in_flight"
+breaks = "restore keeps a card in its in-flight column without an item"
+package = "bosund"
+test = "cards_tests::export::a_card_in_flight_is_restored_in_backlog_with_a_note"
+
+[[mutant]]
+name = "mutant_card_export_other_identity"
+breaks = "export reads the stores of every identity"
+package = "bosund"
+test = "cards_tests::export::an_export_holds_only_its_identitys_cards"

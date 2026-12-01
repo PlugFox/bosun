@@ -145,6 +145,11 @@ A Done copy receives a Done item with outcome `user_closed` when its destination
 no item, so it satisfies blockers. With `--renumber`, a card from Needs you goes to Backlog
 with an import comment recording its old column.
 
+Keep a readable backup beside the database copy with `bosun card export --dir <dated directory>`.
+It writes one Markdown file per card, including archived cards. With several identities, pass
+`--identity <name>`. Use `bosun card restore --dir <dated directory> --dry-run` to check a
+backup against the destination identity before restoring it. Restore refuses occupied card ids.
+
 ## Worktree mode
 
 Once a repository runs under bosun as above, it can move on from the main checkout: with

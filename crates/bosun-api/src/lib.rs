@@ -62,6 +62,8 @@
 //! | `card.show` | [`CardShowParams`] | [`CardDetail`] |
 //! | `card.list` | [`CardListParams`] | List of [`CardListRow`] |
 //! | `card.migrate` | [`CardMigrateParams`] | [`CardMigration`] |
+//! | `card.export` | [`CardExportParams`] | [`CardExport`] |
+//! | `card.restore` | [`CardRestoreParams`] | [`CardRestore`] |
 //! | `item.get` | [`ItemParams`] | [`ItemDetail`] |
 //! | `item.restart` | [`RestartParams`] | [`RestartResult`] |
 //! | `session.get` | [`SessionParams`] | [`SessionInfo`] |
@@ -116,10 +118,11 @@ pub use agent::{
     AskQuestionParams, NoteParams, SubmitSummaryParams,
 };
 pub use card::{
-    CardArchiveParams, CardChanged, CardCloseParams, CardCommentParams, CardDaemonComment,
-    CardDetail, CardEditParams, CardEdited, CardHistoryEntry, CardJournalEntry, CardListParams,
-    CardListRow, CardMigrateParams, CardMigration, CardMoveParams, CardNewParams, CardPlacement,
-    CardRankParams, CardShowParams,
+    CardArchiveParams, CardBackupFile, CardChanged, CardCloseParams, CardCommentParams,
+    CardDaemonComment, CardDetail, CardEditParams, CardEdited, CardExport, CardExportParams,
+    CardHistoryEntry, CardJournalEntry, CardListParams, CardListRow, CardMigrateParams,
+    CardMigration, CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardRestore,
+    CardRestoreParams, CardShowParams,
 };
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
 pub use doctor::ProbeResult;
@@ -521,6 +524,20 @@ pub mod method {
         "Copies a repository's old board with the original card numbers, or previews the copy. Takes the operator token."
     );
     method!(
+        CardExport,
+        "card.export",
+        crate::CardExportParams,
+        crate::CardExport,
+        "Exports one identity's board as Markdown backup files."
+    );
+    method!(
+        CardRestore,
+        "card.restore",
+        crate::CardRestoreParams,
+        crate::CardRestore,
+        "Restores Markdown backup files in one batch, or previews the restore. Takes the operator token."
+    );
+    method!(
         ItemGet,
         "item.get",
         crate::ItemParams,
@@ -687,6 +704,8 @@ pub const METHODS: &[&str] = &[
     method::CardShow::NAME,
     method::CardList::NAME,
     method::CardMigrate::NAME,
+    method::CardExport::NAME,
+    method::CardRestore::NAME,
     method::ItemGet::NAME,
     method::ItemRestart::NAME,
     method::SessionGet::NAME,
@@ -1037,6 +1056,8 @@ pub fn schema() -> Value {
     add_method::<method::CardShow>(&mut generator, &mut methods);
     add_method::<method::CardList>(&mut generator, &mut methods);
     add_method::<method::CardMigrate>(&mut generator, &mut methods);
+    add_method::<method::CardExport>(&mut generator, &mut methods);
+    add_method::<method::CardRestore>(&mut generator, &mut methods);
     add_method::<method::ItemGet>(&mut generator, &mut methods);
     add_method::<method::ItemRestart>(&mut generator, &mut methods);
     add_method::<method::SessionGet>(&mut generator, &mut methods);

@@ -68,8 +68,8 @@ mod writer;
 pub use activity::RecentSession;
 pub use annotation::AnnotationRow;
 pub use cards::{
-    CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardOrigin, CardRow,
-    ImportedCard, ImportedComment, NewCard,
+    CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardImage, CardOrigin,
+    CardRow, ImportedCard, ImportedComment, NewCard,
 };
 pub use device::{DeviceSample, DeviceState};
 pub use error::Error;

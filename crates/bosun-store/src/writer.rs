@@ -20,7 +20,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
 use crate::cards::{
-    self, CardActor, CardColumn, CardRow, Change as CardChange, ImportedCard, NewCard,
+    self, CardActor, CardColumn, CardImage, CardRow, Change as CardChange, ImportedCard, NewCard,
 };
 use crate::device::{self, DeviceSample};
 use crate::error::{Error, from_db, to_db};
@@ -334,6 +334,8 @@ pub enum Write {
         repo_key: String,
         cards: Vec<ImportedCard>,
     },
+    /// Restore a backup image under its original id, refusing any occupied id.
+    CardRestored(CardImage),
     /// Requires a live card in the named repository before applying the rest of the batch.
     CardOnBoard { card: u64, repo: String },
     /// Requires the repository, column, body and labels read before validating an API write.
@@ -791,6 +793,9 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         }
         Write::CardCreated(new) => cards::create(conn, &new, None).await.map(drop),
         Write::CardsImported { repo_key, cards } => cards::import(conn, &repo_key, &cards).await,
+        Write::CardRestored(image) => cards::restore(conn, &image)
+            .await
+            .map_err(|e| Error::Refused(format!("C-{}.md: {e}", image.card.id))),
         Write::CardOnBoard { card, repo } => cards::require_on_board(conn, card, &repo).await,
         Write::CardUnchanged(expected) => cards::require_unchanged(conn, &expected).await,
         Write::CardEdited {

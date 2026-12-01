@@ -97,12 +97,25 @@ impl World {
     }
 
     pub(crate) async fn with_queue(extra: &str, own_board: bool) -> Self {
+        Self::with_repos(extra, own_board, &[("alpha", "a"), ("beta", "b")]).await
+    }
+
+    pub(crate) async fn with_repos(extra: &str, own_board: bool, repos: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let mut config = String::new();
-        for (identity, repo) in [("a", "alpha"), ("b", "beta")] {
+        for identity in ["a", "b"] {
             let claude = d.join(identity).join("claude");
             std::fs::create_dir_all(claude.join("projects")).unwrap();
+            let _ = write!(
+                config,
+                "[identity.{identity}]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
+                 author_allowlist = ['me']\n\n",
+                claude.display(),
+                d.join(identity).join("bosun.db").display(),
+            );
+        }
+        for &(repo, identity) in repos {
             std::fs::create_dir_all(d.join(repo)).unwrap();
             let queue = if own_board {
                 "{ kind = 'board' }".to_owned()
@@ -114,13 +127,9 @@ impl World {
             };
             let _ = write!(
                 config,
-                "[identity.{identity}]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
-                 author_allowlist = ['me']\n\n\
-                 [repo.{repo}]\npath = '{}'\nidentity = '{identity}'\n\
+                "[repo.{repo}]\npath = '{}'\nidentity = '{identity}'\n\
                  queue = {queue}\n\
                  model = 'opus'\n\n",
-                claude.display(),
-                d.join(identity).join("bosun.db").display(),
                 d.join(repo).display(),
             );
         }

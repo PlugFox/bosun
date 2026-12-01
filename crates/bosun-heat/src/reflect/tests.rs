@@ -300,7 +300,7 @@ async fn the_seeded_reflection_matches_the_golden_file() {
     assert_eq!(token_figures.eqv, eqv);
     assert_eq!(
         token_figures.eqv_per_commit,
-        Some(eqv / 2),
-        "commits after the range still count"
+        Some(eqv / 3),
+        "linked commits count even after the range or before their metadata is scanned"
     );
 }

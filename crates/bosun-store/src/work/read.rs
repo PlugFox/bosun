@@ -99,6 +99,8 @@ pub struct RunRow {
     /// ([`crate::Write::RunCommits`]).
     pub base_sha: Option<String>,
     pub head_sha: Option<String>,
+    /// Commits linked by the run's range, including commits the scanner has yet to read.
+    pub commits: u64,
     /// HEAD when the session started, as its [`crate::RunStart`] recorded it; `None` for a run
     /// written before it was (#8).
     pub start_sha: Option<String>,
@@ -539,11 +541,12 @@ impl Reader {
     /// A database error, or a stored value that does not read back.
     pub async fn runs(&self, item: &ItemId) -> Result<Vec<RunRow>, Error> {
         let rows = sqlx::query!(
-            "SELECT a.number, r.spawn, r.mode, r.provider, r.session_key, r.started_ms,
+            r#"SELECT a.number, r.spawn, r.mode, r.provider, r.session_key, r.started_ms,
                     r.ended_ms, r.exit, r.limit_reset_ms, r.base_sha, r.head_sha, r.start_sha,
-                    r.background_out, r.provider_session, r.end_reason, r.resume_note
+                    r.background_out, r.provider_session, r.end_reason, r.resume_note,
+                    (SELECT count(*) FROM run_commit rc WHERE rc.run_id = r.id) AS "commits!: i64"
              FROM run r JOIN attempt a ON a.id = r.attempt_id JOIN item i ON i.id = a.item_id
-             WHERE i.item_key = ? ORDER BY r.spawn",
+             WHERE i.item_key = ? ORDER BY r.spawn"#,
             item.0,
         )
         .fetch_all(&self.pool)
@@ -565,6 +568,7 @@ impl Reader {
                         .transpose()?,
                     base_sha: row.base_sha,
                     head_sha: row.head_sha,
+                    commits: from_db(row.commits, "linked commit count")?,
                     start_sha: row.start_sha,
                     background_out: row
                         .background_out

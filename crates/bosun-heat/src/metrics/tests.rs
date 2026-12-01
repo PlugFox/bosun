@@ -214,6 +214,7 @@ pub(crate) fn closed(
             exit: None,
             base_sha: None,
             head_sha: None,
+            commits: 0,
             start_sha: None,
             background_out: None,
             provider_session: None,

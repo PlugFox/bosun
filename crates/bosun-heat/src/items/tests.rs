@@ -899,6 +899,20 @@ pub(crate) async fn seeded_reflections() -> (Reflect, Reflect) {
     let full = crate::reflect(reader, "personal", Seeded::scope(), name)
         .await
         .unwrap();
+    // A run can record its commit range before the commit scanner sees all its SHAs.
+    seeded
+        .store
+        .writer()
+        .write(vec![Write::RunCommits(RunCommits {
+            item: item_a(),
+            attempt: 1,
+            spawn: 2,
+            base_sha: sha(1),
+            head_sha: sha(6),
+            commits: vec![sha(2), sha(6)],
+        })])
+        .await
+        .unwrap();
     let narrow_scope = Scope {
         from_ms: at(1),
         to_ms: at(2),

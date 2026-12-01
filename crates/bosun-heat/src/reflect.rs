@@ -7,7 +7,7 @@ use bosun_api::{
     Reflect, ReflectAttempt, ReflectCategory, ReflectGroup, ReflectStep, ReflectTokens, RepoRef,
 };
 use bosun_core::{Cost, PriceTable};
-use bosun_store::{AttemptTimingRow, ItemHistory, Reader, StepSum, UsageRow};
+use bosun_store::{AttemptTimingRow, ItemHistory, Reader, RunRow, StepSum, UsageRow};
 
 use crate::detect::p90;
 use crate::exact::{rates, split};
@@ -15,6 +15,10 @@ use crate::metrics::ppm;
 use crate::{Inputs, Scope};
 
 type Session<'a> = (&'a str, &'a str);
+
+fn session_key(run: &RunRow) -> Session<'_> {
+    (&run.provider, run.transcript_key())
+}
 
 struct Attempt<'a> {
     history: &'a ItemHistory,
@@ -27,12 +31,11 @@ impl<'a> Attempt<'a> {
         self.history.item.item.id.0.as_str()
     }
 
-    fn sessions(&self) -> impl Iterator<Item = Session<'a>> + '_ {
+    fn runs(&self) -> impl Iterator<Item = &'a RunRow> + '_ {
         self.history
             .runs
             .iter()
             .filter(|run| run.attempt == self.number && run.provider == self.provider)
-            .map(|run| (run.provider.as_str(), run.transcript_key()))
     }
 
     fn timing(&self) -> Option<&'a AttemptTimingRow> {
@@ -200,7 +203,7 @@ struct Group<'a> {
 }
 
 impl<'a> Group<'a> {
-    fn add_tokens(
+    fn add_runs(
         &mut self,
         attempt: &Attempt<'a>,
         sessions: &BTreeMap<Session<'_>, TokenFold>,
@@ -208,7 +211,9 @@ impl<'a> Group<'a> {
     ) -> Option<u64> {
         let mut found = false;
         let mut tokens = TokenFold::default();
-        for key in attempt.sessions() {
+        for run in attempt.runs() {
+            self.commits += run.commits;
+            let key = session_key(run);
             if let Some(session) = sessions.get(&key) {
                 found = true;
                 // A resumed transcript is charged where it was first used, once in the group.
@@ -331,7 +336,7 @@ impl<'a> Group<'a> {
     }
 }
 
-/// Compute a reflection over the supplied histories, session messages and run commits.
+/// Compute a reflection over the supplied item histories and their session messages.
 #[must_use]
 pub fn reflection(
     inputs: &Inputs<'_>,
@@ -345,12 +350,6 @@ pub fn reflection(
             .entry((&row.provider, &row.session))
             .or_default()
             .add(inputs.table, row);
-    }
-    let mut commits = BTreeMap::new();
-    for row in inputs.run_commits {
-        *commits
-            .entry((row.item.0.as_str(), row.attempt, row.provider.as_str()))
-            .or_insert(0) += 1;
     }
     let unit = u128::from(inputs.table.eqv(Cost::ZERO).reference_input());
     let mut groups: BTreeMap<_, Group<'_>> = BTreeMap::new();
@@ -366,11 +365,7 @@ pub fn reflection(
             .or_default();
         group.items.insert(attempt.item());
         group.attempts += 1;
-        group.commits += commits
-            .get(&(attempt.item(), attempt.number, attempt.provider))
-            .copied()
-            .unwrap_or(0);
-        let eqv = group.add_tokens(&attempt, &sessions, unit);
+        let eqv = group.add_runs(&attempt, &sessions, unit);
         if let Some(timing) = attempt.timing() {
             group.add_timing(&attempt, timing, eqv);
         }
@@ -405,21 +400,19 @@ pub async fn reflect(
     for attempt in attempts(&histories, scope) {
         sessions.extend(
             attempt
-                .sessions()
+                .runs()
+                .map(session_key)
                 .map(|(provider, session)| (provider.to_owned(), session.to_owned())),
         );
     }
     let sessions: Vec<_> = sessions.into_iter().collect();
     let (table, usage) = reader.session_usage(&sessions).await?;
-    let run_commits = reader
-        .run_commits_by_attempt_start(scope.from_ms, scope.to_ms, scope.repo)
-        .await?;
     let inputs = Inputs {
         table: &table,
         usage: &usage,
         calls: &[],
         histories: &histories,
-        run_commits: &run_commits,
+        run_commits: &[],
         documents: None,
     };
     Ok(reflection(&inputs, identity, scope, repo_ref))

@@ -52,50 +52,6 @@ pub struct RunCommitRow {
     pub session_key: String,
 }
 
-struct StoredRunCommit {
-    repo: String,
-    sha: String,
-    ts_ms: i64,
-    author: String,
-    lines_added: i64,
-    lines_removed: i64,
-    trailers_json: String,
-    item_key: String,
-    number: i64,
-    spawn: i64,
-    provider: String,
-    session_key: String,
-}
-
-impl TryFrom<StoredRunCommit> for RunCommitRow {
-    type Error = Error;
-
-    fn try_from(row: StoredRunCommit) -> Result<Self, Error> {
-        let number = |value: i64, what: &str| {
-            u32::try_from(value)
-                .map_err(|_| Error::Corrupt(format!("{what} out of range: {value}")))
-        };
-        let trailers = serde_json::from_str(&row.trailers_json)
-            .map_err(|e| Error::Corrupt(format!("trailers of commit {}: {e}", row.sha)))?;
-        Ok(Self {
-            repo: row.repo,
-            commit: Commit {
-                sha: row.sha,
-                ts_ms: row.ts_ms,
-                author: row.author,
-                lines_added: from_db(row.lines_added, "lines added")?,
-                lines_removed: from_db(row.lines_removed, "lines removed")?,
-                trailers,
-            },
-            item: ItemId::new(row.item_key),
-            attempt: number(row.number, "attempt number")?,
-            spawn: number(row.spawn, "spawn number")?,
-            provider: row.provider,
-            session_key: row.session_key,
-        })
-    }
-}
-
 impl Reader {
     /// The history of every item with a transition at `from_ms <= ts < to_ms`, by item id.
     ///
@@ -188,8 +144,7 @@ impl Reader {
     ///
     /// A database error, or a stored value that does not read back.
     pub async fn run_commits(&self, from_ms: i64, to_ms: i64) -> Result<Vec<RunCommitRow>, Error> {
-        let rows = sqlx::query_as!(
-            StoredRunCommit,
+        let rows = sqlx::query!(
             r#"SELECT r.path AS repo, c.sha, c.ts_ms, c.author, c.lines_added, c.lines_removed,
                       c.trailers_json, i.item_key, a.number, run.spawn, run.provider,
                       run.session_key
@@ -206,42 +161,31 @@ impl Reader {
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter().map(RunCommitRow::try_from).collect()
-    }
-
-    /// The stored commits linked to runs of attempts started in the half-open range, optionally
-    /// restricted to an item's repository path key.
-    ///
-    /// # Errors
-    ///
-    /// A database error, or a stored value that does not read back.
-    pub async fn run_commits_by_attempt_start(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-        repo: Option<&str>,
-    ) -> Result<Vec<RunCommitRow>, Error> {
-        let rows = sqlx::query_as!(
-            StoredRunCommit,
-            r#"SELECT r.path AS repo, c.sha, c.ts_ms, c.author, c.lines_added, c.lines_removed,
-                      c.trailers_json, i.item_key, a.number, run.spawn, run.provider,
-                      run.session_key
-               FROM attempt a
-               JOIN item i ON i.id = a.item_id
-               JOIN repo ir ON ir.id = i.repo_id
-               JOIN run ON run.attempt_id = a.id
-               JOIN run_commit rc ON rc.run_id = run.id
-               JOIN "commit" c ON c.repo_id = rc.repo_id AND c.sha = rc.sha
-               JOIN repo r ON r.id = c.repo_id
-               WHERE a.started_ms >= ? AND a.started_ms < ? AND (? IS NULL OR ir.path = ?)
-               ORDER BY c.ts_ms, r.path, c.sha"#,
-            from_ms,
-            to_ms,
-            repo,
-            repo,
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.into_iter().map(RunCommitRow::try_from).collect()
+        let number = |value: i64, what: &str| {
+            u32::try_from(value)
+                .map_err(|_| Error::Corrupt(format!("{what} out of range: {value}")))
+        };
+        rows.into_iter()
+            .map(|row| {
+                let trailers = serde_json::from_str(&row.trailers_json)
+                    .map_err(|e| Error::Corrupt(format!("trailers of commit {}: {e}", row.sha)))?;
+                Ok(RunCommitRow {
+                    repo: row.repo,
+                    commit: Commit {
+                        sha: row.sha,
+                        ts_ms: row.ts_ms,
+                        author: row.author,
+                        lines_added: from_db(row.lines_added, "lines added")?,
+                        lines_removed: from_db(row.lines_removed, "lines removed")?,
+                        trailers,
+                    },
+                    item: ItemId::new(row.item_key),
+                    attempt: number(row.number, "attempt number")?,
+                    spawn: number(row.spawn, "spawn number")?,
+                    provider: row.provider,
+                    session_key: row.session_key,
+                })
+            })
+            .collect()
     }
 }

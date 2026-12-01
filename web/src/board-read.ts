@@ -1,9 +1,11 @@
-import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
+import { batch, createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
 import { boardRpc, RpcFailure } from "./rpc";
 import type { BoardRpc } from "./wire";
 
 const REFRESH_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const FIRST_RETRY_MS = 5_000;
+const MAX_RETRY_MS = 60_000;
 
 export interface ReadScope {
   token: string;
@@ -17,7 +19,10 @@ export function createBoardRead<Method extends "card.list" | "card.show">(
   method: Method,
   params: Accessor<BoardRpc[Method]["params"]>,
 ) {
-  const [data, setData] = createSignal<BoardRpc[Method]["result"]>();
+  const [snapshot, setSnapshot] = createSignal<{
+    result: BoardRpc[Method]["result"];
+    updatedAt: Date;
+  }>();
   const [error, setError] = createSignal<string>();
   const [attempt, setAttempt] = createSignal(0);
   let previous: BoardRpc[Method]["params"] | undefined;
@@ -25,7 +30,7 @@ export function createBoardRead<Method extends "card.list" | "card.show">(
   createEffect(() => {
     const query = params();
     if (query !== previous) {
-      setData(undefined);
+      setSnapshot(undefined);
       setError(undefined);
       previous = query;
     }
@@ -33,44 +38,57 @@ export function createBoardRead<Method extends "card.list" | "card.show">(
     scope.revision();
     if (!scope.visible()) return;
 
-    // Only the current read scope may publish a result or reject the connection.
-    let active = true;
     let request: AbortController | undefined;
     let poll: number | undefined;
     let timeout: number | undefined;
+    let retryDelay = FIRST_RETRY_MS;
     onCleanup(() => {
-      active = false;
       window.clearTimeout(poll);
       window.clearTimeout(timeout);
-      request?.abort();
+      const controller = request;
+      request = undefined;
+      controller?.abort();
     });
+
+    // The first completion owns the outcome. A timed-out or superseded request may still settle.
+    function finish(controller: AbortController) {
+      if (request !== controller) return false;
+      request = undefined;
+      window.clearTimeout(timeout);
+      return true;
+    }
+
+    function failed(message: string) {
+      poll = window.setTimeout(read, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
+      setError(message);
+    }
 
     async function read() {
       if (document.visibilityState !== "visible") return;
       const controller = new AbortController();
       request = controller;
       timeout = window.setTimeout(() => {
+        if (!finish(controller)) return;
         controller.abort();
-        setData(undefined);
-        setError("The board request timed out.");
+        failed("The board request timed out.");
       }, REQUEST_TIMEOUT_MS);
       try {
         const result = await boardRpc(scope.token, method, query, controller.signal);
-        if (!active || controller.signal.aborted) return;
-        setData(() => result);
-        setError(undefined);
+        if (!finish(controller)) return;
+        retryDelay = FIRST_RETRY_MS;
         poll = window.setTimeout(read, REFRESH_MS);
+        batch(() => {
+          setSnapshot({ result, updatedAt: new Date() });
+          setError(undefined);
+        });
       } catch (failure) {
-        if (!active || controller.signal.aborted) return;
+        if (!finish(controller)) return;
         if (failure instanceof RpcFailure && failure.unauthorized) {
           scope.rejectToken(failure.message);
           return;
         }
-        setData(undefined);
-        setError(failure instanceof RpcFailure ? failure.message : "Could not read from the board.");
-      } finally {
-        window.clearTimeout(timeout);
-        request = undefined;
+        failed(failure instanceof RpcFailure ? failure.message : "Could not read from the board.");
       }
     }
 
@@ -78,11 +96,9 @@ export function createBoardRead<Method extends "card.list" | "card.show">(
   });
 
   return {
-    data,
+    data: () => snapshot()?.result,
+    updatedAt: () => snapshot()?.updatedAt,
     error,
-    retry: () => {
-      setError(undefined);
-      setAttempt((value) => value + 1);
-    },
+    retry: () => setAttempt((value) => value + 1),
   };
 }

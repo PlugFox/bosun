@@ -364,11 +364,12 @@ test("filters_and_opens_cards_without_showing_late_previews", async () => {
 });
 
 test("discards_late_lists_and_details_when_the_scope_changes", async () => {
+  vi.useFakeTimers();
   const old = row(8, "Old identity card", "Backlog", 1, "sample");
   const current = row(8, "Current identity card", "Ready", 1);
   connect("alpha");
   call(0, "card.list", { identity: "alpha" }).respond([old]);
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
   button("#8 Old identity card").click();
   const oldSelection = call(1, "card.show", { identity: "alpha", card: 8 });
 
@@ -376,13 +377,17 @@ test("discards_late_lists_and_details_when_the_scope_changes", async () => {
   filter.value = "sample";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
   const oldFilter = call(2, "card.list", { identity: "alpha", repo: "sample" });
+  expect(host.textContent).not.toContain(old.title);
+  expect(host.querySelector("time")).toBeNull();
   filter.value = "";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
   call(3, "card.list", { identity: "alpha" }).respond([old]);
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(oldFilter.init.signal?.aborted).toBe(true);
   oldFilter.respond([row(80, "Obsolete filter result", "Backlog", 1)]);
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
   expect(host.textContent).not.toContain("Obsolete filter result");
+  expect(host.textContent).toContain(old.title);
 
   button("#8 Old identity card").click();
   const oldIdentity = call(4, "card.show", { identity: "alpha", card: 8 });
@@ -391,15 +396,15 @@ test("discards_late_lists_and_details_when_the_scope_changes", async () => {
   expect(host.querySelector(".preview")).toBeNull();
   connect("beta");
   call(5, "card.list", { identity: "beta" }).respond([current]);
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
   expect(Array.from(find<HTMLSelectElement>("select").options, (option) => option.value)).toEqual([""]);
   button("#8 Current identity card").click();
   call(6, "card.show", { identity: "beta", card: 8 }).respond(detail(current, "Current details"));
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
 
   oldIdentity.respond(detail(old, "Private old details"));
   oldSelection.fail(401);
-  await settle();
+  await vi.advanceTimersByTimeAsync(0);
   expect(host.textContent).not.toContain("Private old details");
   expect(host.textContent).not.toContain(old.title);
   expect(find(".preview").textContent).toContain("Current details");
@@ -529,4 +534,170 @@ test("retries_failed_reads_and_rejects_a_timed_out_response", async () => {
   call(3, "card.show", { identity: "alpha", card: 16 }).respond(detail(task, "Recovered preview"));
   await vi.advanceTimersByTimeAsync(0);
   expect(find(".preview").textContent).toContain("Recovered preview");
+});
+
+test("recovers automatically after a failed board read", async () => {
+  vi.useFakeTimers();
+  const task = row(16, "Prepare notes", "Ready", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  await vi.advanceTimersByTimeAsync(0);
+  const firstUpdate = new Date().toISOString();
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  call(1, "card.list", { identity: "alpha" }).lose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.textContent).toContain("Prepare notes");
+  expect(find("[role=alert]").textContent).toContain("stale");
+  expect(find<HTMLTimeElement>("time").dateTime).toBe(firstUpdate);
+  expect(find("time").parentElement?.textContent).toContain("Last updated");
+
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(calls).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  call(2, "card.list", { identity: "alpha" }).respond([{ ...task, title: "Review notes" }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.textContent).toContain("Review notes");
+  expect(host.textContent).not.toContain("Prepare notes");
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  expect(find<HTMLTimeElement>("time").dateTime).toBe(new Date().toISOString());
+});
+
+test("recovers automatically after a board read times out", async () => {
+  vi.useFakeTimers();
+  const task = row(16, "Prepare notes", "Ready", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  await vi.advanceTimersByTimeAsync(0);
+  const firstUpdate = new Date().toISOString();
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  const stalled = call(1, "card.list", { identity: "alpha" });
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(stalled.init.signal?.aborted).toBe(false);
+  expect(calls).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(stalled.init.signal?.aborted).toBe(true);
+  expect(host.textContent).toContain("Prepare notes");
+  expect(find("[role=alert]").textContent).toContain("timed out");
+  expect(find("[role=alert]").textContent).toContain("stale");
+  expect(find<HTMLTimeElement>("time").dateTime).toBe(firstUpdate);
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  const recovery = call(2, "card.list", { identity: "alpha" });
+  stalled.fail(401);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find("[role=alert]").textContent).toContain("timed out");
+  expect(recovery.init.signal?.aborted).toBe(false);
+  recovery.respond([{ ...task, title: "Review notes" }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.textContent).toContain("Review notes");
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  expect(find<HTMLTimeElement>("time").dateTime).toBe(new Date().toISOString());
+});
+
+test("caps the retry delay and resets it after manual refresh and recovery", async () => {
+  vi.useFakeTimers();
+  connect("alpha");
+  const query = { identity: "alpha" };
+  call(0, "card.list", query).fail(503);
+  await vi.advanceTimersByTimeAsync(0);
+
+  let next = 1;
+  for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]) {
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(calls).toHaveLength(next);
+    await vi.advanceTimersByTimeAsync(1);
+    call(next++, "card.list", query).fail(503);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  button("Refresh board").click();
+  const replaced = call(next++, "card.list", query);
+  button("Refresh board").click();
+  expect(replaced.init.signal?.aborted).toBe(true);
+  call(next++, "card.list", query).fail(503);
+  replaced.fail(401);
+  await vi.advanceTimersByTimeAsync(0);
+
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(calls).toHaveLength(next);
+  await vi.advanceTimersByTimeAsync(1);
+  call(next++, "card.list", query).fail(503);
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(10_000);
+  call(next++, "card.list", query).respond([]);
+  await vi.advanceTimersByTimeAsync(0);
+
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(calls).toHaveLength(next);
+  await vi.advanceTimersByTimeAsync(1);
+  call(next++, "card.list", query).fail(503);
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(5_000);
+  call(next++, "card.list", query).respond([]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(calls).toHaveLength(next);
+  expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+test("cancels scheduled retries when hidden or when a query is removed", async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  const task = row(16, "Prepare notes", "Ready", 1, "sample");
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  await vi.advanceTimersByTimeAsync(0);
+  button("#16 Prepare notes").click();
+  call(1, "card.show", { identity: "alpha", card: 16 }).respond(detail(task, "Keep these details"));
+  await vi.advanceTimersByTimeAsync(0);
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  call(2, "card.list", { identity: "alpha" }).fail(503);
+  call(3, "card.show", { identity: "alpha", card: 16 }).fail(503);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find(".preview").textContent).toContain("Keep these details");
+  expect(find(".preview [role=alert]").textContent).toContain("stale");
+
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(calls).toHaveLength(4);
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  call(4, "card.list", { identity: "alpha" }).fail(503);
+  call(5, "card.show", { identity: "alpha", card: 16 }).fail(503);
+  await vi.advanceTimersByTimeAsync(0);
+
+  button("Close detail").click();
+  const filter = find<HTMLSelectElement>("select");
+  filter.value = "sample";
+  filter.dispatchEvent(new Event("change", { bubbles: true }));
+  const filtered = call(6, "card.list", { identity: "alpha", repo: "sample" });
+  expect(host.textContent).not.toContain(task.title);
+  expect(host.querySelector("[role=alert], time, .preview")).toBeNull();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(calls).toHaveLength(7);
+  filtered.respond([task]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.textContent).toContain(task.title);
+});
+
+test("ends the connection and cancels other retries when a current read is unauthorized", async () => {
+  vi.useFakeTimers();
+  const task = row(16, "Prepare notes", "Ready", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  await vi.advanceTimersByTimeAsync(0);
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  call(1, "card.list", { identity: "alpha" }).fail(503);
+  await vi.advanceTimersByTimeAsync(0);
+  button("#16 Prepare notes").click();
+  call(2, "card.show", { identity: "alpha", card: 16 }).fail(401);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find("[role=alert]").textContent).toContain("token was rejected");
+  expect(host.querySelector(".columns, .preview, time")).toBeNull();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(calls).toHaveLength(3);
 });

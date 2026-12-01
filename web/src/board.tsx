@@ -219,9 +219,7 @@ function Board(props: {
         )}
       </Show>
 
-      <Show when={list.error()}>
-        {(message) => <ReadError message={message()} retry={list.retry} />}
-      </Show>
+      <ReadStatus updatedAt={list.updatedAt()} error={list.error()} retry={list.retry} />
       <Show when={rows()} fallback={
         <Show when={!list.error()}><p role="status">Loading board…</p></Show>
       }>
@@ -259,12 +257,19 @@ function Board(props: {
   );
 }
 
-function ReadError(props: { message: string; retry: () => void }) {
+function ReadStatus(props: { updatedAt?: Date; error?: string; retry: () => void }) {
   return (
-    <div class="read-error">
-      <p role="alert">{props.message}</p>
-      <button type="button" onClick={props.retry}>Retry</button>
-    </div>
+    <>
+      <Show when={props.updatedAt}>{(updatedAt) => (
+        <p>Last updated <time datetime={updatedAt().toISOString()}>{updatedAt().toLocaleString()}</time></p>
+      )}</Show>
+      <Show when={props.error}>{(message) => (
+        <div class="read-error">
+          <p role="alert">{message()}{props.updatedAt ? " Showing stale data." : ""}</p>
+          <button type="button" onClick={props.retry}>Retry</button>
+        </div>
+      )}</Show>
+    </>
   );
 }
 
@@ -301,9 +306,7 @@ function CardPreview(props: {
         </h2>
         <button type="button" disabled={props.busy} onClick={props.close}>Close detail</button>
       </div>
-      <Show when={preview.error()}>
-        {(message) => <ReadError message={message()} retry={preview.retry} />}
-      </Show>
+      <ReadStatus updatedAt={preview.updatedAt()} error={preview.error()} retry={preview.retry} />
       <Show when={preview.data()} fallback={
         <Show when={!preview.error()}><p role="status">Loading card…</p></Show>
       }>

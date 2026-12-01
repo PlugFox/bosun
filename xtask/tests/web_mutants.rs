@@ -1,0 +1,87 @@
+//! Run individual DOM regressions with the mutant runner's compile-time switches.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn ids_match_exactly() {
+    check(
+        "searches imported cards locally by title or exact ID in board order",
+        "mutant_web_search_partial_id",
+        bosun_mutant::mutant!("mutant_web_search_partial_id"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn dependencies_open_outside_filters() {
+    check(
+        "opens a dependency outside the current filter",
+        "mutant_web_dependency_visible_only",
+        bosun_mutant::mutant!("mutant_web_dependency_visible_only"),
+    );
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a developer test, never a child of the daemon"
+)]
+fn check(title: &str, mutant: &str, enabled: bool) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let source = root.join("web");
+    let stage = tempfile::tempdir().unwrap();
+    for file in [
+        "package.json",
+        "package-lock.json",
+        "tsconfig.json",
+        "vite.config.ts",
+        "src/board-read.ts",
+        "src/board.tsx",
+        "src/rpc.ts",
+        "src/wire.ts",
+        "tests/board.test.tsx",
+    ] {
+        let destination = stage.path().join(file);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(source.join(file), destination).unwrap();
+    }
+
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut command = Command::new(npm);
+    command
+        .current_dir(stage.path())
+        .env("NPM_CONFIG_CACHE", stage.path().join("npm-cache"))
+        .env("NPM_CONFIG_UPDATE_NOTIFIER", "false");
+    let install = command
+        .args([
+            "ci",
+            "--include=dev",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+        ])
+        .status()
+        .unwrap();
+    assert!(
+        install.success(),
+        "installing web test dependencies: {install}"
+    );
+
+    let test = Command::new("node")
+        .current_dir(stage.path())
+        .env("VITE_BOSUN_WEB_MUTANT", if enabled { mutant } else { "" })
+        .args([
+            "node_modules/vitest/vitest.mjs",
+            "run",
+            "--environment",
+            "jsdom",
+            "tests/board.test.tsx",
+            "-t",
+            title,
+        ])
+        .status()
+        .unwrap();
+    assert!(test.success(), "DOM regression {title:?}: {test}");
+}

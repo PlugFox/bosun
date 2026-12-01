@@ -1,11 +1,12 @@
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
 import { boardWrite, openBoardSession, WriteFailure, type WriteMethod } from "./rpc";
-import type { BoardRpc, CardDetail, LintFinding } from "./wire";
+import type { BoardRpc, CardDetail, CardListRow, LintFinding } from "./wire";
 
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
 const WIDE_BOARD = "(min-width: 72rem)";
 const WRITE_TIMEOUT_MS = 10_000;
+const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
 type SubmitWrite = <Method extends WriteMethod>(
   method: Method, params: BoardRpc[Method]["params"], saved?: () => void,
@@ -14,6 +15,12 @@ type SubmitWrite = <Method extends WriteMethod>(
 interface Connection {
   identity: string;
   token: string;
+}
+
+interface DetailVisit {
+  card: number;
+  trigger?: HTMLButtonElement;
+  heading?: HTMLHeadingElement;
 }
 
 export function BoardApp() {
@@ -94,10 +101,14 @@ function Board(props: {
   const scope: ReadScope = { token, visible, revision, rejectToken: props.rejectToken };
   const [repo, setRepo] = createSignal("");
   const [repositories, setRepositories] = createSignal<string[]>([]);
+  const [query, setQuery] = createSignal("");
   const viewport = window.matchMedia(WIDE_BOARD);
   const [compact, setCompact] = createSignal(!viewport.matches);
   const [status, setStatus] = createSignal(COLUMNS[0]);
-  const [selected, setSelected] = createSignal<number>();
+  // Inactive previews retain the exact button that opened the next dependency.
+  const [visits, setVisits] = createSignal<DetailVisit[]>([]);
+  const activeVisit = () => visits().at(-1);
+  const selected = () => activeVisit()?.card;
   const mobileDetail = () => compact() && selected() !== undefined;
   const [creating, setCreating] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
@@ -106,8 +117,8 @@ function Board(props: {
   let hasSession = false;
   let selectedButton: HTMLButtonElement | undefined;
   let filter!: HTMLSelectElement;
+  let search!: HTMLInputElement;
   let statusControl: HTMLSelectElement | undefined;
-  let detailHeading: HTMLHeadingElement | undefined;
   const columnHeadings = new Map<string, HTMLHeadingElement>();
   onMount(() => filter.focus());
   onCleanup(() => lifetime.abort());
@@ -118,7 +129,7 @@ function Board(props: {
   }
 
   function closeDetail() {
-    setSelected(undefined);
+    setVisits([]);
     if (selectedButton?.isConnected && !selectedButton.closest("[hidden]")) {
       selectedButton.focus();
     } else {
@@ -127,11 +138,40 @@ function Board(props: {
     selectedButton = undefined;
   }
 
+  function changeRepo(value: string) {
+    batch(() => {
+      setVisits([]);
+      selectedButton = undefined;
+      setFeedback(undefined);
+      setRepo(value);
+    });
+  }
+
+  function openDependency(card: number, trigger: HTMLButtonElement) {
+    // Mutant (`mutant_web_dependency_visible_only`): refuse IDs outside the visible list.
+    if (TEST_MUTANT === "mutant_web_dependency_visible_only"
+      && !columns.some((column) => (!compact() || column.name === status()) && column.ids().includes(card))) return;
+    batch(() => {
+      setFeedback(undefined);
+      setVisits((previous) => [...previous, { card, trigger }]);
+    });
+  }
+
+  function backToPreviousCard() {
+    const trigger = activeVisit()?.trigger;
+    batch(() => {
+      setFeedback(undefined);
+      setVisits((previous) => previous.slice(0, -1));
+    });
+    if (trigger?.isConnected && !trigger.closest("[hidden]")) trigger.focus();
+    else activeVisit()?.heading?.focus();
+  }
+
   function updateViewport() {
     const focused = document.activeElement;
     setCompact(!viewport.matches);
     if (focused?.closest("[hidden]")) {
-      if (mobileDetail()) detailHeading?.focus();
+      if (mobileDetail()) activeVisit()?.heading?.focus();
       else focusColumn();
     }
   }
@@ -178,33 +218,76 @@ function Board(props: {
     return Array.isArray(result) ? result : result?.cards;
   });
   const cards = createMemo(() => new Map(rows()?.map((row) => [row.card, row])));
+  const [allCards, setAllCards] = createSignal<ReadonlyMap<number, CardListRow>>(new Map());
+  const term = createMemo(() => query().trim().toLowerCase());
+  const matchingRows = createMemo(() => {
+    const text = term();
+    const id = /^(?:c-)?(\d+)$/.exec(text)?.[1];
+    const current = rows() ?? [];
+    if (id !== undefined) {
+      // Mutant (`mutant_web_search_partial_id`): C-12 also matches C-123.
+      if (TEST_MUTANT === "mutant_web_search_partial_id") {
+        return current.filter((row) => String(row.card).includes(id));
+      }
+      return current.filter((row) => String(row.card) === id);
+    }
+    return text ? current.filter((row) => row.title.toLowerCase().includes(text)) : current;
+  });
   const columns = COLUMNS.map((name) => ({
     name,
-    ids: createMemo(() => rows()?.filter((row) => row.column === name).map((row) => row.card) ?? []),
+    ids: createMemo(() => matchingRows().filter((row) => row.column === name).map((row) => row.card)),
   }));
+  const shown = createMemo(() => columns.reduce((count, column) =>
+    compact() && column.name !== status() ? count : count + column.ids().length, 0));
+  const available = createMemo(() => {
+    const current = rows() ?? [];
+    return compact() ? current.filter((row) => row.column === status()).length : current.length;
+  });
 
   createEffect(() => {
     if (repo()) return;
     const all = rows();
     if (!all) return;
+    setAllCards(cards());
     const names = all.flatMap((row) => row.repo ? [row.repo] : []);
     setRepositories([...new Set(names)].sort((a, b) => a.localeCompare(b)));
   });
+
+  function dependencyRow(card: number) {
+    const current = cards().get(card);
+    if (current || !repo()) return current;
+    // Only use the last board-wide snapshot for rows outside the current repository.
+    const known = allCards().get(card);
+    return known?.repo === repo() ? undefined : known;
+  }
+
+  function clearEmptyResults() {
+    if (term()) {
+      setQuery("");
+    } else {
+      batch(() => {
+        if (repo()) changeRepo("");
+        setStatus(allCards().values().next().value?.column ?? COLUMNS[0]);
+      });
+    }
+    search.focus();
+  }
 
   return (
     <>
       <div class="toolbar" hidden={mobileDetail()}>
         <label>
           Repository
-          <select ref={filter} value={repo()} disabled={busy()} onChange={(event) => batch(() => {
-            setSelected(undefined);
-            selectedButton = undefined;
-            setFeedback(undefined);
-            setRepo(event.currentTarget.value);
-          })}>
+          <select ref={filter} value={repo()} disabled={busy()}
+            onChange={(event) => changeRepo(event.currentTarget.value)}>
             <option value="">All repositories</option>
             <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
           </select>
+        </label>
+        <label>
+          Search cards
+          <input ref={search} type="search" placeholder="Title, C-12, or 12" value={query()}
+            onInput={(event) => setQuery(event.currentTarget.value)} />
         </label>
         <button type="button" disabled={busy() || creating()} onClick={() => {
           setFeedback(undefined);
@@ -257,6 +340,17 @@ function Board(props: {
                 )}</For>
               </select>
             </label>
+            <p class="shown-count" role="status">Showing {shown()} of {available()} {available() === 1 ? "card" : "cards"}</p>
+            <Show when={shown() === 0}>
+              <div class="empty-results">
+                <p>{term() ? "No matching cards." : "No cards to show."}</p>
+                <Show when={term() || repo() || (compact() && allCards().size)}>
+                  <button type="button" disabled={busy() && !term()} onClick={clearEmptyResults}>
+                    {term() ? "Clear search" : "Reset filters"}
+                  </button>
+                </Show>
+              </div>
+            </Show>
             <div class="columns" role="region" aria-label="Board columns">
               <For each={columns}>{(column) => {
                 const heading = `column-${column.name.toLowerCase().replaceAll(" ", "-")}`;
@@ -273,34 +367,37 @@ function Board(props: {
                               if (selected() !== card) setFeedback(undefined);
                               selectedButton = event.currentTarget;
                               setStatus(column.name);
-                              setSelected(card);
+                              if (selected() !== card || visits().length > 1) setVisits([{ card }]);
                             })}>
                             <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
                           </button>
                         </li>
                       )}</For>
                     </ul>
-                    <Show when={compact() && column.ids().length === 0}><p>No cards in this status.</p></Show>
                   </section>
                 );
               }}</For>
             </div>
           </Show>
         </div>
-        <Show when={selected()} keyed>
-          {(card) => (
+        <For each={visits()}>{(visit) => {
+          const active = () => visit === activeVisit();
+          return (
             <CardPreview
-              scope={scope}
+              scope={{ ...scope, visible: () => visible() && active() }}
               identity={identity}
-              card={card}
+              card={visit.card}
+              active={active()}
               busy={busy()}
               write={write}
-              closeLabel={compact() ? "Back to board" : "Close detail"}
-              headingRef={(element) => detailHeading = element}
-              close={closeDetail}
+              closeLabel={visit.trigger ? "Back to previous card" : compact() ? "Back to board" : "Close detail"}
+              headingRef={(element) => visit.heading = element}
+              close={visit.trigger ? backToPreviousCard : closeDetail}
+              dependencyRow={dependencyRow}
+              openDependency={openDependency}
             />
-          )}
-        </Show>
+          );
+        }}</For>
       </div>
     </>
   );
@@ -326,11 +423,14 @@ function CardPreview(props: {
   scope: ReadScope;
   identity: string;
   card: number;
+  active: boolean;
   busy: boolean;
   write: SubmitWrite;
   closeLabel: string;
   headingRef: (element: HTMLHeadingElement) => void;
   close: () => void;
+  dependencyRow: (card: number) => CardListRow | undefined;
+  openDependency: (card: number, trigger: HTMLButtonElement) => void;
 }) {
   const params = { identity: props.identity, card: props.card };
   const preview = createBoardRead(props.scope, "card.show", () => params);
@@ -349,9 +449,9 @@ function CardPreview(props: {
   }
 
   return (
-    <section class="preview" aria-labelledby="preview-heading">
+    <section class="preview" hidden={!props.active} aria-labelledby={props.active ? "preview-heading" : undefined}>
       <div class="preview-header">
-        <h2 id="preview-heading" ref={(element) => {
+        <h2 id={props.active ? "preview-heading" : undefined} ref={(element) => {
           heading = element;
           props.headingRef(element);
         }} tabindex="-1">
@@ -405,7 +505,8 @@ function CardPreview(props: {
                 }}
               />
             </Show>
-            <CardContent card={detail()} />
+            <CardContent card={detail()} busy={props.busy} dependencyRow={props.dependencyRow}
+              openDependency={props.openDependency} />
           </>
         )}
       </Show>
@@ -446,7 +547,12 @@ function CardEditor(props: {
   );
 }
 
-function CardContent(props: { card: CardDetail }) {
+function CardContent(props: {
+  card: CardDetail;
+  busy: boolean;
+  dependencyRow: (card: number) => CardListRow | undefined;
+  openDependency: (card: number, trigger: HTMLButtonElement) => void;
+}) {
   const issue = () => props.card.link?.issue ?? props.card.issue;
   const href = createMemo(() => {
     try {
@@ -461,12 +567,26 @@ function CardContent(props: { card: CardDetail }) {
 
   return (
     <>
-      <p class="card-meta">{props.card.repo ?? "Inbox"} · {props.card.column}</p>
+      <p class="card-meta">{props.card.repo ?? "Inbox"} · {props.card.column}{props.card.archived_ms != null ? " · Archived" : ""}</p>
       <p class="card-text">{props.card.body}</p>
       <Show when={props.card.note}>{(note) => <p class="card-text">{note()}</p>}</Show>
       <h3>Blocked by</h3>
       <Show when={props.card.blocked_by.length > 0} fallback={<p>None recorded</p>}>
-        <p>{props.card.blocked_by.map((card) => `#${card}`).join(", ")}</p>
+        <ul class="dependencies">
+          <For each={props.card.blocked_by}>{(card) => {
+            const label = () => {
+              const row = props.dependencyRow(card);
+              return row ? `#${card} ${row.title} · ${row.column}` : `#${card} · Status unavailable`;
+            };
+            return (
+              <li>
+                <button type="button" disabled={props.busy} onClick={(event) => props.openDependency(card, event.currentTarget)}>
+                  {label()}
+                </button>
+              </li>
+            );
+          }}</For>
+        </ul>
       </Show>
       <Show when={issue()}>
         {(reference) => (

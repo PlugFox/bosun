@@ -400,6 +400,157 @@ test("restores focus when the responsive detail closes", async () => {
   expect(document.activeElement).toBe(status);
 });
 
+test("searches imported cards locally by title or exact ID in board order", async () => {
+  const ranked = [
+    row(47, "Draft outline", "Verify", 2, "sample"),
+    row(12, "Review outline", "Verify", 5, "sample"),
+    row(123, "Publish outline", "Verify", 5, "sample"),
+  ];
+  const otherStatus = row(48, "Sketch outline", "Backlog", 1, "sample");
+  const otherRepo = row(49, "Translate outline", "Verify", 1, "other");
+  const imported = Array.from({ length: 480 }, (_, index) =>
+    row(index + 200, `Imported card ${index + 1}`, "Verify", index + 6, "sample"));
+  const url = location.href;
+  const searchFor = (value: string) => {
+    search.value = value;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const shownCards = () => Array.from(host.querySelectorAll(".column:not([hidden]) .card"),
+    (card) => card.textContent);
+
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([otherStatus, otherRepo, ...ranked, ...imported]);
+  await settle();
+  const search = find<HTMLInputElement>("input[type=search]");
+  expect(search.labels?.[0]?.textContent).toContain("Search cards");
+  search.focus();
+  searchFor("  OuTLiNe  ");
+  expect(shownCards()).toEqual([
+    "#48 Sketch outline", "#49 Translate outline", "#47 Draft outline", "#12 Review outline", "#123 Publish outline",
+  ]);
+  expect(document.activeElement).toBe(search);
+  expect(calls).toHaveLength(1);
+
+  const repo = find<HTMLSelectElement>(".toolbar select");
+  repo.value = "sample";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  call(1, "card.list", { identity: "alpha", repo: "sample" }).respond([otherStatus, ...ranked, ...imported]);
+  await settle();
+  resizeBoard(false);
+  const status = find<HTMLSelectElement>(".status-picker select");
+  expect(shownCards()).toEqual(["#48 Sketch outline"]);
+  status.value = "Verify";
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(shownCards()).toEqual(["#47 Draft outline", "#12 Review outline", "#123 Publish outline"]);
+  expect(find(".shown-count").textContent).toBe("Showing 3 of 483 cards");
+  expect(Array.from(status.options).find((option) => option.value === "Verify")?.textContent).toBe("Verify (3)");
+
+  searchFor("c-12");
+  expect(shownCards()).toEqual(["#12 Review outline"]);
+  searchFor("12");
+  expect(shownCards()).toEqual(["#12 Review outline"]);
+  searchFor("C-123");
+  expect(shownCards()).toEqual(["#123 Publish outline"]);
+  searchFor("C-9999");
+  expect(shownCards()).toEqual([]);
+  expect(find(".shown-count").textContent).toBe("Showing 0 of 483 cards");
+  button("Clear search").click();
+  expect(document.activeElement).toBe(search);
+  expect(search.value).toBe("");
+  expect(repo.value).toBe("sample");
+  expect(status.value).toBe("Verify");
+  expect(shownCards()).toHaveLength(483);
+  expect(calls).toHaveLength(2);
+
+  status.value = "Done";
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(shownCards()).toEqual([]);
+  button("Reset filters").click();
+  call(2, "card.list", { identity: "alpha" }).respond([otherStatus, otherRepo, ...ranked, ...imported]);
+  await settle();
+  expect(repo.value).toBe("");
+  expect(status.value).toBe("Backlog");
+  expect(shownCards()).toEqual(["#48 Sketch outline"]);
+  expect(document.activeElement).toBe(search);
+  expect(location.href).toBe(url);
+});
+
+test("opens a dependency outside the current filter", async () => {
+  resizeBoard(false);
+  const blocked = row(12, "Blocked outline", "Verify", 1, "sample");
+  const dependency = row(123, "Prepare notes", "Ready", 1, "other");
+  const url = location.href;
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([dependency, blocked]);
+  await settle();
+  const repo = find<HTMLSelectElement>(".toolbar select");
+  repo.value = "sample";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  call(1, "card.list", { identity: "alpha", repo: "sample" }).respond([blocked]);
+  await settle();
+  const status = find<HTMLSelectElement>(".status-picker select");
+  status.value = "Verify";
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+  const search = find<HTMLInputElement>("input[type=search]");
+  search.value = "blocked";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  const cardButton = button("#12 Blocked outline");
+  cardButton.focus();
+  cardButton.click();
+  call(2, "card.show", { identity: "alpha", card: 12 }).respond({
+    ...detail(blocked, "A blocked card."), blocked_by: [123],
+  });
+  await settle();
+
+  const dependencyButton = button("#123 Prepare notes · Ready");
+  dependencyButton.focus();
+  dependencyButton.click();
+  expect(document.activeElement).toBe(find("#preview-heading"));
+  expect(find("#preview-heading").textContent?.trim()).toBe("#123");
+  call(3, "card.show", { identity: "alpha", card: 123 }).respond(detail(dependency, "A prerequisite."));
+  await settle();
+  expect(find(".preview:not([hidden]) .card-meta").textContent).toBe("other · Ready");
+
+  button("Back to previous card").click();
+  expect(find("#preview-heading").textContent).toContain("#12 Blocked outline");
+  expect(document.activeElement).toBe(dependencyButton);
+  button("Back to board").click();
+  expect(document.activeElement).toBe(cardButton);
+  expect(repo.value).toBe("sample");
+  expect(status.value).toBe("Verify");
+  expect(search.value).toBe("blocked");
+  expect(host.querySelectorAll(".column:not([hidden]) .card")).toHaveLength(1);
+  expect(calls.filter(({ body }) => body.method === "card.list")).toHaveLength(2);
+  expect(location.href).toBe(url);
+});
+
+test("opens unlisted dependencies and reports missing and archived cards", async () => {
+  const blocked = row(12, "Blocked outline", "Backlog", 1);
+  const archived = row(21, "Prior notes", "Done", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([blocked]);
+  await settle();
+  button("#12 Blocked outline").click();
+  call(1, "card.show", { identity: "alpha", card: 12 }).respond({
+    ...detail(blocked, "A blocked card."), blocked_by: [99, 21],
+  });
+  await settle();
+
+  const missing = button("#99 · Status unavailable");
+  missing.click();
+  call(2, "card.show", { identity: "alpha", card: 99 }).refuse(-32005, []);
+  await settle();
+  expect(find(".preview:not([hidden]) [role=alert]").textContent).toBe("The requested card could not be found.");
+  expect(button("Retry").closest("[hidden]")).toBeNull();
+  button("Back to previous card").click();
+  expect(document.activeElement).toBe(missing);
+
+  button("#21 · Status unavailable").click();
+  call(4, "card.show", { identity: "alpha", card: 21 }).respond({ ...detail(archived, "Prior work."), archived_ms: 1 });
+  await settle();
+  expect(find(".preview:not([hidden]) .card-meta").textContent).toBe("Inbox · Done · Archived");
+});
+
 test("preserves unsaved editor text through background reads and viewport changes", async () => {
   vi.useFakeTimers();
   const original = row(12, "Synthetic card", "Verify", 1);
@@ -471,7 +622,8 @@ test("filters_and_opens_cards_without_showing_late_previews", async () => {
   const preview = find(".preview");
   expect(preview.textContent).toContain("#52 Review outline");
   expect(preview.textContent).toContain("Check the examples.");
-  expect(preview.textContent).toContain("#51, #53");
+  expect(button("#51 Draft outline · Ready")).toBeDefined();
+  expect(button("#53 Revise summary · Verify")).toBeDefined();
   expect(preview.textContent).toContain("Review examples");
   expect(find<HTMLAnchorElement>(".preview a").href).toBe(issue);
   expect(preview.textContent).not.toContain("An obsolete preview");

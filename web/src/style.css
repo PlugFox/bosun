@@ -137,7 +137,7 @@ a {
   min-width: 0;
 }
 
-.toolbar select, .status-picker select {
+.toolbar input, .toolbar select, .status-picker select {
   flex: 1;
 }
 
@@ -158,6 +158,14 @@ a {
 
 .status-picker {
   margin-block: 0.75rem;
+}
+
+.empty-results {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-block: 0.5rem;
 }
 
 .columns {
@@ -225,6 +233,18 @@ a {
 
 .card-text {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dependencies {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  padding: 0;
+}
+
+.dependencies button {
+  text-align: start;
   overflow-wrap: anywhere;
 }
 

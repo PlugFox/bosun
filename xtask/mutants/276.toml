@@ -5,19 +5,7 @@ package = "bosun-config"
 test = "tests::a_preset_is_read_per_identity_and_checked"
 
 [[mutant]]
-name = "mutant_config_presets_unhashed"
-breaks = "the presets of a repository's identity are not part of its repository hash"
-package = "bosun-config"
-test = "tests::the_presets_change_the_hash_only_when_set"
-
-[[mutant]]
 name = "mutant_queue_lint_two_presets_unflagged"
 breaks = "a card with two preset labels is claimable"
 package = "bosun-queue"
 test = "lint::tests::two_preset_labels_are_refused_and_other_labels_are_not"
-
-[[mutant]]
-name = "mutant_reload_preset_unnamed"
-breaks = "a reload does not name a preset change as waiting for the next start"
-package = "bosund"
-test = "config_watch::tests::a_preset_change_waits_for_the_next_daemon_start"

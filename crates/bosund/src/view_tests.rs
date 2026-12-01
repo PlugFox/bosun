@@ -50,12 +50,16 @@ const RIG: &str = "[resource.rig]\nkind = 'device'\n";
 
 impl World {
     async fn new() -> Self {
-        Self::with_resources("").await
+        Self::with_config("").await
     }
 
     /// A world whose configuration also has `resources` (TOML): its lease manager has them,
     /// journalled in the world's directory. With none, it has a manager of no resource.
     pub(crate) async fn with_resources(resources: &str) -> Self {
+        Self::with_config(resources).await
+    }
+
+    async fn with_config(extra: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let mut config = String::new();
@@ -76,7 +80,7 @@ impl World {
                 d.join(format!("{repo}.toml")).display(),
             );
         }
-        config.push_str(resources);
+        config.push_str(extra);
         let path = d.join("config.toml");
         std::fs::write(&path, config).unwrap();
         let config = bosun_config::load(&path, &SystemProbe::new()).unwrap();
@@ -84,7 +88,7 @@ impl World {
             .await
             .map_err(|(_, e)| e)
             .unwrap();
-        let leases = if resources.is_empty() {
+        let leases = if config.resources.is_empty() {
             crate::leases::Leases::none()
         } else {
             let journal = crate::leases::journal_path(&d.join("state").join("bosun.token"));
@@ -287,6 +291,51 @@ fn card_of<'a>(view: &'a Value, column: &str, card: u64) -> &'a Value {
                 .find(|x| x["card"] == card)
         })
         .unwrap_or_else(|| panic!("no card {card} in {column}: {view}"))
+}
+
+/// A reload adds a second preset that the card names. Both queue reads report the lint error.
+/// `mutant_api_presets_at_start` leaves the card claimable.
+#[tokio::test]
+async fn queue_lint_reads_the_presets_in_force() {
+    use std::sync::Arc;
+
+    let world =
+        World::with_config("[identity.a.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\n")
+            .await;
+    let mut cards = world.cards("alpha");
+    cards[0].labels = vec!["high".into(), "medium".into()];
+    world.board("alpha", &cards);
+    let params = json!({"identity": "a", "repo": "alpha", "card": 1});
+    let lint = world.ok("queue.lint", params.clone()).await;
+    assert_eq!(lint["claimable"], true);
+    assert_eq!(lint["findings"], json!([]));
+
+    let config_path = world.dir.path().join("config.toml");
+    let probe = SystemProbe::new();
+    let start = bosun_config::load(&config_path, &probe).unwrap();
+    let updated = format!(
+        "{}\n[identity.a.preset.high]\nprovider = 'claude'\nmodel = 'opus'\n",
+        std::fs::read_to_string(&config_path).unwrap()
+    );
+    std::fs::write(&config_path, updated).unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(Arc::new(start));
+    tx.send(Arc::new(bosun_config::load(&config_path, &probe).unwrap()))
+        .unwrap();
+    drop(tx);
+    state::follow_config(&world.state, rx).await;
+
+    let lint = world.ok("queue.lint", params).await;
+    assert_eq!(lint["claimable"], false);
+    assert_eq!(
+        lint["findings"],
+        json!([{
+            "severity": "error",
+            "message": "the labels `high` and `medium` both name a preset; keep one"
+        }])
+    );
+    let view = world.ok("queue.get", json!({"identity": "a"})).await;
+    assert_eq!(card_of(&view, "Ready", 1)["lint"], lint["findings"]);
+    world.close().await;
 }
 
 /// The board in every column with each card's state, snapshot hash, pending edit and the lint

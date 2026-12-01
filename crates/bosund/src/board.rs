@@ -107,7 +107,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 })?;
                 let on_board: BTreeSet<u64> = cards.iter().map(|c| c.id.0).collect();
                 let resources = crate::executor::lint_resources(&repo, &served.resources);
-                let presets = served.presets.clone();
+                let presets = served.presets();
                 let lint =
                     blocking(move || static_lint(&card, &repo, &on_board, &resources, &presets))
                         .await;
@@ -192,7 +192,7 @@ async fn repo_queue(
         .collect();
     let lint_repo = repo.clone();
     let resources = crate::executor::lint_resources(repo, &served.resources);
-    let presets = served.presets.clone();
+    let presets = served.presets();
     let lints: BTreeMap<u64, Vec<LintFinding>> = blocking(move || {
         ready
             .iter()

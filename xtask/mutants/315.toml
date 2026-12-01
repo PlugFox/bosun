@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_loop_presets_at_start"
+breaks = "the loop keeps the presets it read at start"
+package = "bosund"
+test = "executor::tests::presets::a_preset_edit_takes_effect_at_the_next_claim"
+
+[[mutant]]
+name = "mutant_reload_preset_named"
+breaks = "a reload names a preset edit as waiting for the next start"
+package = "bosund"
+test = "config_watch::tests::a_preset_change_takes_effect_without_a_restart"
+
+[[mutant]]
+name = "mutant_config_presets_hashed"
+breaks = "the presets of a repository's identity are part of its repository hash"
+package = "bosun-config"
+test = "tests::a_preset_edit_does_not_change_the_repository_hash"
+
+[[mutant]]
+name = "mutant_api_presets_at_start"
+breaks = "the API keeps the presets it read at start"
+package = "bosund"
+test = "view_tests::queue_lint_reads_the_presets_in_force"

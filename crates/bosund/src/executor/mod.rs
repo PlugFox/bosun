@@ -461,13 +461,18 @@ pub(crate) struct Shared {
     pub(crate) deps: Deps,
     /// The worktrees and setup children of this loop's own, for the sweep (#8).
     pub(crate) worktrees: workspace::Registry,
-    /// The presets of the repository's identity (#9), by label, as read when the loop started:
-    /// a change takes effect at the next daemon start. Empty when the repository or its
-    /// identity is not configured.
-    pub(crate) presets: BTreeMap<String, bosun_config::Preset>,
+    /// A startup snapshot held only by the mutant that ignores preset reloads.
+    presets_at_start: Option<BTreeMap<String, bosun_config::Preset>>,
 }
 
 impl Shared {
+    fn presets_for<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> &'a BTreeMap<String, bosun_config::Preset> {
+        self.presets_at_start.as_ref().unwrap_or(&identity.presets)
+    }
+
     fn publish(&self, body: EventBody) {
         self.deps.events.publish(body);
     }

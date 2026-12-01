@@ -9,9 +9,10 @@
 //!
 //! A loop reads its repository's configuration live from the channel (`executor::lookup`), so
 //! a repository's policy, model, verdict, worktree, landing, sweep and the rest (and
-//! `[budget]`, and an identity's `budget.reserve`, read at the loop's next usage read, #10) take
-//! effect at the next item or the next check. Some of it is built once at
-//! start instead, from the configuration as read then, and never again:
+//! `[budget]` and an identity's `budget.reserve`, read at the loop's next usage read, #10) take
+//! effect at the next item or the next check. An identity's presets (#9) are also read live by
+//! the loop's lint and claim and by `queue.lint` and `queue.get`. Some state is built once at
+//! start, from the configuration as read then:
 //!
 //! - `state::open` builds one store and one ingest per identity (`bosun_ingest::plans`: its
 //!   `database`, its `claude_config_dir`, the `path` of each of its repositories), the list of
@@ -21,9 +22,7 @@
 //!   reads through `executor::identity::bundle`: `github_login`, `gh_config_dir`,
 //!   `git_config`, `ssh_key`, `claude_config_dir`, `codex_home`, `github_host` and
 //!   `remote_allowlist`; and `author_allowlist` in the Projects v2 binding), and each
-//!   identity's `author_allowlist` and resource names, and its presets (#9: what `queue.lint`
-//!   and `queue.get` check a card's labels against).
-//! - Each loop reads the presets of its repository's identity once, when it starts (#9).
+//!   identity's `author_allowlist` and resource names.
 //! - `loops::Loops::start_all` starts one loop per repository with a queue, as configured then.
 //! - `leases::Leases::new` reads `[resource.<name>]`.
 //!
@@ -261,11 +260,10 @@ fn identity_changes(before: &Identity, after: &Identity) -> Vec<&'static str> {
             "author_allowlist",
             before.author_allowlist != after.author_allowlist,
         ),
-        // Mutant (`mutant_reload_preset_unnamed`): the presets are not compared.
+        // Mutant (`mutant_reload_preset_named`): a preset edit is named as waiting for a restart.
         (
             "preset",
-            !bosun_mutant::mutant!("mutant_reload_preset_unnamed")
-                && before.presets != after.presets,
+            bosun_mutant::mutant!("mutant_reload_preset_named") && before.presets != after.presets,
         ),
         // Mutant (`mutant_reload_reserve_named`): the reserve, which the loop reads live, is
         // named as waiting for a restart.
@@ -548,9 +546,9 @@ mod tests {
         assert_eq!(restart_only(&start, &without), Vec::<String>::new());
     }
 
-    /// #9: the presets are read at start, so a change of one waits for the next start.
+    /// #9: the presets are read live, so preset edits give no restart line.
     #[test]
-    fn a_preset_change_waits_for_the_next_daemon_start() {
+    fn a_preset_change_takes_effect_without_a_restart() {
         let dir = scene();
         let d = dir.path();
         let high = |model: &str| {
@@ -558,18 +556,18 @@ mod tests {
         };
         let of = |more: &str| parse(&text_of(d, "repo", "board.toml", "'a'", more));
         let start = of(&high("opus"));
-        let line = ["identity test: its preset changed: takes effect at the next daemon start"];
-        assert_eq!(restart_only(&start, &of(&high("sonnet"))), line);
-        assert_eq!(restart_only(&start, &of("")), line);
         let low = "[identity.test.preset.low]\nprovider = 'claude'\nmodel = 'haiku'\n";
-        assert_eq!(
-            restart_only(&start, &of(&format!("{}{low}", high("opus")))),
-            line
-        );
-        assert_eq!(
-            restart_only(&start, &of(&high("opus"))),
-            Vec::<String>::new()
-        );
+        for after in [
+            of(&high("sonnet")),
+            of(""),
+            of(&format!("{}{low}", high("opus"))),
+        ] {
+            assert_ne!(
+                start.identities["test"].presets,
+                after.identities["test"].presets
+            );
+            assert_eq!(restart_only(&start, &after), Vec::<String>::new());
+        }
     }
 
     /// #10: the loop reads the reserve live, so a change of it waits for nothing.

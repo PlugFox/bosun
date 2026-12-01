@@ -2148,7 +2148,7 @@ fn a_reserve_is_a_whole_percent_of_the_window() {
 }
 
 #[test]
-fn the_presets_change_the_hash_only_when_set() {
+fn a_preset_edit_does_not_change_the_repository_hash() {
     let hash = |text: &str| parse(text, &Local).unwrap().repo_hash("bosun").unwrap();
     let plain = hash(&with_repo(""));
     assert_eq!(hash(&with_preset("[identity.personal.preset]\n")), plain);
@@ -2159,20 +2159,20 @@ fn the_presets_change_the_hash_only_when_set() {
         )
     };
     let high = hash(&with_preset(&preset("high", "opus", "effort = 'high'\n")));
-    assert_ne!(high, plain);
-    assert_ne!(
+    assert_eq!(
         hash(&with_preset(&preset("high", "sonnet", "effort = 'high'\n"))),
         high
     );
-    assert_ne!(
+    assert_eq!(
         hash(&with_preset(&preset("high", "opus", "effort = 'max'\n"))),
         high
     );
-    assert_ne!(hash(&with_preset(&preset("high", "opus", ""))), high);
-    assert_ne!(
+    assert_eq!(hash(&with_preset(&preset("high", "opus", ""))), high);
+    assert_eq!(
         hash(&with_preset(&preset("top", "opus", "effort = 'high'\n"))),
         high
     );
+    assert_eq!(high, plain);
 
     let work = format!(
         "[identity.work]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\

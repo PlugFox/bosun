@@ -557,7 +557,7 @@ impl Scene {
             options,
             deps,
             worktrees: workspace::Registry::default(),
-            presets: BTreeMap::new(),
+            presets_at_start: None,
         }
     }
 

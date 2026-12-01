@@ -118,7 +118,7 @@ impl Config {
     /// The hash of repository `name`'s effective configuration, or `None` when no such
     /// repository is configured: 64 lowercase hex digits over everything that governs its items:
     /// the repository's own keys (its policy included), the identity it binds, `[budget]` and
-    /// `[daemon]`; the presets of its identity (#9) only when it has one. Other repositories,
+    /// `[daemon]`. Other repositories,
     /// other identities, `[retention]` and the notices are not
     /// part of it, so editing them during a session does not disturb this repository's item.
     /// Neither is `repo.<name>.auto_pause`: it decides when the loop claims, not how an item
@@ -126,6 +126,10 @@ impl Config {
     /// Nor is `repo.<name>.publish_proposals`: it decides what heat writes, not how an item runs.
     /// Nor are `identity.<name>.sessions` and `repo.<name>.priority` (#9, #10): they decide when
     /// a loop claims (the session slots and their order), not how an item runs.
+    /// The identity's presets (#9) decide what a claim asks for, and the claim stores it, so
+    /// presets are excluded. An item of an identity with presets that is in flight across the
+    /// daemon upgrade goes to Needs you once (`config_changed`): its stored hash had the preset
+    /// section.
     #[must_use]
     pub fn repo_hash(&self, name: &str) -> Option<String> {
         self.repo_hash_with(name, FastDeath::WhenNotDefault)
@@ -207,7 +211,7 @@ fn landing(canon: &mut Canon, landing: &Landing) {
 }
 
 /// The keys added after the version-1 encoding (#149, then `sweep`, `effort`, the verdict's
-/// not-ready keys and the identity's presets), appended after `[daemon]`, one tagged
+/// not-ready keys), appended after `[daemon]`, one tagged
 /// section per group and only when the group is not at its defaults: a repository without
 /// `worktree` whose landing keys are at their defaults keeps its version-1 hash, so installing
 /// a new daemon sends no item in flight to Needs you (E19). Each tag holds a `/`, which no
@@ -261,12 +265,8 @@ fn extensions(canon: &mut Canon, repo: &Repo, identity: &Identity) {
             .duration(verdict.unready_backoff)
             .u64(u64::from(verdict.unready_cap));
     }
-    // The presets of the repository's identity (#9), only when it has one: a configuration
-    // without presets keeps the hash it had before they existed.
-    // Mutant (`mutant_config_presets_unhashed`): the section is never written.
-    if !bosun_mutant::mutant!("mutant_config_presets_unhashed")
-        && (always || !identity.presets.is_empty())
-    {
+    // Mutant (`mutant_config_presets_hashed`): the former preset section is written.
+    if bosun_mutant::mutant!("mutant_config_presets_hashed") && !identity.presets.is_empty() {
         canon.str("preset/2");
         for (name, preset) in &identity.presets {
             canon

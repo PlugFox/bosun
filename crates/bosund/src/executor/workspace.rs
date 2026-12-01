@@ -1723,7 +1723,7 @@ mod tests {
                     options,
                     deps,
                     worktrees: Registry::default(),
-                    presets: std::collections::BTreeMap::new(),
+                    presets_at_start: None,
                 },
                 _store: store,
                 item,

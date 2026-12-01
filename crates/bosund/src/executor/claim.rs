@@ -168,14 +168,15 @@ pub(crate) async fn claim(
     let on_board = BTreeSet::from([card.id.0]);
     let (lint_card, lint_repo) = (card.clone(), repo.clone());
     let resources = super::lint_resources(repo, &shared.deps.leases.names());
-    let presets = shared.presets.clone();
+    let presets = shared.presets_for(identity);
+    let lint_presets = presets.clone();
     let lint_span = shared.deps.timings.span(item, attempt, Step::Lint);
     let lint = blocking(move || {
         // The re-read card's blockers were checked against the whole board before the claim;
         // here only the card itself is linted again.
         let mut card = lint_card;
         card.blocked_by.clear();
-        let mut lint = static_lint(&card, &lint_repo, &on_board, &resources, &presets);
+        let mut lint = static_lint(&card, &lint_repo, &on_board, &resources, &lint_presets);
         lint.findings
             .retain(|f| !matches!(f.code, bosun_queue::Code::UnknownBlocker(_)));
         lint
@@ -187,8 +188,7 @@ pub(crate) async fn claim(
     }
     // What its sessions ask for (#9), from the card as the claim re-read it: lint has just
     // refused two preset labels, so at most one names a preset.
-    let asked =
-        super::session::session_asked(&snapshot.contract, &card.labels, &shared.presets, repo);
+    let asked = super::session::session_asked(&snapshot.contract, &card.labels, presets, repo);
     // Its provider has a runner here, its preset and `runner` agree, and a Codex card's
     // repository and identity can run it (#299): refused where a lint refusal goes, never
     // spawned, so Codex never runs in the user's own checkout.

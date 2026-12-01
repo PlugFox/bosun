@@ -5,6 +5,127 @@
 use super::effort::{flag_of, id, report_of, run_to_done};
 use super::*;
 
+fn medium_config(scene: &Scene, provider: &str, model: &str, effort: &str) -> String {
+    format!(
+        "{}\n[identity.test.preset.medium]\nprovider = '{provider}'\nmodel = '{model}'\n\
+         effort = '{effort}'\n",
+        scene.config_text("'docs/frozen'")
+    )
+}
+
+fn start_with_config(scene: &Scene) -> (watch::Sender<Arc<Config>>, JoinHandle<()>) {
+    let (tx, rx) = watch::channel(Arc::new(scene.config()));
+    let (options, deps) = scene.options_and_deps(None, scene.queue());
+    let task = tokio::spawn(Loop::new(options, deps, rx).run());
+    (tx, task)
+}
+
+/// A reload changes the default preset and makes `high` a preset label in the same loop.
+/// `mutant_loop_presets_at_start` makes the next unlabelled card keep asking for `sonnet`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_preset_edit_takes_effect_at_the_next_claim() {
+    let scene = Scene::new().await;
+    std::fs::write(
+        &scene.config_path,
+        medium_config(&scene, "claude", "sonnet", "medium"),
+    )
+    .unwrap();
+    for n in 1..=3 {
+        scene.script(
+            n,
+            &[
+                format!("argv {}", scene.path(&format!("argv{n}")).display()),
+                format!("commit file{n}.txt x"),
+            ],
+        );
+    }
+    scene.write_board(&[card(1, "Before reload", "test -f file1.txt", "Item one.")]);
+    let (tx, task) = start_with_config(&scene);
+    let done = State::Done(Outcome::Pass);
+    let limit = Duration::from_secs(60);
+    assert_eq!(ended(&scene, 1, limit).await, done);
+    assert_eq!(flag_of(&scene, 1, "--model").as_deref(), Some("sonnet"));
+    drained(&scene).await;
+
+    let updated = format!(
+        "{}\n[identity.test.preset.high]\nprovider = 'claude'\nmodel = 'opus'\n",
+        medium_config(&scene, "claude", "fable", "high")
+    );
+    std::fs::write(&scene.config_path, updated).unwrap();
+    tx.send(Arc::new(scene.config())).unwrap();
+    let mut high = card(3, "New label", "test -f file3.txt", "Item three.");
+    high.labels = vec!["high".into()];
+    scene.write_board(&[
+        card(2, "After reload", "test -f file2.txt", "Item two."),
+        high,
+    ]);
+
+    assert_eq!(ended(&scene, 2, limit).await, done);
+    assert_eq!(flag_of(&scene, 2, "--model").as_deref(), Some("fable"));
+    assert_eq!(flag_of(&scene, 2, "--effort").as_deref(), Some("high"));
+    assert_eq!(ended(&scene, 3, limit).await, done);
+    assert_eq!(flag_of(&scene, 3, "--model").as_deref(), Some("opus"));
+    let attempts = scene.store.reader().attempts(&id(3)).await.unwrap();
+    assert_eq!(attempts[0].preset.as_deref(), Some("high"));
+    drained(&scene).await;
+
+    // The planner now sees both preset labels and bounces the card before claiming it.
+    let mut two = card(4, "Two presets", "true", "Item four.");
+    two.labels = vec!["high".into(), "medium".into()];
+    scene.write_board(&[two]);
+    assert_eq!(ended(&scene, 4, limit).await, State::NeedsYou(Reason::Lint));
+    let transitions = scene.store.reader().transitions(&id(4)).await.unwrap();
+    assert_eq!(transitions.len(), 1, "{transitions:#?}");
+    assert_eq!(transitions[0].from, State::Ready.as_str());
+    drained(&scene).await;
+    task.abort();
+}
+
+/// A running item keeps its claim's model, effort and provider across a preset edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_preset_edit_leaves_the_item_in_flight_alone() {
+    let mut scene = Scene::new().await;
+    super::providers::with_codex(&mut scene, false);
+    std::fs::write(
+        &scene.config_path,
+        medium_config(&scene, "claude", "sonnet", "medium"),
+    )
+    .unwrap();
+    scene.write_board(&[card(1, "In flight", "test -f file1.txt", "Item one.")]);
+    let (started, go) = (scene.path("started"), scene.path("go"));
+    scene.script(
+        1,
+        &[
+            format!("write {} x", started.display()),
+            format!("wait {}", go.display()),
+            "commit file1.txt x".to_owned(),
+        ],
+    );
+    let (tx, task) = start_with_config(&scene);
+    wait_file(&started).await;
+
+    std::fs::write(
+        &scene.config_path,
+        medium_config(&scene, "codex", "gpt", "high"),
+    )
+    .unwrap();
+    tx.send(Arc::new(scene.config())).unwrap();
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(
+        ended(&scene, 1, Duration::from_secs(60)).await,
+        State::Done(Outcome::Pass)
+    );
+    drained(&scene).await;
+    task.abort();
+
+    let attempts = scene.store.reader().attempts(&id(1)).await.unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].snapshot_provider.as_deref(), Some("claude"));
+    assert_eq!(attempts[0].effort.as_deref(), Some("medium"));
+    let report = report_of(&scene, 1);
+    assert!(report.contains("- Model asked: `sonnet`"), "{report}");
+}
+
 /// The identity `test` has `medium` (`sonnet`, `medium`) and `high` (`fable`, `xhigh`). Card 1
 /// has no label and gets `medium`; card 2 is labelled `high` and gets it; card 3 is labelled
 /// `high` and names `model = "haiku"`, which wins over the preset's model while the preset's

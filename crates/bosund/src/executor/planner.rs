@@ -513,22 +513,24 @@ impl Loop {
         );
         let card_owned = card.clone();
         let resources = lint_resources(repo, &self.shared.deps.leases.names());
-        let presets = self.shared.presets.clone();
+        let presets = self.shared.presets_for(identity);
+        let lint_presets = presets.clone();
         let repo_owned = repo.clone();
         let on_board = on_board.clone();
         let lint = blocking(move || {
-            claim::static_lint(&card_owned, &repo_owned, &on_board, &resources, &presets)
+            claim::static_lint(
+                &card_owned,
+                &repo_owned,
+                &on_board,
+                &resources,
+                &lint_presets,
+            )
         })
         .await;
         // The provider its sessions would run under (#299), and whether it can run here.
         let (provider, refusal) = match lint.contract.as_ref() {
             Some(contract) => {
-                let asked = super::session::session_asked(
-                    contract,
-                    &card.labels,
-                    &self.shared.presets,
-                    repo,
-                );
+                let asked = super::session::session_asked(contract, &card.labels, presets, repo);
                 let place = super::provider::Place {
                     repo_name: &self.shared.options.repo,
                     repo,

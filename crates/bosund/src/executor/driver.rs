@@ -35,27 +35,28 @@ impl Loop {
             }),
             ..deps
         };
-        let (presets, seat) = {
+        let (presets_at_start, seat) = {
             let config = config.borrow();
-            match lookup(&config, &options.repo) {
-                Some((repo, identity)) => (
-                    identity.presets.clone(),
-                    Some(deps.control.slot_join(
-                        &repo.identity,
-                        &options.repo,
-                        repo.priority,
-                        identity.sessions,
-                    )),
-                ),
-                None => (BTreeMap::new(), None),
-            }
+            let configured = lookup(&config, &options.repo);
+            // Mutant (`mutant_loop_presets_at_start`): lint and claim keep the startup presets.
+            let presets_at_start = bosun_mutant::mutant!("mutant_loop_presets_at_start")
+                .then(|| configured.map_or_else(BTreeMap::new, |(_, i)| i.presets.clone()));
+            let seat = configured.map(|(repo, identity)| {
+                deps.control.slot_join(
+                    &repo.identity,
+                    &options.repo,
+                    repo.priority,
+                    identity.sessions,
+                )
+            });
+            (presets_at_start, seat)
         };
         Self {
             shared: Arc::new(Shared {
                 options,
                 deps,
                 worktrees: workspace::Registry::default(),
-                presets,
+                presets_at_start,
             }),
             config,
             current: None,

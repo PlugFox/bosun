@@ -3,14 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{EventBody, Wide};
 use bosun_client::framing;
 use bosun_client::{Endpoint, Stream};
-use bosun_config::{Budget, Config, SystemProbe};
+use bosun_config::{Budget, Config, Preset, SystemProbe};
 use bosun_ingest::{Handle, Ingest, Options as IngestOptions, Report, claude};
 use bosun_store::{Options as StoreOptions, Store};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -50,9 +50,9 @@ pub(crate) struct Served {
     /// The names of `[resource.<name>]` as read at start (#8): what the lint of a repository
     /// in worktree mode admits in `needs`.
     pub(crate) resources: std::collections::BTreeSet<String>,
-    /// The identity's presets (#9) as read at start: what `queue.lint` and `queue.get` check a
-    /// card's labels against. A change takes effect at the next daemon start.
-    pub(crate) presets: BTreeMap<String, bosun_config::Preset>,
+    /// The identity's presets (#9) as in force: what `queue.lint` and `queue.get` check a
+    /// card's labels against. Kept at their last value if the identity is removed.
+    presets: Mutex<BTreeMap<String, Preset>>,
     pub(crate) store: Store,
     pub(crate) ingest: Handle,
     /// The commit reader of the repositories.
@@ -68,8 +68,8 @@ pub(crate) struct Served {
     /// This start's number in the identity's store: what crash recovery (#68) runs under.
     pub(crate) boot: u32,
     /// `[budget]` as in force: `tokens.pace` reads its reference from it (#74). Replaced by
-    /// each valid edit of the configuration ([`follow_budget`]).
-    pub(crate) budget: std::sync::Mutex<Budget>,
+    /// each valid edit of the configuration ([`follow_config`]).
+    pub(crate) budget: Mutex<Budget>,
     /// The identity's notification channels' credential store (#9): the OS's, one in memory
     /// in tests; and the drainer of its notification outbox.
     pub(crate) notify: crate::notify::Handle,
@@ -90,21 +90,42 @@ impl Served {
     pub(crate) fn budget(&self) -> Budget {
         self.budget
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The identity's presets as in force now.
+    pub(crate) fn presets(&self) -> BTreeMap<String, Preset> {
+        self.presets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 }
 
-/// Keeps every identity's [`Served::budget`] on the configuration in force, until the
-/// configuration's sender is dropped.
-async fn follow_budget(state: Arc<State>, mut config: watch::Receiver<Arc<Config>>) {
+fn spawn_config_follower(
+    state: Arc<State>,
+    config: watch::Receiver<Arc<Config>>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move { follow_config(&state, config).await })
+}
+
+/// Keeps the served budgets and presets on the configuration in force until its sender is
+/// dropped.
+pub(super) async fn follow_config(state: &State, mut config: watch::Receiver<Arc<Config>>) {
     while config.changed().await.is_ok() {
-        let budget = config.borrow_and_update().budget.clone();
+        let current = config.borrow_and_update().clone();
         for served in state.identities.values() {
-            *served
-                .budget
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = budget.clone();
+            *served.budget.lock().unwrap_or_else(PoisonError::into_inner) = current.budget.clone();
+            // Mutant (`mutant_api_presets_at_start`): the API keeps the presets read at start.
+            if !bosun_mutant::mutant!("mutant_api_presets_at_start")
+                && let Some(identity) = current.identities.get(&served.name)
+            {
+                *served
+                    .presets
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = identity.presets.clone();
+            }
         }
     }
 }
@@ -273,7 +294,7 @@ pub(crate) async fn run(
         config_watch::Reported::default(),
         baseline.clone(),
     );
-    let budget = tokio::spawn(follow_budget(state.clone(), config_rx.clone()));
+    let config_follower = spawn_config_follower(state.clone(), config_rx.clone());
     // The sampled devices (#11 B): each sampled while an item holds it.
     let adb: Arc<dyn crate::adb::Adb> = Arc::new(crate::adb::SystemAdb);
     let devices = crate::devices::spawn(&state, &config_rx, &adb);
@@ -289,8 +310,8 @@ pub(crate) async fn run(
     let _ = registry.await;
     progress.abort();
     let _ = progress.await;
-    budget.abort();
-    let _ = budget.await;
+    config_follower.abort();
+    let _ = config_follower.await;
     for device in devices {
         device.abort();
         let _ = device.await;
@@ -455,14 +476,14 @@ pub(crate) async fn open(
                 repos,
                 author_allowlist,
                 resources: config.resources.keys().cloned().collect(),
-                presets,
+                presets: Mutex::new(presets),
                 store,
                 ingest: bosun_ingest::spawn(ingest),
                 commits,
                 commit_task,
                 events: Events::new(epoch, options),
                 boot,
-                budget: std::sync::Mutex::new(config.budget.clone()),
+                budget: Mutex::new(config.budget.clone()),
                 notify,
             },
         );

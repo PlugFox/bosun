@@ -167,9 +167,8 @@
 //!   `claude` (the identity's Claude account) or `codex` (its Codex account, which needs the
 //!   identity's `codex_home`, #299); `model` (required) is a non-empty word;
 //!   `effort` (optional) is one of [`bosun_core::EFFORT_LEVELS`]. An unknown key is refused, so
-//!   that a misspelt `effort` cannot run without it. The presets are read at daemon start: a
-//!   change takes effect at the next daemon start. The repository hash covers the presets of
-//!   the repository's identity only when it has one.
+//!   that a misspelt `effort` cannot run without it. Presets are read live. An edit takes effect
+//!   at the next claim. An item in flight keeps what it was claimed with.
 //! - `identity.<name>.codex_probe`: additional program names for `bosun doctor` to run with
 //!   `--version` in the Codex sandbox. `git` and `cargo` are always checked. Names consist of
 //!   ASCII letters, digits, `.`, `_`, `+` or `-` and start with a letter or digit.

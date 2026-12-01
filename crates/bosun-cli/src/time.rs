@@ -18,6 +18,21 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
+/// The range for `heat metrics` and `reflect`. The end defaults to now, and the start
+/// defaults to 14 days before the end.
+pub(crate) fn fortnight_range(
+    since: Option<Bound>,
+    until: Option<Bound>,
+    now_ms: i64,
+) -> (i64, i64) {
+    let until = until.map_or(now_ms, |bound| bound.resolve(now_ms));
+    let since = since.map_or_else(
+        || until.saturating_sub(14 * DAY),
+        |bound| bound.resolve(now_ms),
+    );
+    (since, until)
+}
+
 /// A parsed `--since` or `--until`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Bound {
@@ -235,6 +250,17 @@ pub(crate) fn format(ms: i64) -> String {
         format!(".{millis:03}")
     };
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{fraction}Z")
+}
+
+/// A duration as hours, minutes and seconds.
+pub(crate) fn span(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!(
+        "{}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
 }
 
 #[cfg(test)]

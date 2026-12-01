@@ -123,17 +123,10 @@ pub(crate) struct DismissArgs {
     pub(crate) reason: Option<String>,
 }
 
-/// The default length of the range of `heat metrics`.
-const FORTNIGHT_MS: i64 = 14 * 24 * 3_600_000;
-
 impl MetricsArgs {
     /// The range `[since, until)`: `until` defaults to now, `since` to 14 days before `until`.
     fn range(&self, now_ms: i64) -> (i64, i64) {
-        let until = self.until.map_or(now_ms, |b| b.resolve(now_ms));
-        let since = self
-            .since
-            .map_or_else(|| until.saturating_sub(FORTNIGHT_MS), |b| b.resolve(now_ms));
-        (since, until)
+        time::fortnight_range(self.since, self.until, now_ms)
     }
 }
 

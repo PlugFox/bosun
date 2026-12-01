@@ -1,0 +1,27 @@
+# Run only the binary's unit tests.
+[[mutant]]
+name = "mutant_cli_reflect_sorted_by_name"
+breaks = "The ranked steps table is sorted by step name"
+package = "bosun-cli"
+cargo = [
+    "test", "-p", "bosun-cli", "--bin", "bosun", "--locked", "--",
+    "markdown::tests::a_reflection_keeps_the_steps_in_the_ranked_order", "--exact",
+]
+
+[[mutant]]
+name = "mutant_cli_reflect_uncounted_as_zero"
+breaks = "Uncounted token figures print as zero"
+package = "bosun-cli"
+cargo = [
+    "test", "-p", "bosun-cli", "--bin", "bosun", "--locked", "--",
+    "markdown::tests::uncounted_tokens_print_as_not_counted_never_as_zero", "--exact",
+]
+
+[[mutant]]
+name = "mutant_cli_reflect_nested_ranked"
+breaks = "Nested steps are ranked with a share of zero"
+package = "bosun-cli"
+cargo = [
+    "test", "-p", "bosun-cli", "--bin", "bosun", "--locked", "--",
+    "markdown::tests::the_golden_reflection_renders_as_the_snapshot", "--exact",
+]

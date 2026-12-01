@@ -8,6 +8,7 @@
 //! bosun uninstall [--name <name>]
 //! bosun doctor [--identity <name>] [--name <name>]
 //! bosun report [--since <t>] [--until <t>] [--repo <name>] [--identity <name>]
+//! bosun reflect [--since <t>] [--until <t>] [--repo <name>] [--identity <name>] [--format text|json|md]
 //! bosun heat [--repo <name>] [--all] [--sightings] [--identity <name>]
 //! bosun heat evaluate [--repo <name>] [--identity <name>]
 //! bosun heat dismiss <key> --identity <name> [--reason <text>]
@@ -37,8 +38,8 @@
 //! bosun hook uninstall --identity <name>
 //! ```
 //!
-//! Every command also takes `--format text|json` (default `text`; `report`, `heat`, `card show`
-//! and `card list` also take `md`), `--config <file>` (default
+//! Every command also takes `--format text|json` (default `text`; `report`, `reflect`, `heat`,
+//! `card show` and `card list` also take `md`), `--config <file>` (default
 //! `bosun_config::default_path`: `BOSUN_CONFIG`, else the platform's location) and
 //! `--endpoint <socket or pipe>` (default `bosun_client::Endpoint::resolve`: `BOSUN_ENDPOINT`,
 //! else per user).
@@ -70,6 +71,10 @@
 //!   with cache carry, repeated reads, and the cost of finding. `--until` defaults to now and `--since` to seven days
 //!   before `--until`. `--repo` limits the range sections to one configured repository; without
 //!   `--identity`, only the identity that owns it is asked.
+//! - `reflect` shows where attempts spent time and tokens (`reflect.get`), by repository
+//!   and provider. It shows the ranked steps, time inside sessions, token categories and
+//!   the five slowest attempts. The range selects attempts by start time. `--until` defaults
+//!   to now and `--since` to 14 days before `--until`. `--repo` works as for `report`.
 //! - `heat`: heat's proposals of each identity (`heat.list`, #11 D), active ones (open,
 //!   published, landed) or every state with `--all`, one Markdown table per identity: each
 //!   proposal's key, repository, provider, detector, subject, metric and unit, current value,
@@ -190,6 +195,7 @@
 //! | `tokens --by repo` | the result of `tokens.by_repo` |
 //! | `tokens --by model` | the result of `tokens.by_model` |
 //! | `report` | `{"exact": <the result of report.exact>, "estimates": <the result of report.estimates>}` |
+//! | `reflect` | the result of `reflect.get` |
 //! | `heat` | the result of `heat.list` |
 //! | `heat evaluate` | the result of `heat.evaluate` |
 //! | `heat metrics` | the result of `heat.metrics` |
@@ -339,7 +345,7 @@ struct Global {
 enum Format {
     Text,
     Json,
-    /// Markdown for report, heat, card show and card list.
+    /// Markdown for report, reflect, heat, card show and card list.
     Md,
 }
 
@@ -369,6 +375,9 @@ enum Command {
     /// file cost.
     #[command(after_help = EXIT_CODES)]
     Report(ReportArgs),
+    /// Where attempts spent time and tokens, by repository and provider.
+    #[command(after_help = EXIT_CODES)]
+    Reflect(ReflectArgs),
     /// Heat's proposals of each identity, each with its metric, value, threshold, target and
     /// window; `heat dismiss` dismisses one; `heat land` records that one landed; `heat
     /// metrics` prints the generic metrics.
@@ -516,6 +525,26 @@ impl ReportArgs {
             .since
             .map_or_else(|| until.saturating_sub(WEEK_MS), |b| b.resolve(now_ms));
         (since, until)
+    }
+}
+
+#[derive(Debug, Args)]
+struct ReflectArgs {
+    /// Attempts started at or after this time [default: 14 days before --until].
+    /// The same forms as tokens --since.
+    #[arg(long, value_name = "TIME", value_parser = time::parse_bound)]
+    since: Option<Bound>,
+    /// Attempts started before this time [default: now].
+    #[arg(long, value_name = "TIME", value_parser = time::parse_bound)]
+    until: Option<Bound>,
+    /// Only this repository (its name in the configuration).
+    #[arg(long, value_name = "NAME")]
+    repo: Option<String>,
+}
+
+impl ReflectArgs {
+    fn range(&self, now_ms: i64) -> (i64, i64) {
+        time::fortnight_range(self.since, self.until, now_ms)
     }
 }
 
@@ -763,10 +792,11 @@ impl Section {
     }
 }
 
-/// Checks the report and heat time range and whether the command renders Markdown.
+/// Checks the report, reflect and heat time ranges and whether the command renders Markdown.
 fn check_report_args(cli: &Cli, now_ms: i64) -> Result<(), Failure> {
     let range = match &cli.command {
         Command::Report(args) => Some(args.range(now_ms)),
+        Command::Reflect(args) => Some(args.range(now_ms)),
         Command::Heat(command) => command.range(now_ms),
         _ => None,
     };
@@ -782,13 +812,14 @@ fn check_report_args(cli: &Cli, now_ms: i64) -> Result<(), Failure> {
         && !matches!(
             cli.command,
             Command::Report(_)
+                | Command::Reflect(_)
                 | Command::Heat(_)
                 | Command::Card(card::CardCommand::Show(_) | card::CardCommand::List(_))
         )
     {
         return Err(Failure::new(
             exit::USAGE,
-            "--format md applies to report, heat, card show and card list; use text or json",
+            "--format md applies to report, reflect, heat, card show and card list. Use text or json.",
         ));
     }
     Ok(())
@@ -815,6 +846,28 @@ async fn report(
         &document.exact.identity.clone(),
         &document,
         markdown::document,
+    )
+}
+
+/// One identity's `reflect` section.
+async fn reflect(
+    client: &mut Client,
+    identity: &str,
+    args: &ReflectArgs,
+    now_ms: i64,
+) -> Result<Section, Failure> {
+    let (from_ms, to_ms) = args.range(now_ms);
+    let ask = ReportParams {
+        identity: identity.to_owned(),
+        from_ms,
+        to_ms,
+        repo: args.repo.clone(),
+    };
+    let reflection = client.call::<method::ReflectGet>(&ask).await?;
+    Section::of(
+        &reflection.identity,
+        &reflection,
+        markdown::reflect::reflection,
     )
 }
 
@@ -892,6 +945,7 @@ async fn run(cli: Cli, now_ms: i64) -> Result<String, Failure> {
     }
     let repo = match &cli.command {
         Command::Report(args) => args.repo.as_deref(),
+        Command::Reflect(args) => args.repo.as_deref(),
         Command::Heat(command) => command.repo(),
         _ => None,
     };
@@ -935,6 +989,11 @@ async fn run(cli: Cli, now_ms: i64) -> Result<String, Failure> {
         Command::Report(args) => {
             for name in &names {
                 sections.push(report(&mut client, name, args, now_ms).await?);
+            }
+        }
+        Command::Reflect(args) => {
+            for name in &names {
+                sections.push(reflect(&mut client, name, args, now_ms).await?);
             }
         }
         Command::Heat(command) => {
@@ -1135,6 +1194,18 @@ mod tests {
     #[test]
     fn the_command_line_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_range_of_reflect_is_fourteen_days_before_now_by_default() {
+        let cli = parse(&["reflect", "--repo", "alpha", "--format", "md"]).unwrap();
+        let Command::Reflect(args) = &cli.command else {
+            panic!("{cli:?}");
+        };
+        let now = 2_000_000_000_000;
+        assert_eq!(args.repo.as_deref(), Some("alpha"));
+        assert_eq!(args.range(now), (now - 14 * 86_400_000, now));
+        assert!(check_report_args(&cli, now).is_ok());
     }
 
     #[test]

@@ -18,6 +18,7 @@ use crate::render::usd;
 
 pub(crate) mod heat;
 mod items;
+pub(crate) mod reflect;
 use crate::time;
 
 /// The rows a long list prints.
@@ -771,10 +772,14 @@ mod tests {
         };
         let mut text = String::new();
         document(&data, &mut text);
+        check_snapshot(&text, markdown);
+    }
+
+    fn check_snapshot(text: &str, markdown: &str) {
         let snapshot = golden(markdown);
         if std::env::var_os("BOSUN_BLESS").is_some() {
             std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
-            std::fs::write(&snapshot, &text).unwrap();
+            std::fs::write(&snapshot, text).unwrap();
         }
         let expected = std::fs::read_to_string(&snapshot)
             .unwrap()
@@ -956,19 +961,133 @@ mod tests {
             "{text}"
         );
 
-        let snapshot = golden("tests/golden/heat-metrics.md");
-        if std::env::var_os("BOSUN_BLESS").is_some() {
-            std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
-            std::fs::write(&snapshot, &text).unwrap();
+        check_snapshot(&text, "tests/golden/heat-metrics.md");
+    }
+
+    fn empty_reflection() -> bosun_api::Reflect {
+        bosun_api::Reflect {
+            identity: "work".to_owned(),
+            from_ms: 1_000_000_000_000,
+            to_ms: 1_000_086_400_000,
+            repo: None,
+            groups: Vec::new(),
         }
-        let expected = std::fs::read_to_string(&snapshot)
-            .unwrap()
-            .replace("\r\n", "\n");
-        assert!(
-            text == expected,
-            "the Markdown differs from {}; rerun with BOSUN_BLESS=1 and review the diff:\n{text}",
-            snapshot.display()
+    }
+
+    fn reflection_group() -> bosun_api::ReflectGroup {
+        bosun_api::ReflectGroup {
+            repo: RepoRef {
+                name: Some("alpha".to_owned()),
+                path: "/fixture/alpha".to_owned(),
+            },
+            provider: "synthetic".to_owned(),
+            items: 1,
+            attempts: 1,
+            timed_attempts: 1,
+            wall_ms: 6_000,
+            parked_ms: 0,
+            other_ms: 0,
+            steps: Vec::new(),
+            session: None,
+            session_reason: Some("The provider stores no session timing.".to_owned()),
+            tokens: None,
+            slowest: Vec::new(),
+        }
+    }
+
+    /// The synthetic reflection from `bosun-heat`. Run with `BOSUN_BLESS=1` to rewrite it.
+    #[test]
+    fn the_golden_reflection_renders_as_the_snapshot() {
+        let read = std::fs::read_to_string(golden("../bosun-heat/tests/golden/reflect.json"));
+        let data = serde_json::from_str(&read.unwrap()).unwrap();
+        let mut text = String::new();
+        reflect::reflection(&data, &mut text);
+        check_snapshot(&text, "tests/golden/reflect.md");
+    }
+
+    #[test]
+    fn a_reflection_keeps_the_steps_in_the_ranked_order() {
+        let mut group = reflection_group();
+        group.steps = [
+            ("verdict", 3_000, 500_000),
+            ("claim", 2_000, 333_333),
+            ("session", 1_000, 166_666),
+        ]
+        .into_iter()
+        .map(|(step, ms, share_ppm)| bosun_api::ReflectStep {
+            step: step.to_owned(),
+            nested: false,
+            attempts: 1,
+            spans: 1,
+            total_ms: ms,
+            share_ppm: Some(share_ppm),
+            median_ms: ms,
+            p90_ms: ms,
+            max_ms: ms,
+            item: "local:demo#1".to_owned(),
+            attempt: 1,
+            git: 0,
+        })
+        .collect();
+        let mut data = empty_reflection();
+        data.groups.push(group);
+        let mut text = String::new();
+        reflect::reflection(&data, &mut text);
+        let (_, time) = text.split_once("**Where the time went**").unwrap();
+        let (time, _) = time.split_once("**Inside the sessions**").unwrap();
+        let names: Vec<_> = time
+            .lines()
+            .filter_map(|line| line.strip_prefix('|'))
+            .skip(2)
+            .map(|row| row.split('|').next().unwrap().trim())
+            .collect();
+        assert_eq!(names, ["verdict", "claim", "session", "other"], "{text}");
+    }
+
+    #[test]
+    fn uncounted_tokens_print_as_not_counted_never_as_zero() {
+        let mut group = reflection_group();
+        group.slowest.push(bosun_api::ReflectAttempt {
+            item: "local:<demo|fixture>#1".to_owned(),
+            attempt: 1,
+            wall_ms: 6_000,
+            session_ms: 5_000,
+            verdict_ms: 1_000,
+            eqv: None,
+        });
+        let mut data = empty_reflection();
+        data.groups.push(group);
+        let mut text = String::new();
+        reflect::reflection(&data, &mut text);
+        let (_, tokens) = text.split_once("**Where the tokens went**").unwrap();
+        let (tokens, _) = tokens.split_once("**Slowest attempts**").unwrap();
+        assert_eq!(
+            tokens.trim(),
+            "not counted: this provider's transcripts are not read",
+            "{text}"
         );
+        assert!(
+            text.contains(
+                r"| local:&lt;demo\|fixture&gt;#1 | 1 | 0:00:06 | 0:00:05 | 0:00:01 |  |"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("The provider stores no session timing."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_reflection_of_an_empty_range_says_so() {
+        let mut text = String::new();
+        reflect::reflection(&empty_reflection(), &mut text);
+        assert!(text.starts_with("# bosun reflect: work\n"), "{text}");
+        assert!(
+            text.ends_with("\nNo attempt of a run in this range.\n"),
+            "{text}"
+        );
+        assert!(!text.lines().any(|line| line.starts_with('|')), "{text}");
     }
 
     /// A range with no metric says so in one line and prints no table.

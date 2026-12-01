@@ -9,18 +9,7 @@ use bosun_api::{InferredItems, Items, ParkedTime};
 
 use super::{SUM_COLUMNS, Table, eqv, more, repo, sum_cells};
 use crate::render::usd;
-use crate::time;
-
-/// A duration as hours, minutes and seconds.
-fn span(ms: u64) -> String {
-    let seconds = ms / 1000;
-    format!(
-        "{}:{:02}:{:02}",
-        seconds / 3600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
-}
+use crate::time::{self, span};
 
 fn short(sha: &str) -> String {
     sha.chars().take(12).collect()

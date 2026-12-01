@@ -8,6 +8,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export interface ReadScope {
   token: string;
   visible: Accessor<boolean>;
+  revision: Accessor<number>;
   rejectToken: (message: string) => void;
 }
 
@@ -29,6 +30,7 @@ export function createBoardRead<Method extends "card.list" | "card.show">(
       previous = query;
     }
     attempt();
+    scope.revision();
     if (!scope.visible()) return;
 
     // Only the current read scope may publish a result or reject the connection.

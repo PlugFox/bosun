@@ -292,15 +292,23 @@ impl Listeners {
         self.local.close();
     }
 
-    async fn serve(self, state: &Arc<State>, stop: impl Future<Output = ()>) {
+    async fn serve(
+        self,
+        state: &Arc<State>,
+        operator_token: String,
+        stop: impl Future<Output = ()>,
+    ) {
         #[cfg(feature = "web")]
         let stop = async {
             if let Some(web) = self.web {
-                web.serve(state, stop).await;
+                web.serve(state, operator_token, stop).await;
             } else {
+                drop(operator_token);
                 stop.await;
             }
         };
+        #[cfg(not(feature = "web"))]
+        drop(operator_token);
         serve(self.local, state, stop).await;
     }
 }
@@ -326,7 +334,7 @@ pub(crate) async fn run(
     // What a repository added on reload is admitted against (#10).
     let token_file = operator_file.clone();
     // A fresh operator token at every start, outside every checkout (#67).
-    let operator = match operator_token(&config, operator_file) {
+    let (operator, token) = match operator_token(&config, operator_file) {
         Ok(operator) => operator,
         Err(e) => {
             listeners.close();
@@ -404,7 +412,7 @@ pub(crate) async fn run(
     let mut loops = crate::loops::Loops::new(Arc::new(kit), config_rx.clone());
     loops.start_all(&config, &state);
     let registry = tokio::spawn(loops.run(state.clone(), config_rx, baseline, token_file));
-    listeners.serve(&state, stop).await;
+    listeners.serve(&state, token, stop).await;
     // The watcher holds the sender: without it the registry and every loop end, killing each
     // loop's child first.
     watcher.abort();
@@ -427,12 +435,12 @@ pub(crate) async fn run(
     Ok(())
 }
 
-/// Writes a fresh operator token to `file` and returns the control state that admits it.
-fn operator_token(config: &Config, file: PathBuf) -> Result<Control, String> {
+/// Writes a fresh operator token to `file` and prepares its control state.
+fn operator_token(config: &Config, file: PathBuf) -> Result<(Control, String), String> {
     let checkouts: Vec<&std::path::Path> =
         config.repos.values().map(|r| r.path.as_path()).collect();
     let token = control::issue(&file, &checkouts)?;
-    Ok(Control::with_token(&token, Some(file)))
+    Ok((Control::with_token(&token, Some(file)), token))
 }
 
 /// Registers every configured repository of `identity` by its name, as one set (#132): a

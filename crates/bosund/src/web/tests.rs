@@ -1,5 +1,7 @@
 //! HTTP requests to temporary loopback listeners backed by synthetic stores.
 
+mod write;
+
 use bosun_config::SystemProbe;
 use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -37,7 +39,7 @@ async fn with_server_assets(
     let state = Arc::new(world.state);
     let (stop, stopped) = oneshot::channel();
     tokio::join!(
-        server.serve(&state, async { stopped.await.unwrap() }),
+        server.serve(&state, TOKEN.to_owned(), async { stopped.await.unwrap() }),
         async {
             test(addr, token).await;
             stop.send(()).unwrap();
@@ -144,16 +146,29 @@ async fn web_http_refuses_non_board_methods() {
         let headers = auth(addr, token);
         for (method, params) in [
             ("control.status", json!({"identity": "a"})),
-            ("session.get", json!({"identity": "a", "session": "synthetic"})),
-            ("card.new", json!({"identity": "a", "operator": TOKEN, "title": "Forbidden card", "body": "Draft"})),
+            (
+                "session.get",
+                json!({"identity": "a", "session": "synthetic"}),
+            ),
             ("events.subscribe", json!({"identity": "a"})),
         ] {
             let response = post(addr, "/rpc", &headers, &call(method, params)).await;
-            assert_eq!(rpc_response(&response)["error"]["code"], code::METHOD_NOT_FOUND, "{method}");
+            assert_eq!(
+                rpc_response(&response)["error"]["code"],
+                code::METHOD_NOT_FOUND,
+                "{method}"
+            );
         }
-        let listed = post(addr, "/rpc", &headers, &call("card.list", json!({"identity": "a"}))).await;
+        let listed = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call("card.list", json!({"identity": "a"})),
+        )
+        .await;
         assert_eq!(rpc_response(&listed)["result"], json!([]));
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]

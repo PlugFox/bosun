@@ -29,6 +29,35 @@ export interface BoardRpc {
     params: CardShowParams;
     result: CardDetail;
   };
+  "card.new": {
+    params: {
+      identity: string;
+      /**
+       * A configured repository of this identity. Omit it to create an inbox card.
+       */
+      repo?: string | null;
+      title: string;
+      body: string;
+    };
+    result: CardPlacement;
+  };
+  "card.edit": {
+    params: {
+      identity: string;
+      card: number;
+      title?: string | null;
+      body?: string | null;
+    };
+    result: CardEdited;
+  };
+  "card.move": {
+    params: {
+      identity: string;
+      card: number;
+      column: "Backlog" | "Ready";
+    };
+    result: CardPlacement;
+  };
 }
 /**
  * Params of `hello`: none yet.
@@ -194,4 +223,39 @@ export interface CardLinkDetail {
   state: string;
   title: string;
   updated_at: string;
+}
+/**
+ * Result of `card.new` and `card.move`.
+ */
+export interface CardPlacement {
+  card: number;
+  /**
+   * `<repo>#<card>`, absent for an inbox card.
+   */
+  item?: string | null;
+  /**
+   * Warnings from lint on entry to Ready. On failure the RPC error data is the list of
+   * findings, including errors.
+   */
+  warnings: LintFinding[];
+}
+/**
+ * One lint finding.
+ */
+export interface LintFinding {
+  message: string;
+  /**
+   * `error` or `warning`.
+   */
+  severity: string;
+}
+/**
+ * Result of `card.edit`.
+ */
+export interface CardEdited {
+  card: number;
+  /**
+   * The card is in flight and the loop will use the edit at its next claim.
+   */
+  edit_pending: boolean;
 }

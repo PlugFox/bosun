@@ -6,17 +6,36 @@ const source = process.env.BOSUN_WEB_SOURCE ?? import.meta.dirname;
 const schema = JSON.parse(
   await readFile(resolve(source, "../schema/bosun-api.schema.json"), "utf8"),
 );
-const methods = ["hello", "card.list", "card.show"];
+const writeFields = {
+  "card.new": ["identity", "repo", "title", "body"],
+  "card.edit": ["identity", "card", "title", "body"],
+  "card.move": ["identity", "card", "column"],
+};
+const methods = ["hello", "card.list", "card.show", ...Object.keys(writeFields)];
 const properties = Object.fromEntries(
   methods.map((name) => {
     const { params, result } = schema["x-methods"][name];
+    const fields = writeFields[name];
+    let browserParams = params;
+    if (fields) {
+      const definition = schema.$defs[params.$ref.split("/").at(-1)];
+      browserParams = {
+        type: "object",
+        required: definition.required.filter((field) => fields.includes(field)),
+        additionalProperties: false,
+        properties: Object.fromEntries(fields.map((field) => [field, definition.properties[field]])),
+      };
+      if (name === "card.move") {
+        browserParams.properties.column = { enum: ["Backlog", "Ready"] };
+      }
+    }
     return [
       name,
       {
         type: "object",
         required: ["params", "result"],
         additionalProperties: false,
-        properties: { params, result },
+        properties: { params: browserParams, result },
       },
     ];
   }),

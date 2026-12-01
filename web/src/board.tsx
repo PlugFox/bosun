@@ -1,8 +1,14 @@
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
-import type { CardDetail } from "./wire";
+import { boardWrite, openBoardSession, WriteFailure, type WriteMethod } from "./rpc";
+import type { BoardRpc, CardDetail, LintFinding } from "./wire";
 
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
+const WRITE_TIMEOUT_MS = 10_000;
+
+type SubmitWrite = <Method extends WriteMethod>(
+  method: Method, params: BoardRpc[Method]["params"], saved?: () => void,
+) => Promise<void>;
 
 interface Connection {
   identity: string;
@@ -82,13 +88,53 @@ function Board(props: {
   document.addEventListener("visibilitychange", updateVisibility);
   onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility));
 
-  const scope: ReadScope = { token, visible, rejectToken: props.rejectToken };
+  const [revision, setRevision] = createSignal(0);
+  const refresh = () => setRevision((value) => value + 1);
+  const scope: ReadScope = { token, visible, revision, rejectToken: props.rejectToken };
   const [repo, setRepo] = createSignal("");
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [selected, setSelected] = createSignal<number>();
+  const [creating, setCreating] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [feedback, setFeedback] = createSignal<{ error?: string; findings: LintFinding[] }>();
+  const lifetime = new AbortController();
+  let hasSession = false;
   let selectedButton: HTMLButtonElement | undefined;
   let filter!: HTMLSelectElement;
   onMount(() => filter.focus());
+  onCleanup(() => lifetime.abort());
+
+  const writeSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
+  const write: SubmitWrite = async (method, params, saved) => {
+    if (busy()) return;
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      if (!hasSession) {
+        await openBoardSession(token, writeSignal());
+        hasSession = true;
+      }
+      const result = await boardWrite(token, method, params, writeSignal());
+      if (lifetime.signal.aborted) return;
+      batch(() => {
+        saved?.();
+        refresh();
+        if ("warnings" in result && result.warnings.length) {
+          setFeedback({ findings: result.warnings });
+        }
+      });
+    } catch (failure) {
+      if (lifetime.signal.aborted) return;
+      if (failure instanceof WriteFailure) {
+        if (failure.sessionExpired) hasSession = false;
+        setFeedback({ error: failure.message, findings: failure.findings });
+      } else {
+        setFeedback({ error: "The write outcome is unknown. Refresh the board before submitting again.", findings: [] });
+      }
+    } finally {
+      if (!lifetime.signal.aborted) setBusy(false);
+    }
+  };
 
   const params = createMemo(() => ({ identity, repo: repo() || undefined }));
   const list = createBoardRead(scope, "card.list", params);
@@ -111,18 +157,50 @@ function Board(props: {
       <div class="toolbar">
         <label>
           Repository
-          <select ref={filter} value={repo()} onChange={(event) => batch(() => {
+          <select ref={filter} value={repo()} disabled={busy()} onChange={(event) => batch(() => {
             setSelected(undefined);
             selectedButton = undefined;
+            setFeedback(undefined);
             setRepo(event.currentTarget.value);
           })}>
             <option value="">All repositories</option>
             <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
           </select>
         </label>
+        <button type="button" disabled={busy() || creating()} onClick={() => {
+          setFeedback(undefined);
+          setCreating(true);
+        }}>New card</button>
+        <button type="button" disabled={busy()} onClick={refresh}>Refresh board</button>
         <span class="identity">Identity <strong>{identity}</strong></span>
-        <button type="button" onClick={props.disconnect}>Change connection</button>
+        <button type="button" disabled={busy()} onClick={props.disconnect}>Change connection</button>
       </div>
+
+      <Show when={feedback()}>
+        {(notice) => (
+          <div class="write-feedback" role={notice().error ? "alert" : "status"}>
+            <Show when={notice().error}>{(message) => <p>{message()}</p>}</Show>
+            <Show when={notice().findings.length}>
+              <ul>
+                <For each={notice().findings}>{(finding) => (
+                  <li><strong>{finding.severity}</strong>{" "}{finding.message}</li>
+                )}</For>
+              </ul>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={creating()}>
+        <CardEditor
+          label="Create in Backlog"
+          repo={repo()}
+          busy={busy()}
+          cancel={() => setCreating(false)}
+          save={(title, body, repository) => {
+            void write("card.new", { identity, title, body, repo: repository }, () => setCreating(false));
+          }}
+        />
+      </Show>
 
       <Show when={selected()} keyed>
         {(card) => (
@@ -130,6 +208,8 @@ function Board(props: {
             scope={scope}
             identity={identity}
             card={card}
+            busy={busy()}
+            write={write}
             close={() => {
               setSelected(undefined);
               (selectedButton?.isConnected ? selectedButton : filter).focus();
@@ -158,8 +238,9 @@ function Board(props: {
                   <ul>
                     <For each={ids()}>{(card) => (
                       <li>
-                        <button class="card" type="button" aria-pressed={selected() === card}
+                        <button class="card" type="button" aria-pressed={selected() === card} disabled={busy()}
                           onClick={(event) => {
+                            if (selected() !== card) setFeedback(undefined);
                             selectedButton = event.currentTarget;
                             setSelected(card);
                           }}>
@@ -191,12 +272,25 @@ function CardPreview(props: {
   scope: ReadScope;
   identity: string;
   card: number;
+  busy: boolean;
+  write: SubmitWrite;
   close: () => void;
 }) {
   const params = { identity: props.identity, card: props.card };
   const preview = createBoardRead(props.scope, "card.show", () => params);
+  const [editing, setEditing] = createSignal(false);
+  const [confirmReady, setConfirmReady] = createSignal(false);
   let heading!: HTMLHeadingElement;
   onMount(() => heading.focus());
+  createEffect(() => {
+    const detail = preview.data();
+    if (!detail?.repo || detail.column === "Ready") setConfirmReady(false);
+  });
+
+  function move(column: "Backlog" | "Ready") {
+    setConfirmReady(false);
+    void props.write("card.move", { ...params, column });
+  }
 
   return (
     <section class="preview" aria-labelledby="preview-heading">
@@ -205,7 +299,7 @@ function CardPreview(props: {
           #{props.card}
           <Show when={preview.data()}>{(detail) => ` ${detail().title}`}</Show>
         </h2>
-        <button type="button" onClick={props.close}>Close detail</button>
+        <button type="button" disabled={props.busy} onClick={props.close}>Close detail</button>
       </div>
       <Show when={preview.error()}>
         {(message) => <ReadError message={message()} retry={preview.retry} />}
@@ -213,9 +307,85 @@ function CardPreview(props: {
       <Show when={preview.data()} fallback={
         <Show when={!preview.error()}><p role="status">Loading card…</p></Show>
       }>
-        {(detail) => <CardContent card={detail()} />}
+        {(detail) => (
+          <>
+            <Show when={editing()} fallback={
+              <div class="card-actions">
+                <button type="button" disabled={props.busy || confirmReady()} onClick={() => setEditing(true)}>
+                  Edit card
+                </button>
+                <Show when={detail().column !== "Ready" && detail().repo}>
+                  <Show when={confirmReady()} fallback={
+                    <button type="button" disabled={props.busy} onClick={() => setConfirmReady(true)}>
+                      Move to Ready
+                    </button>
+                  }>
+                    <div class="card-actions" role="group" aria-label="Confirm move to Ready">
+                      <p>Moving to Ready makes this card eligible to run.</p>
+                      <button type="button" disabled={props.busy} onClick={() => move("Ready")}>
+                        Confirm move to Ready
+                      </button>
+                      <button type="button" disabled={props.busy} onClick={() => setConfirmReady(false)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </Show>
+                </Show>
+                <Show when={detail().column !== "Backlog"}>
+                  <button type="button" disabled={props.busy || confirmReady()} onClick={() => move("Backlog")}>
+                    Move to Backlog
+                  </button>
+                </Show>
+              </div>
+            }>
+              <CardEditor
+                label="Save changes"
+                title={detail().title}
+                body={detail().body}
+                busy={props.busy}
+                cancel={() => setEditing(false)}
+                save={(title, body) => {
+                  void props.write("card.edit", { ...params, title, body }, () => setEditing(false));
+                }}
+              />
+            </Show>
+            <CardContent card={detail()} />
+          </>
+        )}
       </Show>
     </section>
+  );
+}
+
+function CardEditor(props: {
+  label: string;
+  title?: string;
+  body?: string;
+  repo?: string;
+  busy: boolean;
+  cancel: () => void;
+  save: (title: string, body: string, repo?: string) => void;
+}) {
+  const { title, body, repo } = props;
+  let titleField!: HTMLInputElement;
+  let bodyField!: HTMLTextAreaElement;
+  let repoField: HTMLInputElement | undefined;
+  onMount(() => titleField.focus());
+  return (
+    <form class="editor" aria-label={props.label} aria-busy={props.busy} onSubmit={(event) => {
+      event.preventDefault();
+      if (!props.busy) props.save(titleField.value, bodyField.value, repoField?.value.trim() || undefined);
+    }}>
+      <label>Title <input ref={titleField} value={title ?? ""} required disabled={props.busy} /></label>
+      <label>Body <textarea ref={bodyField} value={body ?? ""} rows={6} disabled={props.busy} /></label>
+      <Show when={repo !== undefined}>
+        <label>Repository (optional) <input ref={repoField} value={repo} disabled={props.busy} /></label>
+      </Show>
+      <div class="card-actions">
+        <button type="submit" disabled={props.busy}>{props.label}</button>
+        <button type="button" disabled={props.busy} onClick={props.cancel}>Cancel</button>
+      </div>
+    </form>
   );
 }
 

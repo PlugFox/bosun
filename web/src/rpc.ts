@@ -1,4 +1,6 @@
-import type { BoardRpc } from "./wire";
+import type { BoardRpc, LintFinding } from "./wire";
+
+export type WriteMethod = "card.new" | "card.edit" | "card.move";
 
 export class RpcFailure extends Error {
   constructor(message: string, readonly unauthorized = false) {
@@ -6,18 +8,19 @@ export class RpcFailure extends Error {
   }
 }
 
+export class WriteFailure extends Error {
+  constructor(message: string, readonly findings: LintFinding[] = [], readonly sessionExpired = false) {
+    super(message);
+  }
+}
+
+const WRITE_UNKNOWN = "The write outcome is unknown. Refresh the board before submitting again.";
 let nextId = 0;
 
-export async function boardRpc<Method extends keyof BoardRpc>(
-  token: string,
-  method: Method,
-  params: BoardRpc[Method]["params"],
-  signal: AbortSignal,
-): Promise<BoardRpc[Method]["result"]> {
-  const id = ++nextId;
-  const response = await fetch("/rpc", {
+function post(path: "/rpc" | "/session", token: string, body: object, signal: AbortSignal, session: boolean) {
+  return fetch(path, {
     method: "POST",
-    credentials: "omit",
+    credentials: session ? "same-origin" : "omit",
     mode: "same-origin",
     redirect: "error",
     cache: "no-store",
@@ -25,9 +28,46 @@ export async function boardRpc<Method extends keyof BoardRpc>(
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    body: JSON.stringify(body),
     signal,
   });
+}
+
+export async function openBoardSession(token: string, signal: AbortSignal): Promise<void> {
+  const failure = new WriteFailure("Could not start a browser session.");
+  const response = await post("/session", token, {}, signal, true).catch(() => { throw failure; });
+  if (response.status === 401) {
+    throw new WriteFailure("The web token was rejected. Change the connection to enter a valid token.");
+  }
+  if (response.status !== 204) throw failure;
+}
+
+async function rpc<Method extends keyof BoardRpc>(
+  token: string,
+  method: Method,
+  params: BoardRpc[Method]["params"],
+  signal: AbortSignal,
+  session: boolean,
+) {
+  const id = ++nextId;
+  const response = await post("/rpc", token, { jsonrpc: "2.0", id, method, params }, signal, session);
+  return { id, response };
+}
+
+interface RpcReply<Method extends keyof BoardRpc> {
+  jsonrpc?: unknown;
+  id?: unknown;
+  error?: { code?: unknown; data?: unknown };
+  result?: BoardRpc[Method]["result"];
+}
+
+export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMethod>>(
+  token: string,
+  method: Method,
+  params: BoardRpc[Method]["params"],
+  signal: AbortSignal,
+): Promise<BoardRpc[Method]["result"]> {
+  const { id, response } = await rpc(token, method, params, signal, false);
   if (response.status === 401) {
     throw new RpcFailure("The web token was rejected. Enter a valid token and retry.", true);
   }
@@ -35,12 +75,7 @@ export async function boardRpc<Method extends keyof BoardRpc>(
     throw new RpcFailure("Could not read from the board.");
   }
 
-  const reply: {
-    jsonrpc?: unknown;
-    id?: unknown;
-    error?: { code?: unknown };
-    result?: BoardRpc[Method]["result"];
-  } = await response.json();
+  const reply: RpcReply<Method> = await response.json();
   if (reply?.jsonrpc === "2.0" && reply.id === id) {
     if (reply.error?.code === -32001) {
       throw new RpcFailure("The daemon does not serve this identity.");
@@ -53,4 +88,35 @@ export async function boardRpc<Method extends keyof BoardRpc>(
     }
   }
   throw new RpcFailure("Could not read from the board.");
+}
+
+export async function boardWrite<Method extends WriteMethod>(
+  token: string,
+  method: Method,
+  params: BoardRpc[Method]["params"],
+  signal: AbortSignal,
+): Promise<BoardRpc[Method]["result"]> {
+  const unknown = new WriteFailure(WRITE_UNKNOWN);
+  const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw unknown; });
+  if (response.status === 401) {
+    if (response.headers.has("WWW-Authenticate")) {
+      throw new WriteFailure("The web token was rejected. Change the connection to enter a valid token.");
+    }
+    throw new WriteFailure("The browser session expired. Submit again to start a new session.", [], true);
+  }
+  if (response.status >= 500) throw unknown;
+  if (!response.ok) throw new WriteFailure("The daemon refused the board change.");
+  const reply: RpcReply<Method> = await response.json().catch(() => { throw unknown; });
+  if (reply?.jsonrpc !== "2.0" || reply.id !== id) throw unknown;
+  if (reply.error) {
+    const data = reply.error.data;
+    if (method === "card.move" && reply.error.code === -32002 && Array.isArray(data)
+        && data.every((finding) => (finding?.severity === "error" || finding?.severity === "warning")
+          && typeof finding.message === "string")) {
+      throw new WriteFailure("The card failed Ready lint.", data);
+    }
+    throw new WriteFailure("The daemon refused the board change.");
+  }
+  if (reply.result == null) throw unknown;
+  return reply.result;
 }

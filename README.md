@@ -92,6 +92,14 @@ generates a fresh token each time and removes its file on a clean stop.
 Use `127.0.0.1:<bound-port>` as `Host` and `http://127.0.0.1:<bound-port>` as `Origin` when
 sending that header.
 
+In the browser, connect with the web token and a served identity. You can create a card in
+Backlog, edit its title and body, or move it to Backlog or Ready. Choose a configured repository
+when creating a card you plan to move to Ready. The board asks for confirmation before moving
+to Ready and displays any lint findings from the daemon.
+
+The browser opens a 30-minute session at `POST /session` before its first write. Each write
+uses the session cookie and the web bearer token, with the exact loopback origin and a JSON body.
+
 ### Board MCP for an interactive host
 
 Add this stdio server to your MCP host, replacing `work` with the name of an identity served

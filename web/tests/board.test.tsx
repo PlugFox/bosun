@@ -1,9 +1,9 @@
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
-import type { BoardRpc, CardDetail, CardListRow } from "../src/wire";
+import type { BoardRpc, CardDetail, CardListRow, LintFinding } from "../src/wire";
 
-type Method = "card.list" | "card.show";
+type Method = Exclude<keyof BoardRpc, "hello">;
 type RequestBody = {
   [Name in Method]: { jsonrpc: string; id: number; method: Name; params: BoardRpc[Name]["params"] };
 }[Method];
@@ -12,21 +12,35 @@ interface Call {
   url: RequestInfo | URL;
   init: RequestInit;
   body: RequestBody;
-  respond: (result: CardListRow[] | CardDetail) => void;
+  respond: (result: BoardRpc[Method]["result"]) => void;
+  refuse: (code: number, data: LintFinding[]) => void;
   fail: (status: number) => void;
+  lose: () => void;
+}
+
+interface SessionCall {
+  init: RequestInit;
+  respond: () => void;
 }
 
 let calls: Call[];
+let sessions: SessionCall[];
 let host: HTMLDivElement;
 let unmount: () => void;
 let token: string;
 
 beforeEach(() => {
   calls = [];
+  sessions = [];
   token = crypto.randomUUID();
   vi.stubGlobal("fetch", (url: RequestInfo | URL, init: RequestInit) => {
+    if (url === "/session") {
+      return new Promise<Response>((resolve) => {
+        sessions.push({ init, respond: () => resolve(new Response(null, { status: 204 })) });
+      });
+    }
     const body: RequestBody = JSON.parse(String(init.body));
-    return new Promise<Response>((resolve) => {
+    return new Promise<Response>((resolve, reject) => {
       calls.push({
         url,
         init,
@@ -34,7 +48,11 @@ beforeEach(() => {
         respond: (result) => resolve(new Response(JSON.stringify({
           jsonrpc: "2.0", id: body.id, result,
         }))),
+        refuse: (code, data) => resolve(new Response(JSON.stringify({
+          jsonrpc: "2.0", id: body.id, error: { code, data },
+        }))),
         fail: (status) => resolve(new Response(null, { status })),
+        lose: () => reject(new TypeError("Synthetic network error")),
       });
     });
   });
@@ -72,7 +90,7 @@ function find<Element extends HTMLElement>(selector: string): Element {
 
 function button(label: string): HTMLButtonElement {
   const element = Array.from(host.querySelectorAll("button"))
-    .find((candidate) => candidate.textContent === label);
+    .find((candidate) => candidate.textContent?.trim() === label);
   expect(element, label).toBeDefined();
   return element!;
 }
@@ -93,6 +111,181 @@ function call<Name extends Method>(index: number, method: Name, params: BoardRpc
 function settle() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+function editFields(title: string, body: string) {
+  find<HTMLInputElement>(".editor input").value = title;
+  find<HTMLTextAreaElement>(".editor textarea").value = body;
+}
+
+function submitEditor() {
+  const form = find<HTMLFormElement>(".editor");
+  form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+}
+
+test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () => {
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  await settle();
+  expect(sessions).toHaveLength(0);
+
+  button("New card").click();
+  editFields("Synthetic draft", "Plan the checks");
+  find<HTMLInputElement>(".editor input:last-of-type:not([required])").value = "sample";
+  button("Create in Backlog").click();
+  expect(button("Create in Backlog").disabled).toBe(true);
+  submitEditor();
+  expect(sessions).toHaveLength(1);
+  expect(calls).toHaveLength(1);
+  expect(sessions[0].init).toMatchObject({
+    method: "POST", credentials: "same-origin", mode: "same-origin",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  sessions[0].respond();
+  await settle();
+
+  const creation = call(1, "card.new", {
+    identity: "alpha", repo: "sample", title: "Synthetic draft", body: "Plan the checks",
+  });
+  expect(creation.url).toBe("/rpc");
+  expect(creation.init).toMatchObject({
+    credentials: "same-origin", headers: { Authorization: `Bearer ${token}` },
+  });
+  expect(host.textContent).not.toContain("Synthetic draft");
+  submitEditor();
+  expect(calls).toHaveLength(2);
+  creation.respond({ card: 12, warnings: [] });
+  await settle();
+  const original = row(12, "Synthetic draft", "Backlog", 1, "sample");
+  call(2, "card.list", { identity: "alpha" }).respond([original]);
+  await settle();
+  find<HTMLButtonElement>("#column-backlog + ul button").click();
+  call(3, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Plan the checks"));
+  await settle();
+
+  button("Edit card").click();
+  expect(find<HTMLInputElement>(".editor input").value).toBe("Synthetic draft");
+  expect(find<HTMLTextAreaElement>(".editor textarea").value).toBe("Plan the checks");
+  editFields("Edited draft", "Run the checks");
+  button("Save changes").click();
+  const update = call(4, "card.edit", {
+    identity: "alpha", card: 12, title: "Edited draft", body: "Run the checks",
+  });
+  expect(sessions).toHaveLength(1);
+  expect(find(".preview h2").textContent).toContain("Synthetic draft");
+  update.respond({ card: 12, edit_pending: false });
+  await settle();
+  const edited = { ...original, title: "Edited draft" };
+  call(5, "card.list", { identity: "alpha" }).respond([edited]);
+  call(6, "card.show", { identity: "alpha", card: 12 }).respond(detail(edited, "Run the checks"));
+  await settle();
+  expect(find("#column-backlog + ul").textContent).toContain("Edited draft");
+  expect(find(".preview .card-text").textContent).toBe("Run the checks");
+  expect(host.querySelector(".editor")).toBeNull();
+});
+
+test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", async () => {
+  const original = row(12, "Draft card", "Backlog", 1, "sample");
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  await settle();
+  find<HTMLButtonElement>(".card").click();
+  call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Missing contract"));
+  await settle();
+
+  button("Move to Ready").click();
+  await settle();
+  expect(sessions).toHaveLength(0);
+  expect(calls).toHaveLength(2);
+  button("Cancel").click();
+  expect(host.querySelector("[aria-label='Confirm move to Ready']")).toBeNull();
+  expect(calls).toHaveLength(2);
+  button("Move to Ready").click();
+  button("Confirm move to Ready").click();
+  sessions[0].respond();
+  await settle();
+  call(2, "card.move", { identity: "alpha", card: 12, column: "Ready" })
+    .refuse(-32002, [{ severity: "error", message: "Missing contract <example>" }]);
+  await settle();
+  expect(find("[role=alert]").textContent).toContain("error Missing contract <example>");
+  expect(host.querySelector("example")).toBeNull();
+  expect(find("#column-backlog + ul").textContent).toContain("Draft card");
+  expect(find("#column-ready + ul").textContent).toBe("");
+  expect(calls).toHaveLength(3);
+
+  button("Move to Ready").click();
+  expect(calls).toHaveLength(3);
+  button("Confirm move to Ready").click();
+  call(3, "card.move", { identity: "alpha", card: 12, column: "Ready" })
+    .respond({ card: 12, warnings: [{ severity: "warning", message: "Review the reference" }] });
+  await settle();
+  const ready = { ...original, column: "Ready" };
+  call(4, "card.list", { identity: "alpha" }).respond([ready]);
+  call(5, "card.show", { identity: "alpha", card: 12 }).respond(detail(ready, "Contract"));
+  await settle();
+  expect(find("[role=status]").textContent).toContain("warning Review the reference");
+  expect(find("#column-ready + ul").textContent).toContain("Draft card");
+
+  button("Move to Backlog").click();
+  call(6, "card.move", { identity: "alpha", card: 12, column: "Backlog" })
+    .respond({ card: 12, warnings: [] });
+  await settle();
+  call(7, "card.list", { identity: "alpha" }).respond([original]);
+  call(8, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Contract"));
+  await settle();
+  expect(find("#column-backlog + ul").textContent).toContain("Draft card");
+});
+
+test("a_lost_write_response_never_replays_the_write", async () => {
+  vi.useFakeTimers();
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  await vi.advanceTimersByTimeAsync(0);
+  button("New card").click();
+  editFields("Possibly saved", "Synthetic body");
+  button("Create in Backlog").click();
+  sessions[0].respond();
+  await vi.advanceTimersByTimeAsync(0);
+  call(1, "card.new", { identity: "alpha", title: "Possibly saved", body: "Synthetic body" }).lose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find("[role=alert]").textContent).toContain("The write outcome is unknown.");
+  expect(find<HTMLInputElement>(".editor input").value).toBe("Possibly saved");
+  expect(calls).toHaveLength(2);
+  button("Refresh board").click();
+  call(2, "card.list", { identity: "alpha" })
+    .respond([row(13, "Possibly saved", "Backlog", 1)]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find("#column-backlog + ul").textContent).toContain("Possibly saved");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(calls.filter(({ body }) => body.method === "card.new")).toHaveLength(1);
+  expect(sessions).toHaveLength(1);
+});
+
+test("an_expired_browser_session_requires_another_user_submission", async () => {
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  await settle();
+  button("New card").click();
+  editFields("Synthetic draft", "");
+  button("Create in Backlog").click();
+  sessions[0].respond();
+  await settle();
+  call(1, "card.new", { identity: "alpha", title: "Synthetic draft", body: "" }).fail(401);
+  await settle();
+  expect(find("[role=alert]").textContent).toContain("The browser session expired.");
+  expect(calls).toHaveLength(2);
+  expect(sessions).toHaveLength(1);
+  button("Create in Backlog").click();
+  expect(sessions).toHaveLength(2);
+  sessions[1].respond();
+  await settle();
+  call(2, "card.new", { identity: "alpha", title: "Synthetic draft", body: "" })
+    .respond({ card: 12, warnings: [] });
+  await settle();
+  call(3, "card.list", { identity: "alpha" }).respond([row(12, "Synthetic draft", "Backlog", 1)]);
+  await settle();
+  expect(find("#column-backlog + ul").textContent).toContain("Synthetic draft");
+});
 
 test("renders_the_six_kanban_columns", async () => {
   expect(calls).toHaveLength(0);

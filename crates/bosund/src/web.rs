@@ -1,8 +1,9 @@
-//! The optional IPv4-loopback HTTP listener for the board shell and read-only RPC.
+//! The optional IPv4-loopback HTTP listener for the board shell and its RPC subset.
 
 mod assets;
 #[cfg(test)]
 mod tests;
+mod write;
 
 use std::convert::Infallible;
 use std::io::{self, Write as _};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bosun_api::rpc::{ErrorObject, Response as RpcResponse, code};
-use bosun_api::{Method as _, method};
+use bosun_api::{LintFinding, Method as _, method};
 use bosun_config::Config;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -29,6 +30,7 @@ use tokio::task::JoinSet;
 use crate::{api, control, private_file, state::State};
 
 use self::assets::Bundle;
+use self::write::{Sessions, Write};
 
 const BODY_LIMIT: usize = 64 << 10;
 const HEADER_BUFFER: usize = 16 << 10;
@@ -69,6 +71,7 @@ impl Server {
             origin: format!("http://{addr}"),
             digest: token.digest,
             assets: Bundle::built(),
+            sessions: Sessions::new(addr.port()),
         });
         Ok(Some(Self {
             listener,
@@ -79,12 +82,18 @@ impl Server {
     }
 
     /// Closes the listener and all HTTP connections before the token is withdrawn.
-    pub(crate) async fn serve(self, state: &Arc<State>, stop: impl Future<Output = ()>) {
+    pub(crate) async fn serve(
+        self,
+        state: &Arc<State>,
+        operator_token: String,
+        stop: impl Future<Output = ()>,
+    ) {
         crate::log::log!(
             "bosund: board HTTP at http://{} (web token file {})",
             self.addr,
             self.token.path.display()
         );
+        let operator_token: Arc<str> = operator_token.into();
         let mut connections = JoinSet::new();
         tokio::pin!(stop);
         loop {
@@ -93,7 +102,9 @@ impl Server {
                 accepted = self.listener.accept(), if connections.len() < CONNECTION_LIMIT => {
                     match accepted {
                         Ok((stream, _)) => {
-                            connections.spawn(connection(stream, state.clone(), self.access.clone()));
+                            connections.spawn(connection(
+                                stream, state.clone(), self.access.clone(), operator_token.clone(),
+                            ));
                         }
                         Err(e) => {
                             crate::log::log!("bosund: board HTTP accept: {e}");
@@ -162,9 +173,15 @@ fn digest(token: &[u8]) -> [u8; 32] {
     Sha256::digest(token).into()
 }
 
-async fn connection(stream: TcpStream, state: Arc<State>, access: Arc<Access>) {
-    let service =
-        service_fn(|request| async { Ok::<_, Infallible>(access.handle(&state, request).await) });
+async fn connection(
+    stream: TcpStream,
+    state: Arc<State>,
+    access: Arc<Access>,
+    operator_token: Arc<str>,
+) {
+    let service = service_fn(|request| async {
+        Ok::<_, Infallible>(access.handle(&state, &operator_token, request).await)
+    });
     let http = http1::Builder::new()
         .keep_alive(false)
         .header_read_timeout(None)
@@ -180,10 +197,11 @@ struct Access {
     origin: String,
     digest: [u8; 32],
     assets: Bundle,
+    sessions: Sessions,
 }
 
 impl Access {
-    async fn handle(&self, state: &State, request: Request<Incoming>) -> Reply {
+    async fn handle(&self, state: &State, operator: &str, request: Request<Incoming>) -> Reply {
         let headers = request.headers();
         // Mutant (`mutant_board_web_no_host_check`): the browser's Host is unchecked.
         if !bosun_mutant::mutant!("mutant_board_web_no_host_check")
@@ -191,12 +209,17 @@ impl Access {
         {
             return refused(StatusCode::FORBIDDEN);
         }
-        match single(headers, header::ORIGIN) {
-            Ok(None) => {}
-            Ok(Some(origin)) if origin == self.origin.as_str() => {}
-            _ => return refused(StatusCode::FORBIDDEN),
-        }
         let uri = request.uri();
+        let same_origin = matches!(single(headers, header::ORIGIN),
+            Ok(Some(origin)) if origin == self.origin.as_str());
+        let read_origin = same_origin || !headers.contains_key(header::ORIGIN);
+        // Mutant (`mutant_board_web_write_no_origin`): writes admit missing or foreign Origins.
+        let write_origin = same_origin || bosun_mutant::mutant!("mutant_board_web_write_no_origin");
+        if !(read_origin
+            || write_origin && request.method() == Method::POST && uri.path() == "/rpc")
+        {
+            return refused(StatusCode::FORBIDDEN);
+        }
         if uri.query().is_some() || uri.scheme().is_some() || uri.authority().is_some() {
             return refused(StatusCode::BAD_REQUEST);
         }
@@ -206,15 +229,21 @@ impl Access {
                 if !bosun_mutant::mutant!("mutant_board_web_no_bearer_check")
                     && !self.authorized(headers)
                 {
-                    let mut reply = refused(StatusCode::UNAUTHORIZED);
-                    reply
-                        .headers_mut()
-                        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-                    return reply;
+                    return bearer_required();
                 }
-                rpc(state, request.into_body()).await
+                self.rpc(state, operator, request, read_origin, write_origin)
+                    .await
             }
-            (_, "/rpc") => method_not_allowed("POST"),
+            (&Method::POST, "/session") => {
+                if !same_origin {
+                    return refused(StatusCode::FORBIDDEN);
+                }
+                if !self.authorized(headers) {
+                    return bearer_required();
+                }
+                self.sessions.issue(request).await
+            }
+            (_, "/rpc" | "/session") => method_not_allowed("POST"),
             (method, path) => self.assets.serve(method, path),
         }
     }
@@ -229,6 +258,71 @@ impl Access {
                 scheme.eq_ignore_ascii_case("Bearer") && digest(token.as_bytes()) == self.digest
             })
     }
+
+    async fn rpc(
+        &self,
+        state: &State,
+        operator: &str,
+        request: Request<Incoming>,
+        read_origin: bool,
+        write_origin: bool,
+    ) -> Reply {
+        let (parts, body) = request.into_parts();
+        let bytes = match body_bytes(body).await {
+            Ok(bytes) => bytes,
+            Err(status) => return refused(status),
+        };
+        let request = match parse_rpc(&bytes) {
+            Ok(request) => request,
+            Err(response) => return rpc_reply(*response, false),
+        };
+        let mut report_lint = false;
+        let outcome = if let Some(write) = Write::named(&request.method) {
+            if !write_origin {
+                return refused(StatusCode::FORBIDDEN);
+            }
+            if !is_json(&parts.headers) {
+                return refused(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
+            // Mutant (`mutant_board_web_write_no_cookie`): write without a browser session.
+            if !bosun_mutant::mutant!("mutant_board_web_write_no_cookie")
+                && !self.sessions.valid(&parts.headers)
+            {
+                return refused(StatusCode::UNAUTHORIZED);
+            }
+            // Writes require a response so the browser can distinguish a refusal from a loss.
+            if request.id.is_none() {
+                return rpc_reply(
+                    RpcResponse::error(Value::Null, ErrorObject::new(code::INVALID_REQUEST, "")),
+                    false,
+                );
+            }
+            report_lint = matches!(write, Write::Move) && request.params["column"] == "Ready";
+            write.dispatch(state, operator, request.params).await
+        } else if !read_origin {
+            return refused(StatusCode::FORBIDDEN);
+        // Mutant (`mutant_board_web_no_method_allowlist`): the full dispatcher is reachable.
+        } else if bosun_mutant::mutant!("mutant_board_web_no_method_allowlist")
+            || matches!(
+                request.method.as_str(),
+                method::Hello::NAME | method::CardList::NAME | method::CardShow::NAME
+            )
+        {
+            api::dispatch(state, &request.method, request.params).await
+        } else {
+            Err(ErrorObject::new(code::METHOD_NOT_FOUND, ""))
+        };
+        match request.id {
+            Some(id) => rpc_reply(
+                match outcome {
+                    Ok(result) => RpcResponse::result(id, result),
+                    Err(error) => RpcResponse::error(id, error),
+                },
+                report_lint,
+            ),
+            None => reply(StatusCode::NO_CONTENT, "text/plain", Bytes::new()),
+        }
+    }
 }
 
 fn single(headers: &HeaderMap, name: HeaderName) -> Result<Option<&HeaderValue>, ()> {
@@ -241,7 +335,19 @@ fn single(headers: &HeaderMap, name: HeaderName) -> Result<Option<&HeaderValue>,
     }
 }
 
-async fn rpc(state: &State, body: Incoming) -> Reply {
+fn is_json(headers: &HeaderMap) -> bool {
+    let Ok(Some(value)) = single(headers, header::CONTENT_TYPE) else {
+        return false;
+    };
+    value.to_str().is_ok_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"))
+    })
+}
+
+async fn body_bytes(body: Incoming) -> Result<Bytes, StatusCode> {
     // Mutant (`mutant_board_web_unbounded_body`): RPC collects the body without a size limit.
     let collected = if bosun_mutant::mutant!("mutant_board_web_unbounded_body") {
         body.collect().await.map_err(|_| StatusCode::BAD_REQUEST)
@@ -257,56 +363,46 @@ async fn rpc(state: &State, body: Incoming) -> Reply {
                 }
             })
     };
-    let bytes = match collected {
-        Ok(body) if body.trailers().is_none() => body.to_bytes(),
-        Ok(_) => return refused(StatusCode::BAD_REQUEST),
-        Err(status) => return refused(status),
-    };
-    let Ok(line) = std::str::from_utf8(&bytes) else {
-        return rpc_reply(RpcResponse::error(
+    let body = collected?;
+    if body.trailers().is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(body.to_bytes())
+}
+
+fn parse_rpc(bytes: &[u8]) -> Result<bosun_api::rpc::Request, Box<RpcResponse>> {
+    let line = std::str::from_utf8(bytes).map_err(|_| {
+        Box::new(RpcResponse::error(
             Value::Null,
             ErrorObject::new(code::PARSE_ERROR, ""),
-        ));
-    };
-    let request = match api::request(line) {
-        Ok(request) if request.id.as_ref().is_none_or(valid_id) => request,
-        Ok(_) => {
-            return rpc_reply(RpcResponse::error(
-                Value::Null,
-                ErrorObject::new(code::INVALID_REQUEST, ""),
-            ));
-        }
-        Err(response) => return rpc_reply(*response),
-    };
-    // Mutant (`mutant_board_web_no_method_allowlist`): the full dispatcher is reachable.
-    let outcome = if bosun_mutant::mutant!("mutant_board_web_no_method_allowlist")
-        || matches!(
-            request.method.as_str(),
-            method::Hello::NAME | method::CardList::NAME | method::CardShow::NAME
-        ) {
-        api::dispatch(state, &request.method, request.params).await
-    } else {
-        Err(ErrorObject::new(code::METHOD_NOT_FOUND, ""))
-    };
-    match request.id {
-        Some(id) => rpc_reply(match outcome {
-            Ok(result) => RpcResponse::result(id, result),
-            Err(error) => RpcResponse::error(id, error),
-        }),
-        None => reply(StatusCode::NO_CONTENT, "text/plain", Bytes::new()),
+        ))
+    })?;
+    let request = api::request(line)?;
+    if request.id.as_ref().is_some_and(|id| !valid_id(id)) {
+        return Err(Box::new(RpcResponse::error(
+            Value::Null,
+            ErrorObject::new(code::INVALID_REQUEST, ""),
+        )));
     }
+    Ok(request)
 }
 
 fn valid_id(id: &Value) -> bool {
     id.is_null() || id.is_string() || id.is_number()
 }
 
-fn rpc_reply(mut response: RpcResponse) -> Reply {
+fn rpc_reply(mut response: RpcResponse, report_lint: bool) -> Reply {
     if !valid_id(&response.id) {
         response.id = Value::Null;
     }
     // The local RPC diagnostics can include caller input or internal paths. Send fixed messages.
     if let Some(error) = &mut response.error {
+        let findings = error
+            .data
+            .take()
+            .filter(|_| report_lint && error.code == code::FAILED)
+            .and_then(|data| serde_json::from_value::<Vec<LintFinding>>(data).ok())
+            .and_then(|findings| serde_json::to_value(findings).ok());
         let message = match error.code {
             code::PARSE_ERROR => "Parse error",
             code::INVALID_REQUEST => "Invalid request",
@@ -314,14 +410,24 @@ fn rpc_reply(mut response: RpcResponse) -> Reply {
             code::INVALID_PARAMS => "Invalid params",
             code::UNKNOWN_IDENTITY => "Unknown identity",
             code::NOT_FOUND => "Not found",
+            code::FAILED if findings.is_some() => "The card failed Ready lint",
             _ => "Request failed",
         };
         *error = ErrorObject::new(error.code, message);
+        error.data = findings;
     }
     match serde_json::to_vec(&response) {
         Ok(bytes) => reply(StatusCode::OK, "application/json", bytes),
         Err(_) => refused(StatusCode::INTERNAL_SERVER_ERROR),
     }
+}
+
+fn bearer_required() -> Reply {
+    let mut response = refused(StatusCode::UNAUTHORIZED);
+    response
+        .headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    response
 }
 
 fn refused(status: StatusCode) -> Reply {

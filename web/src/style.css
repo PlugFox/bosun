@@ -28,7 +28,7 @@ h1 {
   font-size: 1.75rem;
 }
 
-button, input, select {
+button, input, select, textarea {
   border: 1px solid var(--border);
   border-radius: 0.45rem;
   background: var(--surface);
@@ -48,6 +48,10 @@ button {
 
 button:hover, button[aria-pressed="true"] {
   border-color: var(--accent);
+}
+
+button:disabled {
+  cursor: default;
 }
 
 :focus-visible {
@@ -80,11 +84,28 @@ a {
   width: 100%;
 }
 
-.toolbar, .preview-header, .read-error {
+.toolbar, .preview-header, .read-error, .card-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 0.75rem;
+}
+
+.editor {
+  display: grid;
+  gap: 0.75rem;
+  max-width: 48rem;
+  margin: 0 0 1rem;
+}
+
+.editor label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.write-feedback {
+  margin: 0 0 1rem;
+  overflow-wrap: anywhere;
 }
 
 .toolbar {

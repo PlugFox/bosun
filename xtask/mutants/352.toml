@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_board_web_write_no_cookie"
+breaks = "Board HTTP writes can run without a browser session"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::write::web_http_write_requires_cookie_and_bearer", "--exact"]
+
+[[mutant]]
+name = "mutant_board_web_write_no_origin"
+breaks = "Board HTTP writes accept missing and foreign origins"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::write::web_http_write_requires_same_origin", "--exact"]
+
+[[mutant]]
+name = "mutant_board_web_write_allows_any_column"
+breaks = "Board HTTP moves allow destinations outside Backlog and Ready"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::write::web_http_write_rejects_non_operator_board_columns", "--exact"]

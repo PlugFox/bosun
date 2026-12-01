@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_ingest_codex_window_by_slot"
+breaks = "Uses the slot to decide the length of the window."
+package = "bosun-ingest"
+test = "codex::tests::a_window_is_known_by_its_length_not_its_slot"
+
+[[mutant]]
+name = "mutant_store_limit_sample_last_write"
+breaks = "Replaces the stored sample even when it was observed more recently."
+package = "bosun-store"
+test = "limit::tests::the_latest_sample_of_a_window_is_kept"
+
+[[mutant]]
+name = "mutant_ingest_codex_null_slot_gap"
+breaks = "Treats a null slot as a gap in the rollout."
+package = "bosun-ingest"
+test = "codex::tests::a_null_slot_or_null_limits_yields_no_sample_and_no_gap"

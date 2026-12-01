@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT provider, bucket, window_minutes, used_bp, reset_ms, observed_ms\n             FROM limit_sample WHERE provider = ? ORDER BY bucket, window_minutes",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "limit_sample",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "bucket",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "limit_sample",
+            "name": "bucket"
+          }
+        }
+      },
+      {
+        "name": "window_minutes",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "limit_sample",
+            "name": "window_minutes"
+          }
+        }
+      },
+      {
+        "name": "used_bp",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "limit_sample",
+            "name": "used_bp"
+          }
+        }
+      },
+      {
+        "name": "reset_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "limit_sample",
+            "name": "reset_ms"
+          }
+        }
+      },
+      {
+        "name": "observed_ms",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "limit_sample",
+            "name": "observed_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "d203f7aa591a7e72d68c072862327550d5507f7d2b1a07b0187e47cb8f9270fa"
+}

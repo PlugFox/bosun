@@ -74,6 +74,101 @@ async fn a_window_is_stored_once_per_reset_with_its_first_sighting() {
     );
 }
 
+fn sample(used_bp: u32, observed_ms: i64) -> LimitSample {
+    LimitSample {
+        provider: "codex".to_owned(),
+        bucket: "codex".to_owned(),
+        window_minutes: 300,
+        used_bp,
+        reset_ms: Some(T + 5 * HOUR_MS),
+        observed_ms,
+    }
+}
+
+#[tokio::test]
+async fn the_latest_sample_of_a_window_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("bosun.db"), Options::default())
+        .await
+        .unwrap();
+    let reader = store.reader();
+    let writer = store.writer();
+    assert_eq!(reader.limit_samples("codex").await.unwrap(), []);
+
+    let newest = sample(1_500, T + 20);
+    for sample in [sample(1_000, T), newest.clone(), sample(1_250, T + 10)] {
+        writer
+            .write(vec![Write::LimitSample(sample)])
+            .await
+            .unwrap();
+    }
+    let week = LimitSample {
+        window_minutes: 10_080,
+        ..sample(4_100, T)
+    };
+    let other_bucket = LimitSample {
+        bucket: "codex_other".to_owned(),
+        ..sample(3_000, T)
+    };
+    let other_provider = LimitSample {
+        provider: "synthetic".to_owned(),
+        ..sample(5_000, T)
+    };
+    writer
+        .write(vec![
+            Write::LimitSample(other_bucket.clone()),
+            Write::LimitSample(week.clone()),
+            Write::LimitSample(other_provider.clone()),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.limit_samples("codex").await.unwrap(),
+        [newest, week, other_bucket]
+    );
+    assert_eq!(
+        reader.limit_samples("synthetic").await.unwrap(),
+        [other_provider]
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reingest_of_old_rollouts_does_not_turn_a_sample_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("bosun.db");
+    let store = Store::open(&db, Options::default()).await.unwrap();
+    let old_rollout = vec![
+        Write::LimitSample(sample(1_000, T)),
+        Write::LimitSample(sample(1_250, T + 1)),
+    ];
+    let newest = LimitSample {
+        reset_ms: None,
+        ..sample(10_000, T + 2)
+    };
+    let writer = store.writer();
+    writer.write(old_rollout.clone()).await.unwrap();
+    writer
+        .write(vec![Write::LimitSample(newest.clone())])
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let store = Store::open(&db, Options::default()).await.unwrap();
+    let writer = store.writer();
+    writer.write(old_rollout).await.unwrap();
+    // An equal timestamp keeps the stored sample, even if the replay differs.
+    writer
+        .write(vec![Write::LimitSample(sample(1_500, T + 2))])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.reader().limit_samples("codex").await.unwrap(),
+        [newest]
+    );
+    store.close().await.unwrap();
+}
+
 /// A message `id` of `provider` at `ts_ms` in session `session` (sub-agent `agent`), with
 /// `input` tokens of the reference model: `input` eqv.
 fn message(

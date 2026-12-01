@@ -273,6 +273,27 @@ pub struct SessionCheck {
     pub models: BTreeMap<String, ModelTotals>,
 }
 
+/// The provider's reported usage of one limit window at the time of a transcript line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitSample {
+    pub provider: String,
+    /// The provider's bucket identifier, cut to [`Self::BUCKET_CAP`] characters.
+    pub bucket: String,
+    /// The length of the window, in minutes.
+    pub window_minutes: u32,
+    /// The used share, in basis points from 0 to 10,000.
+    pub used_bp: u32,
+    /// When the window resets, in milliseconds since the Unix epoch, if reported.
+    pub reset_ms: Option<i64>,
+    /// The line's timestamp, in milliseconds since the Unix epoch.
+    pub observed_ms: i64,
+}
+
+impl LimitSample {
+    /// The longest bucket identifier, in characters.
+    pub const BUCKET_CAP: usize = 64;
+}
+
 /// What a provider says about a context window beyond its key: for a sub-agent, its parent,
 /// its type and depth, and the tool call that spawned it.
 #[derive(Debug, Clone, PartialEq, Eq)]

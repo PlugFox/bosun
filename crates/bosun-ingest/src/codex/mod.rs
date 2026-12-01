@@ -6,6 +6,8 @@
 //!   following responses. This context is checkpointed with the file offset.
 //! - `token_usage_record` yields one [`Record::Message`] keyed by its API response id. The
 //!   response's usage supplies the counts, with cache reads and writes taken out of input.
+//! - An `event_msg` with type `token_count` yields a [`Record::LimitSample`] for each window
+//!   reported in its rate limits. The same window can appear in either slot.
 //! - The others yield nothing.
 //!
 //! A line with an RFC 3339 timestamp passes it through whatever its outcome. Unknown types are
@@ -14,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bosun_core::{Message, Origin, Tokens, Usage, WindowKey};
+use bosun_core::{LimitSample, Message, Origin, Tokens, Usage, WindowKey};
 use serde_json::{Map, Value};
 
 use crate::layout::{FileKind, Located, Provider};
@@ -28,7 +30,10 @@ mod tests;
 /// The provider name.
 pub const PROVIDER: &str = "codex";
 /// The version of this parser, recorded on every row it writes.
-pub const PARSER_VERSION: u32 = 1;
+///
+/// - 1: response usage and turn context.
+/// - 2: read rate limit samples from token counts, including when reingesting old rollouts.
+pub const PARSER_VERSION: u32 = 2;
 
 const USAGE_TYPE: &str = "token_usage_record";
 
@@ -147,17 +152,26 @@ impl LineParser for Parser {
                 reason,
             ))
         };
+        let payload = record.get("payload").unwrap_or(&Value::Null);
         let outcome = match kind {
             None => make_gap("no string `type`"),
-            Some(USAGE_TYPE) => match message(
-                source,
-                record.get("payload").unwrap_or(&Value::Null),
-                ts_ms,
-                context,
-            ) {
+            Some(USAGE_TYPE) => match message(source, payload, ts_ms, context) {
                 Ok(message) => Outcome::Records(vec![Record::Message(message)]),
                 Err(reason) => make_gap(reason),
             },
+            Some("event_msg") if payload["type"].as_str() == Some("token_count") => {
+                let limits = &payload["rate_limits"];
+                // Mutant (`mutant_ingest_codex_null_slot_gap`): a null slot makes the line a gap.
+                if bosun_mutant::mutant!("mutant_ingest_codex_null_slot_gap")
+                    && ["primary", "secondary"]
+                        .iter()
+                        .any(|slot| limits.get(*slot).is_some_and(Value::is_null))
+                {
+                    make_gap("null rate limit slot")
+                } else {
+                    Outcome::Records(limit_samples(limits, ts_ms))
+                }
+            }
             Some(kind) if KNOWN_TYPES.contains(&kind) => Outcome::Records(Vec::new()),
             Some(unknown) => Outcome::Skipped {
                 record_type: unknown.to_owned(),
@@ -165,6 +179,48 @@ impl LineParser for Parser {
         };
         (outcome, ts_ms)
     }
+}
+
+/// Reads the window snapshots that this line reports. Unreported slots leave no record.
+fn limit_samples(limits: &Value, ts_ms: Option<i64>) -> Vec<Record> {
+    let (Some(observed_ms), Some(bucket)) = (ts_ms, limits["limit_id"].as_str()) else {
+        return Vec::new();
+    };
+    let bucket: String = bucket.chars().take(LimitSample::BUCKET_CAP).collect();
+    [("primary", 300), ("secondary", 10_080)]
+        .into_iter()
+        .filter_map(|(slot, slot_minutes)| {
+            let window = &limits[slot];
+            let window_minutes = u32::try_from(window["window_minutes"].as_u64()?).ok()?;
+            if window_minutes == 0 {
+                return None;
+            }
+            let used_percent = window["used_percent"].as_f64()?;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the rounded basis point count is clamped to the stored range"
+            )]
+            let used_bp = (used_percent * 100.0).round().clamp(0.0, 10_000.0) as u32;
+            let reset_ms = window["resets_at"]
+                .as_i64()
+                .and_then(|seconds| seconds.checked_mul(1_000));
+            // Mutant (`mutant_ingest_codex_window_by_slot`): the slot fixes the window length.
+            let window_minutes = if bosun_mutant::mutant!("mutant_ingest_codex_window_by_slot") {
+                slot_minutes
+            } else {
+                window_minutes
+            };
+            Some(Record::LimitSample(LimitSample {
+                provider: PROVIDER.to_owned(),
+                bucket: bucket.clone(),
+                window_minutes,
+                used_bp,
+                reset_ms,
+                observed_ms,
+            }))
+        })
+        .collect()
 }
 
 /// Reads a response's usage. The turn and thread totals are cumulative counters.

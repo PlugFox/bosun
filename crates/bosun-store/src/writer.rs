@@ -8,9 +8,9 @@
 use std::time::Duration;
 
 use bosun_core::{
-    Commit, Effect, FileTouch, Gap, ItemId, Message, Rates, SessionCheck, Stepped, ToolResult,
-    WindowKey, WindowKind, WindowMeta, canonical_path, default_table, earliest, merge, repo_root,
-    strip_root, style_of,
+    Commit, Effect, FileTouch, Gap, ItemId, LimitSample, Message, Rates, SessionCheck, Stepped,
+    ToolResult, WindowKey, WindowKind, WindowMeta, canonical_path, default_table, earliest, merge,
+    repo_root, strip_root, style_of,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Executor};
@@ -423,6 +423,8 @@ pub enum Write {
     /// reset again keeps one row with the earlier start, and `reported` wins over `inferred`.
     /// The kind is cut to [`crate::LIMIT_KIND_CAP`] characters; an empty one is `other`.
     LimitWindow(LimitWindow),
+    /// The reported sample of a limit window, kept when newer than its stored sample.
+    LimitSample(LimitSample),
     /// A sample of a device an item held (#11 B).
     DeviceSample(DeviceSample),
     /// Deletes the device samples taken before `before_ms`: the retention of
@@ -894,6 +896,7 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
             heat::failed(conn, &repo, at_ms, &error).await
         }
         Write::LimitWindow(window) => limit::store(conn, &window).await,
+        Write::LimitSample(sample) => limit::store_sample(conn, &sample).await,
         Write::DeviceSample(sample) => device::store(conn, &sample).await,
         Write::PruneDeviceSamples { before_ms } => device::prune(conn, before_ms).await,
         Write::Truncate if !bosun_mutant::mutant!("mutant_ingest_reingest_truncates") => Ok(()),

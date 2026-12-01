@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO limit_sample (provider, bucket, window_minutes, used_bp, reset_ms, observed_ms)\n         VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n         ON CONFLICT (provider, bucket, window_minutes) DO UPDATE SET\n             used_bp = excluded.used_bp,\n             reset_ms = excluded.reset_ms,\n             observed_ms = excluded.observed_ms\n         WHERE excluded.observed_ms > limit_sample.observed_ms OR ?7",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "566529a241497d6551648df2bf1323fb0282193001dbb3f84731772ccc90dbbd"
+}

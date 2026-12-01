@@ -12,6 +12,9 @@ use crate::{Assembly, Ingest, Options};
 const TWO_TURNS_THREAD: &str = "00000000-0000-4000-8000-014100000000";
 const REPO_A: &str = r"C:\fixture\repo-a";
 const REPO_B: &str = r"C:\fixture\repo-b";
+const LIMITS_START_MS: i64 = 947_980_800_000;
+const FIVE_HOUR_RESET_MS: i64 = 947_998_800_000;
+const WEEK_RESET_MS: i64 = 948_585_600_000;
 
 fn case(name: &str) -> PathBuf {
     fixtures().join(PROVIDER).join(name)
@@ -45,6 +48,113 @@ fn messages(batch: &Batch) -> impl Iterator<Item = &Message> {
         };
         message
     })
+}
+
+fn reported(window_minutes: u32, used_bp: u32, reset_ms: Option<i64>, second: i64) -> LimitSample {
+    LimitSample {
+        provider: PROVIDER.to_owned(),
+        bucket: "codex".to_owned(),
+        window_minutes,
+        used_bp,
+        reset_ms,
+        observed_ms: LIMITS_START_MS + second * 1_000,
+    }
+}
+
+fn records_at(batch: &Batch, index: usize) -> &[Record] {
+    let outcome = &batch.lines[index].outcome;
+    let Outcome::Records(records) = outcome else {
+        panic!("expected records on line {index}: {outcome:?}");
+    };
+    records
+}
+
+#[test]
+fn a_token_count_yields_a_sample_per_reported_window() {
+    let (_, batch) = parse_fixture("limits");
+    assert_eq!(
+        records_at(&batch, 0),
+        [
+            Record::LimitSample(reported(300, 1_250, Some(FIVE_HOUR_RESET_MS), 1)),
+            Record::LimitSample(reported(10_080, 4_000, Some(WEEK_RESET_MS), 1)),
+        ]
+    );
+}
+
+#[test]
+fn a_window_is_known_by_its_length_not_its_slot() {
+    let (_, batch) = parse_fixture("limits");
+    assert_eq!(
+        records_at(&batch, 1),
+        [Record::LimitSample(reported(
+            10_080,
+            4_100,
+            Some(WEEK_RESET_MS),
+            2
+        ))]
+    );
+}
+
+#[test]
+fn a_null_slot_or_null_limits_yields_no_sample_and_no_gap() {
+    let (_, batch) = parse_fixture("limits");
+    assert_eq!(records_at(&batch, 1).len(), 1);
+    assert_eq!(records_at(&batch, 2), []);
+    assert_eq!(batch.gaps().count(), 0);
+    assert_eq!(batch.drift(Parser.usage_type()), Drift::default());
+}
+
+#[test]
+fn a_sample_without_a_reset_is_kept() {
+    let (_, batch) = parse_fixture("limits");
+    assert_eq!(
+        records_at(&batch, 3),
+        [Record::LimitSample(reported(300, 10_000, None, 4))]
+    );
+}
+
+#[test]
+fn samples_require_a_timestamp_and_both_window_fields() {
+    let (source, _) = parse_fixture("limits");
+    let mut line = json!({
+        "type": "event_msg",
+        "payload": {"type": "token_count", "rate_limits": {
+            "limit_id": "é".repeat(65),
+            "primary": {"used_percent": 100.5, "window_minutes": 300},
+            "secondary": {"used_percent": 12.506, "window_minutes": 60},
+        }},
+    });
+    let parse = |line: &Value| Parser.parse_line(&source, 0, line.to_string().as_bytes());
+    assert_eq!(parse(&line), Outcome::Records(vec![]));
+    line["timestamp"] = json!("2000-01-16T00:00:01.000Z");
+    let mut primary = reported(300, 10_000, None, 1);
+    primary.bucket = "é".repeat(64);
+    let secondary = LimitSample {
+        window_minutes: 60,
+        used_bp: 1_251,
+        ..primary.clone()
+    };
+    assert_eq!(
+        parse(&line),
+        Outcome::Records(vec![
+            Record::LimitSample(primary),
+            Record::LimitSample(secondary.clone()),
+        ])
+    );
+    for slot in [
+        json!({"window_minutes": 300}),
+        json!({"used_percent": 50}),
+        json!({"used_percent": "50", "window_minutes": 300}),
+        json!({"used_percent": 50, "window_minutes": 0}),
+        json!({"used_percent": 50, "window_minutes": 1.5}),
+        json!({"used_percent": 50, "window_minutes": u64::from(u32::MAX) + 1}),
+    ] {
+        line["payload"]["rate_limits"]["primary"] = slot;
+        assert_eq!(
+            parse(&line),
+            Outcome::Records(vec![Record::LimitSample(secondary.clone())])
+        );
+    }
 }
 
 #[test]
@@ -183,6 +293,30 @@ fn the_fixtures_sum_to_their_hand_written_oracles() {
     }
 }
 
+#[test]
+fn the_usage_records_still_bill_beside_the_samples() {
+    let (_, usage) = parse_fixture("two-turns");
+    let (_, limits) = parse_fixture("limits");
+    let mut assembly = Assembly::default();
+    for record in limits.records().chain(usage.records()) {
+        assembly.add(record.clone());
+    }
+    let fixture = case("two-turns");
+    assert_eq!(
+        totals(&assembly.messages(), &roots(&fixture)),
+        expected(&fixture)
+    );
+    assert_eq!(
+        assembly.limit_samples().cloned().collect::<Vec<_>>(),
+        [
+            reported(300, 1_250, Some(FIVE_HOUR_RESET_MS), 1),
+            reported(10_080, 4_000, Some(WEEK_RESET_MS), 1),
+            reported(10_080, 4_100, Some(WEEK_RESET_MS), 2),
+            reported(300, 10_000, None, 4),
+        ]
+    );
+}
+
 /// The path for a temporary copy of the fixture's rollout, with the same dated directories.
 fn copy_target(dir: &Path, fixture: &Path) -> PathBuf {
     let path = rollout(fixture);
@@ -199,6 +333,32 @@ async fn open(dir: &Path) -> Store {
 
 async fn stored_usage(store: &Store) -> Vec<UsageRow> {
     store.reader().usage(0, i64::MAX).await.unwrap().1
+}
+
+#[tokio::test]
+async fn the_limits_fixture_leaves_the_latest_sample_of_each_window() {
+    let fixture = case("limits");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(rollout(&fixture), copy_target(dir.path(), &fixture)).unwrap();
+    let store = open(dir.path()).await;
+    let ingest = Ingest::new(
+        Parser,
+        dir.path().join("sessions"),
+        &store,
+        Options::default(),
+    );
+    let report = ingest.scan().await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        store.reader().limit_samples(PROVIDER).await.unwrap(),
+        [
+            reported(300, 10_000, None, 4),
+            reported(10_080, 4_100, Some(WEEK_RESET_MS), 2),
+        ]
+    );
+    assert_eq!(stored_usage(&store).await, []);
+    drop(ingest);
+    store.close().await.unwrap();
 }
 
 #[tokio::test]

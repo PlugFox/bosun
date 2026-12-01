@@ -564,6 +564,7 @@ impl<P: Provider> Ingest<P> {
                 Record::ToolResult(result) => Write::ToolResult(result),
                 Record::FileTouch(touch) => Write::FileTouch(touch),
                 Record::SessionCheck(check) => Write::SessionCheck { check, recorded_ms },
+                Record::LimitSample(sample) => Write::LimitSample(sample),
             });
         }
         for gap in chunk.batch.gaps() {

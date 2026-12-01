@@ -12,6 +12,7 @@
 //! - Each provider is a module ([`claude`], [`codex`], and [`stub`] for a synthetic provider)
 //!   that implements [`LineParser`] and [`Provider`] and emits only the provider-neutral types
 //!   of [`Record`], so a second provider adds a module, not a field.
+//!   A [`LimitSample`] records what a provider reports of a window as it is being spent.
 //! - [`plans`] maps each identity to its own database and transcript directories (#2, rule 4).
 //!   An identity with a `codex_home` reads the rollouts under its `sessions` directory too.
 //!   Interactive Codex sessions in that home are interactive windows, as are a person's
@@ -52,6 +53,7 @@ pub use line::{Batch, Drift, LineParser, Outcome, ParsedLine, parse_lines, parse
 pub use meter::Stats;
 pub use normalise::{absolute, command_head, style_of};
 pub use record::{
-    FileTouch, ModelTotals, Record, SessionCheck, Source, ToolResult, TouchKind, WindowMeta,
+    FileTouch, LimitSample, ModelTotals, Record, SessionCheck, Source, ToolResult, TouchKind,
+    WindowMeta,
 };
 pub use schedule::{Handle, spawn};

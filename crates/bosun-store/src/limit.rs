@@ -6,8 +6,10 @@
 //! holds the account's repositories until a window's reset. [`Reader::spend`] is the eqv one
 //! provider spent in a span, split into run and interactive sessions: what the account's reserve
 //! reads (#10).
+//! [`Reader::limit_samples`] reads the account's latest reported usage of each window, keyed
+//! by provider, bucket and length (#334, migration 0040).
 
-use bosun_core::{Cost, Eqv, Tokens};
+use bosun_core::{Cost, Eqv, LimitSample, Tokens};
 use sqlx::sqlite::SqliteConnection;
 
 use crate::error::{Error, from_db};
@@ -129,6 +131,41 @@ pub(crate) async fn store(conn: &mut SqliteConnection, window: &LimitWindow) -> 
     Ok(())
 }
 
+/// Stores the sample if its window has no sample or the stored sample was observed earlier.
+pub(crate) async fn store_sample(
+    conn: &mut SqliteConnection,
+    sample: &LimitSample,
+) -> Result<(), Error> {
+    let bucket: String = sample
+        .bucket
+        .chars()
+        .take(LimitSample::BUCKET_CAP)
+        .collect();
+    let window_minutes = i64::from(sample.window_minutes);
+    let used_bp = i64::from(sample.used_bp);
+    // Mutant (`mutant_store_limit_sample_last_write`): the last write replaces any sample.
+    let last_write = bosun_mutant::mutant!("mutant_store_limit_sample_last_write");
+    sqlx::query!(
+        "INSERT INTO limit_sample (provider, bucket, window_minutes, used_bp, reset_ms, observed_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (provider, bucket, window_minutes) DO UPDATE SET
+             used_bp = excluded.used_bp,
+             reset_ms = excluded.reset_ms,
+             observed_ms = excluded.observed_ms
+         WHERE excluded.observed_ms > limit_sample.observed_ms OR ?7",
+        sample.provider,
+        bucket,
+        window_minutes,
+        used_bp,
+        sample.reset_ms,
+        sample.observed_ms,
+        last_write,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 impl Reader {
     /// The limit windows whose reset is after `after_ms`, by provider, reset and kind
     /// (`after_ms = 0`: every window with a reset after the epoch).
@@ -159,6 +196,37 @@ impl Reader {
                     start_ms: row.start_ms,
                     reset_ms: row.reset_ms,
                     source: WindowSource::parse(&row.source)?,
+                })
+            })
+            .collect()
+    }
+
+    /// The latest reported usage of each window of `provider`, ordered by bucket and length.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value out of range.
+    pub async fn limit_samples(&self, provider: &str) -> Result<Vec<LimitSample>, Error> {
+        let rows = sqlx::query!(
+            "SELECT provider, bucket, window_minutes, used_bp, reset_ms, observed_ms
+             FROM limit_sample WHERE provider = ? ORDER BY bucket, window_minutes",
+            provider,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(LimitSample {
+                    provider: row.provider,
+                    bucket: row.bucket,
+                    window_minutes: u32::try_from(row.window_minutes).map_err(|_| {
+                        Error::Corrupt(format!("limit sample window length {}", row.window_minutes))
+                    })?,
+                    used_bp: u32::try_from(row.used_bp).map_err(|_| {
+                        Error::Corrupt(format!("limit sample basis points {}", row.used_bp))
+                    })?,
+                    reset_ms: row.reset_ms,
+                    observed_ms: row.observed_ms,
                 })
             })
             .collect()

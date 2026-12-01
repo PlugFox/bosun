@@ -134,14 +134,15 @@ Synthetic rollouts, in the layout of Codex CLI 0.172.0.
 ```
 codex/<case>/
   sessions/2000/01/<dd>/rollout-2000-01-<dd>T00-00-00-<thread uuid>.jsonl
-  repos.json      repository roots, as for Claude
-  expected.json   hand-written sums per window, repository and model, and in total
+  repos.json      repository roots, as for Claude, in cases that bill
+  expected.json   hand-written sums per window, repository and model, and in total, in cases that bill
 ```
 
 | Case | What it holds | What bills |
 | --- | --- | --- |
 | `two-turns` | Day 14. Two responses on Sol in repo-a, then one on Terra in repo-b. The file includes a token count event, a response item, world state, an unknown record with usage, and a fourth response without its final newline. | Three responses. Each contributes its own uncached input, cache reads, cache writes and output. |
 | `no-context` | Day 15. One usage record before a turn context and one after it. | The first is a gap. The second bills on Sol in repo-a. |
+| `limits` | Day 16. Four token counts for the `codex` bucket. Both windows first have resets, then the 10,080-minute window moves to primary at 41% with a null secondary. The third count has null rate limits. The last carries limits alone, reporting 100% for 300 minutes with no reset. | No usage records. The store keeps the latest sample of each length. |
 
 ## Codex CLI 0.172.0 runner fixtures
 

@@ -1,9 +1,12 @@
 //! The records a provider parser emits: the event model of `bosun-core`, which also holds the
-//! few provider-neutral events that are not a message (#3, the schema).
+//! few provider-neutral events that are not a message (#3, the schema). A limit sample is
+//! what a provider reports of a window as it is being spent.
 
 use bosun_core::{Message, WindowKey};
 
-pub use bosun_core::{FileTouch, ModelTotals, SessionCheck, ToolResult, TouchKind, WindowMeta};
+pub use bosun_core::{
+    FileTouch, LimitSample, ModelTotals, SessionCheck, ToolResult, TouchKind, WindowMeta,
+};
 
 /// The file a line comes from, as the tailer knows it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -26,4 +29,6 @@ pub enum Record {
     FileTouch(FileTouch),
     /// The provider's own totals for a session: a cross-check, never a source of the bill.
     SessionCheck(SessionCheck),
+    /// The provider's reported usage of a limit window.
+    LimitSample(LimitSample),
 }

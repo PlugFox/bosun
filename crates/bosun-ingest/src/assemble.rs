@@ -1,12 +1,12 @@
 //! Records to assembled messages, in memory: the fold the store performs row by row (#3,
-//! "Dedup and assembly"). Every rule is order-independent, so the records of several files may
-//! be added in any order.
+//! "Dedup and assembly"). The fold rules are order-independent, and limit samples pass
+//! through in the order they were added.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bosun_core::{Message, earliest, merge};
 
-use crate::record::{FileTouch, Record, SessionCheck, ToolResult};
+use crate::record::{FileTouch, LimitSample, Record, SessionCheck, ToolResult};
 
 /// A fold of records from any number of files.
 #[derive(Debug, Default, Clone)]
@@ -18,6 +18,7 @@ pub struct Assembly {
     touches: BTreeSet<FileTouch>,
     /// By (provider, session id): the record with the largest offset.
     checks: BTreeMap<(String, String), SessionCheck>,
+    limit_samples: Vec<LimitSample>,
 }
 
 impl Assembly {
@@ -57,6 +58,7 @@ impl Assembly {
                     }
                 }
             }
+            Record::LimitSample(sample) => self.limit_samples.push(sample),
         }
     }
 
@@ -96,5 +98,10 @@ impl Assembly {
     /// The last session check of each (provider, session).
     pub fn checks(&self) -> impl Iterator<Item = &SessionCheck> {
         self.checks.values()
+    }
+
+    /// Every reported limit sample, in the order it was added.
+    pub fn limit_samples(&self) -> impl Iterator<Item = &LimitSample> {
+        self.limit_samples.iter()
     }
 }

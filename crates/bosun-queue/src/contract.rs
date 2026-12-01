@@ -130,7 +130,7 @@ impl fmt::Display for ContractError {
 impl std::error::Error for ContractError {}
 
 /// A fence-opening or -closing line: its character, its length and what follows it.
-fn fence(line: &str) -> Option<(char, usize, &str)> {
+pub(crate) fn fence(line: &str) -> Option<(char, usize, &str)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
         return None;

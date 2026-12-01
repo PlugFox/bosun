@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_acceptance_size_off_by_one"
+breaks = "ten Acceptance items trigger the size warning"
+package = "bosun-queue"
+test = "lint::tests::acceptance_size_ten_does_not_warn"
+
+[[mutant]]
+name = "mutant_acceptance_size_blocks_claim"
+breaks = "the Acceptance size finding makes the card unclaimable"
+package = "bosun-queue"
+test = "lint::tests::acceptance_size_eleven_warns_without_refusing"
+
+[[mutant]]
+name = "mutant_acceptance_size_counts_nested"
+breaks = "indented nested items inflate the Acceptance count"
+package = "bosun-queue"
+test = "lint::tests::acceptance_size_ignores_nested_fenced_and_other_sections"

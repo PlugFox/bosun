@@ -14,7 +14,7 @@
 //! - At most one of the card's labels names a preset of its repository's identity (#9,
 //!   [`preset_label`]).
 //!
-//! Three warnings, which leave the card claimable (#44 B):
+//! Warnings, which leave the card claimable (#44 B):
 //!
 //! - the verdict's last pipeline step sends stdout to `/dev/null`, or
 //! - the last pipeline ends in `tail -1` and no step before it is a test runner: either way the
@@ -25,6 +25,7 @@
 //!   read GitHub, so a card says what it needs itself. Provenance lines (`Parent:`,
 //!   `Part of`), code spans and fenced blocks, and references such as `owner/repo#3` or `&#39;`
 //!   are not counted. One warning per number, in order of first appearance.
+//! - the first `## Acceptance` section has at least eleven top-level list items (#346).
 //!
 //! "The verdict already passes on the base commit" is not here: it runs the verdict, and in
 //! stage 1 runs at claim only (D7 of #7).
@@ -35,8 +36,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use crate::card::{Card, ItemId};
-use crate::contract::{Contract, ContractError};
+use crate::contract::{self, Contract, ContractError};
 use crate::shell::{self, Step};
+
+const ACCEPTANCE_SIZE_THRESHOLD: usize = 11;
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,6 +85,8 @@ pub enum Code {
     TailOfNonRunner,
     /// The card leans on an issue by number, which the session cannot read (warning).
     UnquotedReference(u64),
+    /// The first level-two Acceptance section is large (warning), with its item count.
+    AcceptanceSize(usize),
     /// The card sets an eqv budget for a provider whose transcript usage is unavailable.
     UnreadProviderBudget(String),
 }
@@ -136,6 +141,11 @@ impl fmt::Display for Finding {
                 f,
                 "the card leans on #{n}, which the session cannot read: quote what it needs \
                  from #{n} in the card"
+            ),
+            Code::AcceptanceSize(count) => write!(
+                f,
+                "the Acceptance section has {count} items (warning threshold: \
+                 {ACCEPTANCE_SIZE_THRESHOLD}). Split the card into smaller cards."
             ),
         }
     }
@@ -229,6 +239,19 @@ pub fn lint(card: &Card, context: &LintContext<'_>) -> Lint {
     }
     if card.draft {
         lint.error(Code::Draft);
+    }
+    let count = acceptance_size(&card.body);
+    // Mutant (`mutant_acceptance_size_off_by_one`): ten items also trigger the warning.
+    let threshold = ACCEPTANCE_SIZE_THRESHOLD
+        - usize::from(bosun_mutant::mutant!("mutant_acceptance_size_off_by_one"));
+    if count >= threshold {
+        let code = Code::AcceptanceSize(count);
+        // Mutant (`mutant_acceptance_size_blocks_claim`): the size finding refuses the claim.
+        if bosun_mutant::mutant!("mutant_acceptance_size_blocks_claim") {
+            lint.error(code);
+        } else {
+            lint.warning(code);
+        }
     }
     let contract = match Contract::parse(&card.body) {
         Ok(contract) => contract,
@@ -414,6 +437,74 @@ fn tail_of_non_runner(steps: &[Step]) -> bool {
     one_line && !before.iter().any(is_test_runner)
 }
 
+/// Counts the unindented list items in the first level-two Acceptance section, outside fences.
+fn acceptance_size(body: &str) -> usize {
+    let mut open_fence = None;
+    let mut in_acceptance = false;
+    let mut count = 0;
+    for line in body.lines() {
+        let fence = contract::fence(line);
+        if let Some((ch, len)) = open_fence {
+            if let Some((c, l, info)) = fence
+                && c == ch
+                && l >= len
+                && info.trim().is_empty()
+            {
+                open_fence = None;
+            }
+            continue;
+        }
+        if let Some((ch, len, _)) = fence {
+            open_fence = Some((ch, len));
+            continue;
+        }
+        if let Some((level, text)) = heading(line)
+            && level <= 2
+        {
+            if in_acceptance {
+                break;
+            }
+            in_acceptance = level == 2 && text.eq_ignore_ascii_case("Acceptance");
+        } else if in_acceptance {
+            // Mutant (`mutant_acceptance_size_counts_nested`): indented items count too.
+            let line = if bosun_mutant::mutant!("mutant_acceptance_size_counts_nested") {
+                line.trim_start()
+            } else {
+                line
+            };
+            count += usize::from(list_item(line));
+        }
+    }
+    count
+}
+
+/// Whether a line starts with an unordered or ordered Markdown list marker.
+fn list_item(line: &str) -> bool {
+    let rest = if let Some(rest) = line.strip_prefix(['-', '+', '*']) {
+        let marker = line.as_bytes()[0];
+        // A thematic break takes precedence over a list marker.
+        if marker != b'+'
+            && line.bytes().filter(|&b| b == marker).count() >= 3
+            && rest
+                .bytes()
+                .all(|b| b == marker || matches!(b, b' ' | b'\t'))
+        {
+            return false;
+        }
+        rest
+    } else {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) {
+            return false;
+        }
+        let Some(rest) = line[digits..].strip_prefix(['.', ')']) else {
+            return false;
+        };
+        rest
+    };
+    rest.is_empty() || rest.starts_with([' ', '\t'])
+}
+
 /// The issue numbers the card leans on, distinct, in order of first appearance: each `#N` of
 /// the acceptance section, of the verdict, or right after `see`, `per` or `as in` in the body.
 /// Provenance lines, code spans and fenced blocks are skipped; the verdict is read from
@@ -478,8 +569,16 @@ fn leaned_on_references(body: &str, verdict: &str) -> Vec<u64> {
 fn heading(line: &str) -> Option<(usize, &str)> {
     let level = line.chars().take_while(|&c| c == '#').count();
     let rest = &line[level..];
-    ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
-        .then(|| (level, rest.trim()))
+    if !(1..=6).contains(&level) || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return None;
+    }
+    let text = rest.trim();
+    let without_hashes = text.trim_end_matches('#');
+    if without_hashes.ends_with([' ', '\t']) {
+        Some((level, without_hashes.trim_end()))
+    } else {
+        Some((level, text))
+    }
 }
 
 /// Whether a line records where the card came from: `Parent:` or `Part of`, after an optional
@@ -986,6 +1085,78 @@ mod tests {
             "tail -1 log",
         ] {
             assert_eq!(run(&card(1, Some(verdict), "")).findings, [], "{verdict}");
+        }
+    }
+
+    #[test]
+    fn acceptance_size_ten_does_not_warn() {
+        let prose = format!(
+            "## Acceptance\n\n{}",
+            "- [ ] Check the result.\n".repeat(10)
+        );
+        let lint = run(&card_with_body(&prose, "cargo test"));
+        assert_eq!(lint.findings, []);
+        assert!(lint.claimable());
+    }
+
+    #[test]
+    fn acceptance_size_eleven_warns_without_refusing() {
+        let prose = format!(
+            "## Acceptance\n\n{}",
+            "- [ ] Check the result.\n".repeat(11)
+        );
+        let lint = run(&card_with_body(&prose, "cargo test"));
+        assert!(lint.claimable(), "{:?}", lint.findings);
+        assert_eq!(
+            lint.findings,
+            [Finding {
+                severity: Severity::Warning,
+                code: Code::AcceptanceSize(11),
+            }]
+        );
+        assert_eq!(
+            lint.findings[0].to_string(),
+            "warning: the Acceptance section has 11 items (warning threshold: 11). \
+             Split the card into smaller cards."
+        );
+    }
+
+    #[test]
+    fn acceptance_size_without_a_level_two_section_does_not_warn() {
+        let items = "- An item outside the section.\n".repeat(11);
+        for heading in ["", "# Acceptance", "### Acceptance", "## Notes"] {
+            let prose = format!("{heading}\n\n{items}");
+            assert_eq!(run(&card_with_body(&prose, "cargo test")).findings, []);
+        }
+        let lint = run(&card_with_body("## Acceptance\n\nNo items.", "cargo test"));
+        assert_eq!(lint.findings, []);
+    }
+
+    #[test]
+    fn acceptance_size_ignores_nested_fenced_and_other_sections() {
+        let body = concat!(
+            "## Scope\n\n- Outside\n\n",
+            "```markdown\n## Acceptance\n- Inside a fence\n```\n\n",
+            "## Acceptance ##\n\n",
+            "- First\n  - Nested\n  1. Nested\n\t+ Nested\n",
+            "* [x] Second\n+ Third\n- [ ] Fourth\n",
+            "1. Fifth\n2. [ ] Sixth\n3) Seventh\n4) [x] Eighth\n\n",
+            "### Details\n\n- Ninth\n- Tenth\n- Eleventh\n- Twelfth\n\n",
+            "-no space\n12.no space\n- - -\n\n",
+            "````markdown\n```\n- Fenced\n## Notes\n````\n\n",
+            "~~~markdown\n+ Fenced\n~~~\n\n",
+            "```bosun\nverdict = \"\"\"\necho 'Example\n- Fenced'\n\"\"\"\n```\n",
+        );
+        for boundary in ["# Notes", "## Notes"] {
+            let card = Card {
+                body: format!("{body}\n{boundary}\n\n- Outside\n\n## Acceptance\n\n- Later\n"),
+                ..card(1, Some("cargo test"), "")
+            };
+            assert_eq!(
+                codes(&run(&card)),
+                [&Code::AcceptanceSize(12)],
+                "{boundary}"
+            );
         }
     }
 

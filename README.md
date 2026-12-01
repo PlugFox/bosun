@@ -74,9 +74,20 @@ value to the argument array for an explicit endpoint. Otherwise the server uses
 `board_list_cards` reads visible cards, with optional `repo` and `column` filters.
 `board_show_card` takes `card` (for example, `12` or `"C-12"`) and returns the card's details,
 including its `blocked_by` dependencies. Both results include the identity selected on the
-command line. The board server exposes only these two reads and requires
-`BOSUN_AGENT_CREDENTIAL` to be unset, even if its value would be empty. Its reads use the
-daemon's local access checks without an operator token.
+command line. Board mode is read-only by default and requires `BOSUN_AGENT_CREDENTIAL`
+to be unset, even if its value would be empty. Reads use the daemon's local access checks.
+
+Add `"--allow-backlog-create"` to the argument array to expose `board_create_backlog_card`.
+It takes a `title` and `body`, plus an optional configured `repo` and an optional array of
+`labels`. Omit `repo` to create an inbox card. The tool creates the card in Backlog on
+the configured identity's board and returns its id as `card`. Only the human operator
+places work in Ready.
+
+For each create call the server reads the daemon's operator token from its usual file,
+which can be overridden in the host environment with `BOSUN_OPERATOR_FILE`. The server
+allows up to 30 seconds for the daemon exchange. If it cannot confirm the result of a write,
+it returns a tool error. Use `board_list_cards` to check whether the card was created before
+trying again.
 
 The runner starts a separate `bosun-mcp --item …` server for each agent session. That server
 authenticates with `agent.hello` using its session credential and exposes the session's

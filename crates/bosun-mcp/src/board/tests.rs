@@ -17,10 +17,12 @@ use crate::server::Server;
 use crate::{CREDENTIAL_VAR, Startup, startup};
 
 const IDENTITY: &str = "planning";
+const OPERATOR: &str = "bosun-operator-synthetic-mcp-test";
 
 enum Reply {
     Value(Value),
     Refuse,
+    Error(ErrorObject),
     Drop,
 }
 
@@ -57,6 +59,7 @@ impl Fake {
                     id,
                     ErrorObject::new(code::NOT_FOUND, "no card in this identity"),
                 ),
+                Reply::Error(error) => Response::error(id, error),
                 Reply::Drop => return,
             };
             framing::write_message(stream.get_mut(), &response)
@@ -86,12 +89,33 @@ fn command(args: &[&str]) -> Vec<String> {
 }
 
 fn host(fake: &Fake) -> (BufReader<DuplexStream>, JoinHandle<Result<(), String>>) {
-    let args = command(&["board", "--identity", IDENTITY, "--endpoint", "fixture"]);
+    host_with_options(fake, &[], || panic!("read-only mode used the token"))
+}
+
+fn create_host(fake: &Fake) -> (BufReader<DuplexStream>, JoinHandle<Result<(), String>>) {
+    host_with_options(
+        fake,
+        &["--allow-backlog-create"],
+        || Ok(OPERATOR.to_owned()),
+    )
+}
+
+fn host_with_options(
+    fake: &Fake,
+    options: &[&str],
+    read_operator: impl Fn() -> Result<String, String> + Send + 'static,
+) -> (BufReader<DuplexStream>, JoinHandle<Result<(), String>>) {
+    let mut args = command(&["board", "--identity", IDENTITY, "--endpoint", "fixture"]);
+    args.extend(command(options));
     let Startup::Board(args) = startup(&args, || None).unwrap() else {
         panic!("the board command must select board mode");
     };
     assert_eq!(args.endpoint.as_deref(), Some("fixture"));
-    let board = Board::new(fake.clone(), args.identity);
+    let board = Board::new(
+        fake.clone(),
+        args.identity,
+        args.allow_backlog_create.then_some(read_operator),
+    );
     let (host, server) = tokio::io::duplex(16_384);
     let (read, write) = tokio::io::split(server);
     let task = tokio::spawn(async move {
@@ -146,6 +170,167 @@ fn structured(response: &Value) -> &Value {
     let text = result["content"][0]["text"].as_str().unwrap();
     assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), data);
     data
+}
+
+fn tool_error(response: &Value) -> &str {
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    assert!(!response.to_string().contains(OPERATOR), "{response}");
+    response["result"]["content"][0]["text"].as_str().unwrap()
+}
+
+#[tokio::test]
+async fn board_mcp_create_requires_opt_in() {
+    let fake = Fake::new([]);
+    let (mut host, task) = host(&fake);
+    let listed = request(&mut host, "tools/list", json!({})).await;
+    let refused = call(
+        &mut host,
+        CREATE,
+        json!({"title": "Plan the rollout", "body": "Draft tasks"}),
+    )
+    .await;
+    drop(host);
+    task.await.unwrap().unwrap();
+    assert!(
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["name"] != CREATE),
+        "read-only board advertised creation: {listed}"
+    );
+    assert_eq!(refused["error"]["code"], code::INVALID_PARAMS, "{refused}");
+    assert!(fake.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn board_mcp_create_is_pinned_to_backlog() {
+    let fake = Fake::new([vec![Reply::Value(
+        json!({"card": 8, "item": "demo#8", "warnings": [], "operator": OPERATOR}),
+    )]]);
+    let (mut host, task) = create_host(&fake);
+    let listed = request(&mut host, "tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, [LIST, SHOW, CREATE]);
+    let schema = &tools[2]["inputSchema"];
+    let properties = schema["properties"].as_object().unwrap();
+    assert_eq!(properties.len(), 4);
+    for key in ["title", "body", "repo", "labels"] {
+        assert!(properties.contains_key(key));
+    }
+    assert_eq!(schema["required"], json!(["title", "body"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert!(!listed.to_string().contains(OPERATOR));
+
+    let body = "Ready to run.\n\n```bosun\nverdict = 'cargo test'\n```";
+    let args =
+        json!({"title": "Plan the rollout", "body": body, "repo": "demo", "labels": ["ops"]});
+    for (key, value) in [
+        ("identity", json!("other")),
+        ("column", json!("Ready")),
+        ("issue", json!("demo#7")),
+        ("operator", json!(OPERATOR)),
+        ("token", json!(OPERATOR)),
+        ("method", json!("card.move")),
+        ("repo", json!(42)),
+        ("labels", json!(["ops", 42])),
+        ("title", Value::Null),
+        ("body", Value::Null),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        let refused = call(&mut host, CREATE, invalid).await;
+        assert_eq!(
+            refused["error"]["code"],
+            code::INVALID_PARAMS,
+            "{key}: {refused}"
+        );
+        assert!(!refused.to_string().contains(OPERATOR), "{refused}");
+    }
+    assert!(fake.calls.lock().unwrap().is_empty());
+
+    let created = call(&mut host, CREATE, args).await;
+    assert_eq!(
+        structured(&created),
+        &json!({"identity": IDENTITY, "card": 8})
+    );
+    assert!(!created.to_string().contains(OPERATOR), "{created}");
+
+    drop(host);
+    task.await.unwrap().unwrap();
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        [
+            ("hello".to_owned(), json!({})),
+            (
+                "card.new".to_owned(),
+                json!({"identity": IDENTITY, "operator": OPERATOR, "title": "Plan the rollout",
+                       "body": body, "repo": "demo", "labels": ["ops"], "column": "Backlog",
+                       "role": "refs"}),
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn board_mcp_does_not_replay_ambiguous_create() {
+    let fake = Fake::new([vec![Reply::Drop], vec![Reply::Value(json!([]))]]);
+    let (mut host, task) = create_host(&fake);
+    let unconfirmed = call(
+        &mut host,
+        CREATE,
+        json!({"title": "Plan the rollout", "body": "Draft tasks"}),
+    )
+    .await;
+    {
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(method, _)| method == "card.new")
+                .count(),
+            1,
+            "an unconfirmed create must be sent only once",
+        );
+        assert_eq!(calls[1].1["labels"], json!([]));
+        assert!(!calls[1].1.as_object().unwrap().contains_key("repo"));
+    }
+    let error = tool_error(&unconfirmed);
+    assert!(
+        error.contains("board_list_cards") && error.contains("before trying again"),
+        "{unconfirmed}"
+    );
+
+    let list = call(&mut host, LIST, json!({})).await;
+    assert_eq!(
+        structured(&list),
+        &json!({"identity": IDENTITY, "cards": []})
+    );
+    drop(host);
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn board_mcp_create_omits_daemon_error_details() {
+    let fake = Fake::new([vec![
+        Reply::Error(ErrorObject::new(code::UNAUTHORIZED, OPERATOR)),
+        Reply::Error(ErrorObject::new(code::FAILED, OPERATOR)),
+        Reply::Value(json!({"card": OPERATOR, "warnings": []})),
+    ]]);
+    let (mut host, task) = create_host(&fake);
+    let args = json!({"title": "Plan the rollout", "body": "Draft tasks"});
+    let refused = call(&mut host, CREATE, args.clone()).await;
+    assert!(tool_error(&refused).contains("operator token"));
+    for _ in 0..2 {
+        let uncertain = call(&mut host, CREATE, args.clone()).await;
+        assert!(tool_error(&uncertain).contains("board_list_cards"));
+    }
+    drop(host);
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -271,7 +456,7 @@ async fn board_mcp_pins_identity_and_rejects_extra_arguments() {
 
 #[test]
 fn board_mcp_refuses_agent_credentials() {
-    let args = command(&["board", "--identity", IDENTITY]);
+    let args = command(&["board", "--identity", IDENTITY, "--allow-backlog-create"]);
     for credential in ["synthetic-session-credential", ""] {
         let Err(error) = startup(&args, || Some(OsString::from(credential))) else {
             panic!("a set session credential must prevent board mode from starting");
@@ -291,6 +476,14 @@ fn board_mcp_requires_an_identity_and_accepts_only_board_flags() {
         &["board", "--identity", IDENTITY, "--identity", "other"],
         &["board", "--identity", IDENTITY, "--item", "demo#7"],
         &["board", "--identity", IDENTITY, "--commit-tool"],
+        &[
+            "board",
+            "--identity",
+            IDENTITY,
+            "--allow-backlog-create",
+            "--allow-backlog-create",
+        ],
+        &["--item", "demo#7", "--allow-backlog-create"],
     ] {
         assert!(startup(&command(args), || None).is_err(), "{args:?}");
     }

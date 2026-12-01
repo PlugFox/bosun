@@ -1,9 +1,9 @@
-//! `bosun-mcp`, the stdio MCP server for agent sessions (#7, #64) and local board reads.
+//! `bosun-mcp`, the stdio MCP server for agent sessions (#7, #64) and local board planning.
 //!
 //! ```text
 //! bosun-mcp --item <item id> [--session <session id>] [--endpoint <socket or pipe>]
 //!           [--commit-tool]
-//! bosun-mcp board --identity <name> [--endpoint <socket or pipe>]
+//! bosun-mcp board --identity <name> [--endpoint <socket or pipe>] [--allow-backlog-create]
 //! ```
 //!
 //! The daemon writes it into the session's MCP configuration; the agent CLI starts it. The
@@ -36,8 +36,9 @@
 //! other error is returned at once. The startup handshake is not retried.
 //!
 //! Board mode refuses a session credential at startup. An operator's host can discover its
-//! read-only tools over the same stdio transport. Reads use the named identity and the local
-//! daemon's API handshake and access checks.
+//! board tools over the same stdio transport. Reads use the named identity and the local
+//! daemon's API handshake and access checks. Opting in to Backlog creation adds one write
+//! authorized by the operator token.
 //!
 //! A client of the local API (#4): it depends on `bosun-client` and `bosun-api` only and never
 //! links `bosun-store` (#12).
@@ -55,7 +56,7 @@ use bosun_api::{
     AgentAck, AgentCommitParams, AgentHelloParams, AskQuestionParams, Method, NoteParams,
     SubmitSummaryParams,
 };
-use bosun_client::{Client, Endpoint, Error};
+use bosun_client::{Client, Endpoint, Error, operator};
 use tokio::io::BufReader;
 
 use crate::server::{Agent, AgentTools, Call, Server, Tools};
@@ -66,7 +67,8 @@ const CREDENTIAL_VAR: &str = "BOSUN_AGENT_CREDENTIAL";
 const USAGE: &str = concat!(
     "usage: bosun-mcp --item <item id> [--session <session id>] ",
     "[--endpoint <socket or pipe>] [--commit-tool]\n",
-    "       bosun-mcp board --identity <name> [--endpoint <socket or pipe>]",
+    "       bosun-mcp board --identity <name> [--endpoint <socket or pipe>] ",
+    "[--allow-backlog-create]",
 );
 
 /// The generated session command line.
@@ -367,7 +369,11 @@ async fn run(start: Startup) -> Result<(), String> {
         Startup::Agent(args, credential) => run_agent(args, credential).await,
         Startup::Board(args) => {
             let endpoint = resolve_endpoint(args.endpoint)?;
-            stdio(board::Board::new(endpoint, args.identity)).await
+            let read_operator = args.allow_backlog_create.then(|| {
+                let endpoint = endpoint.clone();
+                move || operator::read(&endpoint)
+            });
+            stdio(board::Board::new(endpoint, args.identity, read_operator)).await
         }
     }
 }

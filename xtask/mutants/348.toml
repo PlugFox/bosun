@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_board_mcp_create_default"
+breaks = "Board MCP advertises card creation without the opt-in"
+package = "bosun-mcp"
+test = "board::tests::board_mcp_create_requires_opt_in"
+
+[[mutant]]
+name = "mutant_board_mcp_create_ready"
+breaks = "Board MCP creates cards in Ready instead of Backlog"
+package = "bosun-mcp"
+test = "board::tests::board_mcp_create_is_pinned_to_backlog"
+
+[[mutant]]
+name = "mutant_board_mcp_retries_write"
+breaks = "Board MCP replays a create request after losing its reply"
+package = "bosun-mcp"
+test = "board::tests::board_mcp_does_not_replay_ambiguous_create"

@@ -96,9 +96,9 @@
 //!   left, in that window) is not overridden. In worktree mode the repository's
 //!   configuration is the daemon's clone's, which includes no file of the checkout.
 //! - **No nested repository.** Before staging, the tool refuses an index gitlink (including
-//!   one from the base) or a nested `.git` reachable by staging. A nested repository's
-//!   configuration is the session's and can define filter drivers of its own. Refusing the
-//!   paths keeps git from entering those repositories in the daemon's staging command.
+//!   one from the base) or a nested `.git` reachable by staging. The Git invoker disables
+//!   submodule recursion. After staging, the tool checks the index again and unstages and
+//!   refuses a gitlink that appeared since the preflight.
 //! - **Only the attempt's own repository, bound.** The tool commits only in an item's
 //!   worktree: a session without one (the repository's own checkout) is refused, naming it,
 //!   as is a worktree with no known administrative directory. The daemon stores that directory
@@ -114,7 +114,7 @@
 //!
 //! It stages everything (`git add -A`); nothing staged is an error; a staged path the
 //! repository protects and the snapshot's `allow-protected` does not list refuses the commit,
-//! naming the paths, and is unstaged (`git reset -q`), so nothing is committed or left staged.
+//! naming the paths, and is unstaged (`git reset -q --no-refresh`).
 //! The guards before the verdict still run on what was committed. Calls of one session are
 //! serialised; each is a row of kind `commit` with the commit made (none when it failed), under
 //! its own cap.
@@ -141,6 +141,7 @@ use bosun_api::{
     AskQuestionParams, Method, NoteParams, SubmitSummaryParams, method,
 };
 use bosun_core::ItemId;
+use bosun_git::CheckoutOptions;
 use bosun_store::{AgentCall, AgentCallKind, Reader, Write, Writer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -564,23 +565,21 @@ struct ToolGit<'a> {
     bound: Option<(PathBuf, PathBuf)>,
     /// `-c` entries (`key=value`), after the hook and fsmonitor ones.
     config: Vec<String>,
+    checkout: CheckoutOptions,
 }
 
 impl ToolGit<'_> {
     /// Runs `git args`, `stdin` fed to it: its standard output, or an error with what it said.
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
-        self.exec(args, stdin, None)
+        session_git(self, args, stdin, None).map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// [`Self::run`] where exit code `also_ok` is a success too (with its output).
-    fn exec(
-        &self,
-        args: &[&str],
-        stdin: Option<&str>,
-        also_ok: Option<i32>,
-    ) -> Result<String, String> {
-        session_git(self, args, stdin, also_ok)
-            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    /// Restores the index to HEAD and reports why staging or committing failed.
+    fn unstage(&self, why: String) -> String {
+        match self.run(&["reset", "-q", "--no-refresh"], None) {
+            Ok(_) => why,
+            Err(e) => format!("{why}; and the index could not be reset: {e}"),
+        }
     }
 }
 
@@ -604,15 +603,13 @@ fn session_git(
     }
     // Mutant (`mutant_agent_commit_runs_checkout_hooks`): the session's hooks stay on, so the
     // injected hooks chain to the repository's own, which the session may have written.
-    if !bosun_mutant::mutant!("mutant_agent_commit_runs_checkout_hooks") {
-        command.args(["-c", &format!("core.hooksPath={}", bosun_git::NO_HOOKS)]);
-    }
-    command.args(["-c", "core.fsmonitor=false"]);
+    let hooks_off = !bosun_mutant::mutant!("mutant_agent_commit_runs_checkout_hooks");
+    how.checkout.configure(&mut command, hooks_off, true);
     for entry in &how.config {
         command.args(["-c", entry]);
     }
+    how.checkout.args(&mut command, args);
     command
-        .args(args)
         .stdin(if stdin.is_some() {
             std::process::Stdio::piped()
         } else {
@@ -682,6 +679,7 @@ fn own_git_dirs(
         env,
         bound: None,
         config: Vec::new(),
+        checkout: CheckoutOptions::default(),
     };
     let common = in_clone
         .run(
@@ -715,6 +713,7 @@ fn check_git_dir(
         env,
         bound: None,
         config: Vec::new(),
+        checkout: CheckoutOptions::default(),
     };
     let out = in_checkout
         .run(
@@ -795,7 +794,7 @@ fn trailed(message: &str, trailers: &[(&str, String)]) -> String {
     for line in message.split_inclusive('\n') {
         if line
             .strip_prefix("---")
-            .is_some_and(|rest| rest.is_empty() || rest.as_bytes()[0].is_ascii_whitespace())
+            .is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_whitespace))
         {
             break;
         }
@@ -913,41 +912,6 @@ const NO_CONFIGURED_COMMANDS: [&str; 3] = [
     "maintenance.auto=false",
 ];
 
-/// The `-c` entries that turn off every filter driver `git`'s configuration names (#311): for
-/// each, an empty `clean`, `smudge` and `process` (git runs no empty command) and
-/// `required=false` (so that no filter applied is no error). A driver whose name `-c` cannot
-/// carry (it holds `=` or a line break) is refused, naming it.
-fn filters_off(git: &ToolGit<'_>) -> Result<Vec<String>, String> {
-    // Exit code 1: no key matches.
-    let keys = git
-        .exec(
-            &["config", "--name-only", "-z", "--get-regexp", r"^filter\."],
-            None,
-            Some(1),
-        )
-        .map_err(|e| format!("the filter drivers: {e}"))?;
-    let mut drivers: Vec<&str> = keys
-        .split('\0')
-        .filter_map(|key| key.strip_prefix("filter."))
-        .filter_map(|rest| rest.rsplit_once('.').map(|(name, _)| name))
-        .collect();
-    drivers.sort_unstable();
-    drivers.dedup();
-    let mut entries = Vec::new();
-    for name in drivers {
-        if name.contains(['=', '\n', '\r']) {
-            return Err(format!(
-                "refused: the filter driver {name:?} cannot be turned off for the commit; \
-                 nothing was staged or committed"
-            ));
-        }
-        for var in ["clean=", "smudge=", "process=", "required=false"] {
-            entries.push(format!("filter.{name}.{var}"));
-        }
-    }
-    Ok(entries)
-}
-
 /// Git's NUL-delimited listings emit raw path bytes on Unix and UTF-8 on Windows.
 fn listed_path(bytes: &[u8]) -> Result<&Path, String> {
     #[cfg(unix)]
@@ -968,6 +932,48 @@ fn listed_path(bytes: &[u8]) -> Result<&Path, String> {
     Ok(path)
 }
 
+/// Paths and metadata from a NUL-delimited index or tree listing.
+fn listed_entries(listing: &[u8]) -> impl Iterator<Item = Result<(&Path, &[u8]), String>> {
+    listing
+        .split(|&b| b == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let tab = entry
+                .iter()
+                .position(|&b| b == b'\t')
+                .ok_or("git listed an unrecognised tree or index entry")?;
+            let path = listed_path(&entry[tab + 1..])?;
+            Ok((path, &entry[..tab]))
+        })
+}
+
+/// Re-read the index after add, looking for gitlinks absent from HEAD or pointing elsewhere.
+fn staged_new_gitlinks(git: &ToolGit<'_>) -> Result<BTreeSet<PathBuf>, String> {
+    let index = session_git(git, &["ls-files", "--stage", "-z"], None, None)?;
+    let mut staged = BTreeSet::new();
+    for entry in listed_entries(&index) {
+        let (path, meta) = entry?;
+        if let Some(gitlink) = meta.strip_prefix(b"160000 ") {
+            let oid = gitlink.split(|&b| b == b' ').next().unwrap_or_default();
+            staged.insert((path, oid));
+        }
+    }
+    if staged.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let tree = session_git(git, &["ls-tree", "-r", "-z", "HEAD"], None, None)?;
+    for entry in listed_entries(&tree) {
+        let (path, meta) = entry?;
+        if let Some(oid) = meta.strip_prefix(b"160000 commit ") {
+            staged.remove(&(path, oid));
+        }
+    }
+    Ok(staged
+        .into_iter()
+        .map(|(path, _)| path.to_owned())
+        .collect())
+}
+
 /// The gitlinks in the index and nested `.git` entries reachable by `add -A`. Without
 /// `--directory`, git lists untracked repositories with a final slash and recurses into
 /// ordinary untracked directories, respecting its ignore rules. Also check the parents of
@@ -983,13 +989,9 @@ fn nested_repositories(git: &ToolGit<'_>) -> Result<BTreeSet<PathBuf>, String> {
     )?;
     let mut nested = BTreeSet::new();
     let mut parents = BTreeSet::new();
-    for entry in index.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
-        let tab = entry
-            .iter()
-            .position(|&b| b == b'\t')
-            .ok_or("git listed an unrecognised index entry")?;
-        let path = listed_path(&entry[tab + 1..])?;
-        if entry.starts_with(b"160000 ") {
+    for entry in listed_entries(&index) {
+        let (path, meta) = entry?;
+        if meta.starts_with(b"160000 ") {
             nested.insert(path.to_owned());
         }
         parents.extend(
@@ -1042,8 +1044,10 @@ pub(crate) mod seam {
     /// An action run once by the tool's commit in a checkout.
     type Action = Box<dyn FnOnce() + Send>;
 
-    /// The actions to run right after the git directory is checked, by checkout.
-    static AFTER_CHECK: Mutex<Vec<(PathBuf, Action)>> = Mutex::new(Vec::new());
+    type Actions = Mutex<Vec<(PathBuf, Action)>>;
+
+    static AFTER_CHECK: Actions = Mutex::new(Vec::new());
+    static BEFORE_ADD: Actions = Mutex::new(Vec::new());
 
     /// Runs `action` once, right after the tool's next check of `checkout`'s git directory and
     /// before anything is staged: what a process the session left could do in between.
@@ -1057,9 +1061,25 @@ pub(crate) mod seam {
     /// Runs the actions registered for `checkout` (compared as canonical paths: the checkout
     /// may not exist yet when an action is registered).
     pub(super) fn checked(checkout: &Path) {
+        run(&AFTER_CHECK, checkout);
+    }
+
+    /// Runs the action once after the nested repository check, just before staging.
+    pub(crate) fn before_add(checkout: &Path, action: impl FnOnce() + Send + 'static) {
+        BEFORE_ADD
+            .lock()
+            .unwrap()
+            .push((checkout.to_owned(), Box::new(action)));
+    }
+
+    pub(super) fn adding(checkout: &Path) {
+        run(&BEFORE_ADD, checkout);
+    }
+
+    fn run(pending: &Actions, checkout: &Path) {
         let checkout = super::canonical(checkout);
         let actions: Vec<Action> = {
-            let mut all = AFTER_CHECK.lock().unwrap();
+            let mut all = pending.lock().unwrap();
             let (mine, rest): (Vec<_>, Vec<_>) = all
                 .drain(..)
                 .partition(|(path, _)| super::canonical(path) == checkout);
@@ -1104,13 +1124,59 @@ fn checked_git<'a>(
         } else {
             Vec::new()
         },
+        checkout: CheckoutOptions::default(),
     };
     // Mutant (`mutant_agent_commit_runs_filters`): staging runs the configured filter drivers.
     if !bosun_mutant::mutant!("mutant_agent_commit_runs_filters") {
-        let off = filters_off(&git)?;
-        git.config.extend(off);
+        let keys = session_git(&git, bosun_git::FILTER_KEYS, None, Some(1))
+            .map_err(|e| format!("the filter drivers: {e}"))?;
+        git.checkout
+            .disable_filters(&keys)
+            .map_err(|e| format!("refused: {e} for the commit; nothing was staged or committed"))?;
     }
     Ok(git)
+}
+
+/// Stages the worktree, refusing nested repositories found before or during staging.
+fn stage_for_commit(git: &ToolGit<'_>) -> Result<(), String> {
+    // Mutant (`mutant_agent_commit_nested_repo`): staging can enter a nested repository.
+    if !bosun_mutant::mutant!("mutant_agent_commit_nested_repo") {
+        let nested = nested_repositories(git).map_err(|e| {
+            format!("refused: cannot check for nested repositories: {e}; nothing was staged")
+        })?;
+        if !nested.is_empty() {
+            let paths: Vec<_> = nested
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            return Err(format!(
+                "refused: nested repositories and gitlinks are not supported ({}); \
+                 nothing was staged or committed",
+                paths.join(", ")
+            ));
+        }
+    }
+    #[cfg(test)]
+    seam::adding(git.dir);
+    git.run(&["add", "-A"], None).map_err(|e| git.unstage(e))?;
+    // Mutant (`mutant_agent_commit_no_restage_check`): a gitlink formed after the first
+    // check can be committed.
+    if !bosun_mutant::mutant!("mutant_agent_commit_no_restage_check") {
+        let gitlinks = staged_new_gitlinks(git)
+            .map_err(|e| git.unstage(format!("the staged gitlinks could not be checked: {e}")))?;
+        if !gitlinks.is_empty() {
+            let paths: Vec<_> = gitlinks
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            return Err(git.unstage(format!(
+                "refused: nested repositories and gitlinks are not supported ({}); \
+                 nothing was committed",
+                paths.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Commits everything changed in `binding`'s worktree with `message`, for the session (#299):
@@ -1155,30 +1221,8 @@ fn commit_for(binding: &Binding, message: &str) -> Result<String, String> {
     // are left to the configuration.
     let commands_off = !bosun_mutant::mutant!("mutant_agent_commit_runs_config_commands");
     let git = checked_git(binding, worktree, env, commands_off)?;
-    // Mutant (`mutant_agent_commit_nested_repo`): staging can enter a nested repository.
-    if !bosun_mutant::mutant!("mutant_agent_commit_nested_repo") {
-        let nested = nested_repositories(&git).map_err(|e| {
-            format!("refused: cannot check for nested repositories: {e}; nothing was staged")
-        })?;
-        if !nested.is_empty() {
-            let paths: Vec<_> = nested
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect();
-            return Err(format!(
-                "refused: nested repositories and gitlinks are not supported ({}); \
-                 nothing was staged or committed",
-                paths.join(", ")
-            ));
-        }
-    }
-    let unstage = |why: String| -> String {
-        match git.run(&["reset", "-q"], None) {
-            Ok(_) => why,
-            Err(e) => format!("{why}; and the index could not be reset: {e}"),
-        }
-    };
-    git.run(&["add", "-A"], None).map_err(unstage)?;
+    stage_for_commit(&git)?;
+    let unstage = |why| git.unstage(why);
     let staged = git
         .run(
             &[
@@ -1480,6 +1524,14 @@ mod tests {
         assert_eq!(
             trailed(message, &session("demo#1")),
             format!("{message}\n{ours}")
+        );
+    }
+
+    #[test]
+    fn a_final_divider_without_a_newline_is_text() {
+        assert_eq!(
+            trailed("---", &session("demo#1")),
+            "---\n\nItem: demo#1\nRun: a1s1\nSession: s-1\n"
         );
     }
 

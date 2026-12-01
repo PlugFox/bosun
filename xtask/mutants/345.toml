@@ -1,0 +1,12 @@
+# #345: session checkout protection and the post-staging gitlink check.
+[[mutant]]
+name = "mutant_git_set_aside_reaches_submodules"
+breaks = "set-aside inspects dirt in a nested repository"
+package = "bosund"
+test = "executor::tests::commit_tool::the_set_aside_of_a_failed_attempt_runs_no_nested_filter"
+
+[[mutant]]
+name = "mutant_agent_commit_no_restage_check"
+breaks = "a gitlink can appear during staging and be committed"
+package = "bosund"
+test = "executor::tests::commit_tool::a_gitlink_staged_by_a_race_is_unstaged_and_refused"

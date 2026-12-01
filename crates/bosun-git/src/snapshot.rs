@@ -34,7 +34,7 @@ impl Ignored {
         // `--untracked-files=all` lists every file inside an ignored directory (and overrides a
         // `status.showUntrackedFiles` the repository may set), so a new file in a directory
         // that was already ignored counts too.
-        let out = git.run(
+        let out = git.for_checkout()?.run(
             &[
                 "status",
                 "--porcelain=v1",

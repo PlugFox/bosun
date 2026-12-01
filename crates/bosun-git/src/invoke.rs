@@ -10,18 +10,144 @@ use std::process::{Command, Stdio};
 /// so holds no hook, and which nothing (an agent included) can plant a file in.
 pub const NO_HOOKS: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
+/// The query used to discover the filter drivers visible to a Git command.
+pub const FILTER_KEYS: &[&str] = &["config", "--name-only", "-z", "--get-regexp", r"^filter\."];
+
+/// The command-line protection shared by the commit tool and the daemon's invoker.
+///
+/// These options cover reads of a session or verdict checkout (including status for clean
+/// checks and ignored-file snapshots, diff and log, index and tree listings, and stash list)
+/// and writes (including add, commit, the temporary-index snapshot, checkout, reset, clean
+/// and rebase). Status and diff also get an explicit option so a per-submodule ignore setting
+/// cannot override the default. Commands that inspect or write working-tree contents use the
+/// filter overrides for their repository (see [`Git::for_checkout`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckoutOptions {
+    filters: Option<Vec<String>>,
+    allow_submodules: bool,
+}
+
+impl CheckoutOptions {
+    /// Disables every driver from a NUL-delimited listing produced by [`FILTER_KEYS`].
+    ///
+    /// # Errors
+    ///
+    /// A driver's name cannot be passed to Git using a command-line option.
+    pub fn disable_filters(&mut self, keys: &[u8]) -> Result<(), String> {
+        let keys = std::str::from_utf8(keys).map_err(|_| "a filter driver name is not UTF-8")?;
+        let drivers: std::collections::BTreeSet<_> = keys
+            .split('\0')
+            .filter_map(|key| key.strip_prefix("filter."))
+            .filter_map(|rest| rest.rsplit_once('.').map(|(name, _)| name))
+            .collect();
+        let mut entries = Vec::new();
+        for name in drivers {
+            if name.contains(['=', '\n', '\r']) {
+                return Err(format!("the filter driver {name:?} cannot be turned off"));
+            }
+            for var in ["clean=", "smudge=", "process=", "required=false"] {
+                entries.push(format!("filter.{name}.{var}"));
+            }
+        }
+        self.filters = Some(entries);
+        Ok(())
+    }
+
+    /// Appends global options, before the Git subcommand.
+    pub fn configure(&self, command: &mut Command, hooks_off: bool, fsmonitor_off: bool) {
+        if hooks_off {
+            command.args(["-c", &format!("core.hooksPath={NO_HOOKS}")]);
+        }
+        if fsmonitor_off {
+            command.args(["-c", "core.fsmonitor=false"]);
+        }
+        if !self.allow_submodules {
+            command.args([
+                "-c",
+                "diff.ignoreSubmodules=all",
+                "-c",
+                "submodule.recurse=false",
+            ]);
+        }
+        for entry in self.filters.iter().flatten() {
+            command.args(["-c", entry]);
+        }
+    }
+
+    /// Appends the subcommand and its arguments, overriding submodule and diff driver settings
+    /// for commands that accept those options.
+    pub fn args(&self, command: &mut Command, args: &[&str]) {
+        let Some((&subcommand, rest)) = args.split_first() else {
+            return;
+        };
+        command.arg(subcommand);
+        let diff = matches!(
+            subcommand,
+            "diff" | "diff-files" | "diff-index" | "log" | "show"
+        );
+        if (subcommand == "status" || diff) && !self.allow_submodules {
+            command.arg("--ignore-submodules=all");
+        } else if subcommand == "status" && self.allow_submodules {
+            command.arg("--ignore-submodules=none");
+        }
+        if diff {
+            command.args(["--no-ext-diff", "--no-textconv"]);
+        }
+        command.args(rest);
+    }
+}
+
 /// A repository that git commands run in. See the crate documentation for what every command
 /// is run with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Git {
     repo: PathBuf,
+    checkout: CheckoutOptions,
 }
 
 impl Git {
     /// Commands in the repository (or worktree) at `repo`.
     #[must_use]
     pub fn new(repo: impl Into<PathBuf>) -> Self {
-        Self { repo: repo.into() }
+        Self {
+            repo: repo.into(),
+            checkout: CheckoutOptions::default(),
+        }
+    }
+
+    /// Protects commands that inspect or change working-tree contents by also turning off
+    /// the filter drivers configured for this checkout.
+    ///
+    /// # Errors
+    ///
+    /// Git cannot list the filter configuration, or a driver cannot be turned off.
+    pub fn for_checkout(&self) -> Result<Self, Error> {
+        let mut git = self.clone();
+        if git.checkout.filters.is_none() && !git.checkout.allow_submodules {
+            let out = git.exec(FILTER_KEYS, None)?;
+            if !matches!(out.status.code(), Some(0 | 1)) {
+                return Err(git.failed(FILTER_KEYS, &out.stderr));
+            }
+            git.checkout
+                .disable_filters(&out.stdout)
+                .map_err(|e| git.unexpected(e))?;
+        }
+        Ok(git)
+    }
+
+    /// The invoker for a failed attempt's clean check and temporary-index snapshot.
+    ///
+    /// # Errors
+    ///
+    /// The filter configuration cannot be read or overridden.
+    pub fn for_set_aside(repo: impl Into<PathBuf>) -> Result<Self, Error> {
+        let mut git = Self::new(repo);
+        // Mutant (`mutant_git_set_aside_reaches_submodules`): set-aside checks submodule dirt
+        // with the checkout protections off.
+        if bosun_mutant::mutant!("mutant_git_set_aside_reaches_submodules") {
+            git.checkout.allow_submodules = true;
+        }
+        git.for_checkout()
     }
 
     /// The repository commands run in.
@@ -31,8 +157,9 @@ impl Git {
     }
 
     /// The hardened `git` command, with no arguments of its own yet: `-C <repo>`, hooks and
-    /// fsmonitor off, no terminal prompt, no optional locks, none of the inherited variables
-    /// that redirect git to another repository, standard input closed and both outputs piped.
+    /// fsmonitor off, submodules ignored, no terminal prompt, no optional locks, none of the
+    /// inherited variables that redirect git to another repository, standard input closed
+    /// and both outputs piped.
     /// Callers that need more than [`Git::run`] and [`Git::optional`] start from this.
     ///
     /// Every command built here is counted by the [`crate::SpawnWatch`]es of its directory.
@@ -53,12 +180,17 @@ impl Git {
         let mut command = crate::child::command("git");
         command.arg("-C").arg(&self.repo);
         // Mutant (`mutant_git_repo_hooks`): the repository's own hooks and fsmonitor stay on.
-        if !bosun_mutant::mutant!("mutant_git_repo_hooks") {
-            if hooks_off {
-                command.args(["-c", &format!("core.hooksPath={NO_HOOKS}")]);
-            }
-            command.args(["-c", "core.fsmonitor=false"]);
-        }
+        let hardened = !bosun_mutant::mutant!("mutant_git_repo_hooks");
+        self.checkout
+            .configure(&mut command, hooks_off && hardened, hardened);
+        command.args([
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+        ]);
         command
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
@@ -82,15 +214,30 @@ impl Git {
         self.run_in(self.command(), args, stdin)
     }
 
+    /// Builds a command with its subcommand options, which the caller can give a custom
+    /// environment (for example, a temporary index).
+    #[must_use]
+    pub fn command_with_args(&self, args: &[&str]) -> Command {
+        let mut command = self.command();
+        self.add_args(&mut command, args);
+        command
+    }
+
+    fn add_args(&self, command: &mut Command, args: &[&str]) {
+        crate::spawns::name(args);
+        self.checkout.args(command, args);
+    }
+
     /// [`Git::run`] with `command`, a [`Git::command`] the caller added to (an environment
     /// variable, say).
     pub(crate) fn run_in(
         &self,
-        command: Command,
+        mut command: Command,
         args: &[&str],
         stdin: Option<&str>,
     ) -> Result<String, Error> {
-        let out = Self::exec_in(command, args, stdin)?;
+        self.add_args(&mut command, args);
+        let out = Self::exec_bytes(command, stdin.map(str::as_bytes))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -101,7 +248,7 @@ impl Git {
     /// [`Git::run`] with bytes in and out: for output that need not be text (`cat-file
     /// --batch`).
     pub(crate) fn run_bytes(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Vec<u8>, Error> {
-        let out = Self::exec_bytes(self.command(), args, stdin)?;
+        let out = Self::exec_bytes(self.command_with_args(args), stdin)?;
         if out.status.success() {
             Ok(out.stdout)
         } else {
@@ -160,24 +307,13 @@ impl Git {
     }
 
     fn exec(&self, args: &[&str], stdin: Option<&str>) -> Result<std::process::Output, Error> {
-        Self::exec_in(self.command(), args, stdin)
-    }
-
-    fn exec_in(
-        command: Command,
-        args: &[&str],
-        stdin: Option<&str>,
-    ) -> Result<std::process::Output, Error> {
-        Self::exec_bytes(command, args, stdin.map(str::as_bytes))
+        Self::exec_bytes(self.command_with_args(args), stdin.map(str::as_bytes))
     }
 
     fn exec_bytes(
         mut command: Command,
-        args: &[&str],
         stdin: Option<&[u8]>,
     ) -> Result<std::process::Output, Error> {
-        crate::spawns::name(args);
-        command.args(args);
         if stdin.is_some() {
             command.stdin(Stdio::piped());
         }

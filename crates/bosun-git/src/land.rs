@@ -193,21 +193,20 @@ impl From<crate::Error> for Error {
 /// Git refuses to start the rebase (local changes, an unknown target), the rebase stops for a
 /// reason other than a conflict (it is aborted then), or the abort fails.
 pub fn rebase_onto(worktree: &Git, target: &str, committer: &Ident) -> Result<Rebase, Error> {
-    let mut command = worktree.command();
+    let worktree = worktree.for_checkout()?;
+    let mut command = worktree.command_with_args(&[
+        "rebase",
+        "--quiet",
+        "--no-autostash",
+        "--end-of-options",
+        target,
+    ]);
     // Mutant (`mutant_loop_ambient_commit_identity`): the rebased commits get the process's
     // global git identity as their committer.
     if !bosun_mutant::mutant!("mutant_loop_ambient_commit_identity") {
         committer.committer(&mut command);
     }
     let out = command
-        .args(["-c", "commit.gpgSign=false"])
-        .args([
-            "rebase",
-            "--quiet",
-            "--no-autostash",
-            "--end-of-options",
-            target,
-        ])
         .output()
         .map_err(|source| crate::Error::Spawn { source })?;
     if out.status.success() {
@@ -218,7 +217,7 @@ pub fn rebase_onto(worktree: &Git, target: &str, committer: &Ident) -> Result<Re
         return Ok(Rebase::Rebased { head });
     }
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    if !rebase_in_progress(worktree)? {
+    if !rebase_in_progress(&worktree)? {
         // It never started: git said why.
         return Err(crate::Error::Git {
             repo: worktree.repo().to_owned(),

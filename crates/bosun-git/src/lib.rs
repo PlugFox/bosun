@@ -110,7 +110,7 @@ mod trailer;
 pub mod worktree;
 
 pub use base::Base;
-pub use invoke::{Error, Git, NO_HOOKS};
+pub use invoke::{CheckoutOptions, Error, FILTER_KEYS, Git, NO_HOOKS};
 pub use message::Expected;
 pub use precondition::{
     Commits, Reason, ancestry, ancestry_at, check, check_at, clean_tree, log, messages,

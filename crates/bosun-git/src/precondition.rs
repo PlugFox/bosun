@@ -163,15 +163,14 @@ pub fn clean_tree(git: &Git) -> Result<Vec<Reason>, Error> {
         return Ok(Vec::new());
     }
     // `--untracked-files=all` overrides a `status.showUntrackedFiles=no` the repository's
-    // configuration might carry; submodules are compared too. With `--no-renames` a rename is
-    // its two paths, so every entry is one field.
-    let out = git.run(
+    // configuration might carry. With `--no-renames` a rename is its two paths, so every
+    // entry is one field.
+    let out = git.for_checkout()?.run(
         &[
             "status",
             "--porcelain=v1",
             "-z",
             "--untracked-files=all",
-            "--ignore-submodules=none",
             "--no-renames",
         ],
         None,

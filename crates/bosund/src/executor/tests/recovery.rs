@@ -140,16 +140,28 @@ async fn child_daemon() {
 }
 
 /// A child process of this test.
-struct Spawned(Process);
+pub(super) struct Spawned(Process);
 
 impl Spawned {
     fn start(scene: &Scene, role: Role) -> Self {
+        Self::start_with(scene, role, |_| {})
+    }
+
+    /// Starts the daemon with Git's event trace directed to this test's directory.
+    pub(super) fn tracing_git(scene: &Scene, dir: &Path) -> Self {
+        Self::start_with(scene, Role::Daemon, |command| {
+            command.env("GIT_TRACE2_EVENT", dir);
+        })
+    }
+
+    fn start_with(scene: &Scene, role: Role, configure: impl FnOnce(&mut Command)) -> Self {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(scene.path("child.log"))
             .unwrap();
-        let child = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
             .env(ROOT_VAR, scene.dir.path())
             .env(ROLE_VAR, role.name())
@@ -160,10 +172,9 @@ impl Spawned {
             .env(BUILT_SHIM_VAR, bosun_shim())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(log))
-            .spawn()
-            .unwrap();
-        Self(child)
+            .stderr(Stdio::from(log));
+        configure(&mut command);
+        Self(command.spawn().unwrap())
     }
 
     fn pid(&self) -> u32 {

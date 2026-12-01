@@ -1,9 +1,9 @@
 # #313: nested repositories, recovery of the commit tool, and Codex prompt refusal.
 [[mutant]]
 name = "mutant_agent_commit_nested_repo"
-breaks = "the commit tool stages an embedded repository instead of refusing it"
+breaks = "the commit tool enters an indexed nested repository during staging"
 package = "bosund"
-test = "executor::tests::commit_tool::a_nested_repository_is_refused_by_the_commit_tool"
+test = "executor::tests::commit_tool::a_second_call_with_a_nested_filter_runs_nothing"
 
 [[mutant]]
 name = "mutant_worktree_admin_not_stored"

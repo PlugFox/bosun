@@ -165,6 +165,7 @@ pub(crate) fn preconditions(
 /// Removes what is untracked and not ignored, and every uncommitted change: the checkout was
 /// clean at `base`, so what is left is a verdict's or a session's.
 pub(crate) fn reset_to(git: &Git, commit: &str) -> Result<(), Error> {
+    let git = git.for_checkout()?;
     git.run(&["reset", "-q", "--hard", commit], None)?;
     git.run(&["clean", "-q", "-f", "-d"], None)?;
     Ok(())
@@ -208,7 +209,7 @@ fn slug(item: &ItemId) -> String {
 /// commit) is kept under [`aside_ref`], and the checkout goes back to `base` on the claim
 /// branch, clean.
 pub(crate) fn set_aside(repo: &Path, base: &Base, item: &ItemId) -> Result<(), Error> {
-    let git = Git::new(repo);
+    let git = Git::for_set_aside(repo)?;
     let head = head(&git)?;
     let dirty = !bosun_git::clean_tree(&git)?.is_empty();
     let branch = git.optional(&["symbolic-ref", "--quiet", "HEAD"])?;
@@ -260,7 +261,7 @@ pub(crate) fn keep_work_at(
     author: &Ident,
 ) -> Result<String, Error> {
     let item = label;
-    let git = Git::new(dir);
+    let git = Git::for_set_aside(dir)?;
     let head = head(&git)?;
     // Mutant (`mutant_loop_aside_commit_fixed_identity`): the set-aside commit is made as
     // `bosun <bosun@localhost>`, as stage 1's.
@@ -297,21 +298,21 @@ fn fixed_ident() -> Ident {
 }
 
 /// A commit on top of `head` holding the working tree as it is (untracked files too, ignored
-/// ones not), made through a temporary index so the checkout's own index is untouched. Its
-/// author and committer are `author`.
+/// ones not), made through a temporary index so the checkout's own index is untouched.
+/// Existing gitlinks are carried over from `head`. Its author and committer are `author`.
 fn snapshot_commit(git: &Git, head: &str, item: &ItemId, author: &Ident) -> Result<String, Error> {
     let scratch =
         tempfile::tempdir().map_err(|e| git.unexpected(format!("a temporary index: {e}")))?;
     let index = scratch.path().join("index");
-    let run = |args: &[&str]| -> Result<String, Error> {
-        let mut command = git.command();
+    let run = |args: &[&str]| -> Result<Vec<u8>, Error> {
+        let mut command = git.command_with_args(args);
         author.author_and_committer(&mut command);
-        command.env("GIT_INDEX_FILE", &index).args(args);
+        command.env("GIT_INDEX_FILE", &index);
         let out = command
             .output()
             .map_err(|e| git.unexpected(format!("git {}: {e}", args.join(" "))))?;
         if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            Ok(out.stdout)
         } else {
             Err(git.unexpected(format!(
                 "git {}: {}",
@@ -321,8 +322,41 @@ fn snapshot_commit(git: &Git, head: &str, item: &ItemId, author: &Ident) -> Resu
         }
     };
     run(&["read-tree", head])?;
-    run(&["add", "-A"])?;
+    let entries = run(&["ls-files", "--stage", "-z"])?;
+    let mut excludes = Vec::new();
+    for entry in entries.split(|&b| b == 0) {
+        if entry.starts_with(b"160000 ") {
+            let tab = entry
+                .iter()
+                .position(|&b| b == b'\t')
+                .ok_or_else(|| git.unexpected("gitlink without an index path".to_owned()))?;
+            excludes.extend_from_slice(b":(exclude,literal)");
+            excludes.extend_from_slice(&entry[tab + 1..]);
+            excludes.push(0);
+        }
+    }
+    if excludes.is_empty() {
+        run(&["add", "-A"])?;
+    } else {
+        // Git add has no ignore-submodules option, and a per-submodule setting can
+        // override diff.ignoreSubmodules during add. Exclude the gitlinks explicitly.
+        let paths = scratch.path().join("exclude-gitlinks");
+        std::fs::write(&paths, excludes)
+            .map_err(|e| git.unexpected(format!("the snapshot's excluded paths: {e}")))?;
+        let paths = paths
+            .to_str()
+            .ok_or_else(|| git.unexpected("the temporary path is not UTF-8".to_owned()))?;
+        run(&[
+            "add",
+            "-A",
+            "--pathspec-file-nul",
+            "--pathspec-from-file",
+            paths,
+        ])?;
+    }
     let tree = run(&["write-tree"])?;
+    let tree = String::from_utf8_lossy(&tree);
     let message = format!("bosun: uncommitted work of {item}, set aside");
-    run(&["commit-tree", &tree, "-p", head, "-m", &message])
+    let commit = run(&["commit-tree", tree.trim(), "-p", head, "-m", &message])?;
+    Ok(String::from_utf8_lossy(&commit).trim().to_owned())
 }

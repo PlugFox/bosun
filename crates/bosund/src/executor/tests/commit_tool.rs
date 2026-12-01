@@ -14,7 +14,7 @@ use bosun_store::AgentCallKind;
 use serde_json::Value;
 
 use super::providers::{REPORTED, init_line, with_codex};
-use super::recovery::{api_of, end_agent, kill_under_shim, reattached};
+use super::recovery::{Spawned, api_of, end_agent, kill_under_shim, reattached};
 use super::worktrees::git_in;
 use super::*;
 
@@ -432,6 +432,230 @@ async fn a_nested_repository_is_refused_by_the_commit_tool() {
         matches!(calls[1].kind, AgentCallKind::Commit { sha: Some(_) }),
         "{calls:?}"
     );
+}
+
+/// An embedded repository used as a fixture. Its filter driver is inert.
+fn nested_fixture(scene: &Scene) -> (PathBuf, String) {
+    let fixture = scene.path("nested-fixture");
+    std::fs::create_dir(&fixture).unwrap();
+    git_in(scene, &fixture, &["init", "-q"]);
+    git_in(scene, &fixture, &["config", "filter.probe.clean", ""]);
+    std::fs::write(fixture.join(".gitattributes"), "tracked.txt filter=probe\n").unwrap();
+    std::fs::write(fixture.join("tracked.txt"), "original\n").unwrap();
+    git_in(scene, &fixture, &["add", "-A"]);
+    git_in(scene, &fixture, &["commit", "-qm", "Nested fixture"]);
+    let head = git_in(scene, &fixture, &["rev-parse", "HEAD"]);
+    (fixture, head)
+}
+
+fn add_base_gitlink(scene: &Scene, sha: &str) {
+    let entry = format!("160000,{sha},sub");
+    std::fs::write(
+        scene.repo.join(".gitmodules"),
+        "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n",
+    )
+    .unwrap();
+    scene.git(&["add", ".gitmodules"]);
+    scene.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    scene.git(&["commit", "-qm", "Add a base gitlink"]);
+}
+
+fn open_dirty_fixture(fixture: &Path, worktree: &Path) {
+    let sub = worktree.join("sub");
+    if sub.is_dir() {
+        std::fs::remove_dir(&sub).unwrap();
+    }
+    std::fs::rename(fixture, &sub).unwrap();
+    std::fs::write(sub.join("tracked.txt"), "a different length\n").unwrap();
+}
+
+fn git_trace(dir: &Path) -> Vec<Vec<Value>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|file| {
+            std::fs::read_to_string(file.unwrap().path())
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+fn assert_no_nested_git(trace: &[Vec<Value>], expected_command: &str) {
+    let mut saw_command = false;
+    for events in trace {
+        let mut command = &Value::Null;
+        for event in events {
+            if event["event"] == "start" {
+                command = &event["argv"];
+            }
+            saw_command |= event["event"] == "cmd_name" && event["name"] == expected_command;
+            assert!(
+                event["event"] != "child_start"
+                    || (event["child_class"] != "submodule" && event["cd"] != "sub"),
+                "Git traversed the nested checkout: {command} emitted {event}"
+            );
+        }
+    }
+    assert!(
+        saw_command,
+        "the trace did not record git {expected_command}"
+    );
+}
+
+/// The repository appears after the preflight but before add. The staged mode must be checked
+/// independently of the cached diff, which ignores submodules.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gitlink_staged_by_a_race_is_unstaged_and_refused() {
+    let scene = scene(true).await;
+    let (fixture, _) = nested_fixture(&scene);
+    let worktree = worktree_of(&scene, 1);
+    let sub = worktree.join("sub");
+    crate::agent::seam::before_add(&worktree, move || {
+        std::fs::rename(fixture, sub).unwrap();
+    });
+    let base = scene.git(&["rev-parse", "HEAD"]);
+    let result = scene.path("result.json");
+    let inspected = scene.path("inspected");
+    let release = scene.path("release");
+    scene.write_board(&[card(1, "Raced add", "test -f a.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            "write a.txt from-the-agent".to_owned(),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Add a.txt"}}"#,
+                result.display()
+            ),
+            format!("write {} x", inspected.display()),
+            format!("wait {}", release.display()),
+            "git clean -q -f -f -- sub".to_owned(),
+            "commit a.txt Finish the card".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&inspected).await;
+    let (said, is_error) = result_of(&result);
+    let index = git_in(&scene, &worktree, &["ls-files", "--stage", "--", "sub"]);
+    let head = git_in(&scene, &worktree, &["rev-parse", "HEAD"]);
+    std::fs::write(release, "").unwrap();
+    assert!(
+        is_error && said.contains("gitlink") && said.contains("sub"),
+        "{said}"
+    );
+    assert!(index.is_empty(), "{index}");
+    assert_eq!(head, base);
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(state, State::Done(Outcome::Pass));
+}
+
+/// Both calls encounter an indexed gitlink, with a tracked file in its checkout modified
+/// before the second call. The preflight refuses each call even for a gitlink from HEAD.
+/// Git's trace detects traversal when the preflight is disabled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_call_with_a_nested_filter_runs_nothing() {
+    let scene = scene(true).await;
+    let (fixture, nested_head) = nested_fixture(&scene);
+    add_base_gitlink(&scene, &nested_head);
+    let base = scene.git(&["rev-parse", "HEAD"]);
+    let worktree = worktree_of(&scene, 1);
+    let first = scene.path("first.json");
+    let second = scene.path("second.json");
+    let inspected = scene.path("inspected");
+    let retry = scene.path("retry");
+    let release = scene.path("release");
+    let trace = scene.path("git-trace");
+    std::fs::create_dir(&trace).unwrap();
+    scene.git(&[
+        "config",
+        "--global",
+        "trace2.eventTarget",
+        trace.to_str().unwrap(),
+    ]);
+    scene.write_board(&[card(1, "With a gitlink", "test -f a.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            "write a.txt from-the-agent".to_owned(),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "First call"}}"#,
+                first.display()
+            ),
+            format!("wait {}", retry.display()),
+            "write b.txt from-the-agent".to_owned(),
+            format!(
+                r#"mcp-result bosun commit {} {{"message": "Second call"}}"#,
+                second.display()
+            ),
+            format!("write {} x", inspected.display()),
+            format!("wait {}", release.display()),
+            "commit a.txt Finish the card".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&first).await;
+    open_dirty_fixture(&fixture, &worktree);
+    std::fs::write(retry, "").unwrap();
+    wait_file(&inspected).await;
+    let head = git_in(&scene, &worktree, &["rev-parse", "HEAD"]);
+    let events = git_trace(&trace);
+    std::fs::write(release, "").unwrap();
+    assert_no_nested_git(&events, "ls-files");
+    for result in [second, first] {
+        let (said, is_error) = result_of(&result);
+        assert!(
+            is_error && said.contains("gitlink") && said.contains("sub"),
+            "{said}"
+        );
+    }
+    assert_eq!(head, base);
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(state, State::Done(Outcome::Pass));
+}
+
+/// A failed attempt's uncommitted work is snapshotted without starting Git in its dirty
+/// nested checkout. Git's event trace can detect traversal with an inert filter fixture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_set_aside_of_a_failed_attempt_runs_no_nested_filter() {
+    let scene = scene(true).await;
+    let (fixture, nested_head) = nested_fixture(&scene);
+    add_base_gitlink(&scene, &nested_head);
+    let worktree = worktree_of(&scene, 1);
+    let started = scene.path("started");
+    let release = scene.path("release");
+    let trace = scene.path("git-trace");
+    std::fs::create_dir(&trace).unwrap();
+    scene.write_board(&[card(1, "Set aside", "test -f never", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            format!("once {} commit a.txt a", sh_path(&scene.path("session-1"))),
+            "write left.txt left".to_owned(),
+            format!("write {} x", started.display()),
+            format!("wait {}", release.display()),
+        ],
+    );
+    let daemon = Spawned::tracing_git(&scene, &trace);
+    wait_file(&started).await;
+    open_dirty_fixture(&fixture, &worktree);
+    std::fs::write(release, "").unwrap();
+    let state = ended(&scene, 1, LIMIT).await;
+    super::worktrees::closed(&scene, 1).await;
+    drop(daemon);
+
+    assert!(matches!(state, State::NeedsYou(_)), "{state:?}");
+    let clone = scene.worktree_root().join(workspace::CLONE);
+    let aside = git::aside_ref(&item(1));
+    assert_eq!(
+        git_in(&scene, &clone, &["show", &format!("{aside}:left.txt")]),
+        "left"
+    );
+    assert_no_nested_git(&git_trace(&trace), "add");
 }
 
 /// A gitlink already on the base is refused even with no repository at that path on disk.

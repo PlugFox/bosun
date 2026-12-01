@@ -1306,7 +1306,7 @@ pub(super) async fn abort_stale_rebase(
         {
             return Ok(false);
         }
-        git.run(&["rebase", "--abort"], None)?;
+        git.for_checkout()?.run(&["rebase", "--abort"], None)?;
         Ok(true)
     })
     .await

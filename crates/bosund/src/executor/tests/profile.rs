@@ -350,8 +350,9 @@ async fn one_attempt_spawns_at_most_the_counted_git_processes() {
 }
 
 /// The git processes of the `preconditions` step itself, its guards' span apart, measured on
-/// Windows on 2026-11-30 (the same in three runs): the mutant's second HEAD and log make 15.
-const PRECONDITIONS_GIT: usize = 13;
+/// Windows on 2026-11-30, plus filter discovery for the ignored-file and clean-tree checks
+/// (#345). The mutant's second HEAD and log make 17.
+const PRECONDITIONS_GIT: usize = 15;
 
 /// The git commands of one item-report rendering once the session moved the head
 /// (`report_facts`: the range, then the diff stat); with `mutant_outbox_report_duplicate_spawns`,
@@ -363,17 +364,19 @@ const RENDERING_GIT: &[&str] = &["rev-list", "diff"];
 /// after #272 made the count wait for the outbox to drain (the 42 of #255 had counted three of
 /// the four renderings):
 ///
-/// - before the claim, 5: the clean checkout (`status`) and the identity check (`config` twice,
-///   `remote`, `var`);
-/// - the claim, 9: the base (`rev-parse`, `symbolic-ref`, `for-each-ref`, `stash`), the
-///   identity bundle of the base verdict (`config` twice), the restore check (`status`), git's
-///   configuration (`rev-parse`, `config`);
-/// - the session, 9: the ignored files (`status`), the identity (4), `rev-parse
-///   --show-toplevel` and the start head, the end's head and range (`rev-parse`, `rev-list`);
-/// - the preconditions, 11: the guards (`log`, `status`, `rev-parse`, `config`), then HEAD and
-///   the log once, `status`, `merge-base`, `symbolic-ref`, `for-each-ref`, `stash`;
+/// - before the claim, 6: the clean checkout (filter discovery, `status`) and the identity
+///   check (`config` twice, `remote`, `var`);
+/// - the claim, 10: the base (`rev-parse`, `symbolic-ref`, `for-each-ref`, `stash`), the
+///   identity bundle of the base verdict (`config` twice), the restore check (filter
+///   discovery, `status`), git's configuration (`rev-parse`, `config`);
+/// - the session, 10: the ignored files (filter discovery, `status`), the identity (4),
+///   `rev-parse --show-toplevel` and the start head, the end's head and range (`rev-parse`,
+///   `rev-list`);
+/// - the preconditions, 13: the guards (`log`, filter discovery, `status`, `rev-parse`, `config`),
+///   then HEAD and the log once, filter discovery, `status`, `merge-base`, `symbolic-ref`,
+///   `for-each-ref`, `stash`;
 /// - the verdict, 2: the identity bundle (`config` twice);
 /// - the outbox's reports, 8: a `rev-list` and a `diff --shortstat` for each of the four
 ///   renderings sent once the session had moved the head (one during the preconditions, one
 ///   during the verdict, two after it). A rendering before that runs no git.
-const ONE_ATTEMPT_GIT: usize = 44;
+const ONE_ATTEMPT_GIT: usize = 49;

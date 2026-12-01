@@ -109,6 +109,7 @@ use super::{Claimed, Shared, Signal, blocking, git, identity, lookup, now_ms, wo
 use crate::agent::{Binding, CommitEnv, Recovering, Tool, tool_of};
 use crate::events;
 use crate::leases::Holder;
+use crate::private_file::write_private;
 
 mod command_guard;
 use command_guard::Guard;
@@ -771,30 +772,6 @@ impl Drop for TailFile {
             crate::log::log!("bosund: removing {}: {e}", self.path.display());
         }
     }
-}
-
-/// Writes a new file that only the current user can read: an owner-only DACL on Windows, mode
-/// 0600 on Unix. A file left at `path` is replaced.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    #[cfg(windows)]
-    let mut file = bosun_proc::pipe::OwnerOnly::new()?.create_file(path)?;
-    #[cfg(not(windows))]
-    let mut file = {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(path)?
-    };
-    file.write_all(bytes)?;
-    file.flush()
 }
 
 /// What the sessions of a claim ask for (#9): resolved once at claim and

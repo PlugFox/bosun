@@ -384,6 +384,7 @@ enum FastDeath {
 }
 
 fn daemon(canon: &mut Canon, daemon: &Daemon, fast_death: FastDeath) {
+    // The web listener's port does not affect a repository's execution settings.
     canon
         .bool(daemon.auto_pause)
         .duration(daemon.auto_pause_idle)

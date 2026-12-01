@@ -29,6 +29,10 @@ file-id = "0.2.3"
 # The random agent credentials of bosund (#63): the OS's random source. Already in the graph
 # through `tempfile`, so it adds nothing new to build.
 getrandom = { version = "0.4.3", default-features = false }
+# The opt-in loopback board listener (#349): HTTP/1 server and Tokio adapter only.
+http-body-util = { version = "0.1.5", default-features = false }
+hyper = { version = "1.12.0", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 # The Unix system calls of `bosun-proc` (#50): process groups, the parent-death signal, the
 # start time of a process.
 libc = "0.2.191"

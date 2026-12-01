@@ -25,6 +25,7 @@
 //!   identity's `author_allowlist` and resource names.
 //! - `loops::Loops::start_all` starts one loop per repository with a queue, as configured then.
 //! - `leases::Leases::new` reads `[resource.<name>]`.
+//! - The HTTP listener reads `daemon.web_port`.
 //!
 //! A repository added under an identity the daemon serves is served at the reload instead
 //! (`loops::Loops::run`, #10): registered in the identity's store, its board built, scanned,
@@ -35,7 +36,7 @@
 //! daemon does not serve; a repository's `identity`, `queue` or `path` changed (the loop reads
 //! `path` live, but its ingest, commit reader and board keep the old one, a mixed state that
 //! only a start ends); an identity added or removed, or any of its fields changed (each is
-//! read by one of the above); a resource added, removed or changed. Nothing else gives a line.
+//! read by one of the above); a resource added, removed or changed; the HTTP port changed.
 //! Each line is logged once, after the reload line ([`Pending`]); an edit that puts a field
 //! back clears its line, and a line that comes back is logged again.
 //!
@@ -155,6 +156,9 @@ impl Baseline {
 /// "takes effect at the next daemon start".
 pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
     let mut lines = Vec::new();
+    if served.daemon.web_port != now.daemon.web_port {
+        lines.push(format!("daemon.web_port: the HTTP listener {NEXT_START}"));
+    }
     for (name, before, after) in pairs(&served.repos, &now.repos) {
         match (before, after) {
             (None, Some(after)) => {

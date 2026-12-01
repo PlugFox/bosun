@@ -76,6 +76,7 @@ impl Home {
         command
             .env("BOSUN_CONFIG", self.dir.path().join("config.toml"))
             .env("BOSUN_ENDPOINT", self.endpoint.path())
+            .env_remove("BOSUN_LOG_FILE")
             .env(
                 "BOSUN_OPERATOR_FILE",
                 self.dir.path().join("operator.token"),
@@ -152,6 +153,87 @@ impl Drop for Daemon {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[cfg(not(feature = "web"))]
+#[tokio::test]
+async fn web_http_port_requires_the_web_feature() {
+    let home = Home::new(&[]);
+    std::fs::write(
+        home.dir.path().join("config.toml"),
+        "[daemon]\nweb_port = 0\n",
+    )
+    .unwrap();
+    let mut daemon = Daemon {
+        child: home.command().spawn().unwrap(),
+    };
+    let status = wait(&mut daemon.child)
+        .await
+        .expect("the daemon must refuse the config");
+    let log = stderr(&mut daemon.child);
+    assert_eq!(status.code(), Some(3), "{log}");
+    assert!(log.contains("daemon.web_port requires bosund built with the `web` feature"));
+    assert!(!home.dir.path().join("operator.token").exists());
+}
+
+#[cfg(feature = "web")]
+#[tokio::test]
+async fn web_http_startup_publishes_an_owner_only_token_without_logging_it() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let home = Home::new(&[]);
+    let config = home.dir.path().join("config.toml");
+    std::fs::write(&config, "[daemon]\nweb_port = 0\n").unwrap();
+    let daemon = home.start().await;
+    let path = home.dir.path().join("operator.token.web-token");
+    #[cfg(windows)]
+    bosun_proc::pipe::OwnerOnly::new()
+        .unwrap()
+        .verify(&std::fs::File::open(&path).unwrap())
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let file = std::fs::read_to_string(&path).unwrap();
+    let operator = std::fs::read_to_string(home.dir.path().join("operator.token")).unwrap();
+    let token = file.trim();
+    assert!(token.starts_with("bosun-web-"));
+    assert!(operator.starts_with(bosun_client::operator::PREFIX));
+    let log_path = bosun_client::log::path(&config, &home.endpoint);
+    let addr = tokio::time::timeout(PATIENCE, async {
+        loop {
+            let log = std::fs::read_to_string(&log_path).unwrap();
+            if let Some((addr, _)) = log.lines().find_map(|line| {
+                line.split_once("bosund: board HTTP at http://")?
+                    .1
+                    .split_once(" (web token file ")
+            }) {
+                break addr.parse::<std::net::SocketAddr>().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the startup log must contain the web address");
+    tokio::time::timeout(PATIENCE, async {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"hello"}"#;
+        let request = format!("POST /rpc HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 "));
+        assert!(reply.contains(&format!("\"pid\":{}", daemon.pid())));
+        assert!(!reply.contains(token));
+    }).await.expect("the web request must finish");
+    let log = std::fs::read_to_string(log_path).unwrap();
+    assert!(!log.contains(token));
+    assert!(!log.contains(operator.trim()));
 }
 
 #[tokio::test]

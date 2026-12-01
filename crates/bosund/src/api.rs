@@ -72,7 +72,7 @@ pub(crate) async fn handle_line(state: &State, conn: &mut Connection, line: &str
 }
 
 /// Parses one line into a request, or the error response it gets.
-fn request(line: &str) -> Result<Request, Box<Response>> {
+pub(crate) fn request(line: &str) -> Result<Request, Box<Response>> {
     let refuse =
         |id, code, message: String| Box::new(Response::error(id, ErrorObject::new(code, message)));
     let value: Value = serde_json::from_str(line)
@@ -169,7 +169,7 @@ where
 }
 
 #[allow(clippy::too_many_lines)]
-async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObject> {
+pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObject> {
     match name {
         method::Hello::NAME => call::<method::Hello, _, _>(p, |_| async { Ok(hello()) }).await,
         method::StatusDaemon::NAME => {

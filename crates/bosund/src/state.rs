@@ -2,7 +2,7 @@
 //! 4), and the start-up and shutdown around them.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -231,6 +231,8 @@ pub(crate) enum Failure {
         endpoint: Endpoint,
         pid: Option<u32>,
     },
+    /// The configured HTTP listener could not start.
+    Config(String),
     /// Anything else: the endpoint, a store, an ingest.
     Other(String),
 }
@@ -239,6 +241,68 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+struct Listeners {
+    local: Listener,
+    #[cfg(feature = "web")]
+    web: Option<crate::web::Server>,
+}
+
+impl Listeners {
+    async fn claim(
+        config: &Config,
+        endpoint: &Endpoint,
+        operator_file: &Path,
+    ) -> Result<Self, Failure> {
+        #[cfg(not(feature = "web"))]
+        {
+            let _ = operator_file;
+            if config.daemon.web_port.is_some() {
+                return Err(Failure::Config(
+                    "daemon.web_port requires bosund built with the `web` feature".to_owned(),
+                ));
+            }
+        }
+        let local = listen::claim(endpoint).await.map_err(|e| match e {
+            ClaimError::Running(pid) => Failure::Running {
+                endpoint: endpoint.clone(),
+                pid,
+            },
+            ClaimError::Io(e) => Failure::Other(format!("cannot listen: {e}")),
+        })?;
+        #[cfg(feature = "web")]
+        let web = match crate::web::Server::configured(config, operator_file).await {
+            Ok(web) => web,
+            Err(e) => {
+                local.close();
+                return Err(Failure::Config(e));
+            }
+        };
+        Ok(Self {
+            local,
+            #[cfg(feature = "web")]
+            web,
+        })
+    }
+
+    fn close(self) {
+        #[cfg(feature = "web")]
+        drop(self.web);
+        self.local.close();
+    }
+
+    async fn serve(self, state: &Arc<State>, stop: impl Future<Output = ()>) {
+        #[cfg(feature = "web")]
+        let stop = async {
+            if let Some(web) = self.web {
+                web.serve(state, stop).await;
+            } else {
+                stop.await;
+            }
+        };
+        serve(self.local, state, stop).await;
+    }
 }
 
 /// Runs the daemon until `stop` completes, then shuts down: stops listening (removing a Unix
@@ -251,13 +315,7 @@ pub(crate) async fn run(
     operator_file: PathBuf,
     stop: impl Future<Output = ()>,
 ) -> Result<(), Failure> {
-    let listener = listen::claim(&endpoint).await.map_err(|e| match e {
-        ClaimError::Running(pid) => Failure::Running {
-            endpoint: endpoint.clone(),
-            pid,
-        },
-        ClaimError::Io(e) => Failure::Other(format!("cannot listen: {e}")),
-    })?;
+    let listeners = Listeners::claim(&config, &endpoint, &operator_file).await?;
 
     // The operator token's directory: the session shims' (E16). Every daemon of the user may
     // share it, so the lease journal is named after the token file, not put in it (E25).
@@ -271,7 +329,7 @@ pub(crate) async fn run(
     let operator = match operator_token(&config, operator_file) {
         Ok(operator) => operator,
         Err(e) => {
-            listener.close();
+            listeners.close();
             return Err(Failure::Other(e));
         }
     };
@@ -281,7 +339,7 @@ pub(crate) async fn run(
     let identities = match open(&config, &epoch, events::Options::default()).await {
         Ok(identities) => identities,
         Err((opened, e)) => {
-            listener.close();
+            listeners.close();
             shut_down(opened).await;
             operator.withdraw();
             return Err(Failure::Other(e));
@@ -346,7 +404,7 @@ pub(crate) async fn run(
     let mut loops = crate::loops::Loops::new(Arc::new(kit), config_rx.clone());
     loops.start_all(&config, &state);
     let registry = tokio::spawn(loops.run(state.clone(), config_rx, baseline, token_file));
-    serve(listener, &state, stop).await;
+    listeners.serve(&state, stop).await;
     // The watcher holds the sender: without it the registry and every loop end, killing each
     // loop's child first.
     watcher.abort();

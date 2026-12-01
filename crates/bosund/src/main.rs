@@ -34,7 +34,7 @@
 //! | 0 | stopped by a signal, cleanly |
 //! | 1 | failed: the endpoint could not be bound, or a store or ingest could not start |
 //! | 2 | bad arguments |
-//! | 3 | the configuration could not be read or is invalid |
+//! | 3 | the configuration is unreadable or invalid, or the configured HTTP listener could not start |
 //! | 4 | another instance already listens at the endpoint; it keeps running |
 //!
 //! With code 4 the message on stderr is
@@ -83,6 +83,7 @@ mod notify_outbox_tests;
 mod notify_tests;
 mod overview;
 mod pace;
+mod private_file;
 mod quarantine;
 mod repo_set;
 mod slots;
@@ -92,6 +93,8 @@ mod stream_tests;
 mod thermal;
 #[cfg(test)]
 mod view_tests;
+#[cfg(feature = "web")]
+mod web;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -239,6 +242,10 @@ fn main() -> ExitCode {
             let pid = pid.map_or_default(|pid| format!(" (pid {pid})"));
             crate::log::log!("bosund: another instance is already running at {endpoint}{pid}");
             ExitCode::from(exit::RUNNING)
+        }
+        Err(Failure::Config(e)) => {
+            crate::log::log!("bosund: {e}");
+            ExitCode::from(exit::CONFIG)
         }
         Err(Failure::Other(e)) => {
             crate::log::log!("bosund: {e}");

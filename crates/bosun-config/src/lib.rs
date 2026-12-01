@@ -36,6 +36,7 @@
 //! mcp_call_cap = 20             # calls of each agent tool per attempt
 //! fast_death_sessions = 3       # this many sessions in a row of one repository that crash
 //! fast_death_within = "60s"     # ... this soon after their spawn pause it until `bosun resume`
+//! # web_port = 8765            # optional IPv4-loopback board HTTP; requires bosund's web feature
 //!
 //! [identity.personal]           # the identity bundle (#2)
 //! claude_config_dir = 'C:\Users\me\.claude'               # CLAUDE_CONFIG_DIR of the identity
@@ -963,6 +964,9 @@ pub struct Daemon {
     /// `fast_death_within`: how soon after its spawn a crash counts toward the breaker.
     /// Default 60 s. Daemon-wide.
     pub fast_death_within: Duration,
+    /// `web_port`: IPv4-loopback board HTTP port at startup. Default `None`: disabled.
+    /// Zero selects an ephemeral port. Requires a daemon built with the `web` feature.
+    pub web_port: Option<u16>,
 }
 
 impl Default for Daemon {
@@ -977,6 +981,7 @@ impl Default for Daemon {
             mcp_call_cap: 20,
             fast_death_sessions: 3,
             fast_death_within: Duration::from_mins(1),
+            web_port: None,
         }
     }
 }

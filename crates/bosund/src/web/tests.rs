@@ -1,0 +1,290 @@
+//! HTTP requests to temporary loopback listeners backed by synthetic stores.
+
+use bosun_config::SystemProbe;
+use serde_json::json;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::oneshot;
+
+use super::*;
+use crate::view_tests::{TOKEN, World};
+
+async fn with_server(world: World, test: impl AsyncFnOnce(SocketAddr, &str)) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = world.config();
+    config.daemon.web_port = Some(0);
+    let server = Server::configured(&config, &dir.path().join("operator.token"))
+        .await
+        .unwrap()
+        .unwrap();
+    let addr = server.addr;
+    assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+    assert_ne!(addr.port(), 0);
+    let path = server.token.path.clone();
+    let file = std::fs::read_to_string(&path).unwrap();
+    let token = file.trim();
+    assert!(token.starts_with("bosun-web-"));
+    let state = Arc::new(world.state);
+    let (stop, stopped) = oneshot::channel();
+    tokio::join!(
+        server.serve(&state, async { stopped.await.unwrap() }),
+        async {
+            test(addr, token).await;
+            stop.send(()).unwrap();
+        }
+    );
+    assert!(!path.exists());
+    crate::state::shut_down(Arc::try_unwrap(state).unwrap().identities).await;
+}
+
+async fn exchange(addr: SocketAddr, request: String) -> String {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        reply
+    })
+    .await
+    .expect("the HTTP exchange timed out")
+}
+
+fn call(method: &str, params: Value) -> String {
+    serde_json::to_string(&bosun_api::rpc::Request {
+        jsonrpc: bosun_api::rpc::JSONRPC.to_owned(),
+        id: Some(json!(7)),
+        method: method.to_owned(),
+        params,
+    })
+    .unwrap()
+}
+
+async fn post(addr: SocketAddr, target: &str, headers: &str, body: &str) -> String {
+    exchange(addr, format!(
+        "POST {target} HTTP/1.1\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )).await
+}
+
+async fn get(addr: SocketAddr, headers: &str) -> String {
+    exchange(addr, format!("GET / HTTP/1.1\r\n{headers}\r\n")).await
+}
+
+fn auth(addr: SocketAddr, token: &str) -> String {
+    format!("Host: {addr}\r\nAuthorization: Bearer {token}\r\n")
+}
+
+fn status(reply: &str, code: u16) {
+    let line = reply.lines().next().unwrap_or_default();
+    assert!(line.starts_with(&format!("HTTP/1.1 {code} ")), "{line}");
+}
+
+fn rpc_response(reply: &str) -> Value {
+    status(reply, 200);
+    let value: Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(value["jsonrpc"], "2.0");
+    assert_eq!(value["id"], 7);
+    value
+}
+
+#[tokio::test]
+async fn web_http_refuses_wrong_host() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let hello = call("hello", Value::Null);
+        let host = format!(
+            "Host: localhost:{}\r\nAuthorization: Bearer {token}\r\n",
+            addr.port()
+        );
+        status(&post(addr, "/rpc", &host, &hello).await, 403);
+        for headers in [
+            String::new(),
+            format!("Host: {addr}\r\nHost: {addr}\r\n"),
+            format!("Host: {addr}, {addr}\r\n"),
+        ] {
+            status(&get(addr, &headers).await, 403);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_http_refuses_bad_credentials() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let hello = call("hello", Value::Null);
+        for headers in [
+            format!("Host: {addr}\r\n"),
+            auth(addr, "incorrect"),
+            auth(addr, TOKEN),
+            format!("Host: {addr}\r\nAuthorization: Basic {token}\r\n"),
+            format!("{}Authorization: Bearer {token}\r\n", auth(addr, token)),
+        ] {
+            status(&post(addr, "/rpc", &headers, &hello).await, 401);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_http_refuses_non_board_methods() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let headers = auth(addr, token);
+        for (method, params) in [
+            ("control.status", json!({"identity": "a"})),
+            ("session.get", json!({"identity": "a", "session": "synthetic"})),
+            ("card.new", json!({"identity": "a", "operator": TOKEN, "title": "Forbidden card", "body": "Draft"})),
+            ("events.subscribe", json!({"identity": "a"})),
+        ] {
+            let response = post(addr, "/rpc", &headers, &call(method, params)).await;
+            assert_eq!(rpc_response(&response)["error"]["code"], code::METHOD_NOT_FOUND, "{method}");
+        }
+        let listed = post(addr, "/rpc", &headers, &call("card.list", json!({"identity": "a"}))).await;
+        assert_eq!(rpc_response(&listed)["result"], json!([]));
+    }).await;
+}
+
+#[tokio::test]
+async fn web_http_rejects_oversized_body() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let hello = call("hello", Value::Null);
+        let headers = auth(addr, token);
+        let body = format!("{hello}{}", " ".repeat(BODY_LIMIT - hello.len()));
+        status(&post(addr, "/rpc", &headers, &body).await, 200);
+        status(&post(addr, "/rpc", &headers, &format!("{body} ")).await, 413);
+        let chunked = exchange(addr, format!(
+            "POST /rpc HTTP/1.1\r\n{headers}Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n1\r\n \r\n0\r\n\r\n", body.len()
+        )).await;
+        status(&chunked, 413);
+    }).await;
+}
+
+#[tokio::test]
+async fn web_http_reads_synthetic_cards_and_serves_an_empty_shell() {
+    let world = World::with_queue("", true).await;
+    for (identity, title) in [
+        ("a", "Synthetic board card"),
+        ("b", "Other identity's card"),
+    ] {
+        world.ok("card.new", json!({"identity": identity, "operator": TOKEN, "title": title, "body": "A synthetic draft."})).await;
+    }
+    with_server(world, async |addr, token| {
+        let shell = get(addr, &format!("Host: {addr}\r\n")).await;
+        status(&shell, 200);
+        assert!(!shell.contains(token) && !shell.contains(TOKEN));
+        assert_eq!(shell.split_once("\r\n\r\n").unwrap().1, SHELL);
+
+        let headers = format!("{}Origin: http://{addr}\r\n", auth(addr, token));
+        let list = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call("card.list", json!({"identity": "a"})),
+        )
+        .await;
+        let result = rpc_response(&list);
+        let cards = result["result"].as_array().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0]["title"], "Synthetic board card");
+        let show = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call(
+                "card.show",
+                json!({"identity": "a", "card": cards[0]["card"]}),
+            ),
+        )
+        .await;
+        assert_eq!(rpc_response(&show)["result"]["body"], "A synthetic draft.");
+        let hello = post(
+            addr,
+            "/rpc",
+            &auth(addr, token),
+            &call("hello", Value::Null),
+        )
+        .await;
+        assert_eq!(
+            rpc_response(&hello)["result"]["api_version"],
+            bosun_api::API_VERSION
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_http_refuses_foreign_origins_and_query_credentials() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let hello = call("hello", Value::Null);
+        let headers = auth(addr, token);
+        for origin in [
+            "https://example.invalid".to_owned(),
+            "null".to_owned(),
+            format!("http://{addr}/"),
+            format!("http://{addr}\r\nOrigin: http://{addr}"),
+        ] {
+            let headers = format!("{headers}Origin: {origin}\r\n");
+            status(&post(addr, "/rpc", &headers, &hello).await, 403);
+        }
+        status(
+            &get(
+                addr,
+                &format!("Host: {addr}\r\nOrigin: https://example.invalid\r\n"),
+            )
+            .await,
+            403,
+        );
+        let target = format!("/rpc?token={token}");
+        status(
+            &post(addr, &target, &format!("Host: {addr}\r\n"), &hello).await,
+            400,
+        );
+        status(&post(addr, &target, &headers, &hello).await, 400);
+        status(
+            &post(addr, &format!("http://{addr}/rpc"), &headers, &hello).await,
+            400,
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_http_uses_fixed_rpc_diagnostics() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let identity = "private-input".repeat(1000);
+        let headers = auth(addr, token);
+        let reply = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call("card.list", json!({"identity": identity})),
+        )
+        .await;
+        assert_eq!(
+            rpc_response(&reply)["error"],
+            json!({"code": code::UNKNOWN_IDENTITY, "message": "Unknown identity"})
+        );
+        assert!(!reply.contains("private-input"));
+        let bad_version = json!({"jsonrpc": "1.0", "id": 7, "method": "hello"}).to_string();
+        let reply = post(addr, "/rpc", &headers, &bad_version).await;
+        assert_eq!(rpc_response(&reply)["error"]["code"], code::INVALID_REQUEST);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_http_is_opt_in_and_reports_bind_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let operator_file = dir.path().join("operator.token");
+    let mut config = bosun_config::parse("", &SystemProbe::new()).unwrap();
+    assert!(
+        Server::configured(&config, &operator_file)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let busy = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    config.daemon.web_port = Some(busy.local_addr().unwrap().port());
+    let Err(error) = Server::configured(&config, &operator_file).await else {
+        panic!("bound an occupied port");
+    };
+    assert!(error.contains("daemon.web_port: cannot listen on 127.0.0.1:"));
+    assert!(!token_path(&operator_file).exists());
+}

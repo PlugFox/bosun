@@ -50,6 +50,29 @@ the daemon's release binary; its API types are generated from `bosun-api`. A pla
 Use `bosun queue` and `bosun item` to inspect work, `bosun restart-item` to restart an item in
 flight, and `bosun card` to create, edit and inspect cards on an identity's board.
 
+### Local board HTTP
+
+Build the daemon with `cargo build -p bosund --features web`. Set the listening port in the
+`[daemon]` table.
+
+```toml
+[daemon]
+web_port = 8765
+```
+
+Start that `bosund` binary and open `http://127.0.0.1:8765/` for the empty app shell. The
+listener binds only to IPv4 loopback. Set `web_port = 0` to let the OS pick a port, then read
+the bound address from the daemon log. Removing `web_port` and restarting the daemon disables
+it. Stopping the daemon also closes the listener.
+
+Local clients can send JSON-RPC 2.0 to `POST /rpc` for `hello`, `card.list` and `card.show`.
+Use `Authorization: Bearer <web token>`. The owner-only file has the operator file's path
+with `.web-token` appended. By default it is `%LOCALAPPDATA%\bosun\operator\<pipe>.token.web-token`
+on Windows and `<socket>.operator.web-token` on Unix. The daemon logs the file path at startup,
+generates a fresh token each time and removes its file on a clean stop.
+Use `127.0.0.1:<bound-port>` as `Host` and `http://127.0.0.1:<bound-port>` as `Origin` when
+sending that header.
+
 ### Board MCP for an interactive host
 
 Add this stdio server to your MCP host, replacing `work` with the name of an identity served

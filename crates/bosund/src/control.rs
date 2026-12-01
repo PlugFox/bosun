@@ -250,13 +250,18 @@ impl Default for Control {
 
 /// A new operator token: the prefix and 32 bytes of the OS's random source in hex.
 pub(crate) fn fresh_token() -> String {
+    random_token(bosun_client::operator::PREFIX).expect("the OS's random source is available")
+}
+
+/// A distinct credential of the given kind, from 32 bytes of OS randomness.
+pub(crate) fn random_token(prefix: &str) -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("the OS's random source is available");
-    let mut token = bosun_client::operator::PREFIX.to_owned();
+    getrandom::fill(&mut bytes)?;
+    let mut token = prefix.to_owned();
     for b in bytes {
         let _ = write!(token, "{b:02x}");
     }
-    token
+    Ok(token)
 }
 
 fn digest(token: &str) -> [u8; 32] {

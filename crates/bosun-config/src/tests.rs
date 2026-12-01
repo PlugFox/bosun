@@ -57,6 +57,22 @@ fn a_malformed_file_is_refused_with_its_line_and_column() {
 }
 
 #[test]
+fn the_web_port_is_optional_and_must_fit_a_tcp_port() {
+    let default = parse("", &Local).unwrap();
+    assert_eq!(default.daemon.web_port, None);
+    for port in [0, 8765, u16::MAX] {
+        let config = parse(&format!("[daemon]\nweb_port = {port}"), &Local).unwrap();
+        assert_eq!(config.daemon.web_port, Some(port));
+        assert_eq!(config.notices, []);
+    }
+    for bad in ["-1", "65536", "'8765'", "true"] {
+        let found = problems(&format!("[daemon]\nweb_port = {bad}"));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("`daemon.web_port` must be an integer"));
+    }
+}
+
+#[test]
 fn the_stage_0_subset_is_read() {
     let text = format!(
         "[daemon]\n\
@@ -185,6 +201,7 @@ fn the_stage_1_keys_are_read() {
             mcp_call_cap: 10,
             fast_death_sessions: 4,
             fast_death_within: Duration::from_secs(90),
+            web_port: None,
         }
     );
 

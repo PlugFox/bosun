@@ -323,6 +323,13 @@ impl Reader<'_> {
                 "fast_death_within" => {
                     set(&mut daemon.fast_death_within, self.duration(item, &what));
                 }
+                "web_port" => {
+                    daemon.web_port = item.as_integer().and_then(|port| u16::try_from(port).ok());
+                    if daemon.web_port.is_none() {
+                        let at = self.at(item.span());
+                        self.problem(at, format!("`{what}` must be an integer from 0 to 65535"));
+                    }
+                }
                 _ => self.ignored(key_at, &what),
             }
         }

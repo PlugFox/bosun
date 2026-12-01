@@ -1,0 +1,24 @@
+[[mutant]]
+name = "mutant_board_web_no_host_check"
+breaks = "The board HTTP listener accepts a foreign Host"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::web_http_refuses_wrong_host", "--exact"]
+
+[[mutant]]
+name = "mutant_board_web_no_bearer_check"
+breaks = "Board HTTP RPC accepts a caller without the web bearer token"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::web_http_refuses_bad_credentials", "--exact"]
+
+[[mutant]]
+name = "mutant_board_web_no_method_allowlist"
+breaks = "Board HTTP RPC reaches the full daemon dispatcher"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::web_http_refuses_non_board_methods", "--exact"]
+
+[[mutant]]
+name = "mutant_board_web_unbounded_body"
+breaks = "Board HTTP RPC collects oversized bodies"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::web_http_rejects_oversized_body", "--exact"]
+

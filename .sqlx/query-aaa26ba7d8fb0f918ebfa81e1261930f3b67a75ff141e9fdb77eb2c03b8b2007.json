@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO price (version, model, valid_from_ms, valid_to_ms, prompt_threshold,\n                                input, cache_write_5m, cache_write_1h, cache_read, output,\n                                is_reference)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "aaa26ba7d8fb0f918ebfa81e1261930f3b67a75ff141e9fdb77eb2c03b8b2007"
+}

@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_core_gpt_cache_write_free"
+breaks = "Codex cache writes cost nothing"
+package = "bosun-core"
+test = "price::tests::a_codex_message_costs_its_uncached_cached_and_output_tokens"
+
+[[mutant]]
+name = "mutant_store_price_topup_skipped"
+breaks = "opening a populated database leaves missing default models unpriced"
+package = "bosun-store"
+test = "read::tests::a_database_seeded_before_a_model_existed_gains_its_rows_at_open"
+
+[[mutant]]
+name = "mutant_store_price_topup_overwrites"
+breaks = "the price top-up adds default rows even for models that already have prices"
+package = "bosun-store"
+test = "read::tests::a_model_the_user_priced_is_never_topped_up"

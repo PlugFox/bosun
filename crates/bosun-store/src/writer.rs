@@ -1644,6 +1644,14 @@ fn rate_columns(rates: &Rates) -> Result<RateColumns, Error> {
     })
 }
 
+async fn next_price_version(conn: &mut SqliteConnection) -> Result<i64, Error> {
+    let version =
+        sqlx::query_scalar!(r#"SELECT ifnull(max(version), 0) + 1 AS "v!: i64" FROM price"#)
+            .fetch_one(conn)
+            .await?;
+    Ok(version)
+}
+
 async fn change_price(conn: &mut SqliteConnection, change: &PriceChange) -> Result<(), Error> {
     let threshold = change
         .prompt_threshold
@@ -1676,10 +1684,7 @@ async fn change_price(conn: &mut SqliteConnection, change: &PriceChange) -> Resu
         }
         None => 0,
     };
-    let version =
-        sqlx::query_scalar!(r#"SELECT ifnull(max(version), 0) + 1 AS "v!: i64" FROM price"#)
-            .fetch_one(&mut *conn)
-            .await?;
+    let version = next_price_version(conn).await?;
     let r = rate_columns(&change.rates)?;
     sqlx::query!(
         "INSERT INTO price (version, model, valid_from_ms, valid_to_ms, prompt_threshold,
@@ -1704,29 +1709,49 @@ async fn change_price(conn: &mut SqliteConnection, change: &PriceChange) -> Resu
     Ok(())
 }
 
-/// Fills an empty price table with [`bosun_core::default_table`] as version 1. A table that
-/// has rows is left alone: a price set by the user is never overwritten.
+/// Seeds an empty price table from [`bosun_core::default_table`] as version 1. For a populated
+/// table, adds all default rows of models with no stored row at any version or validity.
+/// The added rows share the next version and keep the existing reference model. The table
+/// is validated before the transaction commits. If every default model is present, no rows
+/// are written and no version is added.
 pub(crate) async fn seed_prices(conn: &mut SqliteConnection) -> Result<(), Error> {
-    let rows = sqlx::query_scalar!(r#"SELECT count(*) AS "n!: i64" FROM price"#)
-        .fetch_one(&mut *conn)
+    // Reserve the write transaction before reading which models and versions exist.
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let models = sqlx::query_scalar!("SELECT DISTINCT model FROM price")
+        .fetch_all(&mut *tx)
         .await?;
-    if rows > 0 {
-        return Ok(());
-    }
+    let empty = models.is_empty();
     let table = default_table();
-    let mut tx = conn.begin().await?;
-    for row in table.rows() {
+    let mut rows = table
+        .rows()
+        .iter()
+        .filter(|row| {
+            // Mutant (`mutant_store_price_topup_skipped`): seed only an empty table.
+            if !empty && bosun_mutant::mutant!("mutant_store_price_topup_skipped") {
+                return false;
+            }
+            // Mutant (`mutant_store_price_topup_overwrites`): add defaults for existing models.
+            !models.contains(&row.model)
+                || bosun_mutant::mutant!("mutant_store_price_topup_overwrites")
+        })
+        .peekable();
+    if rows.peek().is_none() {
+        return tx.commit().await.map_err(Error::from);
+    }
+    let version = next_price_version(&mut tx).await?;
+    for row in rows {
         let threshold = row
             .prompt_threshold
             .map(|t| to_db(t, "prompt threshold"))
             .transpose()?;
         let r = rate_columns(&row.rates)?;
-        let is_reference = row.model == table.reference_model();
+        let is_reference = empty && row.model == table.reference_model();
         sqlx::query!(
             "INSERT INTO price (version, model, valid_from_ms, valid_to_ms, prompt_threshold,
                                 input, cache_write_5m, cache_write_1h, cache_read, output,
                                 is_reference)
-             VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            version,
             row.model,
             row.valid_from_ms,
             row.valid_to_ms,
@@ -1741,6 +1766,7 @@ pub(crate) async fn seed_prices(conn: &mut SqliteConnection) -> Result<(), Error
         .execute(&mut *tx)
         .await?;
     }
+    read::load_price_table(&mut tx).await?;
     tx.commit().await?;
     Ok(())
 }

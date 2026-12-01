@@ -1,5 +1,8 @@
 //! Prices and the bill (#3, "The bill").
 //!
+//! The table holds models from two providers, Claude and Codex. As for any message,
+//! the eqv of a Codex message is its cost divided by the reference model's input rate.
+//!
 //! # Arithmetic
 //!
 //! Every published price is a whole number of micro-dollars per million tokens (the smallest,
@@ -371,15 +374,42 @@ const fn rates(input: u64, cache_read: u64, output: u64) -> Rates {
     }
 }
 
+/// Codex rates in micro-dollars per million tokens. Cache writes count as input at its rate.
+const fn flat(input: u64, cache_read: u64, output: u64) -> Rates {
+    // Mutant (`mutant_core_gpt_cache_write_free`): cache writes cost nothing.
+    let cache_write = if bosun_mutant::mutant!("mutant_core_gpt_cache_write_free") {
+        0
+    } else {
+        input
+    };
+    Rates {
+        input,
+        cache_write_5m: cache_write,
+        cache_write_1h: cache_write,
+        cache_read,
+        output,
+    }
+}
+
 /// The default price table.
 ///
 /// Source: <https://platform.claude.com/docs/en/about-claude/pricing>, "Model pricing",
-/// retrieved 2026-11-23. Standard (global, non-batch, non-fast) API prices. Every row is valid
-/// from the epoch with no end: the page gives no history, and a later price change adds a row
-/// with `valid_from_ms` set and closes the old one.
+/// retrieved 2026-11-23. Standard (global, non-batch, non-fast) API prices.
 ///
 /// Cache reads are 0.1x input except Opus 5.5 and Sonnet 5.5 (0.05x) and Fable 5.1 and 5.2
 /// (0.025x). Haiku 5.5 has a second row for prompts over 100 000 tokens (5x every category).
+///
+/// Codex source: <https://learn.chatgpt.com/docs/pricing>, "Token rates", retrieved 2026-12-01,
+/// Standard speed. The page gives credits per million tokens (input, cached input, output)
+/// in the order of the GPT rows below: 200/10/1000, 50/2.5/250, 50/2.5/250, 25/1.25/125,
+/// 250/25/1250, 50/5/250, and 2.5/0.25/12.5. It also gives dollar rates for GPT-6.2 Astra and
+/// GPT-6.2 Sol, both at 25 credits per dollar. The remaining rows convert credits at that rate.
+/// A subscription pays no dollars per token. These rates make Codex work comparable in eqv
+/// as defined in #3. Only `gpt-6.2-sol` has been seen in a rollout. The other ids use the same
+/// naming form pending rollout verification. A different model name stays unpriced.
+///
+/// Every default row is valid from the epoch with no end. A later price change adds a row
+/// with `valid_from_ms` set and closes the old one.
 ///
 /// # Panics
 ///
@@ -403,6 +433,13 @@ pub fn default_table() -> PriceTable {
             rates(D / 2, D / 20, 5 * D / 2),
         ),
         ("claude-haiku-4-5", None, rates(D, D / 10, 5 * D)),
+        ("gpt-6.2-astra", None, flat(8 * D, 2 * D / 5, 40 * D)),
+        ("gpt-6.2-sol", None, flat(2 * D, D / 10, 10 * D)),
+        ("gpt-6.1-sol", None, flat(2 * D, D / 10, 10 * D)),
+        ("gpt-6.1-terra", None, flat(D, D / 20, 5 * D)),
+        ("gpt-6-astra", None, flat(10 * D, D, 50 * D)),
+        ("gpt-6-sol", None, flat(2 * D, D / 5, 10 * D)),
+        ("gpt-6-luna", None, flat(D / 10, D / 100, D / 2)),
     ];
     let rows = rows
         .into_iter()
@@ -499,6 +536,60 @@ mod tests {
             [100_000, 125_000, 200_000, 10_000, 500_000]
         );
         assert_eq!(t.reference_model(), "claude-opus-5-5");
+    }
+
+    #[test]
+    fn the_gpt_rows_are_the_published_rates() {
+        let t = default_table();
+        // Cents per million tokens for input, cache read and output.
+        for (model, input, cache_read, output) in [
+            ("gpt-6.2-astra", 800, 40, 4000),
+            ("gpt-6.2-sol", 200, 10, 1000),
+            ("gpt-6.1-sol", 200, 10, 1000),
+            ("gpt-6.1-terra", 100, 5, 500),
+            ("gpt-6-astra", 1000, 100, 5000),
+            ("gpt-6-sol", 200, 20, 1000),
+            ("gpt-6-luna", 10, 1, 50),
+        ] {
+            let Pricing::Row(row) = t.select(model, 0, 0) else {
+                panic!("no price for {model}");
+            };
+            let cent = DOLLAR / 100;
+            assert_eq!(
+                row.rates,
+                Rates {
+                    input: input * cent,
+                    cache_write_5m: input * cent,
+                    cache_write_1h: input * cent,
+                    cache_read: cache_read * cent,
+                    output: output * cent,
+                },
+                "{model}"
+            );
+            assert_eq!(
+                (row.valid_from_ms, row.valid_to_ms, row.prompt_threshold),
+                (0, None, None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_codex_message_costs_its_uncached_cached_and_output_tokens() {
+        let t = default_table();
+        let usage = tokens(MTOK, 500_000, 0, 2 * MTOK, 100_000);
+        let cost = t.cost("gpt-6.2-sol", 0, &usage).unwrap();
+        // $2 input + $1 written input + $0.20 cached input + $1 output.
+        assert_eq!(cost.picodollars, 4_200_000_000_000);
+        let opus_input = 4 * DOLLAR;
+        assert_eq!(
+            t.eqv(cost),
+            Eqv {
+                cost: Cost {
+                    picodollars: 1_050_000 * u128::from(opus_input),
+                },
+                reference_input: opus_input,
+            }
+        );
     }
 
     #[test]

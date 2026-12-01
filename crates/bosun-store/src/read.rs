@@ -451,7 +451,11 @@ pub(crate) async fn load_price_table(conn: &mut SqliteConnection) -> Result<Pric
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use bosun_core::default_table;
+    use sqlx::Connection;
+    use sqlx::sqlite::SqliteConnectOptions;
 
     use super::*;
     use crate::writer::tests::{record, source_file, write};
@@ -481,6 +485,92 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(store.reader().price_table().await.unwrap(), default_table());
+        store.close().await.unwrap();
+    }
+
+    async fn price_fixture(path: &Path) -> SqliteConnection {
+        let store = Store::open(path, Options::default()).await.unwrap();
+        store.close().await.unwrap();
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_database_seeded_before_a_model_existed_gains_its_rows_at_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bosun.db");
+        let mut conn = price_fixture(&path).await;
+        sqlx::query("DELETE FROM price WHERE model LIKE 'gpt-%'")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+
+        // The first reopen adds the GPT rows. The second sees the same rows and version.
+        let defaults = default_table();
+        for _ in 0..2 {
+            let store = Store::open(&path, Options::default()).await.unwrap();
+            assert_eq!(store.reader().price_table().await.unwrap(), defaults);
+            let versions: Vec<i64> =
+                sqlx::query_scalar("SELECT DISTINCT version FROM price WHERE model LIKE 'gpt-%'")
+                    .fetch_all(store.reader().pool())
+                    .await
+                    .unwrap();
+            assert_eq!(versions, [2]);
+            store.close().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_the_user_priced_is_never_topped_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bosun.db");
+        let mut conn = price_fixture(&path).await;
+        // A closed row with a threshold could coexist with a default row for all prompts.
+        sqlx::raw_sql(
+            "DELETE FROM price WHERE is_reference = 0;
+             UPDATE price SET model = 'user-reference' WHERE is_reference = 1;
+             INSERT INTO price (version, model, valid_from_ms, valid_to_ms, prompt_threshold,
+                                input, cache_write_5m, cache_write_1h, cache_read, output)
+             VALUES (4, 'gpt-6.2-sol', 1000, 2000, 100000, 3000000, 3000000, 3000000,
+                     200000, 12000000);",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+
+        let store = Store::open(&path, Options::default()).await.unwrap();
+        let table = store.reader().price_table().await.unwrap();
+        assert_eq!(table.reference_model(), "user-reference");
+        let model_rows: Vec<_> = table
+            .rows()
+            .iter()
+            .filter(|row| row.model == "gpt-6.2-sol")
+            .collect();
+        assert_eq!(
+            model_rows,
+            [&PriceRow {
+                model: "gpt-6.2-sol".to_owned(),
+                valid_from_ms: 1_000,
+                valid_to_ms: Some(2_000),
+                prompt_threshold: Some(100_000),
+                rates: Rates {
+                    input: 3_000_000,
+                    cache_write_5m: 3_000_000,
+                    cache_write_1h: 3_000_000,
+                    cache_read: 200_000,
+                    output: 12_000_000,
+                },
+            }]
+        );
+        let versions: Vec<i64> =
+            sqlx::query_scalar("SELECT DISTINCT version FROM price ORDER BY version")
+                .fetch_all(store.reader().pool())
+                .await
+                .unwrap();
+        assert_eq!(versions, [1, 4, 5]);
         store.close().await.unwrap();
     }
 

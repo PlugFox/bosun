@@ -111,9 +111,7 @@ impl Loop {
         let on_board: BTreeSet<u64> = changes.cards.iter().map(|c| c.id.0).collect();
         let mut cards = Vec::new();
         let mut bounced = Vec::new();
-        // The provider of each claimable Ready card (#299): its account's holds are checked
-        // before it is claimed.
-        let mut providers: BTreeMap<ItemId, String> = BTreeMap::new();
+        let mut providers: BTreeMap<ItemId, Vec<String>> = BTreeMap::new();
         for card in &changes.cards {
             let id = item_id(&repo_name, card.id);
             let free = stored.get(&id).is_none_or(|s| s.item.state == State::Ready);
@@ -124,23 +122,23 @@ impl Loop {
             } else {
                 None
             };
-            if let Some(linted) = &linted
-                && !linted.claimable
-            {
-                bounced.push((card.clone(), linted.findings.clone()));
-                continue;
-            }
-            if let Some(linted) = &linted {
+            let blockers = if let Some(linted) = linted {
+                if !linted.claimable {
+                    bounced.push((card.clone(), linted.findings));
+                    continue;
+                }
                 // Mutant (`mutant_loop_hold_before_provider`): the holds are checked for the
                 // default provider, whatever the card's.
-                let provider = if bosun_mutant::mutant!("mutant_loop_hold_before_provider") {
-                    super::DEFAULT_PROVIDER.to_owned()
+                let candidates = if bosun_mutant::mutant!("mutant_loop_hold_before_provider") {
+                    vec![super::DEFAULT_PROVIDER.to_owned()]
                 } else {
-                    linted.provider.clone()
+                    linted.candidates.into_iter().map(|c| c.provider).collect()
                 };
-                providers.insert(id.clone(), provider);
-            }
-            let blockers = linted.map_or_else(|| card.blocked_by.clone(), |l| l.blockers);
+                providers.insert(id.clone(), candidates);
+                linted.blockers
+            } else {
+                card.blocked_by.clone()
+            };
             cards.push(bosun_core::Card {
                 item: id,
                 repo: repo_name.clone(),
@@ -161,13 +159,10 @@ impl Loop {
             .map(|s| s.item.id.clone())
             .collect();
         let now = self.shared.deps.clock.wall_ms();
-        // The accounts that hold the repository are those of its Ready cards' providers; a card
-        // whose provider is held while another's is not waits, and the next one is claimed.
-        self.shared
-            .deps
-            .control
-            .set_providers(&repo_name, providers.values().cloned().collect());
-        let mut plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
+        let control = &self.shared.deps.control;
+        control.set_providers(&repo_name, providers.values().flatten().cloned().collect());
+        let plan_gates = self.plan_gates(now);
+        let mut plan = bosun_core::plan(&cards, &satisfied, &plan_gates, now);
         let held = self.held_by_provider(&providers, now);
         if !held.is_empty() {
             for card in &mut cards {
@@ -175,7 +170,7 @@ impl Loop {
                     card.ready = false;
                 }
             }
-            plan.claim = bosun_core::plan(&cards, &satisfied, &self.gates(now), now).claim;
+            plan.claim = bosun_core::plan(&cards, &satisfied, &plan_gates, now).claim;
         }
         // Published before the bounces below are written, so a Needs-you comment rendered for
         // one of them already names the cards waiting on it (the bounces change no blocker's
@@ -245,8 +240,8 @@ impl Loop {
                 .deps
                 .blockers
                 .set_probing(&repo_name, Vec::new());
-            // Not drained while a card waits on its provider's account.
-            if self.gates(now).hold(&repo_name, now).is_none() && held.is_empty() {
+            // Not drained while a card waits on its candidates' accounts.
+            if held.is_empty() && self.gates(now).hold(&repo_name, now).is_none() {
                 self.ready_drained().await;
             }
             return;
@@ -313,7 +308,7 @@ impl Loop {
             let again = if bosun_mutant::mutant!("mutant_loop_probe_holds_the_repository") {
                 None
             } else {
-                let plan = bosun_core::plan(&cards, &satisfied, &self.gates(now), now);
+                let plan = bosun_core::plan(&cards, &satisfied, &self.plan_gates(now), now);
                 plan.claim.first().and_then(|n| {
                     changes
                         .cards
@@ -472,22 +467,40 @@ impl Loop {
         true
     }
 
-    /// The cards of `providers` (each card's provider) whose provider's account holds them at
-    /// `now`, while the repository itself is not held (#299): with cards of several providers,
-    /// a held one waits and another is claimed. Empty when the repository is held, which holds
-    /// every card already.
-    fn held_by_provider(&self, providers: &BTreeMap<ItemId, String>, now: i64) -> BTreeSet<ItemId> {
+    /// Repository-wide gates for the plan. The limit and reserve are checked per card in
+    /// [`Loop::held_by_provider`].
+    fn plan_gates(&self, now: i64) -> bosun_core::Gates {
+        bosun_core::Gates {
+            limit_until_ms: None,
+            reserve: false,
+            ..self.gates(now)
+        }
+    }
+
+    /// The cards for which every candidate is held at `now`.
+    fn held_by_provider(
+        &self,
+        providers: &BTreeMap<ItemId, Vec<String>>,
+        now: i64,
+    ) -> BTreeSet<ItemId> {
         let repo = &self.shared.options.repo;
         let Some(identity) = self.identity_name() else {
             return BTreeSet::new();
         };
-        if self.gates(now).hold(repo, now).is_some() {
-            return BTreeSet::new();
-        }
         let control = &self.shared.deps.control;
         providers
             .iter()
-            .filter(|(_, provider)| control.hold_of(&identity, repo, provider, now).is_some())
+            .filter(|(_, candidates)| {
+                !candidates.iter().enumerate().any(|(index, provider)| {
+                    // Mutant (`mutant_loop_held_by_first_candidate`): only the first can be free.
+                    // Mutant (`mutant_loop_fallback_ignores_holds`): fallbacks are always free.
+                    if index > 0 && bosun_mutant::mutant!("mutant_loop_held_by_first_candidate") {
+                        return false;
+                    }
+                    (index > 0 && bosun_mutant::mutant!("mutant_loop_fallback_ignores_holds"))
+                        || super::provider::is_free(control, &identity, repo, provider, now)
+                })
+            })
             .map(|(item, _)| item.clone())
             .collect()
     }
@@ -561,10 +574,13 @@ impl Loop {
                 .iter()
                 .map(|f| format!("{}: {}", f.severity, f.message))
                 .collect(),
-            provider: checked.settings.map_or_else(
+            provider: checked.settings.as_ref().map_or_else(
                 || super::DEFAULT_PROVIDER.to_owned(),
-                |settings| settings.provider.value,
+                |settings| settings.provider.value.clone(),
             ),
+            candidates: checked
+                .settings
+                .map_or_else(Vec::new, |settings| settings.candidates),
             blockers: lint
                 .contract
                 .as_ref()

@@ -66,6 +66,25 @@ impl World {
         Self::with_queue(extra, false).await
     }
 
+    async fn with_codex_presets(presets: &str) -> Self {
+        let world = Self::new().await;
+        let home = world.dir.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let text = std::fs::read_to_string(world.dir.path().join("config.toml"))
+            .unwrap()
+            .replace(
+                "[identity.a]\n",
+                &format!("[identity.a]\ncodex_home = '{}'\n", home.display()),
+            );
+        let mut config =
+            bosun_config::parse(&format!("{text}\n{presets}"), &SystemProbe::new()).unwrap();
+        config.repos.get_mut("alpha").unwrap().worktree = Some(bosun_config::Worktree::at(
+            world.dir.path().join("worktrees"),
+        ));
+        world.reload(config).await;
+        world
+    }
+
     fn config(&self) -> bosun_config::Config {
         bosun_config::load(&self.dir.path().join("config.toml"), &SystemProbe::new()).unwrap()
     }
@@ -452,6 +471,90 @@ async fn queue_explain_names_each_setting_and_its_source() {
                 {"key": "landing", "value": "local", "source": "`repo.alpha.landing.mode`"}
             ]
         })
+    );
+    world.close().await;
+}
+
+#[tokio::test]
+async fn queue_explain_says_which_candidate_runs_now() {
+    let mut world = World::with_codex_presets(
+        "[identity.a.preset.night]\nprovider = 'codex'\nmodel = 'gpt'\nfallback = ['deep']\n\
+         [identity.a.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\n",
+    )
+    .await;
+    world
+        .state
+        .runners
+        .providers
+        .insert("codex".to_owned(), PathBuf::from("fake-codex"));
+    let mut cards = world.cards("alpha");
+    cards[0].labels.push("night".into());
+    world.board("alpha", &cards);
+
+    let params = json!({"identity": "a", "repo": "alpha", "card": 1});
+    let reset = crate::executor::now_ms() + 3_600_000;
+    for (held, value, source) in [
+        (None, "night (codex, gpt)", "the card's preset"),
+        (
+            Some("codex"),
+            "deep (claude, opus)",
+            "the first candidate whose account is free",
+        ),
+        (
+            Some("claude"),
+            "night (codex, gpt)",
+            "every candidate's account is held",
+        ),
+    ] {
+        if let Some(provider) = held {
+            world.state.control.set_limit("a", provider, reset);
+        }
+        let explain = world.ok("queue.explain", params.clone()).await;
+        assert_eq!(explain["claimable"], true, "{explain}");
+        let rows = explain["settings"].as_array().unwrap();
+        let fallback = rows
+            .iter()
+            .position(|row| row["key"] == "fallback")
+            .unwrap();
+        assert_eq!(rows[fallback]["value"], "deep (claude, opus)");
+        assert_eq!(
+            rows[fallback + 1],
+            json!({"key": "runs-now", "value": value, "source": source})
+        );
+    }
+    world.close().await;
+}
+
+#[tokio::test]
+async fn queue_explain_warns_about_a_refused_fallback() {
+    let world = World::with_codex_presets(
+        "[identity.a.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\nfallback = ['night']\n\
+         [identity.a.preset.night]\nprovider = 'codex'\nmodel = 'gpt'\n",
+    )
+    .await;
+    let mut cards = world.cards("alpha");
+    cards[0].labels.push("deep".into());
+    world.board("alpha", &cards);
+
+    let explain = world
+        .ok(
+            "queue.explain",
+            json!({"identity": "a", "repo": "alpha", "card": 1}),
+        )
+        .await;
+    assert_eq!(explain["claimable"], true, "{explain}");
+    let findings = explain["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0]["severity"], "warning");
+    let message = findings[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("fallback preset `night`") && message.contains("was not found on PATH"),
+        "{message}"
+    );
+    let rows = explain["settings"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row["key"] != "fallback" && row["key"] != "runs-now")
     );
     world.close().await;
 }

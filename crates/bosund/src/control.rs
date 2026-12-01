@@ -18,15 +18,12 @@
 //!
 //! # Holds per provider
 //!
-//! An account is an identity and a provider, and its limit and reserve hold only the cards that
-//! run under that provider (#299; a card's provider is resolved before its claim,
-//! `executor::provider`). Each loop records the providers of its Ready cards
-//! ([`Control::set_providers`]). A repository whose Ready cards are all of one provider (every
-//! repository with no card naming another, as before #299: the default `claude`) is held by
-//! that account as a whole, which `status` and the overview show. With several providers the
-//! repository is held only while every one of their accounts is; otherwise the loop skips a
-//! card whose provider is held ([`Control::hold_of`]) and claims the next eligible one. The
-//! item in flight is held by its own provider's account.
+//! An account is an identity and a provider. Its limit and reserve hold that provider's
+//! candidates ([`Control::hold_of`]). Each loop records the union of its Ready cards'
+//! candidate providers ([`Control::set_providers`]). The repository is held as a whole only
+//! while all of those accounts are held, as shown by `status` and the overview. The loop skips
+//! a card when all its candidates are held. A claim takes the first free candidate in preset
+//! order, and the item in flight is held by that provider's account.
 //!
 //! # The kill switch and board writes
 //!
@@ -107,7 +104,7 @@ fn reserve_held(
 /// limit and the reserve of the one provider, as they are; of several, they hold the
 /// repository only while every provider's account is held (a limit when each is held by its
 /// limit, until the earliest reset; else the reserve). While one of them is free, the
-/// repository is not held, and its loop skips the cards of a held provider.
+/// repository is not held, and its loop skips cards with no free candidate.
 fn account_gates(
     flags: &Flags,
     identity: &str,

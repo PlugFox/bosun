@@ -751,7 +751,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     file.flush()
 }
 
-/// What the sessions of a claim ask for (#9): resolved once at claim ([`session_asked`]) and
+/// What the sessions of a claim ask for (#9): resolved once at claim and
 /// stored with the claim's snapshot row, so every attempt and session of the claim, a resume
 /// after a daemon restart included, asks for the same model and effort, under the same
 /// provider (#299).
@@ -761,25 +761,41 @@ pub(crate) struct Asked {
     pub(crate) provider: String,
     /// The preset the sessions run with; `None` when none applies.
     pub(crate) preset: Option<String>,
+    /// The card's first preset, recorded when the claim chose a fallback.
+    pub(crate) first: Option<String>,
     /// The model (`--model`).
     pub(crate) model: Option<String>,
     /// The effort level (`--effort`); `None`: no flag is passed.
     pub(crate) effort: Option<String>,
 }
 
-/// What the sessions of a card ask for, using [the card settings][bosun_config::settings].
+impl Asked {
+    pub(super) fn from_candidate(
+        candidate: bosun_config::settings::Candidate,
+        first: Option<String>,
+    ) -> Self {
+        Self {
+            provider: candidate.provider,
+            preset: candidate.preset,
+            first,
+            model: candidate.model,
+            effort: candidate.effort,
+        }
+    }
+}
+
+/// What the first candidate asks for, using [the card settings][bosun_config::settings].
 pub(crate) fn session_asked(
     contract: &bosun_queue::Contract,
     labels: &[String],
     place: Place<'_>,
 ) -> Asked {
-    let settings = settings_of(contract, labels, place);
-    Asked {
-        provider: settings.provider.value,
-        preset: settings.preset.map(|preset| preset.value),
-        model: settings.model.value,
-        effort: settings.effort.value,
-    }
+    let first = settings_of(contract, labels, place)
+        .candidates
+        .into_iter()
+        .next()
+        .expect("settings have a first candidate");
+    Asked::from_candidate(first, None)
 }
 
 pub(crate) fn settings_place<'a>(
@@ -2616,6 +2632,7 @@ mod tests {
         Asked {
             provider: "claude".to_owned(),
             preset: preset.map(str::to_owned),
+            first: None,
             model: Some(model.to_owned()),
             effort: Some(effort.to_owned()),
         }
@@ -2708,7 +2725,10 @@ mod tests {
     fn the_asked_model_and_effort_survive_the_snapshot_row() {
         use super::super::claim::{asked_from_json, contract_json};
         let contract = bosun_queue::Contract::parse_block("verdict = 'true'\n").unwrap();
-        let with = asked(Some("high"), "fable", "xhigh");
+        let with = Asked {
+            first: Some("medium".to_owned()),
+            ..asked(Some("high"), "fable", "xhigh")
+        };
         assert_eq!(
             asked_from_json(&contract_json(&contract, &with)),
             Some(with)
@@ -2716,18 +2736,24 @@ mod tests {
         let without = Asked {
             provider: "codex".to_owned(),
             preset: None,
+            first: None,
             model: Some("opus".to_owned()),
             effort: None,
         };
+        let json = contract_json(&contract, &without);
+        let stored = serde_json::from_str::<serde_json::Value>(&json).unwrap();
+        assert_eq!(stored.get("preset_first"), Some(&serde_json::Value::Null));
+        assert_eq!(asked_from_json(&json), Some(without));
         assert_eq!(
-            asked_from_json(&contract_json(&contract, &without)),
-            Some(without)
-        );
-        assert_eq!(
-            asked_from_json(r#"{"verdict":"true","preset":null,"session_model":"opus"}"#)
-                .map(|a| a.provider),
-            Some("claude".to_owned()),
-            "a row written before the provider"
+            asked_from_json(r#"{"verdict":"true","preset":null,"session_model":"opus"}"#),
+            Some(Asked {
+                provider: "claude".to_owned(),
+                preset: None,
+                first: None,
+                model: Some("opus".to_owned()),
+                effort: None,
+            }),
+            "a row written before the provider and the first preset"
         );
         assert_eq!(
             asked_from_json(r#"{"verdict":"true","model":null,"session_model":"opus"}"#),

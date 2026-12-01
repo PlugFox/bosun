@@ -2,6 +2,8 @@
 //!
 //! A card's sessions run under one provider, resolved at claim with the
 //! [card settings][bosun_config::settings] and kept in the snapshot row's `session_provider`.
+//! The claim chooses the first candidate whose account is free. Provider lint refuses the card
+//! if its first candidate cannot run here and drops refused fallbacks with a warning.
 //! Lint refuses a card whose preset and `runner` name different providers. The refusal names
 //! both providers and lists the identity's presets for the card's `runner` ([`refusal`]).
 //!
@@ -10,9 +12,7 @@
 //! [`CodexRunner`] over [`Runners::codex`] (`codex` as found on `PATH` when the daemon
 //! started) with the claim's identity's `codex_home`. The spawn, the resume and the re-attach
 //! after a restart all go through them with the claim's provider, so a claim keeps the runner
-//! it started with. A provider without a runner refuses its card where a lint refusal goes,
-//! never spawned ([`refusal`]); a program that was not found is the agent CLI's own fast death
-//! at spawn, as a missing `claude` is.
+//! it started with. A provider without a runner refuses its candidate ([`refusal`]).
 //!
 //! # Codex cards
 //!
@@ -31,7 +31,7 @@
 //! `gh_config_dir`; nothing here enforces it.
 //!
 //! The account holds (the window limit and the reserve, `crate::control`) are per identity and
-//! provider: a held provider holds only its own cards (`Loop::plan_and_claim` skips them).
+//! provider. `Loop::plan_and_claim` skips a card while all its candidates are held.
 //! The identity's own `codex_home` supplies its rollouts, including interactive Codex sessions
 //! (interactive windows, as for a person's Claude sessions). A Codex card's eqv budget is
 //! enforced from its rollout, which the tailer reads within its debounce or at the next
@@ -65,6 +65,7 @@ use bosun_runner::{
 
 use super::Options;
 use super::session::settings_of;
+use crate::control::Control;
 
 pub(crate) use bosun_config::settings::DEFAULT_PROVIDER;
 
@@ -208,40 +209,73 @@ pub(crate) struct CardLint {
     pub(crate) claimable: bool,
     pub(crate) findings: Vec<LintFinding>,
     pub(crate) settings: Option<Settings>,
+    /// The resolved preset declares a fallback, even if the card pins itself to that preset.
+    pub(crate) fallback_configured: bool,
 }
 
-/// Completes [the static lint][super::static_lint] for the loop and the API. Provider checks
-/// use the same resolved settings that the API explains, and append their refusal after the
-/// static findings. Only a card with a parsed contract has settings.
+/// Completes [the static lint][super::static_lint] for the loop, the claim and the API. A
+/// refusal of the first candidate refuses the card. A refused fallback is warned about and
+/// removed from the resolved settings. Only a card with a parsed contract has settings.
 pub(crate) fn card_lint(card: &Card, lint: &Lint, place: Place<'_>, runners: &Runners) -> CardLint {
-    let settings = lint
-        .contract
-        .as_ref()
-        .map(|contract| settings_of(contract, &card.labels, place.settings));
-    let refusal = lint
-        .contract
-        .as_ref()
-        .zip(settings.as_ref())
-        .and_then(|(contract, settings)| {
-            refusal(
-                &settings.provider.value,
-                settings.preset.as_ref().map(|preset| preset.value.as_str()),
+    let mut claimable = lint.claimable();
+    let mut findings = static_findings(lint);
+    let settings = lint.contract.as_ref().map(|contract| {
+        let mut settings = settings_of(contract, &card.labels, place.settings);
+        let mut index = 0;
+        settings.candidates.retain(|candidate| {
+            let first = index == 0;
+            index += 1;
+            let Some(reason) = refusal(
+                &candidate.provider,
+                candidate.preset.as_deref(),
                 contract,
                 runners,
                 place,
-            )
+            ) else {
+                return true;
+            };
+            if first {
+                claimable = false;
+                findings.push(LintFinding {
+                    severity: "error".to_owned(),
+                    message: reason,
+                });
+            } else {
+                let preset = candidate
+                    .preset
+                    .as_deref()
+                    .expect("a fallback names a preset");
+                findings.push(LintFinding {
+                    severity: "warning".to_owned(),
+                    message: format!("the fallback preset `{preset}` cannot run here: {reason}"),
+                });
+            }
+            first
         });
-    let claimable = lint.claimable() && refusal.is_none();
-    let mut findings = static_findings(lint);
-    findings.extend(refusal.map(|reason| LintFinding {
-        severity: "error".to_owned(),
-        message: reason,
-    }));
+        settings
+    });
+    let fallback_configured = settings
+        .as_ref()
+        .and_then(|settings| settings.preset.as_ref())
+        .and_then(|preset| place.settings.presets.get(&preset.value))
+        .is_some_and(|preset| !preset.fallback.is_empty());
     CardLint {
         claimable,
         findings,
         settings,
+        fallback_configured,
     }
+}
+
+/// Whether an account is available for a candidate at this point in the plan or claim.
+pub(crate) fn is_free(
+    control: &Control,
+    identity: &str,
+    repo: &str,
+    provider: &str,
+    now: i64,
+) -> bool {
+    control.hold_of(identity, repo, provider, now).is_none()
 }
 
 /// The static findings in check order, with severity and message as separate fields.
@@ -268,7 +302,7 @@ pub(crate) fn static_findings(lint: &Lint) -> Vec<LintFinding> {
 /// Why a card whose sessions ask for `provider` and `preset` cannot be claimed in `place`: its
 /// preset and its `runner` name two providers, a Codex card's own refusal
 /// ([`codex_refusal`]), or its provider has no runner. `None`: it can.
-pub(crate) fn refusal(
+fn refusal(
     provider: &str,
     preset: Option<&str>,
     contract: &Contract,

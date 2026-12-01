@@ -720,9 +720,10 @@ struct Linted {
     blockers: Vec<bosun_queue::ItemId>,
     /// The contract's `needs`: what the probes before a claim are of (#8).
     needs: Vec<String>,
-    /// The provider the card's sessions would run under ([`provider::of_card`]): what its
-    /// account holds are checked for before a claim (#299).
+    /// The first candidate's provider, used until the claim resolves its own provider.
     provider: String,
+    /// The candidates left after provider lint, in preset order.
+    candidates: Vec<bosun_config::settings::Candidate>,
 }
 
 /// Why a loop ended ([`Loop::run_to_end`]).

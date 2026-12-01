@@ -1,6 +1,5 @@
-//! The provider of a claim (#299): a card runs under its preset's provider (else its `runner`,
-//! else `claude`), with that provider's runner and program, under that provider's account
-//! holds, and a recovered claim keeps it.
+//! The provider of a claim (#299): a card runs under the first candidate whose account is
+//! free, with that provider's runner, program and holds, and a recovered claim keeps it.
 //!
 //! The scenes never run the real `codex`: they serve the provider `codex` through the
 //! harness's own mapping ([`Scene::providers`], [`Scene::agent_of`]), which wins over the
@@ -21,7 +20,7 @@
 //! `session_id`, [`REPORTED`] in the scene's own lines) is the provider's, kept on the run row
 //! and resumed by, while bosun's own id names the session's files and trailer.
 
-use super::effort::{flag_of, report_of, run_to_done};
+use super::effort::{flag_of, id, report_of, run_to_done};
 use super::shim::{LIMIT, Reap, causes, processes};
 use super::*;
 
@@ -52,6 +51,134 @@ fn labelled(n: u64, labels: &[&str]) -> Card {
     let mut card = card(n, "Card", &format!("test -f file{n}.txt"), "Item.");
     card.labels = labels.iter().map(|&l| l.to_owned()).collect();
     card
+}
+
+/// `night` runs under the fake Codex provider and can fall back to Claude's `deep` preset.
+async fn with_fallback() -> Scene {
+    let mut scene = Scene::with_worktrees(None).await;
+    with_codex(&mut scene, true);
+    let mut config = two_providers(&scene);
+    config.push_str(
+        "\n[identity.test.preset.night]\nprovider = 'codex'\nmodel = 'gpt'\nfallback = ['deep']\n\
+         \n[identity.test.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\n",
+    );
+    std::fs::write(&scene.config_path, config).unwrap();
+    scene
+}
+
+/// The hold sends one claim to `deep`. A later claim has the original `night` settings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_runs_with_its_fallback_while_its_presets_account_is_held() {
+    let scene = with_fallback().await;
+    scene
+        .control
+        .set_limit("test", "codex", scene.clock.wall_ms() + 3_600_000);
+    scene.write_board(&[labelled(1, &["night"])]);
+    for n in [1, 2] {
+        scene.script(
+            n,
+            &[
+                format!("argv {}", scene.path(&format!("argv{n}")).display()),
+                format!("commit file{n}.txt x"),
+            ],
+        );
+    }
+    let (task, watcher) = scene.start(None);
+    let mut state = None;
+    wait_for("the fallback card to finish", LIMIT, async || {
+        state = scene.state(1).await;
+        terminal(state) || matches!(state, Some(State::Parked(_)))
+    })
+    .await;
+    assert_eq!(state, Some(State::Done(Outcome::Pass)));
+    drained(&scene).await;
+    assert_eq!(flag_of(&scene, 1, "--fake-provider"), None);
+    assert_eq!(flag_of(&scene, 1, "--model").as_deref(), Some("opus"));
+    assert!(report_of(&scene, 1).contains("preset `deep`"));
+
+    scene.clock.advance(Duration::from_hours(2));
+    let mut cards = scene.cards();
+    cards.push(labelled(2, &["night"]));
+    scene.write_board(&cards);
+    assert_eq!(ended(&scene, 2, LIMIT).await, State::Done(Outcome::Pass));
+    task.abort();
+    watcher.abort();
+    assert_eq!(
+        flag_of(&scene, 2, "--fake-provider").as_deref(),
+        Some("codex")
+    );
+    for (n, provider, preset, first) in [
+        (1, "claude", "deep", serde_json::json!("night")),
+        (2, "codex", "night", serde_json::Value::Null),
+    ] {
+        let runs = scene.runs(n).await;
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].provider, provider);
+        let reader = scene.store.reader();
+        let attempts = reader.attempts(&id(n)).await.unwrap();
+        assert_eq!(attempts[0].preset.as_deref(), Some(preset));
+        let snapshot = reader.snapshot(&id(n)).await.unwrap().unwrap();
+        let contract: serde_json::Value = serde_json::from_str(&snapshot.contract_json).unwrap();
+        assert_eq!(contract.get("preset_first"), Some(&first));
+    }
+}
+
+/// Neither account can run the card until the Claude account's earlier reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_waits_when_every_candidate_is_held() {
+    let scene = with_fallback().await;
+    let now = scene.clock.wall_ms();
+    scene.control.set_limit("test", "codex", now + 3_600_000);
+    scene.control.set_limit("test", "claude", now + 600_000);
+    scene.write_board(&[labelled(1, &["night"])]);
+    let (options, deps) = scene.options_and_deps(None, scene.queue());
+    let (_config, rx) = watch::channel(Arc::new(scene.config()));
+    let mut executor = Loop::new(options, deps, rx);
+    for _ in 0..20 {
+        executor.schedule().await;
+        let state = scene.state(1).await;
+        assert!(matches!(state, None | Some(State::Ready)), "{state:?}");
+    }
+    assert_eq!(scene.cards()[0].column, Column::Ready);
+    assert_eq!(scene.runs(1).await, Vec::new());
+    assert_eq!(scene.spawner.shimmed.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        scene.control.gates("test", "demo", now).limit_until_ms,
+        Some(now + 600_000)
+    );
+    drop(executor);
+
+    scene.clock.advance(Duration::from_mins(20));
+    scene.script(1, &["commit file1.txt x".to_owned()]);
+    let (task, watcher) = scene.start(None);
+    assert_eq!(ended(&scene, 1, LIMIT).await, State::Done(Outcome::Pass));
+    task.abort();
+    watcher.abort();
+    assert_eq!(scene.runs(1).await[0].provider, "claude");
+    let attempts = scene.store.reader().attempts(&id(1)).await.unwrap();
+    assert_eq!(attempts[0].preset.as_deref(), Some("deep"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_that_names_its_model_does_not_fall_back() {
+    let scene = with_fallback().await;
+    scene
+        .control
+        .set_limit("test", "codex", scene.clock.wall_ms() + 3_600_000);
+    let mut pinned = labelled(1, &["night"]);
+    pinned.body = pinned
+        .body
+        .replace("verdict = ", "model = 'gpt-test'\nverdict = ");
+    scene.write_board(&[pinned, labelled(2, &[])]);
+    scene.script(2, &["commit file2.txt x".to_owned()]);
+    let (task, watcher) = scene.start(None);
+    assert_eq!(ended(&scene, 2, LIMIT).await, State::Done(Outcome::Pass));
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(scene.cards()[0].column, Column::Ready);
+    assert_eq!(scene.runs(1).await, Vec::new());
+    assert_eq!(scene.runs(2).await[0].provider, "claude");
 }
 
 /// The actual Codex runner reads a missing prompt. The daemon records the path in the crash
@@ -258,6 +385,73 @@ async fn a_recovered_claim_reattaches_with_its_provider() {
     let runs = scene.runs(1).await;
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].provider, "codex");
+}
+
+/// The first account becomes free while the daemon is down. The recovered item re-attaches
+/// its fallback session and resumes it with the same provider and model after a limit exit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recovered_claim_keeps_its_fallback() {
+    let scene = with_fallback().await;
+    scene
+        .control
+        .set_limit("test", "codex", scene.clock.wall_ms() + 3_600_000);
+    let p = |name: &str| scene.path(name).display().to_string();
+    let limit = limit_stream(&scene, "limit.jsonl", None);
+    scene.write_board(&[labelled(1, &["night"])]);
+    scene.script(
+        1,
+        &[
+            format!("argv {}", p("argv1")),
+            format!("write {} started", p("started")),
+            format!("wait {}", p("release")),
+            format!("once {} replay {limit}", p("limited")),
+            format!("once {} exit 1", p("exited")),
+            "commit file1.txt resumed-commit".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    wait_file(&scene.path("started")).await;
+    let mut row = None;
+    wait_for("the shim's row with its pid", LIMIT, async || {
+        row = processes(&scene, 1).await.into_iter().next();
+        row.as_ref().is_some_and(|r| r.pid != 0)
+    })
+    .await;
+    let record = bosun_proc::shim::Record::read(Path::new(&row.unwrap().record_path)).unwrap();
+    let _reap = Reap(record.child);
+    assert_eq!(scene.runs(1).await[0].provider, "claude");
+
+    watcher.abort();
+    let _ = watcher.await;
+    tokio::time::timeout(LIMIT, task)
+        .await
+        .expect("the loop ends at the stop")
+        .unwrap();
+    scene.clock.advance(Duration::from_hours(2));
+    let (task, watcher) = scene.start(None);
+    wait_for("the fallback session to re-attach", LIMIT, async || {
+        scene.state(1).await == Some(State::Running)
+            && causes(&scene, 1).await.iter().any(|c| c == "reattached")
+    })
+    .await;
+    assert_eq!(scene.spawner.shimmed.load(Ordering::SeqCst), 1);
+    std::fs::write(scene.path("release"), "").unwrap();
+    assert_eq!(ended(&scene, 1, LIMIT).await, State::Done(Outcome::Pass));
+    task.abort();
+    watcher.abort();
+
+    let runs = scene.runs(1).await;
+    assert_eq!(
+        modes(&runs),
+        [(1, SpawnMode::Fresh), (1, SpawnMode::Resume)]
+    );
+    assert!(runs.iter().all(|r| r.provider == "claude"), "{runs:?}");
+    assert_eq!(flag_of(&scene, 1, "--fake-provider"), None);
+    assert_eq!(flag_of(&scene, 1, "--model").as_deref(), Some("opus"));
+    assert_eq!(
+        flag_of(&scene, 1, "--resume").as_deref(),
+        Some(runs[0].session_key.as_str())
+    );
 }
 
 /// No runner serves `codex` here (no test provider, no `codex` program). Card 1 is labelled

@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bosun_config::settings::Settings;
 use bosun_config::{Config, Identity, Place, Repo};
 use bosun_core::ItemId;
 use bosun_git::{Base, Git, GitConfig};
@@ -190,28 +191,26 @@ pub(crate) async fn claim(
     })
     .await;
     drop(lint_span);
-    if !lint.claimable() {
-        return ClaimOutcome::Lint(lint.findings.iter().map(ToString::to_string).collect());
-    }
-    // What its sessions ask for (#9), from the card as the claim re-read it: lint has just
-    // refused two preset labels, so at most one names a preset.
-    let asked = session::session_asked(&snapshot.contract, &card.labels, place);
-    // Its provider has a runner here, its preset and `runner` agree, and a Codex card's
-    // repository and identity can run it (#299): refused where a lint refusal goes, never
-    // spawned, so Codex never runs in the user's own checkout.
-    let place = super::provider::Place {
-        settings: place,
-        has_codex_home: identity.codex_home.is_some(),
-    };
-    if let Some(reason) = super::provider::refusal(
-        &asked.provider,
-        asked.preset.as_deref(),
-        &snapshot.contract,
+    let checked = super::provider::card_lint(
+        &card,
+        &lint,
+        super::provider::Place {
+            settings: place,
+            has_codex_home: identity.codex_home.is_some(),
+        },
         &shared.options.runners,
-        place,
-    ) {
-        return ClaimOutcome::Lint(vec![format!("error: {reason}")]);
+    );
+    if !checked.claimable {
+        return ClaimOutcome::Lint(
+            checked
+                .findings
+                .into_iter()
+                .map(|f| format!("{}: {}", f.severity, f.message))
+                .collect(),
+        );
     }
+    let settings = checked.settings.expect("a claimable card has settings");
+    let asked = choose_asked(shared, &repo.identity, item, settings);
 
     // Worktree mode (#8, E19): the item's leases, then its worktree off the daemon's clone;
     // else the checkout.
@@ -619,11 +618,47 @@ async fn base_verdict(
     }
 }
 
+/// Chooses the sessions' settings against the holds at claim time. If a hold arrived since
+/// the plan and all candidates are now held, the first candidate's session will park.
+fn choose_asked(
+    shared: &Shared,
+    identity: &str,
+    item: &ItemId,
+    mut settings: Settings,
+) -> session::Asked {
+    let repo = &shared.options.repo;
+    let control = &shared.deps.control;
+    let now = shared.deps.clock.wall_ms();
+    let choice = settings.choose(&|candidate| {
+        // Mutant (`mutant_loop_fallback_never_chosen`): the first candidate counts as free.
+        bosun_mutant::mutant!("mutant_loop_fallback_never_chosen")
+            || super::provider::is_free(control, identity, repo, &candidate.provider, now)
+    });
+    let first = if choice.index == 0 {
+        None
+    } else {
+        let first = &settings.candidates[0];
+        let chosen = &settings.candidates[choice.index];
+        let first_label = first.preset.as_deref().expect("the card has a preset");
+        let chosen_label = chosen.preset.as_deref().expect("a fallback names a preset");
+        let until = control
+            .limit_until(identity, &first.provider, now)
+            .map_or_else(String::new, |end| {
+                format!(" until {}", crate::log::timestamp(end))
+            });
+        crate::log::log!(
+            "repository `{repo}`: `{item}` runs with the preset `{chosen_label}` (`{}`): the account of `{first_label}` (`{}`) is held{until}",
+            chosen.provider,
+            first.provider,
+        );
+        first.preset.clone()
+    };
+    session::Asked::from_candidate(settings.candidates.swap_remove(choice.index), first)
+}
+
 /// The parsed contract as the snapshot row stores it, with what its sessions ask for
 /// ([`super::session::Asked`]): `session_model` (#133), `session_effort` and `preset` (#9),
-/// `session_provider` (#299). A
-/// change of the repository's keys after the claim changes its configuration hash, so no
-/// session of the claim runs on another model.
+/// `session_provider` (#299) and `preset_first` when a fallback was chosen.
 pub(crate) fn contract_json(
     contract: &bosun_queue::Contract,
     asked: &super::session::Asked,
@@ -643,6 +678,7 @@ pub(crate) fn contract_json(
         "session_effort": asked.effort,
         "session_provider": asked.provider,
         "preset": asked.preset,
+        "preset_first": asked.first,
         "allow_protected": contract.allow_protected,
         "allow_census": contract.allow_census,
     })
@@ -672,6 +708,12 @@ pub(crate) fn asked_from_json(contract_json: &str) -> Option<super::session::Ask
         // A row written before the provider was stored (#299) ran the default's.
         provider: provider.unwrap_or_else(|| super::DEFAULT_PROVIDER.to_owned()),
         preset: preset.as_str().map(str::to_owned),
+        // Mutant (`mutant_loop_fallback_first_not_stored`): the first preset is not read back.
+        first: if bosun_mutant::mutant!("mutant_loop_fallback_first_not_stored") {
+            None
+        } else {
+            text("preset_first")
+        },
         model: text("session_model"),
         effort: text("session_effort"),
     })

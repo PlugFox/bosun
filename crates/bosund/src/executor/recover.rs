@@ -831,6 +831,7 @@ impl Loop {
             session::Asked {
                 provider: super::DEFAULT_PROVIDER.to_owned(),
                 preset: None,
+                first: None,
                 model: settings.model.value,
                 effort: settings.effort.value,
             }

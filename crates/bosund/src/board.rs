@@ -18,7 +18,7 @@ use bosun_api::{
     CardView, ColumnView, ExplainResult, LintFinding, LintParams, LintResult, Method, QueueView,
     RepoQueue, SettingView, method,
 };
-use bosun_config::Repo;
+use bosun_config::{Repo, settings::Settings};
 use bosun_queue::{Card, Column, Lint, OPERATOR_AUTHOR, Snapshot};
 use bosun_store::StoredItem;
 use serde_json::Value;
@@ -102,22 +102,9 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::QueueExplain::NAME => {
             call::<method::QueueExplain, _, _>(p, |p| async move {
                 let lint = read_card_lint(state, &p).await?;
-                let settings = lint
-                    .settings
-                    .map_or_else(Vec::new, |settings| settings.rows());
-                let settings = settings
-                    .into_iter()
-                    .map(|(key, value, source)| SettingView {
-                        key: key.to_owned(),
-                        value,
-                        // Mutant (`mutant_explain_sources_dropped`): the API drops every source.
-                        source: if bosun_mutant::mutant!("mutant_explain_sources_dropped") {
-                            String::new()
-                        } else {
-                            source
-                        },
-                    })
-                    .collect();
+                let settings = lint.settings.map_or_else(Vec::new, |settings| {
+                    explain_settings(state, &p, &settings, lint.fallback_configured)
+                });
                 Ok(ExplainResult {
                     card: p.card,
                     item: item_id(&p.repo, p.card),
@@ -134,6 +121,67 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             format!("no method {name}"),
         )),
     }
+}
+
+fn explain_settings(
+    state: &State,
+    p: &LintParams,
+    settings: &Settings,
+    fallback_configured: bool,
+) -> Vec<SettingView> {
+    let mut rows = settings.rows();
+    if !fallback_configured {
+        rows.retain(|(key, _, _)| *key != "fallback");
+    }
+    if settings.candidates.len() > 1 {
+        let now = crate::executor::now_ms();
+        let choice = settings.choose(&|candidate| {
+            provider::is_free(
+                &state.control,
+                &p.identity,
+                &p.repo,
+                &candidate.provider,
+                now,
+            )
+        });
+        // Mutant (`mutant_explain_runs_now_first`): the explanation always names the first.
+        let index = if bosun_mutant::mutant!("mutant_explain_runs_now_first") {
+            0
+        } else {
+            choice.index
+        };
+        let candidate = &settings.candidates[index];
+        let label = candidate
+            .preset
+            .as_deref()
+            .expect("the candidate has a preset");
+        let model = candidate.model.as_deref().expect("the preset has a model");
+        let value = format!("{label} ({}, {model})", candidate.provider);
+        let source = if choice.held.len() == settings.candidates.len() {
+            "every candidate's account is held"
+        } else if choice.held.is_empty() {
+            "the card's preset"
+        } else {
+            "the first candidate whose account is free"
+        };
+        let fallback = rows
+            .iter()
+            .position(|(key, _, _)| *key == "fallback")
+            .expect("the fallback row");
+        rows.insert(fallback + 1, ("runs-now", Some(value), source.to_owned()));
+    }
+    rows.into_iter()
+        .map(|(key, value, source)| SettingView {
+            key: key.to_owned(),
+            value,
+            // Mutant (`mutant_explain_sources_dropped`): the API drops every source.
+            source: if bosun_mutant::mutant!("mutant_explain_sources_dropped") {
+                String::new()
+            } else {
+                source
+            },
+        })
+        .collect()
 }
 
 /// The item id of card `card` of repository `repo`, as the loop gives it.

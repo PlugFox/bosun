@@ -5,6 +5,8 @@
 )]
 
 mod api;
+#[cfg(all(test, windows))]
+mod board_smoke;
 mod deps;
 mod fixtures;
 mod mutants;

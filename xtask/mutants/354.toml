@@ -1,0 +1,13 @@
+[[mutant]]
+name = "mutant_board_smoke_accepts_empty_shell"
+breaks = "The board smoke accepts the daemon's fallback HTML shell"
+package = "xtask"
+test = "board_smoke::smoke_fixtures_reject_the_stub_and_mismatched_cards"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_board_smoke_skips_board_comparison"
+breaks = "The board smoke skips comparing card state across transports"
+package = "xtask"
+test = "board_smoke::smoke_fixtures_reject_the_stub_and_mismatched_cards"
+platform = "windows"

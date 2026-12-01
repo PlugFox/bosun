@@ -1,8 +1,8 @@
 //! Cross-checks of a draft: identity isolation (#2), the local-disk rule for databases, the
-//! budget's reserve, worktree roots outside their repository, the landing modes this version
-//! carries out and shared build directories (#8).
+//! budget's reserve, repositories' presets, worktree roots outside their repository, the
+//! landing modes this version carries out and shared build directories (#8).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use bosun_core::{PathStyle, strip_root};
@@ -29,21 +29,7 @@ const BUNDLE_PATHS: [(&str, BundlePath); 6] = [
 
 /// Appends every problem of `draft` to `problems`.
 pub(crate) fn validate(draft: &Draft, probe: &dyn DiskProbe, problems: &mut Vec<Problem>) {
-    let names: BTreeSet<&str> = draft.identities.iter().map(|i| i.name.as_str()).collect();
-
-    for repo in &draft.repos {
-        if let Some((identity, at)) = &repo.identity
-            && !names.contains(identity.as_str())
-        {
-            problems.push(Problem {
-                location: *at,
-                message: format!(
-                    "`repo.{}` binds identity `{identity}`, which is not configured",
-                    repo.name
-                ),
-            });
-        }
-    }
+    repo_identities(draft, problems);
     distinct(
         draft
             .repos
@@ -127,6 +113,61 @@ pub(crate) fn validate(draft: &Draft, probe: &dyn DiskProbe, problems: &mut Vec<
             ),
         });
     }
+}
+
+fn repo_identities(draft: &Draft, problems: &mut Vec<Problem>) {
+    let identities: BTreeMap<_, _> = draft
+        .identities
+        .iter()
+        .map(|i| (i.name.as_str(), i))
+        .collect();
+    for repo in &draft.repos {
+        let Some((identity, at)) = &repo.identity else {
+            continue;
+        };
+        if let Some(identity) = identities.get(identity.as_str()) {
+            repo_preset(repo, identity, problems);
+        } else {
+            problems.push(Problem {
+                location: *at,
+                message: format!(
+                    "`repo.{}` binds identity `{identity}`, which is not configured",
+                    repo.name
+                ),
+            });
+        }
+    }
+}
+
+/// A repository's default preset must belong to its own identity.
+fn repo_preset(repo: &DraftRepo, identity: &DraftIdentity, problems: &mut Vec<Problem>) {
+    let Some((label, at)) = &repo.preset else {
+        return;
+    };
+    // Mutant (`mutant_config_repo_preset_unchecked`): a repository may name any preset label.
+    if bosun_mutant::mutant!("mutant_config_repo_preset_unchecked")
+        || identity.presets.contains_key(label)
+    {
+        return;
+    }
+    let labels = if identity.presets.is_empty() {
+        "no preset labels".to_owned()
+    } else {
+        let labels = identity
+            .presets
+            .keys()
+            .map(|label| format!("`{label}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("preset labels {labels}")
+    };
+    problems.push(Problem {
+        location: *at,
+        message: format!(
+            "`repo.{}.preset` names `{label}`; identity `{}` has {labels}",
+            repo.name, identity.name,
+        ),
+    });
 }
 
 /// Refuses a worktree root that is the repository's path or under it (#8): worktrees made

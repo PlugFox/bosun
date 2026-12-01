@@ -126,10 +126,11 @@ impl Config {
     /// Nor is `repo.<name>.publish_proposals`: it decides what heat writes, not how an item runs.
     /// Nor are `identity.<name>.sessions` and `repo.<name>.priority` (#9, #10): they decide when
     /// a loop claims (the session slots and their order), not how an item runs.
-    /// The identity's presets (#9) decide what a claim asks for, and the claim stores it, so
-    /// presets are excluded. An item of an identity with presets that is in flight across the
-    /// daemon upgrade goes to Needs you once (`config_changed`): its stored hash had the preset
-    /// section.
+    /// The identity's presets and `repo.<name>.preset` (#9) decide what a claim asks for, and
+    /// the claim stores it, so both are excluded. An item of an identity with presets that is
+    /// in flight across the daemon upgrade goes to Needs you once (`config_changed`): its
+    /// stored hash had the preset section.
+    /// `repo.<name>.budget` is included when the table is set.
     #[must_use]
     pub fn repo_hash(&self, name: &str) -> Option<String> {
         self.repo_hash_with(name, FastDeath::WhenNotDefault)
@@ -265,6 +266,15 @@ fn extensions(canon: &mut Canon, repo: &Repo, identity: &Identity) {
             .opt_u64(verdict.unready_exit.map(u64::from))
             .duration(verdict.unready_backoff)
             .u64(u64::from(verdict.unready_cap));
+    }
+    // Mutant (`mutant_config_repo_budget_unhashed`): a set repository budget is left out.
+    if !bosun_mutant::mutant!("mutant_config_repo_budget_unhashed")
+        && let Some(budget) = repo.budget
+    {
+        canon
+            .str("budget/2")
+            .opt_u64(budget.eqv)
+            .opt_u64(budget.wall.map(|wall| wall.as_secs()));
     }
     // Mutant (`mutant_config_presets_hashed`): the former preset section is written.
     if bosun_mutant::mutant!("mutant_config_presets_hashed") && !identity.presets.is_empty() {

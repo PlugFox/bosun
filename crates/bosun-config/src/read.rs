@@ -13,7 +13,7 @@ use crate::error::{Location, Notice, Problem};
 use crate::policy::{Census, Policy, relative_entry};
 use crate::{
     ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
-    DEFAULT_DEVICE_SAMPLES, Daemon, Landing, LandingMode, Limit, McpServer, Metric,
+    DEFAULT_DEVICE_SAMPLES, Daemon, ItemBudget, Landing, LandingMode, Limit, McpServer, Metric,
     PRESET_PROVIDERS, PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE,
     QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, Verdict,
 };
@@ -84,7 +84,9 @@ pub(crate) struct DraftRepo {
     pub(crate) identity: Option<(String, Option<Location>)>,
     pub(crate) queue: Option<Queue>,
     pub(crate) model: Option<String>,
+    pub(crate) preset: Option<(String, Option<Location>)>,
     pub(crate) effort: Option<String>,
+    pub(crate) budget: Option<ItemBudget>,
     pub(crate) verdict: Verdict,
     pub(crate) policy: Policy,
     pub(crate) build_dirs: BTreeSet<String>,
@@ -453,7 +455,9 @@ impl Reader<'_> {
             identity: None,
             queue: None,
             model: None,
+            preset: None,
             effort: None,
+            budget: None,
             verdict: Verdict::default(),
             policy: Policy::default(),
             build_dirs: BTreeSet::new(),
@@ -480,7 +484,17 @@ impl Reader<'_> {
                 }
                 "queue" => repo.queue = self.queue(item, &what, key_at),
                 "model" => repo.model = self.word(item, &what),
+                "preset" => {
+                    repo.preset = self
+                        .string(item, &what)
+                        .map(|(label, _)| (label.to_owned(), key_at));
+                }
                 "effort" => repo.effort = self.effort(item, &what),
+                "budget" => {
+                    if let Some(table) = self.table(item, &what, key_at) {
+                        repo.budget = Some(self.item_budget(table, &what));
+                    }
+                }
                 "verdict" => {
                     if let Some(table) = self.table(item, &what, key_at) {
                         self.verdict(table, &what, &mut repo.verdict);
@@ -529,24 +543,69 @@ impl Reader<'_> {
             );
         }
         self.publish_needs_queue(&path, &mut repo);
+        self.required_repo_keys(table, &path, at);
+        repo
+    }
+
+    fn required_repo_keys(&mut self, table: &dyn TableLike, path: &str, at: Option<Location>) {
         for key in ["path", "identity"] {
             if table.get(key).is_none() {
                 self.problem(at, format!("`{path}` has no `{key}`"));
             }
         }
-        // Fail closed (#133): with no model of its own, a session runs on whatever the agent
-        // CLI defaults to that day. An ingest-only repository spawns nothing and needs none.
+        // Fail closed (#133): a queue needs a model, either directly or through a preset.
+        // An ingest-only repository spawns nothing and needs neither.
         let unchecked = bosun_mutant::mutant!("mutant_config_queue_without_model");
-        if !unchecked && table.get("queue").is_some() && table.get("model").is_none() {
+        if !unchecked
+            && table.get("queue").is_some()
+            && table.get("model").is_none()
+            && table.get("preset").is_none()
+        {
             self.problem(
                 at,
                 format!(
-                    "`{path}` has a `queue` and no `model`: the default model of its sessions, \
-                     e.g. `model = \"opus\"`"
+                    "`{path}` has a `queue` and no `model` or `preset`: set either key to \
+                     choose the model of its sessions"
                 ),
             );
         }
-        repo
+    }
+
+    fn item_budget(&mut self, table: &dyn TableLike, path: &str) -> ItemBudget {
+        let mut budget = ItemBudget::default();
+        for (key, item) in table.iter() {
+            let what = format!("{path}.{key}");
+            match key {
+                "eqv" => {
+                    budget.eqv =
+                        positive_integer(item).or_else(|| item.as_str().and_then(parse_eqv));
+                    if budget.eqv.is_none() {
+                        self.problem(
+                            self.at(item.span()),
+                            format!(
+                                "`{what}` must be a positive token count like 2000000 or \"2M\""
+                            ),
+                        );
+                    }
+                }
+                "wall" => {
+                    budget.wall = positive_integer(item)
+                        .map(Duration::from_secs)
+                        .or_else(|| item.as_str().and_then(parse_item_wall));
+                    if budget.wall.is_none() {
+                        self.problem(
+                            self.at(item.span()),
+                            format!("`{what}` must be a positive duration like \"1h30m\" or whole seconds"),
+                        );
+                    }
+                }
+                _ => self.problem(
+                    self.key_at(table, key, item),
+                    format!("unknown key `{what}`; a repository budget has `eqv` and `wall`"),
+                ),
+            }
+        }
+        budget
     }
 
     /// #252: heat's drafts go to the repository's board; without one there is nowhere to write
@@ -2149,14 +2208,57 @@ fn adb_serial(text: &str) -> bool {
 
 /// Parses `<n><unit>` with `n > 0` and the unit one of `units` (its letter and its seconds).
 fn parse_duration(text: &str, units: &[(char, u64)]) -> Option<Duration> {
+    let (_, seconds) = duration_part(text, units)?;
+    (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+/// A single duration component, its index in `units` and its value in seconds.
+fn duration_part(text: &str, units: &[(char, u64)]) -> Option<(usize, u64)> {
     let unit = text.chars().last()?;
-    let &(_, seconds) = units.iter().find(|(letter, _)| *letter == unit)?;
+    let (index, &(_, seconds)) = units
+        .iter()
+        .enumerate()
+        .find(|(_, (letter, _))| *letter == unit)?;
     let count = &text[..text.len() - unit.len_utf8()];
     if count.is_empty() || !count.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let count: u64 = count.parse().ok().filter(|&n| n > 0)?;
-    Some(Duration::from_secs(count.checked_mul(seconds)?))
+    Some((index, count.parse::<u64>().ok()?.checked_mul(seconds)?))
+}
+
+fn positive_integer(item: &Item) -> Option<u64> {
+    u64::try_from(item.as_integer()?).ok().filter(|&n| n > 0)
+}
+
+/// A card-style token count, with an optional decimal suffix.
+fn parse_eqv(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (count, scale) = match text.as_bytes().last()? {
+        b'k' | b'K' => (&text[..text.len() - 1], 1_000),
+        b'M' => (&text[..text.len() - 1], 1_000_000),
+        _ => (text, 1),
+    };
+    count
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(scale)
+        .filter(|&n| n > 0)
+}
+
+/// Card-style durations use hours, minutes and seconds in descending order.
+fn parse_item_wall(text: &str) -> Option<Duration> {
+    let clock_units = &DURATION_UNITS[..3]; // s, m, h
+    let mut previous = clock_units.len();
+    let mut seconds = 0u64;
+    for part in text.trim().split_inclusive(|c: char| !c.is_ascii_digit()) {
+        let (unit, value) = duration_part(part, clock_units)?;
+        if unit >= previous {
+            return None;
+        }
+        previous = unit;
+        seconds = seconds.checked_add(value)?;
+    }
+    (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
 /// Parses `<n><unit>` with `n > 0` and the unit one of [`SIZE_UNITS`], into bytes.

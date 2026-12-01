@@ -471,8 +471,8 @@ fn landing_shapes_are_checked() {
     );
 }
 
-/// #133: a repository with a queue and no `model` is refused at load, the error naming the
-/// key; an ingest-only repository needs none; a model must be a non-empty word.
+/// #133: a repository with a queue needs a `model` or `preset`; an ingest-only repository
+/// needs neither. A model must be a non-empty word.
 /// `mutant_config_queue_without_model` accepts the missing model.
 #[test]
 fn a_repository_with_a_queue_and_no_model_is_refused() {
@@ -480,7 +480,7 @@ fn a_repository_with_a_queue_and_no_model_is_refused() {
     let found = problems(&with_repo(queue));
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
-        found[0].contains("`repo.bosun` has a `queue` and no `model`"),
+        found[0].contains("`repo.bosun` has a `queue` and no `model` or `preset`"),
         "{found:?}"
     );
     assert!(found[0].starts_with("line "), "{found:?} has no location");
@@ -2045,6 +2045,123 @@ fn the_verdict_unready_keys_are_read_checked_and_hashed_only_when_set() {
 /// `with_repo("")` with `preset` appended: tables of identity `personal`.
 fn with_preset(preset: &str) -> String {
     format!("{}{preset}", with_repo(""))
+}
+
+const REPO_PRESETS: &str = "[identity.personal.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\n\
+                            [identity.personal.preset.night]\nprovider = 'claude'\nmodel = 'opus'\n";
+
+#[test]
+fn a_repositorys_preset_names_a_preset_of_its_identity() {
+    let queue = "queue = { kind = 'board' }\n";
+    let other = format!(
+        "[identity.work]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
+         [identity.work.preset.work]\nprovider = 'claude'\nmodel = 'opus'\n",
+        abs("work/.claude"),
+        abs("data/work.db"),
+    );
+    for label in ["unknown", "work"] {
+        let found = problems(&with_repo(&format!(
+            "  preset = '{label}'\n{queue}{REPO_PRESETS}{other}"
+        )));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with(&format!(
+                "line 7, column 3: `repo.bosun.preset` names `{label}`"
+            )),
+            "{found:?}"
+        );
+        assert!(
+            found[0].contains("identity `personal` has preset labels `medium`, `night`"),
+            "{found:?}"
+        );
+    }
+
+    let config = parse(
+        &with_repo(&format!("preset = 'night'\n{queue}{REPO_PRESETS}")),
+        &Local,
+    )
+    .unwrap();
+    assert_eq!(config.repos["bosun"].preset.as_deref(), Some("night"));
+    assert_eq!(config.repos["bosun"].model, None);
+    let found = problems(&with_repo(&format!("{queue}{REPO_PRESETS}")));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("no `model` or `preset`"), "{found:?}");
+}
+
+#[test]
+fn a_repositorys_budget_is_read_and_checked() {
+    let budget = |keys: &str| with_repo(&format!("budget = {{ {keys} }}\n"));
+    for (keys, eqv, wall) in [
+        ("eqv = 42", Some(42), None),
+        ("eqv = '500k', wall = 60", Some(500_000), Some(60)),
+        ("eqv = '8M', wall = '1h30m'", Some(8_000_000), Some(5_400)),
+        ("wall = '2h'", None, Some(7_200)),
+        ("", None, None),
+    ] {
+        let config = parse(&budget(keys), &Local).unwrap();
+        let caps = config.repos["bosun"].budget.unwrap();
+        assert_eq!(caps.eqv, eqv, "{keys}");
+        assert_eq!(caps.wall, wall.map(Duration::from_secs), "{keys}");
+    }
+    for (keys, message) in [
+        ("walls = '2h'", "unknown key `repo.bosun.budget.walls`"),
+        (
+            "eqv = 0",
+            "`repo.bosun.budget.eqv` must be a positive token count",
+        ),
+        (
+            "eqv = '0M'",
+            "`repo.bosun.budget.eqv` must be a positive token count",
+        ),
+        (
+            "eqv = '18446744073710M'",
+            "`repo.bosun.budget.eqv` must be a positive token count",
+        ),
+        (
+            "wall = 0",
+            "`repo.bosun.budget.wall` must be a positive duration",
+        ),
+        (
+            "wall = '0h0m'",
+            "`repo.bosun.budget.wall` must be a positive duration",
+        ),
+        (
+            "wall = '30m1h'",
+            "`repo.bosun.budget.wall` must be a positive duration",
+        ),
+    ] {
+        let found = problems(&budget(keys));
+        assert_eq!(found.len(), 1, "{keys}: {found:?}");
+        assert!(found[0].contains(message), "{keys}: {found:?}");
+    }
+}
+
+#[test]
+fn a_repositorys_budget_changes_the_hash_only_when_set_and_its_preset_never() {
+    let hash = |keys: &str| {
+        parse(&with_repo(&format!("{keys}{REPO_PRESETS}")), &Local)
+            .unwrap()
+            .repo_hash("bosun")
+            .unwrap()
+    };
+    let bare = hash("");
+    assert_eq!(
+        bare,
+        parse(&with_repo(""), &Local)
+            .unwrap()
+            .repo_hash("bosun")
+            .unwrap()
+    );
+    assert_eq!(hash("preset = 'night'\n"), bare);
+    assert_eq!(hash("preset = 'medium'\n"), bare);
+
+    let budget = "budget = { eqv = '8M', wall = '2h' }\n";
+    let capped = hash(budget);
+    assert_ne!(capped, bare);
+    assert_ne!(hash(&budget.replace("'8M'", "'7M'")), capped);
+    assert_ne!(hash(&budget.replace("'2h'", "'3h'")), capped);
+    assert_eq!(hash(&budget.replace("'8M'", "8_000_000")), capped);
+    assert_eq!(hash(&format!("preset = 'night'\n{budget}")), capped);
 }
 
 #[test]

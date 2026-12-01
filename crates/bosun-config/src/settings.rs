@@ -2,13 +2,13 @@
 //!
 //! | Setting | Precedence, highest first |
 //! | --- | --- |
-//! | `preset` | The card's preset label, then `medium` if defined, then none. |
+//! | `preset` | The card's preset label, then `repo.<name>.preset`, then `medium` if defined, then none. |
 //! | `provider` | The selected preset's `provider`, then the card's `runner`, then `claude`. |
 //! | `model` | The card's `model`, then the selected preset's `model` (or `repo.<name>.model` when no preset applies), then none. |
 //! | `effort` | The card's `effort`, then the selected preset's `effort`, then `repo.<name>.effort`, then none. |
 //! | `verdict-timeout` | The card's `verdict-timeout`, then `repo.<name>.verdict.timeout` (including its parsed default). |
-//! | `budget.eqv` | The card's `budget.eqv`, then `[budget] item_eqv`, then none. |
-//! | `budget.wall` | The card's `budget.wall`, then `[budget] item_wall_clock`, then none. |
+//! | `budget.eqv` | The card's `budget.eqv`, then `repo.<name>.budget.eqv`, then `[budget] item_eqv`, then none. |
+//! | `budget.wall` | The card's `budget.wall`, then `repo.<name>.budget.wall`, then `[budget] item_wall_clock`, then none. |
 //! | `landing` | `repo.<name>.landing.mode` (including its parsed default). |
 
 use std::collections::BTreeMap;
@@ -43,9 +43,10 @@ pub struct Place<'a> {
 }
 
 /// How a preset was selected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Picked {
     Label,
+    Repo(String),
     Fallback,
 }
 
@@ -86,10 +87,11 @@ impl fmt::Display for Source {
                 if let Some(key) = key {
                     write!(f, ".{key}")?;
                 }
-                f.write_str(match picked {
-                    Picked::Label => "` (the card's label)",
-                    Picked::Fallback => "` (no preset label)",
-                })
+                match picked {
+                    Picked::Label => f.write_str("` (the card's label)"),
+                    Picked::Repo(repo) => write!(f, "` (`repo.{repo}.preset`)"),
+                    Picked::Fallback => f.write_str("` (no preset label)"),
+                }
             }
             Self::Repo { repo, key } => write!(f, "`repo.{repo}.{key}`"),
             Self::Global { key } => write!(f, "`[budget] {key}`"),
@@ -151,7 +153,17 @@ fn chosen_preset<'a>(
         .and_then(|label| place.presets.get_key_value(label))
         .map(|(label, preset)| (label.as_str(), preset, Picked::Label))
         .or_else(|| {
-            // Mutant (`mutant_loop_preset_no_medium`): a card without a preset label gets none.
+            // Mutant (`mutant_settings_repo_preset_ignored`): the repository's preset is skipped.
+            let label = place
+                .repo
+                .preset
+                .as_deref()
+                .filter(|_| !bosun_mutant::mutant!("mutant_settings_repo_preset_ignored"))?;
+            let preset = place.presets.get(label)?;
+            Some((label, preset, Picked::Repo(place.repo_name.to_owned())))
+        })
+        .or_else(|| {
+            // Mutant (`mutant_loop_preset_no_medium`): the `medium` fallback is skipped.
             if bosun_mutant::mutant!("mutant_loop_preset_no_medium") {
                 return None;
             }
@@ -162,7 +174,12 @@ fn chosen_preset<'a>(
         })
 }
 
-fn preset_source(identity: &str, label: &str, picked: Picked, key: Option<&'static str>) -> Source {
+fn preset_source(
+    identity: &str,
+    label: &str,
+    picked: &Picked,
+    key: Option<&'static str>,
+) -> Source {
     // Mutant (`mutant_settings_source_of_preset_as_card`): a preset key names the card.
     if let Some(key) = key
         && bosun_mutant::mutant!("mutant_settings_source_of_preset_as_card")
@@ -173,7 +190,7 @@ fn preset_source(identity: &str, label: &str, picked: Picked, key: Option<&'stat
         identity: identity.to_owned(),
         label: label.to_owned(),
         key,
-        picked,
+        picked: picked.clone(),
     }
 }
 
@@ -195,7 +212,7 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
     };
     let (preset, provider, model, effort) =
         if let Some((label, preset, picked)) = chosen_preset(place, card) {
-            let source = |key| preset_source(place.identity_name, label, picked, key);
+            let source = |key| preset_source(place.identity_name, label, &picked, key);
             // Mutant (`mutant_loop_preset_card_key_ignored`): the preset's model wins over the card's.
             let card_model = card
                 .model
@@ -256,6 +273,12 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
         },
     );
 
+    // Mutant (`mutant_settings_repo_budget_ignored`): the repository's caps are skipped.
+    let repo_budget = place
+        .repo
+        .budget
+        .filter(|_| !bosun_mutant::mutant!("mutant_settings_repo_budget_ignored"))
+        .unwrap_or_default();
     Settings {
         preset,
         provider,
@@ -264,13 +287,17 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
         verdict_timeout,
         budget_eqv: cap(
             card.budget_eqv,
+            repo_budget.eqv,
             place.budget.item_eqv,
+            place.repo_name,
             "budget.eqv",
             "item_eqv",
         ),
         budget_wall: cap(
             card.budget_wall,
+            repo_budget.wall,
             place.budget.item_wall_clock,
+            place.repo_name,
             "budget.wall",
             "item_wall_clock",
         ),
@@ -280,18 +307,31 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
 
 fn cap<T>(
     card: Option<T>,
+    repo: Option<T>,
     global: Option<T>,
-    card_key: &'static str,
+    repo_name: &str,
+    key: &'static str,
     global_key: &'static str,
 ) -> Setting<Option<T>> {
-    let card = card.map(|value| Setting::new(value, Source::Card { key: card_key }));
+    let card = card.map(|value| Setting::new(value, Source::Card { key }));
+    let repo = || {
+        repo.map(|value| {
+            Setting::new(
+                value,
+                Source::Repo {
+                    repo: repo_name.to_owned(),
+                    key,
+                },
+            )
+        })
+    };
     let global = global.map(|value| Setting::new(value, Source::Global { key: global_key }));
     // Mutant (`mutant_settings_card_budget_ignored`): the global caps win over the card's.
     optional(
         if bosun_mutant::mutant!("mutant_settings_card_budget_ignored") {
-            global.or(card)
+            global.or_else(repo).or(card)
         } else {
-            card.or(global)
+            card.or_else(repo).or(global)
         },
     )
 }
@@ -373,36 +413,144 @@ model = 'gpt-test'
 ";
     const REPO_KEYS: &str = "model = 'opus'\neffort = 'low'\nverdict = { timeout = '20m' }\n";
     const EQV: &str = "[budget]\nitem_eqv = 5_000_000\n";
+    const ROOT: &str = if cfg!(windows) {
+        "C:/bosun-test"
+    } else {
+        "/bosun-test"
+    };
 
-    fn config(presets: &str, repo_keys: &str, budget: &str) -> Config {
-        let root = if cfg!(windows) {
-            "C:/bosun-test"
-        } else {
-            "/bosun-test"
-        };
+    fn config(presets: &str, repo_keys: &str, rest: &str) -> Config {
         parse(
             &format!(
-                "[identity.test]\nclaude_config_dir = '{root}/claude'\n\
-                 database = '{root}/state/test.db'\ncodex_home = '{root}/codex'\n\
-                 {presets}\n[repo.demo]\npath = '{root}/demo'\nidentity = 'test'\n\
-                 {repo_keys}\n{budget}"
+                "[identity.test]\nclaude_config_dir = '{ROOT}/claude'\n\
+                 database = '{ROOT}/state/test.db'\ncodex_home = '{ROOT}/codex'\n\
+                 {presets}\n[repo.demo]\npath = '{ROOT}/demo'\nidentity = 'test'\n\
+                 {repo_keys}\n{rest}"
             ),
             &Local,
         )
         .unwrap()
     }
 
+    fn place<'a>(config: &'a Config, repo_name: &'a str) -> Place<'a> {
+        Place {
+            repo_name,
+            repo: &config.repos[repo_name],
+            identity_name: "test",
+            presets: &config.identities["test"].presets,
+            budget: &config.budget,
+        }
+    }
+
     fn settings(config: &Config, card: CardKeys<'_>) -> Settings {
-        resolve(
-            &Place {
-                repo_name: "demo",
-                repo: &config.repos["demo"],
-                identity_name: "test",
-                presets: &config.identities["test"].presets,
-                budget: &config.budget,
+        resolve(&place(config, "demo"), &card)
+    }
+
+    #[test]
+    fn a_repository_names_the_preset_of_its_unlabelled_cards() {
+        let night = "[identity.test.preset.night]\nprovider = 'codex'\n\
+                     model = 'gpt-test'\neffort = 'xhigh'\n";
+        let config = config(
+            &format!("{MEDIUM}{night}"),
+            "preset = 'night'\n",
+            &format!("[repo.other]\npath = '{ROOT}/other'\nidentity = 'test'\n"),
+        );
+
+        let unlabelled = settings(&config, CardKeys::default());
+        assert_eq!(unlabelled.preset.unwrap().value, "night");
+        assert_eq!(unlabelled.provider.value, "codex");
+        assert_eq!(unlabelled.model.value.as_deref(), Some("gpt-test"));
+        assert_eq!(unlabelled.effort.value.as_deref(), Some("xhigh"));
+        assert_eq!(
+            unlabelled.model.source.to_string(),
+            "`identity.test.preset.night.model` (`repo.demo.preset`)"
+        );
+
+        let labelled = settings(
+            &config,
+            CardKeys {
+                preset_label: Some("medium"),
+                ..CardKeys::default()
             },
-            &card,
-        )
+        );
+        let other = resolve(&place(&config, "other"), &CardKeys::default());
+        for setting in [labelled, other] {
+            assert_eq!(setting.preset.unwrap().value, "medium");
+            assert_eq!(setting.provider.value, "claude");
+            assert_eq!(setting.model.value.as_deref(), Some("sonnet"));
+        }
+    }
+
+    #[test]
+    fn an_items_caps_are_the_cards_else_the_repositorys_else_the_global_ones() {
+        // Each mask indicates the caps set by the card, repository and global budget.
+        let layers = [
+            (0b000, 0),
+            (0b001, 1),
+            (0b010, 2),
+            (0b011, 2),
+            (0b100, 3),
+            (0b101, 3),
+            (0b110, 3),
+            (0b111, 3),
+        ];
+        let eqv = [
+            (None, "the default"),
+            (Some(5_000_000), "`[budget] item_eqv`"),
+            (Some(8_000_000), "`repo.demo.budget.eqv`"),
+            (Some(9_000_000), "the card's `budget.eqv`"),
+        ];
+        let wall = [
+            (None, "the default"),
+            (Some(Duration::from_hours(1)), "`[budget] item_wall_clock`"),
+            (Some(Duration::from_hours(2)), "`repo.demo.budget.wall`"),
+            (Some(Duration::from_hours(3)), "the card's `budget.wall`"),
+        ];
+        for (eqv_mask, eqv_source) in layers {
+            for (wall_mask, wall_source) in layers {
+                let repo_budget = match (eqv_mask & 0b010 != 0, wall_mask & 0b010 != 0) {
+                    (false, false) => "",
+                    (true, false) => "budget = { eqv = '8M' }\n",
+                    (false, true) => "budget = { wall = '2h' }\n",
+                    (true, true) => "budget = { eqv = '8M', wall = '2h' }\n",
+                };
+                let global_eqv = if eqv_mask & 0b001 != 0 {
+                    EQV
+                } else {
+                    "[budget]\n"
+                };
+                let global_wall = if wall_mask & 0b001 != 0 {
+                    "item_wall_clock = '1h'\n"
+                } else {
+                    ""
+                };
+                let config = config("", repo_budget, &format!("{global_eqv}{global_wall}"));
+                let chosen = settings(
+                    &config,
+                    CardKeys {
+                        budget_eqv: (eqv_mask & 0b100 != 0).then_some(9_000_000),
+                        budget_wall: (wall_mask & 0b100 != 0).then_some(Duration::from_hours(3)),
+                        ..CardKeys::default()
+                    },
+                );
+                assert_eq!(
+                    (
+                        chosen.budget_eqv.value,
+                        chosen.budget_eqv.source.to_string().as_str()
+                    ),
+                    eqv[eqv_source],
+                    "eqv layers {eqv_mask:03b}"
+                );
+                assert_eq!(
+                    (
+                        chosen.budget_wall.value,
+                        chosen.budget_wall.source.to_string().as_str()
+                    ),
+                    wall[wall_source],
+                    "wall layers {wall_mask:03b}"
+                );
+            }
+        }
     }
 
     fn cases() -> [Settings; 6] {

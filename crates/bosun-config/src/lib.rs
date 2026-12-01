@@ -65,8 +65,10 @@
 //! priority = 10                 # higher claims first; default 0; ties by name
 //! build_dirs = ["target"]       # new ignored files are expected here only
 //! queue = { kind = "projects", owner = "me", number = 7 }  # or kind = "local_file", file = '...'
-//! model = "opus"                # the sessions' default model; required with a queue (#133)
+//! preset = "high"               # preset of this identity for cards without a preset label
+//! model = "opus"                # required with a queue when `preset` is absent (#133)
 //! effort = "high"               # the sessions' default effort level; default: none passed
+//! budget = { eqv = "8M", wall = "2h" } # per-item caps, overridden by the card
 //! verdict = { timeout = "30m", unready_exit = 75 } # and `shell`, default `sh` (from Git on
 //!                               # Windows); `unready_exit` is off by default
 //! landing = { mode = "merge", target = "main", merge = { method = "squash", push = false } }
@@ -157,9 +159,15 @@
 //!   unprotected; so is an unknown key of a `resource`, a `worktree`, a
 //!   `worktree.shared_build`, a `landing.merge`, a `landing.pr` or a `sweep`.
 //! - `repo.<name>.model` (#133) supplies the repository's model for `--model`. The key is
-//!   required when the repository has a `queue`. See [card settings][settings] for precedence.
+//!   required with a `queue` when the repository has no `preset`.
+//! - `repo.<name>.preset` (#9) names a preset of the repository's identity to use for cards
+//!   without a preset label. See [card settings][settings] for precedence.
 //! - `repo.<name>.effort` (#7, #9) supplies one of [`bosun_core::EFFORT_LEVELS`] for
 //!   `--effort`. See [card settings][settings] for precedence.
+//! - `repo.<name>.budget` (#10) sets per-item caps. `eqv` accepts a positive whole number or a
+//!   suffixed string like `"500k"` or `"2M"`. `wall` accepts a duration like `"1h30m"` or whole
+//!   seconds. Each cap defaults to its value in `[budget]`, and the card can override either.
+//!   Unknown keys of this table are refused.
 //! - `identity.<name>.preset.<label>` (#9) defines a preset whose label is matched exactly
 //!   (case-sensitive). See [card settings][settings] for precedence.
 //!   `provider` (required) is one of [`PRESET_PROVIDERS`], the providers that have a runner:
@@ -465,11 +473,15 @@ pub struct Repo {
     /// sessions are only ingested.
     pub queue: Option<Queue>,
     /// The `model` name or alias the runner accepts, such as `opus`. Required when
-    /// `queue` is set. See [card settings][settings] for precedence.
+    /// `queue` is set and `preset` is absent. See [card settings][settings] for precedence.
     pub model: Option<String>,
+    /// The identity's preset for cards without a preset label. See [card settings][settings].
+    pub preset: Option<String>,
     /// The `effort` level from [`bosun_core::EFFORT_LEVELS`]. See [card settings][settings]
     /// for precedence.
     pub effort: Option<String>,
+    /// The repository's per-item caps. See [card settings][settings] for precedence.
+    pub budget: Option<ItemBudget>,
     /// `verdict`: the defaults of the item contract's verdict.
     pub verdict: Verdict,
     /// `policy`: the permission policy, effective.
@@ -886,6 +898,16 @@ pub struct McpServer {
     pub env: BTreeMap<String, String>,
 }
 
+/// `repo.<name>.budget`: the repository's per-item caps (#10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ItemBudget {
+    /// Input-equivalent tokens.
+    pub eqv: Option<u64>,
+    /// Wall-clock time.
+    pub wall: Option<Duration>,
+}
+
 /// `[budget]`: configured caps, in input-equivalent tokens (eqv) and wall-clock time (#7).
 /// Measured limit windows replace the daily cap in #10.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1017,7 +1039,9 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     identity: r.identity?.0,
                     queue: r.queue,
                     model: r.model,
+                    preset: r.preset.map(|(label, _)| label),
                     effort: r.effort,
+                    budget: r.budget,
                     verdict: r.verdict,
                     policy: r.policy,
                     build_dirs: r.build_dirs,

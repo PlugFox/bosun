@@ -10,7 +10,7 @@
 //! needs = ["phone"]                  # resources to lease (#8)
 //! blocked-by = ["C-12", "#13", 14]   # items that must land first
 //! budget = { eqv = "2M", wall = "2h" } # eqv tokens (a number, or "500k" / "2M"), wall-clock
-//! runner = "claude"                  # override of the repository's default
+//! runner = "claude"                  # the provider when no preset applies
 //! model = "opus"
 //! effort = "high"                   # low, medium, high, xhigh or max
 //! allow-protected = ["tests/harness.rs"] # protected paths this item may change
@@ -49,7 +49,7 @@ pub struct Contract {
     pub blocked_by: Vec<ItemId>,
     /// The item's caps (#10).
     pub budget: Budget,
-    /// The runner, overriding the repository's default within the identity.
+    /// The provider when no preset applies.
     pub runner: Option<String>,
     /// The model, overriding the repository's default.
     pub model: Option<String>,
@@ -64,7 +64,7 @@ pub struct Contract {
     pub allow_census: Vec<String>,
 }
 
-/// The caps of one item; `None`: the repository's default.
+/// The caps of one item; `None`: the repository's `budget`, else `[budget]`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Budget {
     /// Input-equivalent tokens.

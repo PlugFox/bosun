@@ -11,3 +11,8 @@ ratatui = "ratatui"
 [default.extend-identifiers]
 # The test name specified by card #323.
 a_board_serves_only_its_repositorys_cards = "a_board_serves_only_its_repositorys_cards"
+# The test names specified by card #328.
+a_repositorys_preset_names_a_preset_of_its_identity = "a_repositorys_preset_names_a_preset_of_its_identity"
+a_repositorys_budget_is_read_and_checked = "a_repositorys_budget_is_read_and_checked"
+a_repositorys_budget_changes_the_hash_only_when_set_and_its_preset_never = "a_repositorys_budget_changes_the_hash_only_when_set_and_its_preset_never"
+an_items_caps_are_the_cards_else_the_repositorys_else_the_global_ones = "an_items_caps_are_the_cards_else_the_repositorys_else_the_global_ones"

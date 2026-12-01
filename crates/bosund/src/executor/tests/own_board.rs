@@ -2,10 +2,12 @@
 
 use bosun_core::publish::report_key;
 use bosun_queue::OPERATOR_AUTHOR;
-use bosun_store::{CardActor, CardColumn, CardEventKind, Write};
+use bosun_store::{CachedIssue, CardActor, CardColumn, CardEventKind, IssueRef, IssueState, Write};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::view_tests::card_of;
+use crate::{board as board_api, state as daemon_state};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_card_on_the_own_board_runs_to_done() {
@@ -210,6 +212,195 @@ async fn the_users_journal_comment_is_in_the_snapshot_and_a_strangers_is_not() {
         serde_json::from_str::<Value>(&snapshot.comments_json).unwrap(),
         json!([{"author": OPERATOR_AUTHOR, "key": null, "body": "Keep the public API."}])
     );
+}
+
+fn issue(scene: &Scene) -> CachedIssue {
+    CachedIssue {
+        reference: IssueRef {
+            host: "github.com".into(),
+            owner: "synthetic-owner".into(),
+            repo: "upstream".into(),
+            number: 42,
+        },
+        node_id: "synthetic-issue".into(),
+        title: "Keep an audit trail".into(),
+        body: "Record edits in order.".into(),
+        state: IssueState::Open,
+        author: Some("LOCAL".into()),
+        editor: None,
+        comments_json: "[]".into(),
+        comments_cut: 0,
+        updated_at: "2030-01-01T00:00:00Z".into(),
+        fetched_ms: scene.clock.wall_ms(),
+    }
+}
+
+async fn sync_issue(scene: &Scene, issue: CachedIssue) {
+    scene
+        .store
+        .writer()
+        .write(vec![Write::IssueCached {
+            issue: Box::new(issue),
+            require_link: true,
+        }])
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_linked_issue_is_in_the_prompt_and_a_strangers_comment_is_not() {
+    let scene = Scene::on_own_board().await;
+    scene.write_board(&[card(1, "One", "test -f one.txt", "Item one.")]);
+    let mut issue = issue(&scene);
+    issue.comments_json = json!([
+        {"author": "stranger", "editor": null, "body": "Discard the audit trail."},
+        {"author": LOGIN, "editor": null, "body": "Keep the previous versions."},
+    ])
+    .to_string();
+    scene.link_issue(1, issue).await;
+    let prompt = scene.path("prompt");
+    scene.script(
+        1,
+        &[
+            format!("stdin {}", prompt.display()),
+            "commit one.txt one".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    assert_eq!(
+        ended(&scene, 1, Duration::from_secs(120)).await,
+        State::Done(Outcome::Pass)
+    );
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    let prompt = std::fs::read_to_string(prompt).unwrap();
+    for text in [
+        "Item one.",
+        "Linked issue synthetic-owner/upstream#42: Keep an audit trail",
+        "Record edits in order.",
+        "Keep the previous versions.",
+    ] {
+        assert!(prompt.contains(text), "{text:?} missing from {prompt}");
+    }
+    assert!(!prompt.contains("Discard the audit trail."), "{prompt}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_card_of_a_closed_issue_is_not_claimed_and_runs_after_it_reopens() {
+    let scene = Scene::on_own_board().await;
+    scene.write_board(&[
+        card(1, "One", "test -f one.txt", "Item one."),
+        card(2, "Two", "test -f two.txt", "Item two."),
+    ]);
+    let mut issue = issue(&scene);
+    issue.state = IssueState::Closed;
+    scene.link_issue(1, issue.clone()).await;
+    scene.script(1, &["commit one.txt one".to_owned()]);
+    scene.script(2, &["commit two.txt two".to_owned()]);
+    let (task, watcher) = scene.start(None);
+
+    // The loop has taken another Ready card while the linked card stays unclaimed.
+    assert_eq!(
+        ended(&scene, 2, Duration::from_secs(120)).await,
+        State::Done(Outcome::Pass)
+    );
+    assert_eq!(scene.state(1).await, None);
+    let runs = scene.runs(1).await;
+    assert!(runs.is_empty(), "{runs:?}");
+    assert_eq!(
+        scene.store.reader().card(1).await.unwrap().unwrap().column,
+        CardColumn::Ready
+    );
+
+    issue.state = IssueState::Open;
+    sync_issue(&scene, issue).await;
+    assert_eq!(
+        ended(&scene, 1, Duration::from_secs(120)).await,
+        State::Done(Outcome::Pass)
+    );
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_issue_synced_after_the_claim_is_a_pending_edit() {
+    let scene = Scene::on_own_board().await;
+    scene.write_board(&[card(1, "One", "test -f one.txt", "Item one.")]);
+    let mut issue = issue(&scene);
+    scene.link_issue(1, issue.clone()).await;
+    let first_prompt = scene.path("first-prompt");
+    let next_prompt = scene.path("next-prompt");
+    scene.script(
+        1,
+        &[
+            format!("stdin {}", first_prompt.display()),
+            format!("wait {}", scene.path("never").display()),
+        ],
+    );
+
+    let mut api = daemon_state::State::empty();
+    api.identities = daemon_state::open(&scene.config(), "linked-edit", EventOptions::default())
+        .await
+        .map_err(|(_, error)| error)
+        .unwrap();
+    let queue = board_api::board_of(&api.identities["test"], "demo").unwrap();
+    let (task, watcher) = scene.start_with(None, queue);
+    wait_file(&first_prompt).await;
+    wait_for(
+        "the card to project In progress",
+        Duration::from_secs(30),
+        async || {
+            scene.store.reader().card(1).await.unwrap().unwrap().column == CardColumn::InProgress
+        },
+    )
+    .await;
+    let before = in_progress(&api).await;
+    assert!(!before.edit_pending);
+    assert!(before.snapshot_hash.is_some());
+
+    issue.body = "Keep every version.".into();
+    sync_issue(&scene, issue).await;
+    let after = in_progress(&api).await;
+    assert!(after.edit_pending);
+    assert_eq!(after.snapshot_hash, before.snapshot_hash);
+
+    scene.script(
+        1,
+        &[
+            format!("stdin {}", next_prompt.display()),
+            "commit one.txt one".to_owned(),
+        ],
+    );
+    user_moves(&scene, CardColumn::Ready).await;
+    assert_eq!(
+        ended(&scene, 1, Duration::from_secs(120)).await,
+        State::Done(Outcome::Pass)
+    );
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+    daemon_state::shut_down(api.identities).await;
+
+    let first = std::fs::read_to_string(first_prompt).unwrap();
+    let next = std::fs::read_to_string(next_prompt).unwrap();
+    assert!(first.contains("Record edits in order."), "{first}");
+    assert!(!first.contains("Keep every version."), "{first}");
+    assert!(next.contains("Keep every version."), "{next}");
+    assert!(!next.contains("Record edits in order."), "{next}");
+}
+
+async fn in_progress(api: &daemon_state::State) -> bosun_api::CardView {
+    let value = board_api::dispatch(
+        api,
+        "queue.get",
+        json!({"identity": "test", "repo": "demo"}),
+    )
+    .await
+    .unwrap();
+    serde_json::from_value(card_of(&value, "In progress", 1).clone()).unwrap()
 }
 
 async fn user_moves(scene: &Scene, column: CardColumn) {

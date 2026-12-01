@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_link_inlines_any_author"
+breaks = "cached comments appear under the issue author's login regardless of provenance"
+package = "bosund"
+test = "executor::tests::own_board::the_linked_issue_is_in_the_prompt_and_a_strangers_comment_is_not"
+
+[[mutant]]
+name = "mutant_link_state_ignored"
+breaks = "a closed linked issue never holds its cards"
+package = "bosund"
+test = "executor::tests::own_board::a_card_of_a_closed_issue_is_not_claimed_and_runs_after_it_reopens"
+
+[[mutant]]
+name = "mutant_link_closed_cancels_in_flight"
+breaks = "a closed linked issue is reported as closed even in daemon-owned columns"
+package = "bosund"
+test = "executor::own_board::tests::a_closed_issue_closes_an_unclaimed_card_only"
+
+[[mutant]]
+name = "mutant_link_not_inline_reported"
+breaks = "linked issue text is reported even with inlining disabled"
+package = "bosund"
+test = "executor::own_board::tests::a_link_marked_not_inline_reports_nothing"

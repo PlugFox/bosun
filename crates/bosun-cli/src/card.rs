@@ -1003,6 +1003,9 @@ fn render_show(detail: &CardDetail, format: Format) -> String {
             link.comments_off_allowlist,
             link.comments_cut,
         );
+        if link.state == "closed" && matches!(row.column.as_str(), "Backlog" | "Ready") {
+            let _ = writeln!(out, "{field}held: the linked issue is closed");
+        }
     }
     let _ = writeln!(
         out,
@@ -1512,6 +1515,36 @@ mod tests {
         assert!(md.contains("\n## Journal\n"));
         assert!(md.contains("\n### sticky-report\n"));
         assert!(md.contains("\n## History\n"));
+    }
+
+    #[test]
+    fn show_reports_the_hold_for_a_closed_linked_issue() {
+        let mut detail = detail();
+        detail.link = Some(bosun_api::CardLinkDetail {
+            role: CardLinkRole::Refs,
+            issue: "https://github.com/synthetic-owner/upstream/issues/42".into(),
+            title: "Keep an audit trail".into(),
+            state: "closed".into(),
+            updated_at: "2030-01-01T00:00:00Z".into(),
+            fetched_ms: 0,
+            body_off_allowlist: false,
+            comments_off_allowlist: 0,
+            comments_cut: 0,
+        });
+        let hold = "held: the linked issue is closed";
+        for (column, state, held) in [
+            ("Backlog", "closed", true),
+            ("Ready", "closed", true),
+            ("In progress", "closed", false),
+            ("Ready", "open", false),
+        ] {
+            detail.row.column = column.into();
+            detail.link.as_mut().unwrap().state = state.into();
+            for format in [Format::Text, Format::Md] {
+                let shown = render_show(&detail, format);
+                assert_eq!(shown.contains(hold), held, "{shown}");
+            }
+        }
     }
 
     #[test]

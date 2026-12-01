@@ -15,6 +15,9 @@
 //!
 //! A closed issue stays on the board with [`Card::closed`]: the user's cancel, at once
 //! (#111, [`super::commands`]); a closed card is never claimed.
+//! On the identity's own board, a linked issue cached as closed holds its card in Backlog
+//! and Ready. Daemon-owned columns ignore the linked issue's state so closing the issue
+//! leaves the item's work in place. The cached state is as fresh as the last `card sync`.
 //!
 //! # One board per repository (#111)
 //!
@@ -179,6 +182,11 @@ impl Board {
                         reader.clone(),
                         writer.clone(),
                         name.to_owned(),
+                        identity
+                            .author_allowlist
+                            .iter()
+                            .map(|author| author.to_ascii_lowercase())
+                            .collect(),
                         Handle::current(),
                     )),
                     idle_backoff: false,

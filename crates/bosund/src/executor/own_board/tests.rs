@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use bosun_queue::testsuite::{CHECKS, Harness, card};
-use bosun_store::{CardCommentRow, Options, Store};
+use bosun_store::{CardCommentRow, CardLinkRole, CardLinkTarget, IssueRef, Options, Store};
+use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::{Builder, Runtime};
 
@@ -76,6 +76,7 @@ fn make_board(store: &Store, runtime: &Runtime, repo: &str) -> OwnBoard {
         store.reader().clone(),
         store.writer().clone(),
         repo.into(),
+        BTreeSet::from(["trusted".to_owned(), "collaborator".to_owned()]),
         runtime.handle().clone(),
     )
 }
@@ -120,6 +121,185 @@ fn remove_comment(card: u64, comment: u64, at_ms: i64) -> Write {
         comment,
         actor: CardActor::User,
         at_ms,
+    }
+}
+
+fn issue() -> CachedIssue {
+    CachedIssue {
+        reference: IssueRef {
+            host: "github.com".into(),
+            owner: "synthetic-owner".into(),
+            repo: "upstream".into(),
+            number: 42,
+        },
+        node_id: "synthetic-issue".into(),
+        title: "Keep an audit trail".into(),
+        body: "Record edits in order.".into(),
+        state: IssueState::Open,
+        author: Some("Trusted".into()),
+        editor: None,
+        comments_json: "[]".into(),
+        comments_cut: 0,
+        updated_at: "2030-01-01T00:00:00Z".into(),
+        fetched_ms: 20,
+    }
+}
+
+fn link(card: ItemId, issue: CachedIssue, inline: bool) -> [Write; 2] {
+    let link = Write::CardLinked {
+        card: CardLinkTarget::Id(card.0),
+        issue: issue.reference.clone(),
+        role: CardLinkRole::Refs,
+        inline,
+        at_ms: issue.fetched_ms,
+    };
+    [
+        Write::IssueCached {
+            issue: Box::new(issue),
+            require_link: false,
+        },
+        link,
+    ]
+}
+
+fn comment(author: &str, body: &str) -> Comment {
+    Comment {
+        author: author.into(),
+        key: None,
+        body: body.into(),
+    }
+}
+
+const ISSUE_TEXT: &str =
+    "Linked issue synthetic-owner/upstream#42: Keep an audit trail\n\nRecord edits in order.";
+
+#[test]
+fn a_linked_issue_is_reported_before_the_journal() {
+    let harness = StoreHarness::new();
+    let card = card(1, Column::Ready, "true");
+    let mut issue = issue();
+    issue.editor = Some("COLLABORATOR".into());
+    issue.comments_json = json!([
+        {"author": "Collaborator", "editor": null, "body": "First comment",
+         "created_at": "2030-01-01T00:01:00Z"},
+        {"author": "Trusted", "editor": "Collaborator", "body": "Second comment",
+         "created_at": "2030-01-01T00:02:00Z"},
+    ])
+    .to_string();
+    harness.write(vec![
+        create(&card, REPO, 10),
+        Write::CardCommented {
+            card: card.id.0,
+            author: "user".into(),
+            key: None,
+            body: "Card journal".into(),
+            upsert: false,
+            actor: CardActor::User,
+            at_ms: 15,
+        },
+    ]);
+    harness.write(Vec::from(link(card.id, issue, true)));
+    let expected = [
+        comment("Trusted", ISSUE_TEXT),
+        comment("Collaborator", "First comment"),
+        comment("Trusted", "Second comment"),
+        comment(OPERATOR_AUTHOR, "Card journal"),
+    ];
+    let polled = harness.board.poll(None).unwrap().cards.pop().unwrap();
+    assert_eq!(polled.body, card.body);
+    assert_eq!(polled.comments, expected);
+    assert_eq!(harness.board.lint_target(card.id).unwrap(), polled);
+}
+
+#[test]
+fn text_by_a_login_off_the_allowlist_is_not_reported() {
+    let harness = StoreHarness::new();
+    let card = card(1, Column::Ready, "true");
+    let mut issue = issue();
+    issue.editor = Some("stranger".into());
+    issue.comments_json = json!([
+        {"author": "stranger", "editor": null, "body": "Stranger's comment"},
+        {"author": "Trusted", "editor": "stranger", "body": "Stranger's edit"},
+        {"author": "Collaborator", "editor": null, "body": "Allowed comment"},
+    ])
+    .to_string();
+    harness.write(vec![create(&card, REPO, 10)]);
+    harness.write(Vec::from(link(card.id, issue, true)));
+    let polled = harness.board.poll(None).unwrap().cards.pop().unwrap();
+    assert_eq!(
+        polled.comments,
+        [comment("Collaborator", "Allowed comment")]
+    );
+    assert_eq!(harness.board.lint_target(card.id).unwrap(), polled);
+}
+
+#[test]
+fn a_link_marked_not_inline_reports_nothing() {
+    let harness = StoreHarness::new();
+    let card = card(1, Column::Ready, "true");
+    let mut issue = issue();
+    issue.state = IssueState::Closed;
+    harness.write(vec![create(&card, REPO, 10)]);
+    harness.write(Vec::from(link(card.id, issue, false)));
+    let polled = harness.board.poll(None).unwrap().cards.pop().unwrap();
+    assert!(polled.comments.is_empty(), "{:?}", polled.comments);
+    assert!(polled.closed);
+    assert_eq!(harness.board.lint_target(card.id).unwrap(), polled);
+}
+
+#[test]
+fn a_closed_issue_closes_an_unclaimed_card_only() {
+    let harness = StoreHarness::new();
+    let mut issue = issue();
+    issue.state = IssueState::Closed;
+    for (i, (column, closed)) in [
+        (Column::Backlog, true),
+        (Column::Ready, true),
+        (Column::InProgress, false),
+        (Column::Verify, false),
+        (Column::Done, false),
+        (Column::NeedsYou, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let card = card(i as u64 + 1, column, "true");
+        harness.write(vec![create(&card, REPO, 10)]);
+        harness.write(Vec::from(link(card.id, issue.clone(), true)));
+        let polled = harness.board.poll(None).unwrap();
+        assert_eq!(polled.card(card.id).unwrap().closed, closed, "{column:?}");
+        assert_eq!(harness.board.lint_target(card.id).unwrap().closed, closed);
+    }
+}
+
+#[test]
+fn two_cards_of_one_issue_both_report_it() {
+    let harness = StoreHarness::new();
+    let first = card(1, Column::Ready, "true");
+    let second = card(2, Column::Backlog, "true");
+    harness.write(vec![create(&first, REPO, 10), create(&second, REPO, 10)]);
+    let mut issue = issue();
+    harness.write(Vec::from(link(first.id, issue.clone(), true)));
+    harness.write(Vec::from(link(second.id, issue.clone(), true)));
+    let original = harness.board.poll(None).unwrap();
+    issue.body = "Keep every version.".into();
+    harness.write(vec![Write::IssueCached {
+        issue: Box::new(issue),
+        require_link: true,
+    }]);
+    let refreshed = harness.board.poll(Some(&original.cursor)).unwrap();
+    for id in [first.id, second.id] {
+        assert_eq!(
+            original.card(id).unwrap().comments,
+            [comment("Trusted", ISSUE_TEXT)]
+        );
+        assert_eq!(
+            refreshed.card(id).unwrap().comments,
+            [comment(
+                "Trusted",
+                "Linked issue synthetic-owner/upstream#42: Keep an audit trail\n\nKeep every version.",
+            )]
+        );
     }
 }
 

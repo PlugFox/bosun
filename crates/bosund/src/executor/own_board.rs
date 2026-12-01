@@ -7,14 +7,21 @@
 //! The claim marker and sticky report live as keyed comments while the loop uses the queue
 //! trait. #300 drops both when the trait collapses.
 
-use std::{future::Future, io, sync::mpsc};
+use std::collections::BTreeSet;
+use std::sync::{Arc, mpsc};
+use std::{future::Future, io};
 
 use bosun_queue::marker;
+use bosun_queue::projects_v2::allowed;
 use bosun_queue::{
     Card, Changes, Column, Comment, Cursor, Draft, ItemId, OPERATOR_AUTHOR, Owned, Queue,
     QueueError,
 };
-use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Reader, Write, Writer};
+use bosun_store::{
+    CachedIssue, CardActor, CardColumn, CardOrigin, CardRow, IssueState, NewCard, Reader, Write,
+    Writer,
+};
+use serde::Deserialize;
 use tokio::runtime::Handle;
 
 use super::now_ms;
@@ -25,16 +32,24 @@ pub(super) struct OwnBoard {
     reader: Reader,
     writer: Writer,
     repo: String,
+    authors: Arc<BTreeSet<String>>,
     runtime: Handle,
 }
 
 impl OwnBoard {
-    pub(super) fn new(reader: Reader, writer: Writer, repo: String, runtime: Handle) -> Self {
+    pub(super) fn new(
+        reader: Reader,
+        writer: Writer,
+        repo: String,
+        authors: BTreeSet<String>,
+        runtime: Handle,
+    ) -> Self {
         assert!(!repo.is_empty(), "an own board needs a repository name");
         Self {
             reader,
             writer,
             repo,
+            authors: Arc::new(authors),
             runtime,
         }
     }
@@ -100,6 +115,7 @@ impl Queue for OwnBoard {
     fn poll(&self, cursor: Option<&Cursor>) -> Result<Changes, QueueError> {
         let reader = self.reader.clone();
         let repo = self.repo.clone();
+        let authors = self.authors.clone();
         let cards = self.wait(async move {
             // Mutant (`mutant_ownboard_serves_every_repo`): poll the whole identity's board.
             let repo = if bosun_mutant::mutant!("mutant_ownboard_serves_every_repo") {
@@ -116,7 +132,11 @@ impl Queue for OwnBoard {
             if bosun_mutant::mutant!("mutant_ownboard_poll_unordered") {
                 rows.sort_by_key(|row| row.id);
             }
-            Ok(rows.into_iter().map(queue_card).collect())
+            let mut cards = Vec::with_capacity(rows.len());
+            for row in rows {
+                cards.push(linked_card(&reader, row, &authors).await?);
+            }
+            Ok(cards)
         })?;
         Ok(Changes::since(cursor, cards))
     }
@@ -157,14 +177,16 @@ impl Queue for OwnBoard {
     fn lint_target(&self, item: ItemId) -> Result<Card, QueueError> {
         let reader = self.reader.clone();
         let repo = self.repo.clone();
+        let authors = self.authors.clone();
         self.wait(async move {
             let row = reader.card(item.0).await.map_err(|error| match error {
                 bosun_store::Error::OutOfRange(_) => QueueError::NotFound(item),
                 error => store_error(error),
             })?;
-            row.filter(|row| row.repo == repo && row.archived_ms.is_none())
-                .map(queue_card)
-                .ok_or(QueueError::NotFound(item))
+            let row = row
+                .filter(|row| row.repo == repo && row.archived_ms.is_none())
+                .ok_or(QueueError::NotFound(item))?;
+            linked_card(&reader, row, &authors).await
         })
     }
 
@@ -242,6 +264,81 @@ pub(crate) fn queue_column(column: CardColumn) -> Column {
         CardColumn::Done => Column::Done,
         CardColumn::NeedsYou => Column::NeedsYou,
     }
+}
+
+async fn linked_card(
+    reader: &Reader,
+    row: CardRow,
+    authors: &BTreeSet<String>,
+) -> Result<Card, QueueError> {
+    let mut card = queue_card(row);
+    let Some(link) = reader.card_link(card.id.0).await.map_err(store_error)? else {
+        return Ok(card);
+    };
+    // Mutant (`mutant_link_state_ignored`): a closed linked issue never holds its cards.
+    if !bosun_mutant::mutant!("mutant_link_state_ignored")
+        && link.issue.state == IssueState::Closed
+        && (matches!(card.column, Column::Backlog | Column::Ready)
+            // Mutant (`mutant_link_closed_cancels_in_flight`): report closed in every column.
+            || bosun_mutant::mutant!("mutant_link_closed_cancels_in_flight"))
+    {
+        card.closed = true;
+    }
+    // Mutant (`mutant_link_not_inline_reported`): report a link even with inlining disabled.
+    if link.inline || bosun_mutant::mutant!("mutant_link_not_inline_reported") {
+        let mut comments = issue_comments(&link.issue, authors)?;
+        comments.append(&mut card.comments);
+        card.comments = comments;
+    }
+    Ok(card)
+}
+
+#[derive(Deserialize)]
+struct CachedComment {
+    author: Option<String>,
+    editor: Option<String>,
+    body: String,
+}
+
+fn issue_comments(
+    issue: &CachedIssue,
+    authors: &BTreeSet<String>,
+) -> Result<Vec<Comment>, QueueError> {
+    let mut comments = Vec::new();
+    if let Some(author) = issue
+        .author
+        .as_ref()
+        .filter(|author| allowed(authors, Some(author), issue.editor.as_deref()))
+    {
+        let reference = &issue.reference;
+        comments.push(Comment {
+            author: author.clone(),
+            key: None,
+            body: format!(
+                "Linked issue {}/{}#{}: {}\n\n{}",
+                reference.owner, reference.repo, reference.number, issue.title, issue.body,
+            ),
+        });
+    }
+    // The cache preserves the order returned by GitHub, oldest first.
+    let cached: Vec<CachedComment> = serde_json::from_str(&issue.comments_json)
+        .map_err(|error| QueueError::Io(io::Error::other(error)))?;
+    comments.extend(cached.into_iter().filter_map(|entry| {
+        // Mutant (`mutant_link_inlines_any_author`): assign every comment to the issue author.
+        let author = if bosun_mutant::mutant!("mutant_link_inlines_any_author") {
+            issue.author.clone()
+        } else {
+            entry
+                .author
+                .filter(|author| allowed(authors, Some(author), entry.editor.as_deref()))
+        }?;
+        Some(Comment {
+            author,
+            key: None,
+            body: entry.body,
+        })
+    }));
+    Ok(comments)
 }
 
 pub(crate) fn queue_card(row: CardRow) -> Card {

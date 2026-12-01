@@ -3,12 +3,15 @@
 use bosun_queue::ProjectsV2;
 use bosun_queue::projects_v2::fake::FakeItem;
 use bosun_queue::projects_v2::{Binding, ProjectRef};
-use bosun_store::{CardActor, CardOrigin, NewCard, Options as StoreOptions, Store, Write};
+use bosun_store::{
+    CachedIssue, CardActor, CardLinkRole, CardLinkTarget, CardOrigin, NewCard,
+    Options as StoreOptions, Store, Write,
+};
 use tokio::runtime::Handle;
 use tokio::task::block_in_place;
 
 use super::super::*;
-use crate::executor::own_board::{OwnBoard, store_column};
+use crate::executor::own_board::store_column;
 
 /// Where a scene lives: a temporary directory it owns, or one a parent test process owns (the
 /// child daemon of the crash tests, #68).
@@ -496,6 +499,29 @@ impl Scene {
         fake.set_items(0, &items);
     }
 
+    /// Link an own-board card and seed the issue cache without contacting GitHub.
+    pub(crate) async fn link_issue(&self, card: u64, issue: CachedIssue) {
+        assert!(self.own_board);
+        let link = Write::CardLinked {
+            card: CardLinkTarget::Id(card),
+            issue: issue.reference.clone(),
+            role: CardLinkRole::Refs,
+            inline: true,
+            at_ms: issue.fetched_ms,
+        };
+        self.store
+            .writer()
+            .write(vec![
+                Write::IssueCached {
+                    issue: Box::new(issue),
+                    require_link: false,
+                },
+                link,
+            ])
+            .await
+            .unwrap();
+    }
+
     /// Takes [`LOGIN`] off the identity's author allowlist (#106), in the configuration and the
     /// board's binding; before [`Scene::start`].
     pub(crate) fn unlist_login(&mut self) {
@@ -555,12 +581,15 @@ impl Scene {
     /// The loop's board. The fake connects at the loop's first poll.
     pub(crate) fn queue(&self) -> board::Shared {
         if self.own_board {
-            return Arc::new(OwnBoard::new(
-                self.store.reader().clone(),
-                self.store.writer().clone(),
-                self.name.clone(),
-                Handle::current(),
-            ));
+            let config = self.config();
+            return board::Board::of(
+                &config,
+                &self.name,
+                &config.repos[&self.name],
+                Some((self.store.reader(), self.store.writer())),
+            )
+            .unwrap()
+            .queue;
         }
         match &self.projects {
             None => Arc::new(LocalFile::new(&self.board)),

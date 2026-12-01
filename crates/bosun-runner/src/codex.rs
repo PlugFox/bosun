@@ -10,6 +10,7 @@
 //! ```text
 //! codex exec --json --ignore-user-config -s workspace-write
 //!            -c approval_policy="never" --thread-source bosun -C <cwd>
+//!            [--add-dir <dir>]...
 //!            [-c windows.sandbox="elevated"]                 (Windows only)
 //!            [-m <model>] [-c model_reasoning_effort="<effort>"]
 //!            [-c developer_instructions="<system prompt>"]
@@ -42,6 +43,12 @@
 //!   instead, which Codex reads when it loads its configuration, so the session fails at
 //!   startup with the file named on standard error (an [`Exit::Crash`]), as a missing MCP
 //!   configuration does. This is read from Codex's configuration handling, not measured.
+//!
+//! # Writable directories
+//!
+//! Each directory in [`SessionContext::writable_dirs`] adds one `--add-dir <dir>` to the
+//! `workspace-write` sandbox, in the order given. These options follow `-C <cwd>` on both a
+//! fresh command and a resume.
 //!
 //! # MCP servers and the credential
 //!
@@ -212,6 +219,17 @@ impl CodexRunner {
         config(&mut args, r#"approval_policy="never""#);
         args.extend(["--thread-source", "bosun", "-C"].map(OsString::from));
         args.push(ctx.cwd.clone().into());
+        // Mutant (`mutant_codex_add_dir_dropped`): no directories are added to the sandbox.
+        let mut writable_args = ctx
+            .writable_dirs
+            .iter()
+            .filter(|_| !bosun_mutant::mutant!("mutant_codex_add_dir_dropped"))
+            .flat_map(|dir| [OsString::from("--add-dir"), dir.clone().into_os_string()]);
+        // Mutant (`mutant_codex_add_dir_after_resume`): the flags follow the resume tail.
+        let after_resume = resumed && bosun_mutant::mutant!("mutant_codex_add_dir_after_resume");
+        if !after_resume {
+            args.extend(writable_args.by_ref());
+        }
         if cfg!(windows) {
             config(&mut args, WINDOWS_SANDBOX);
         }
@@ -287,6 +305,9 @@ impl CodexRunner {
             ),
         );
         args.extend(tail_args.iter().map(OsString::from));
+        if after_resume {
+            args.extend(writable_args);
+        }
         Spawn {
             program: self.program.clone(),
             args,

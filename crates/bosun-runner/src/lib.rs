@@ -191,6 +191,10 @@ pub struct McpServer {
 pub struct SessionContext {
     /// The working directory: the repository's checkout.
     pub cwd: PathBuf,
+    /// Absolute directories outside the working tree that the session's tools must be able
+    /// to write. Codex widens its write sandbox by exactly these directories. Claude has no
+    /// write sandbox and ignores them.
+    pub writable_dirs: Vec<PathBuf>,
     /// The pre-assigned session id.
     pub session_id: SessionId,
     /// The user prompt ([`prompt::Prompt::user`]), sent on standard input.

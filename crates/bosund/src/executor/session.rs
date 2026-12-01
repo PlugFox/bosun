@@ -1234,6 +1234,7 @@ pub(crate) async fn session(
     };
     let ctx = SessionContext {
         cwd,
+        writable_dirs: workspace::writable_dirs(repo),
         session_id: session_id.clone(),
         prompt: prompt.user,
         system_prompt_file: system_file,
@@ -1250,6 +1251,16 @@ pub(crate) async fn session(
         model: claimed.asked.model.clone(),
         effort: claimed.asked.effort.clone(),
     };
+    for dir in &ctx.writable_dirs {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            shared.trouble(format!(
+                "{}: the writable directory {}: {e}",
+                run.item,
+                dir.display()
+            ));
+            return crash;
+        }
+    }
     #[cfg(test)]
     if let Some(before) = shared.options.before_agent_command {
         before(&ctx.system_prompt_file);

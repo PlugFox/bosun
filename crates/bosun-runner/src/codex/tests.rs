@@ -51,6 +51,7 @@ fn ctx(dir: &Path) -> SessionContext {
     std::fs::write(&mcp_config_file, mcp.to_string()).unwrap();
     SessionContext {
         cwd: PathBuf::from("C:\\fixture\\wt-1"),
+        writable_dirs: Vec::new(),
         session_id: SessionId::parse("00000000-0000-4000-8000-002000000001").unwrap(),
         prompt: "the task".to_owned(),
         system_prompt_file,
@@ -164,6 +165,65 @@ fn the_command_isolates_the_session() {
     assert_eq!(args.last().map(String::as_str), Some("-"));
     assert_eq!(spawn.stdin.as_deref(), Some("the task"));
     assert_eq!(spawn.cwd, ctx.cwd);
+}
+
+#[test]
+fn a_writable_directory_is_added_to_the_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("build a");
+    let b = dir.path().join("build b");
+    let mut ctx = ctx(dir.path());
+    ctx.writable_dirs = vec![a.clone(), b.clone()];
+
+    let args = runner(dir.path()).command(&ctx).args;
+    let cd = args.iter().position(|arg| arg == "-C").unwrap();
+    assert_eq!(
+        args[cd..cd + 6],
+        [
+            "-C".into(),
+            ctx.cwd.into_os_string(),
+            "--add-dir".into(),
+            a.into_os_string(),
+            "--add-dir".into(),
+            b.into_os_string(),
+        ],
+    );
+    assert_eq!(args.iter().filter(|arg| *arg == "--add-dir").count(), 2);
+    assert_eq!(args.last().unwrap(), "-");
+}
+
+#[test]
+fn a_resume_keeps_the_writable_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("build a");
+    let b = dir.path().join("build b");
+    let mut ctx = ctx(dir.path());
+    ctx.writable_dirs = vec![a.clone(), b.clone()];
+    let id = SessionId::parse("00000000-0000-4000-8000-002000000002").unwrap();
+
+    let args = runner(dir.path()).resume_command(&id, &ctx).args;
+    let tail = args.len() - 3;
+    assert_eq!(args[tail..], ["resume", id.as_str(), "-"]);
+    let writable_args = [
+        "--add-dir".into(),
+        a.into_os_string(),
+        "--add-dir".into(),
+        b.into_os_string(),
+    ];
+    assert!(args[..tail].windows(4).any(|pair| pair == writable_args));
+}
+
+#[test]
+fn no_writable_directory_adds_no_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let runner = runner(dir.path());
+    for spawn in [
+        runner.command(&ctx),
+        runner.resume_command(&ctx.session_id, &ctx),
+    ] {
+        assert!(!spawn.args.iter().any(|arg| arg == "--add-dir"));
+    }
 }
 
 #[test]

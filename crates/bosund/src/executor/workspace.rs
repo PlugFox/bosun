@@ -1493,6 +1493,18 @@ pub(crate) fn build_env(repo: &Repo) -> Option<(std::ffi::OsString, std::ffi::Os
     Some((build.env.clone().into(), build.dir.clone().into_os_string()))
 }
 
+/// The extra directory a session needs to write when its repository shares a build directory.
+pub(crate) fn writable_dirs(repo: &Repo) -> Vec<PathBuf> {
+    // Mutant (`mutant_session_writable_dirs_empty`): the session gets no writable directories.
+    if bosun_mutant::mutant!("mutant_session_writable_dirs_empty") {
+        return Vec::new();
+    }
+    build_env(repo)
+        .map(|(_, dir)| PathBuf::from(dir))
+        .into_iter()
+        .collect()
+}
+
 /// Under `repo`'s shared build (E1), before a process starts in the worktree at `dir`: adds
 /// the directory's variable to `vars` when `inject`, and touches the worktree's tracked files
 /// ([`enter`]). Nothing without `worktree.shared_build`.
@@ -1594,6 +1606,35 @@ mod tests {
     use super::super::{Deps, GhLogins, Options, Shared, SystemClock, board};
     use super::*;
     use crate::events::{Events, Options as EventOptions};
+
+    #[test]
+    fn the_shared_build_directory_is_the_sessions_writable_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let build = d.join("shared build");
+        let config = format!(
+            "{}\n[repo.demo.worktree.shared_build]\n\
+             dir = '{}'\n\
+             resource = 'target'\n\n\
+             [resource.target]\n\
+             kind = 'build-dir'\n",
+            config_text(
+                d,
+                &d.join("gitconfig"),
+                &d.join("board.toml"),
+                &d.join("wt")
+            ),
+            build.display(),
+        );
+        let mut config = bosun_config::parse(&config, &SystemProbe::new()).unwrap();
+        let repo = config.repos.get_mut("demo").unwrap();
+
+        assert_eq!(writable_dirs(repo), [build]);
+        repo.worktree.as_mut().unwrap().shared_build = None;
+        assert_eq!(writable_dirs(repo), Vec::<PathBuf>::new());
+        repo.worktree = None;
+        assert_eq!(writable_dirs(repo), Vec::<PathBuf>::new());
+    }
 
     /// This file itself holds no raw NUL byte: one makes ripgrep and GitHub's viewer treat the
     /// whole file as binary, so searches skip it (write the escape `'\0'` instead).
@@ -1767,8 +1808,9 @@ mod tests {
              identity = 'test'\n\
              queue = {{ kind = 'local_file', file = '{board}' }}\n\
              model = 'opus'\n\
-             verdict = {{ timeout = '60s' }}\n\
-             worktree = {{ root = '{root}' }}\n",
+             verdict = {{ timeout = '60s' }}\n\n\
+             [repo.demo.worktree]\n\
+             root = '{root}'\n",
             claude = d.join("claude").display(),
             db = d.join("db").join("bosun.db").display(),
             gh = d.join("gh").display(),

@@ -1,0 +1,18 @@
+# #332: the shared build directory in a Codex session's write sandbox.
+[[mutant]]
+name = "mutant_codex_add_dir_dropped"
+breaks = "the Codex command takes no extra writable directories"
+package = "bosun-runner"
+test = "codex::tests::a_writable_directory_is_added_to_the_sandbox"
+
+[[mutant]]
+name = "mutant_codex_add_dir_after_resume"
+breaks = "the writable directory flags follow the resume arguments"
+package = "bosun-runner"
+test = "codex::tests::a_resume_keeps_the_writable_directories"
+
+[[mutant]]
+name = "mutant_session_writable_dirs_empty"
+breaks = "the session gets no writable directory with a shared build"
+package = "bosund"
+test = "executor::workspace::tests::the_shared_build_directory_is_the_sessions_writable_directory"

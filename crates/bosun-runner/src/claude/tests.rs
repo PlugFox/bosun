@@ -30,6 +30,7 @@ fn is_crash(exit: &Exit) -> bool {
 fn ctx() -> SessionContext {
     SessionContext {
         cwd: PathBuf::from("/fixture/repo-a"),
+        writable_dirs: Vec::new(),
         session_id: SessionId::parse("00000000-0000-4000-8000-052100000000").unwrap(),
         prompt: "the task".to_owned(),
         system_prompt_file: PathBuf::from("/fixture/run/system.md"),
@@ -250,6 +251,19 @@ fn the_command_uses_the_pre_assigned_session_id_and_resume_names_it() {
         "00000000-0000-4000-8000-052100000000"
     );
     assert_eq!(runner.session_id("not json"), None);
+}
+
+#[test]
+fn the_claude_command_ignores_writable_directories() {
+    let runner = ClaudeRunner::new("claude");
+    let mut ctx = ctx();
+    let fresh = runner.command(&ctx).args;
+    let resume = runner.resume_command(&ctx.session_id, &ctx).args;
+
+    let dir = tempfile::tempdir().unwrap();
+    ctx.writable_dirs = vec![dir.path().join("shared build")];
+    assert_eq!(runner.command(&ctx).args, fresh);
+    assert_eq!(runner.resume_command(&ctx.session_id, &ctx).args, resume);
 }
 
 #[test]

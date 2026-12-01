@@ -23,6 +23,8 @@
 //! when its repository's policy lets a session push. Its sessions commit through the `commit`
 //! tool ([`super::Options::commit_tool`] holds `codex` in the daemon), and a landing conflict
 //! of theirs is Needs you, not a conflict session ([`super::landing`]).
+//! The shared build directory is the only extra writable root, and the operator's smoke checks
+//! what the sandbox user can do with files the daemon's user creates there during verdict builds.
 //!
 //! What a Codex session cannot be kept from: Codex's sandbox on Windows has no read deny list.
 //! Claude's settings deny a session the operator token file and the identity's

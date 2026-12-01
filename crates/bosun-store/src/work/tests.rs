@@ -764,6 +764,7 @@ async fn children_are_recorded_until_they_end() {
                 ended_ms: T0 + 2,
                 background_out: None,
                 reason: None,
+                resume_note: None,
             }),
             Write::VerdictStarted(VerdictStart {
                 item: id(),
@@ -1210,6 +1211,7 @@ async fn a_late_session_end_keeps_the_current_child_and_a_reaped_child_is_gone()
             ended_ms: T0,
             background_out: None,
             reason: None,
+            resume_note: None,
         })])
         .await
         .unwrap();
@@ -1978,6 +1980,7 @@ async fn a_run_end_keeps_its_background_count() {
             ended_ms: T0 + 1,
             background_out,
             reason: None,
+            resume_note: None,
         })
     };
     store

@@ -25,6 +25,10 @@
 //! of theirs is Needs you, not a conflict session ([`super::landing`]).
 //! The shared build directory is the only extra writable root, and the operator's smoke checks
 //! what the sandbox user can do with files the daemon's user creates there during verdict builds.
+//! A configured `policy.command_guard` runs in the daemon and typically stops a refused
+//! command within about a second of its start. This saves the time of a slow command and tells
+//! the resumed session why it stopped. The command can already have taken effect, and its
+//! sandbox applies independently of the daemon's check.
 //!
 //! In #299, the smoke of 2026-12-01 used `codex sandbox -P :workspace` with Codex CLI 0.172.0
 //! and the elevated sandbox on Windows 11. The sandbox user could not read the user profile,
@@ -149,6 +153,17 @@ impl Runner for AgentRunner {
         self.runner().live_entries(line)
     }
 
+    fn commands(&self, line: &str) -> Vec<String> {
+        self.runner().commands(line)
+    }
+
+    fn wants_command_guard(&self) -> bool {
+        match &self.inner {
+            Inner::Claude { assigns, .. } => !assigns,
+            Inner::Codex(runner) => runner.wants_command_guard(),
+        }
+    }
+
     fn background(&self, line: &str) -> Vec<BackgroundEvent> {
         self.runner().background(line)
     }
@@ -162,7 +177,14 @@ impl Runner for AgentRunner {
     }
 
     fn resume_command(&self, id: &SessionId, ctx: &SessionContext) -> Spawn {
-        self.runner().resume_command(id, ctx)
+        let mut spawn = self.runner().resume_command(id, ctx);
+        // Test providers speak Claude's stream and take the same guard note as Codex.
+        if matches!(self.inner, Inner::Claude { assigns: false, .. })
+            && let (Some(stdin), Some(note)) = (&mut spawn.stdin, &ctx.resume_note)
+        {
+            stdin.insert_str(0, note);
+        }
+        spawn
     }
 }
 

@@ -53,6 +53,287 @@ fn labelled(n: u64, labels: &[&str]) -> Card {
     card
 }
 
+const GUARDED_COMMAND: &str = "cargo test -p bosund";
+const GUARD_MESSAGE: &str = "Run only the targeted tests.";
+const REFUSING_GUARD: &str = r#"IFS= read -r input || :
+case "$input" in
+    *'-p bosund'*) printf '%s\n' 'Run only the targeted tests.' 'Use a test filter.' >&2; exit 2 ;;
+esac
+"#;
+
+/// A tracked guard and a Codex-shaped provider over the fake agent. Use the same shell as
+/// the verdicts, including Git's sh on Windows. The park cap leaves room for two attempts.
+async fn guarded_scene(script: &str, program_exists: bool, codex: bool) -> Scene {
+    let mut scene = Scene::with_worktrees(None).await;
+    let shell = if program_exists {
+        bosun_config::tools::verdict_shell(None, std::env::var_os("PATH").as_deref()).unwrap()
+    } else {
+        scene.path("absent-guard-program")
+    };
+    std::fs::write(scene.repo.join("guard.sh"), script).unwrap();
+    scene.git(&["add", "guard.sh"]);
+    scene.git(&["commit", "-qm", "Add the command guard"]);
+    scene.config_more = format!(
+        "command_guard = {{ run = ['{}', '{{file}}'], file = 'guard.sh' }}\n\n\
+         [daemon]\npark_cap = 8\n",
+        shell.display()
+    );
+    with_codex(&mut scene, true);
+    scene.write_board(&[labelled(1, if codex { &["fast"] } else { &["medium"] })]);
+    scene
+}
+
+fn bash_call(command: &str) -> String {
+    let call = serde_json::json!({
+        "type": "assistant",
+        "message": { "content": [{
+            "type": "tool_use", "name": "Bash", "input": { "command": command },
+        }] },
+    });
+    format!("print {call}")
+}
+
+async fn refused_guard_scene(overwrite_guard: bool) {
+    let scene = guarded_scene(REFUSING_GUARD, true, true).await;
+    let p = |name: &str| scene.path(name).display().to_string();
+    let mut script = vec![
+        init_line(REPORTED),
+        format!("once {} wait {}", p("gate"), p("start-command")),
+    ];
+    if overwrite_guard {
+        script.push("write guard.sh exit 0".to_owned());
+    }
+    script.extend([
+        format!("once {} {}", p("printed"), bash_call(GUARDED_COMMAND)),
+        format!("stdin {}", p("prompt")),
+        // Neither spawn can finish on its own until the test releases it.
+        format!("wait {}", p("finish")),
+        "commit file1.txt guarded".to_owned(),
+    ]);
+    scene.script(1, &script);
+    let (task, watcher) = scene.start(None);
+    let mut first = None;
+    wait_for("the first agent's process key", LIMIT, async || {
+        first = processes(&scene, 1).await.iter().find_map(|row| {
+            bosun_proc::shim::Record::read(Path::new(&row.record_path))
+                .ok()
+                .map(|record| record.child)
+        });
+        first.is_some()
+    })
+    .await;
+    let first = first.unwrap();
+    let _reap = Reap(first);
+    assert!(bosun_proc::is_running(first));
+    std::fs::write(scene.path("start-command"), "").unwrap();
+    let prefix = format!(
+        "The daemon stopped your command: {GUARDED_COMMAND}\n{GUARD_MESSAGE}\nUse a test filter.\n\n"
+    );
+    wait_for(
+        "the refused command to stop and the resumed agent to read the note",
+        Duration::from_secs(20),
+        async || {
+            !bosun_proc::is_running(first)
+                && std::fs::read_to_string(scene.path("prompt"))
+                    .is_ok_and(|prompt| prompt.starts_with(&prefix))
+        },
+    )
+    .await;
+    if overwrite_guard {
+        let rows = scene.store.reader().worktrees(&id(1)).await.unwrap();
+        let item = rows
+            .iter()
+            .find(|row| row.kind == bosun_store::WorktreeKind::Item)
+            .unwrap();
+        let worktree = Path::new(&item.path);
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("guard.sh")).unwrap(),
+            "exit 0\n"
+        );
+        std::fs::write(worktree.join("guard.sh"), REFUSING_GUARD).unwrap();
+    }
+    std::fs::write(scene.path("finish"), "").unwrap();
+    let state = ended(&scene, 1, LIMIT).await;
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let runs = scene.runs(1).await;
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!(runs[0].attempt, 1);
+    assert_eq!(runs[1].attempt, 1);
+    assert_eq!(runs[1].mode, SpawnMode::Resume);
+    assert_eq!(runs[0].session_key, runs[1].session_key);
+    assert!(
+        runs.iter()
+            .all(|run| run.provider_session.as_deref() == Some(REPORTED))
+    );
+    assert_eq!(
+        runs[0].end_reason.as_deref(),
+        Some(format!("guard: {GUARD_MESSAGE}").as_str())
+    );
+    let reader = scene.store.reader();
+    let denials = reader.denials(&id(1)).await.unwrap();
+    assert_eq!(denials.len(), 1, "{denials:?}");
+    assert_eq!(denials[0].source, bosun_store::DenialSource::Hook);
+    assert_eq!(denials[0].tool, "shell");
+    assert_eq!(denials[0].target.as_deref(), Some(GUARDED_COMMAND));
+    assert_eq!(denials[0].reason.as_deref(), Some("guard"));
+    assert_eq!(scene.item(1).await.unwrap().attempts, 1);
+    assert_eq!(reader.limit_windows(0).await.unwrap(), []);
+    assert_eq!(
+        scene
+            .control
+            .limit_until("test", "codex", scene.clock.wall_ms()),
+        None
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_command_stops_the_session_and_resumes_it_with_the_reason() {
+    refused_guard_scene(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_guard_runs_the_base_commits_copy_not_the_worktrees() {
+    refused_guard_scene(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_that_keeps_running_refused_commands_fails_its_attempt() {
+    let scene = guarded_scene(REFUSING_GUARD, true, true).await;
+    scene.script(
+        1,
+        &[
+            init_line(REPORTED),
+            bash_call(GUARDED_COMMAND),
+            "sleep 60000".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(
+        state,
+        State::NeedsYou(bosun_core::Reason::AttemptsExhausted)
+    );
+    let runs = scene.runs(1).await;
+    assert_eq!(runs.len(), 8, "{runs:?}");
+    for attempt in runs.as_chunks::<4>().0 {
+        assert_eq!(attempt[0].mode, SpawnMode::Fresh);
+        assert!(attempt[1..].iter().all(|run| run.mode == SpawnMode::Resume));
+        assert_eq!(attempt[3].exit, Some(bosun_core::Exit::Crash));
+        assert_eq!(
+            attempt[3].end_reason.as_deref(),
+            Some(format!("guard: 4 commands refused, the last: {GUARD_MESSAGE}").as_str()),
+        );
+    }
+    let reader = scene.store.reader();
+    assert!(
+        reader
+            .attempts(&id(1))
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| row.attempt.state == bosun_core::AttemptState::Fail)
+    );
+    assert_eq!(reader.denials(&id(1)).await.unwrap().len(), 8);
+}
+
+async fn guard_stops_nothing(script: &str, program_exists: bool, codex: bool) {
+    let scene = guarded_scene(script, program_exists, codex).await;
+    scene.script(
+        1,
+        &[
+            init_line(REPORTED),
+            bash_call(GUARDED_COMMAND),
+            "commit file1.txt allowed".to_owned(),
+        ],
+    );
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let runs = scene.runs(1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].exit, Some(bosun_core::Exit::Ok));
+    assert_eq!(scene.store.reader().denials(&id(1)).await.unwrap(), []);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guard_that_fails_or_allows_stops_nothing() {
+    guard_stops_nothing("exit 0\n", true, true).await;
+    guard_stops_nothing("exit 1\n", true, true).await;
+    guard_stops_nothing(REFUSING_GUARD, false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claude_session_is_not_watched() {
+    guard_stops_nothing(REFUSING_GUARD, true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reattached_session_judges_only_its_new_commands() {
+    let guard = r#"IFS= read -r input || :
+case "$input" in
+    *'echo old'*) printf 'old\n' >> ../guard-observations ;;
+    *'-p bosund'*) printf 'refused\n' >&2; exit 2 ;;
+esac
+"#;
+    let scene = guarded_scene(guard, true, true).await;
+    let p = |name: &str| scene.path(name).display().to_string();
+    scene.script(
+        1,
+        &[
+            init_line(REPORTED),
+            format!("once {} {}", p("said-old"), bash_call("echo old")),
+            format!("once {} wait {}", p("gate"), p("release")),
+            format!("once {} {}", p("said-new"), bash_call(GUARDED_COMMAND)),
+            format!("wait {}", p("finish")),
+            "commit file1.txt watched-after-attach".to_owned(),
+        ],
+    );
+    let observations = scene.worktree_root().join("guard-observations");
+    let (task, watcher) = scene.start(None);
+    wait_file(&observations).await;
+    let rows = processes(&scene, 1).await;
+    let record = bosun_proc::shim::Record::read(Path::new(&rows[0].record_path)).unwrap();
+    let _reap = Reap(record.child);
+    watcher.abort();
+    let _ = watcher.await;
+    tokio::time::timeout(LIMIT, task).await.unwrap().unwrap();
+    assert!(bosun_proc::is_running(record.child));
+
+    let (task, watcher) = scene.start(None);
+    wait_for("the guarded session to re-attach", LIMIT, async || {
+        causes(&scene, 1)
+            .await
+            .iter()
+            .any(|cause| cause == "reattached")
+    })
+    .await;
+    std::fs::write(scene.path("release"), "").unwrap();
+    wait_for(
+        "a refusal after re-attachment",
+        Duration::from_secs(20),
+        async || !bosun_proc::is_running(record.child) && scene.runs(1).await.len() == 2,
+    )
+    .await;
+    std::fs::write(scene.path("finish"), "").unwrap();
+    let state = ended(&scene, 1, LIMIT).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::Done(Outcome::Pass));
+    assert_eq!(std::fs::read_to_string(observations).unwrap(), "old\n");
+    let denials = scene.store.reader().denials(&id(1)).await.unwrap();
+    assert_eq!(denials.len(), 1, "{denials:?}");
+    assert_eq!(denials[0].target.as_deref(), Some(GUARDED_COMMAND));
+}
+
 /// `night` runs under the fake Codex provider and can fall back to Claude's `deep` preset.
 async fn with_fallback() -> Scene {
     let mut scene = Scene::with_worktrees(None).await;

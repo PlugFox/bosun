@@ -552,13 +552,14 @@ pub(crate) async fn end_run(conn: &mut SqliteConnection, end: &RunEnd) -> Result
     let (exit, reset) = codec::exit(end.exit);
     let updated = sqlx::query!(
         "UPDATE run SET ended_ms = ?, exit = ?, limit_reset_ms = ?, background_out = ?,
-                        end_reason = ?
+                        end_reason = ?, resume_note = ?
          WHERE attempt_id = ? AND spawn = ?",
         end.ended_ms,
         exit,
         reset,
         end.background_out,
         end.reason,
+        end.resume_note,
         attempt,
         end.spawn,
     )

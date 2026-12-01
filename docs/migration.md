@@ -158,6 +158,27 @@ capacity = 1                  # exclusive
 scope = "machine"             # or "identity", "repository"
 ```
 
+### Command guards for Codex
+
+To reuse a repository's Claude Code test guard for Codex, add this key to
+`[repo.app.policy]`.
+
+```toml
+command_guard = { run = ["python", "{file}"], file = ".claude/hooks/test_guard.py" }
+```
+
+Track the script in Git. The daemon runs the base commit's copy from its private
+session directory with its own OS privileges. The launcher receives literal
+arguments and runs in the worktree with the session's environment. The script
+reads a Claude Code hook event on stdin.
+Exit code 2 stops the session and puts the guard's stderr in the resume prompt.
+Other exit codes, a missing script or launcher, and a five-second timeout allow
+the session to continue. The fourth refusal in an attempt fails the attempt.
+
+The daemon checks commands after Codex reports that they have started. This saves
+time on slow commands. A command can already have taken effect by the time the
+daemon stops it. The Codex sandbox applies independently.
+
 ### The clone and the worktrees
 
 - `worktree.root` is where the item worktrees go. It is required and lies outside the

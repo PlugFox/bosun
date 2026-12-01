@@ -41,6 +41,8 @@ pub(crate) struct SessionEnd {
     pub(crate) by_itself: bool,
     /// From right after its spawn returned to its end.
     pub(crate) lived: Duration,
+    /// The daemon stopped the session on a command guard refusal.
+    pub(crate) command_guard: Option<super::session::GuardEnd>,
 }
 
 /// The sessions in a row of one repository that died by themselves soon after their spawn.
@@ -96,7 +98,7 @@ impl Loop {
             item,
             event,
             failing,
-            session: None,
+            session: Some(end),
         }
     }
 
@@ -210,6 +212,7 @@ mod tests {
             crashed: true,
             by_itself: true,
             lived: Duration::from_secs(secs),
+            command_guard: None,
         }
     }
 

@@ -36,8 +36,9 @@
 //!   (`model_instructions_file` replaces Codex's own base instructions rather than adding to
 //!   them). A prompt whose TOML form exceeds [`INSTRUCTIONS_ARGV_MAX`] goes at the head of
 //!   standard input instead, on the first turn only: Codex keeps the first turn's text in the
-//!   thread, so a resume sends [`RESUME_PROMPT`] alone (the short form, a configuration entry
-//!   and not a turn's text, is passed on every command).
+//!   thread, so a resume sends [`RESUME_PROMPT`], preceded by the daemon's note after a command
+//!   guard refusal. The short form of the system prompt is a configuration entry passed on
+//!   every command.
 //! - A system prompt file that cannot be read never lets a session run without the unattended
 //!   rules and the exit protocol (#308): the command names it as `model_instructions_file`
 //!   instead, which Codex reads when it loads its configuration, so the session fails at
@@ -72,6 +73,10 @@
 //! protected paths yet (#299 decisions 1 and 2), so the command takes none of the policy: the
 //! guard before the verdict is the enforcement, as it is for every provider. The daemon runs a
 //! Codex card only in worktree mode and never where the policy lets a session push (#309).
+//! When the repository sets `policy.command_guard`, the daemon checks each command reported
+//! as started and stops refused commands, typically within about a second. This saves the time
+//! of a slow command and explains the refusal on resume. Commands can already have taken
+//! effect by then. The Codex sandbox is independent of this check.
 //!
 //! # What a sandboxed command can read and run
 //!
@@ -574,6 +579,28 @@ fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| lower.contains(&n.to_lowercase()))
 }
 
+/// Codex gives the command's outer shell argv in POSIX quoting, including on Windows.
+fn command_of(command: &str) -> String {
+    // Mutant (`mutant_codex_command_wrapped`): the guard sees the wrapper too.
+    if !bosun_mutant::mutant!("mutant_codex_command_wrapped")
+        && let Some(words) = shlex::split(command)
+    {
+        let mut words = words.into_iter();
+        if let Some(program) = words.next() {
+            let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+            let lower = name.to_ascii_lowercase();
+            let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+            if matches!(stem, "pwsh" | "powershell" | "bash" | "sh" | "zsh" | "cmd")
+                && words.any(|word| matches!(word.as_str(), "-Command" | "-c" | "-lc" | "/c"))
+                && let Some(inner) = words.next()
+            {
+                return inner;
+            }
+        }
+    }
+    command.to_owned()
+}
+
 impl Runner for CodexRunner {
     /// `codex exec` assigns its own thread id (`thread.started`), and resumes by it.
     fn assigns_session_id(&self) -> bool {
@@ -620,6 +647,26 @@ impl Runner for CodexRunner {
             _ => None,
         };
         entry.into_iter().collect()
+    }
+
+    fn commands(&self, line: &str) -> Vec<String> {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            return Vec::new();
+        };
+        let item = &event["item"];
+        if text_of(&event, "type") != Some("item.started")
+            || text_of(item, "type") != Some("command_execution")
+        {
+            return Vec::new();
+        }
+        text_of(item, "command")
+            .map(command_of)
+            .into_iter()
+            .collect()
+    }
+
+    fn wants_command_guard(&self) -> bool {
+        true
     }
 
     fn background(&self, _line: &str) -> Vec<BackgroundEvent> {
@@ -708,12 +755,12 @@ impl Runner for CodexRunner {
     }
 
     fn resume_command(&self, id: &SessionId, ctx: &SessionContext) -> Spawn {
-        self.spawn(
-            ctx,
-            &["resume", id.as_str(), "-"],
-            RESUME_PROMPT.to_owned(),
-            true,
-        )
+        let prompt = [
+            ctx.resume_note.as_deref().unwrap_or_default(),
+            RESUME_PROMPT,
+        ]
+        .concat();
+        self.spawn(ctx, &["resume", id.as_str(), "-"], prompt, true)
     }
 }
 

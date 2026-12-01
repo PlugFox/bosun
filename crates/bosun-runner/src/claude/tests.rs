@@ -33,6 +33,7 @@ fn ctx() -> SessionContext {
         writable_dirs: Vec::new(),
         session_id: SessionId::parse("00000000-0000-4000-8000-052100000000").unwrap(),
         prompt: "the task".to_owned(),
+        resume_note: None,
         system_prompt_file: PathBuf::from("/fixture/run/system.md"),
         mcp_config_file: PathBuf::from("/fixture/run/mcp.json"),
         settings_file: PathBuf::from("/fixture/run/settings.json"),
@@ -41,6 +42,18 @@ fn ctx() -> SessionContext {
         model: None,
         effort: None,
     }
+}
+
+#[test]
+fn a_bash_call_names_its_command() {
+    let runner = ClaudeRunner::new("claude");
+    let line = r#"{"type":"assistant","message":{"content":[
+        {"type":"tool_use","name":"Bash","input":{"command":"cargo test"}},
+        {"type":"tool_use","name":"Read","input":{"file_path":"src/lib.rs"}},
+        {"type":"tool_use","name":"PowerShell","input":{"command":"Get-Location"}}
+    ]}}"#;
+    assert_eq!(runner.commands(line), ["cargo test", "Get-Location"]);
+    assert!(!runner.wants_command_guard());
 }
 
 fn args(spawn: &Spawn) -> Vec<String> {

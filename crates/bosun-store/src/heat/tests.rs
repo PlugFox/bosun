@@ -214,6 +214,7 @@ async fn the_newest_finished_session_is_read_from_the_runs() {
             ended_ms,
             background_out: None,
             reason: None,
+            resume_note: None,
         })
     };
     store

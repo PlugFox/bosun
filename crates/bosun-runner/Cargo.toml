@@ -13,12 +13,13 @@ default = ["claude", "codex"]
 # The Claude Code runner (#52).
 claude = ["dep:serde_json"]
 # The Codex CLI runner (#299).
-codex = ["dep:serde_json"]
+codex = ["dep:serde_json", "dep:shlex"]
 
 [dependencies]
 bosun-mutant = { path = "../bosun-mutant" }
 bosun-proc = { path = "../bosun-proc" }
 serde_json = { workspace = true, optional = true }
+shlex = { version = "2.0.1", optional = true }
 tokio = { workspace = true, features = ["io-util", "macros", "time"] }
 
 [dev-dependencies]

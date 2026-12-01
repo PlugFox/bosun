@@ -578,6 +578,48 @@ fn the_policy_hash_follows_protected_paths_only() {
 }
 
 #[test]
+fn a_command_guard_is_read_and_validated() {
+    let config = |guard: &str| with_repo(&format!("[repo.bosun.policy]\n{guard}\n"));
+    let valid =
+        "command_guard = { run = ['python', '{file}'], file = '.claude/hooks/test_guard.py' }";
+    let read = |guard: &str| parse(&config(guard), &Local).unwrap();
+    let configured = read(valid);
+    let policy = &configured.repos["bosun"].policy;
+    let guard = policy.command_guard.as_ref().unwrap();
+    assert_eq!(guard.run, ["python", "{file}"]);
+    assert_eq!(guard.file, ".claude/hooks/test_guard.py");
+    assert!(read("").repos["bosun"].policy.command_guard.is_none());
+    for other in [
+        String::new(),
+        valid.replace("python", "python3"),
+        valid.replace("test_guard.py", "guard.py"),
+    ] {
+        let other = read(&other);
+        assert_ne!(policy.hash(), other.repos["bosun"].policy.hash());
+        assert_ne!(configured.repo_hash("bosun"), other.repo_hash("bosun"));
+    }
+    for (bad, problem) in [
+        (valid.replace("run =", "runs ="), "unknown key"),
+        (valid.replace("'python', '{file}'", ""), "needs a program"),
+        (valid.replace(", '{file}'", ""), "exactly one literal"),
+        (
+            valid.replace("'{file}'", "'{file}', '{file}'"),
+            "exactly one literal",
+        ),
+        (valid.replace(".claude/hooks", "/hooks"), "relative"),
+        (valid.replace(".claude/hooks", "C:/hooks"), "relative"),
+        (valid.replace(".claude/hooks", "hooks/.."), "`..` segment"),
+        (valid.replace(".claude/hooks", "hooks\\bin"), "use `/`"),
+    ] {
+        let found = problems(&config(&bad));
+        assert!(
+            found.iter().any(|line| line.contains(problem)),
+            "{bad}: {found:?}"
+        );
+    }
+}
+
+#[test]
 fn the_repository_hash_covers_what_governs_its_items() {
     let base = with_repo("")
         + &format!(

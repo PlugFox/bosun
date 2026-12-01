@@ -346,13 +346,30 @@ impl Loop {
 
     /// Applies `event` to the item in flight, then every event its effects produce at once.
     pub(super) async fn apply(&mut self, event: Event) {
+        self.apply_session_end(event, None).await;
+    }
+
+    /// Applies a command guard end through the ordinary exit arrows. A repeated refusal
+    /// consumes the attempt's crash retry allowance, and a resume is due immediately.
+    pub(super) async fn apply_session_end(
+        &mut self,
+        event: Event,
+        mut guard: Option<super::session::GuardEnd>,
+    ) {
+        use super::session::GuardEnd;
+
         let mut pending = VecDeque::from([event]);
         while let Some(event) = pending.pop_front() {
             let ctx = self.ctx();
             let Some(cur) = self.current.as_ref() else {
                 return;
             };
-            let Some(stepped) = step(&cur.item, &event, &ctx) else {
+            let guard = guard.take();
+            let stepped = match guard {
+                Some(guard) => guard.step(&cur.item, &event, ctx),
+                None => step(&cur.item, &event, &ctx),
+            };
+            let Some(stepped) = stepped else {
                 continue;
             };
             let finishing_attempt = cur.timing_attempt();
@@ -429,6 +446,9 @@ impl Loop {
             if !state.is_active() {
                 self.finish(finishing_attempt).await;
                 return;
+            }
+            if guard == Some(GuardEnd::Resume) && matches!(state, State::Parked(_)) {
+                pending.push_back(Event::Tick);
             }
         }
     }

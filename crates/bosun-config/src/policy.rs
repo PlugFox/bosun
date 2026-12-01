@@ -1,5 +1,5 @@
 //! A repository's permission policy (#2, #7): the paths an unattended session may not edit,
-//! whether it may push, and the census of its tests.
+//! whether it may push, the census of its tests, and the command guard.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +22,18 @@ pub struct Policy {
     /// `census`: the counters of the repository's tests, compared between an item's base and
     /// the commit its verdict judged (#7); `None` when the policy has none.
     pub census: Option<Census>,
+    /// The daemon's optional command guard for Codex sessions.
+    pub command_guard: Option<CommandGuard>,
+}
+
+/// A repository's guard program, run by the daemon with no shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CommandGuard {
+    /// Argv containing one literal `{file}` argument.
+    pub run: Vec<String>,
+    /// The tracked file read from the base commit and substituted for `{file}`.
+    pub file: String,
 }
 
 /// `[repo.<name>.policy.census]` (#7): named regexes whose matching lines are counted over the
@@ -51,13 +63,18 @@ impl Census {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self::new(BTreeSet::new(), false, None)
+        Self::new(BTreeSet::new(), false, None, None)
     }
 }
 
 impl Policy {
     /// The effective policy for the listed entries: [`ALWAYS_PROTECTED`] is added.
-    pub(crate) fn new(mut protected: BTreeSet<String>, push: bool, census: Option<Census>) -> Self {
+    pub(crate) fn new(
+        mut protected: BTreeSet<String>,
+        push: bool,
+        census: Option<Census>,
+        command_guard: Option<CommandGuard>,
+    ) -> Self {
         if !bosun_mutant::mutant!("mutant_config_gitignore_unprotected") {
             protected.insert(ALWAYS_PROTECTED.to_owned());
         }
@@ -65,6 +82,7 @@ impl Policy {
             protected,
             push,
             census,
+            command_guard,
         }
     }
 
@@ -125,7 +143,12 @@ mod tests {
     use super::*;
 
     fn policy(entries: &[&str]) -> Policy {
-        Policy::new(entries.iter().map(|&e| e.to_owned()).collect(), false, None)
+        Policy::new(
+            entries.iter().map(|&e| e.to_owned()).collect(),
+            false,
+            None,
+            None,
+        )
     }
 
     #[test]

@@ -10,7 +10,7 @@ use bosun_core::{PathStyle, Scope, canonical_path};
 use toml_edit::{Document, Item, TableLike};
 
 use crate::error::{Location, Notice, Problem};
-use crate::policy::{Census, Policy, relative_entry};
+use crate::policy::{Census, CommandGuard, Policy, relative_entry};
 use crate::{
     ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
     DEFAULT_DEVICE_SAMPLES, Daemon, ItemBudget, Landing, LandingMode, Limit, McpServer, Metric,
@@ -712,6 +712,7 @@ impl Reader<'_> {
         let mut protected = BTreeSet::new();
         let mut push = false;
         let mut census = None;
+        let mut command_guard = None;
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
             let path = format!("{what}.{key}");
@@ -723,16 +724,70 @@ impl Reader<'_> {
                         census = self.census(table, &path, key_at);
                     }
                 }
+                "command_guard" => {
+                    if let Some(table) = self.table(item, &path, key_at) {
+                        command_guard = self.command_guard(table, &path, key_at);
+                    }
+                }
                 other => self.problem(
                     key_at,
                     format!(
-                        "unknown key `{what}.{other}`; a policy has `protected`, `push` and \
-                         `census`"
+                        "unknown key `{what}.{other}`; a policy has `protected`, `push`, \
+                         `census` and `command_guard`"
                     ),
                 ),
             }
         }
-        Policy::new(protected, push, census)
+        Policy::new(protected, push, census, command_guard)
+    }
+
+    fn command_guard(
+        &mut self,
+        table: &dyn TableLike,
+        what: &str,
+        at: Option<Location>,
+    ) -> Option<CommandGuard> {
+        for (key, item) in table.iter() {
+            if !matches!(key, "run" | "file") {
+                self.problem(
+                    self.key_at(table, key, item),
+                    format!("unknown key `{what}.{key}`"),
+                );
+            }
+        }
+        for key in ["run", "file"] {
+            if table.get(key).is_none() {
+                self.problem(at, format!("`{what}` has no `{key}`"));
+            }
+        }
+        let run = self.strings(table.get("run")?, &format!("{what}.run"))?;
+        let (file, file_at) = self.string(table.get("file")?, &format!("{what}.file"))?;
+        let valid_run = if run.first().is_none_or(String::is_empty) {
+            self.problem(at, format!("`{what}.run` needs a program"));
+            false
+        } else if run.iter().filter(|arg| arg.as_str() == "{file}").count() != 1 {
+            self.problem(
+                at,
+                format!("`{what}.run` needs exactly one literal `{{file}}` argument"),
+            );
+            false
+        } else {
+            true
+        };
+        let normalized = relative_entry(file).and_then(|normalized| {
+            if file.ends_with('/') || file.contains('\0') {
+                Err("it must name a file")
+            } else {
+                Ok(normalized)
+            }
+        });
+        match normalized {
+            Ok(file) => valid_run.then_some(CommandGuard { run, file }),
+            Err(why) => {
+                self.problem(file_at, format!("`{what}.file` is {file:?}: {why}"));
+                None
+            }
+        }
     }
 
     /// Reads `policy.census` (#7): `glob` and the `keep` and `cap` tables of named regexes.

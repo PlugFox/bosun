@@ -54,6 +54,7 @@ fn ctx(dir: &Path) -> SessionContext {
         writable_dirs: Vec::new(),
         session_id: SessionId::parse("00000000-0000-4000-8000-002000000001").unwrap(),
         prompt: "the task".to_owned(),
+        resume_note: None,
         system_prompt_file,
         mcp_config_file,
         settings_file: dir.join("settings.json"),
@@ -433,6 +434,57 @@ fn live_entries_show_text_commands_and_mcp_calls() {
         }; 2]
     );
     assert_eq!(runner.background(&stream("fresh-sandbox-denial.jsonl")), []);
+}
+
+#[test]
+fn a_started_command_is_unwrapped_from_its_shell() {
+    let runner = runner(Path::new("C:\\fixture\\codex-home"));
+    assert!(runner.wants_command_guard());
+    let fixture = stream("fresh-sandbox-denial.jsonl");
+    assert!(
+        fixture
+            .lines()
+            .any(|line| runner.commands(line) == ["git add f.txt"])
+    );
+    for (wrapped, expected) in [
+        (
+            r#""C:\fixture\bin\PWSH.EXE" -NoProfile -Command 'cargo test -p bosund'"#,
+            "cargo test -p bosund",
+        ),
+        (
+            r#"/bin/bash -lc "cargo test -p bosund""#,
+            "cargo test -p bosund",
+        ),
+        (r#"cmd /c "cargo test -p bosund""#, "cargo test -p bosund"),
+        ("cargo test", "cargo test"),
+        ("bash -lc 'cargo test", "bash -lc 'cargo test"),
+        ("bash -lc", "bash -lc"),
+    ] {
+        let event = serde_json::json!({
+            "type": "item.started",
+            "item": {"type": "command_execution", "command": wrapped},
+        });
+        assert_eq!(runner.commands(&event.to_string()), [expected]);
+    }
+    let completed = serde_json::json!({
+        "type": "item.completed",
+        "item": {"type": "command_execution", "command": "cargo test"},
+    });
+    assert_eq!(
+        runner.commands(&completed.to_string()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_resume_note_precedes_the_resume_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = runner(dir.path());
+    let mut ctx = ctx(dir.path());
+    let note = "The daemon stopped your command: cargo test -p bosund\nUse a filter.\n\n";
+    ctx.resume_note = Some(note.to_owned());
+    let spawn = runner.resume_command(&ctx.session_id, &ctx);
+    assert_eq!(spawn.stdin.unwrap(), format!("{note}{RESUME_PROMPT}"));
 }
 
 #[test]

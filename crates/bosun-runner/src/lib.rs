@@ -199,6 +199,8 @@ pub struct SessionContext {
     pub session_id: SessionId,
     /// The user prompt ([`prompt::Prompt::user`]), sent on standard input.
     pub prompt: String,
+    /// A daemon explanation to prepend to a resume prompt, including its trailing blank line.
+    pub resume_note: Option<String>,
     /// The file holding [`prompt::Prompt::system`], which the daemon writes before spawn.
     pub system_prompt_file: PathBuf,
     /// The per-session MCP configuration file, which the daemon writes before spawn (for
@@ -448,6 +450,16 @@ pub trait Runner {
     /// The live-tail entries of one line of output, in order; none for a line that carries
     /// nothing to show.
     fn live_entries(&self, line: &str) -> Vec<LiveEntry>;
+
+    /// Shell commands named by this stdout line, in the order the provider reports them.
+    fn commands(&self, _line: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether the daemon should judge commands with the repository's configured guard.
+    fn wants_command_guard(&self) -> bool {
+        false
+    }
 
     /// What one line of output says about the session's background tasks (#201); none for a
     /// line that says nothing. Read from every line, as [`Runner::live_entries`] is: a task

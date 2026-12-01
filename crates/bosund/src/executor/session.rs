@@ -84,7 +84,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bosun_api::{EventBody, OutputStream};
 use bosun_config::{Budget, CardKeys, Config, Place, Preset, Repo, Settings, resolve};
-use bosun_core::{Event, Exit, ItemId, Rules, SpawnMode};
+use bosun_core::{Ctx, Event, Exit, Item, ItemId, Rules, SpawnMode, Stepped, step};
 use bosun_git::{Git, Hooks, Trailers};
 use bosun_proc::ChildSpec;
 use bosun_proc::shim::{Record, ShimSpawner, session_record};
@@ -109,6 +109,9 @@ use super::{Claimed, Shared, Signal, blocking, git, identity, lookup, now_ms, wo
 use crate::agent::{Binding, CommitEnv, Recovering, Tool, tool_of};
 use crate::events;
 use crate::leases::Holder;
+
+mod command_guard;
+use command_guard::Guard;
 
 /// How long the output is still read after the session's process ended.
 const DRAIN: Duration = Duration::from_secs(2);
@@ -240,6 +243,49 @@ impl ShimRun {
 /// breaker (`None` when no session was spawned or attached). `None` when the session was
 /// detached at a graceful stop (E22): there is no event.
 pub(crate) type Ended = Option<(Event, Option<SessionEnd>)>;
+
+/// A deliberate stop that uses the machine's existing resume or crash transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardEnd {
+    Resume,
+    Exhausted,
+}
+
+impl GuardEnd {
+    /// A written guard end survives a restart before its state transition.
+    pub(super) fn from_run(run: &RunRow) -> Option<Self> {
+        run.resume_note.as_ref()?;
+        match run.exit? {
+            Exit::Limit { .. } => Some(Self::Resume),
+            Exit::Crash => Some(Self::Exhausted),
+            _ => None,
+        }
+    }
+
+    pub(super) fn step(self, item: &Item, event: &Event, mut ctx: Ctx) -> Option<Stepped> {
+        if self == Self::Resume {
+            return step(item, event, &ctx);
+        }
+        // The fourth refusal exhausts this attempt's crash retries. Recovery replays a
+        // recorded guard crash as the crash that ended the attempt.
+        ctx.rules.crash_retries = 0;
+        if let Event::Restarted { boot, .. } = event
+            && *boot > item.boot
+        {
+            let attempt = item.attempt.as_ref()?;
+            let event = Event::Exited {
+                attempt: attempt.number,
+                spawn: attempt.spawn,
+                exit: Exit::Crash,
+                text: String::new(),
+            };
+            let mut stepped = step(item, &event, &ctx)?;
+            stepped.item.boot = *boot;
+            return Some(stepped);
+        }
+        step(item, event, &ctx)
+    }
+}
 
 /// Which session this is.
 #[derive(Debug, Clone)]
@@ -729,7 +775,7 @@ impl Drop for TailFile {
 
 /// Writes a new file that only the current user can read: an owner-only DACL on Windows, mode
 /// 0600 on Unix. A file left at `path` is replaced.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -747,7 +793,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         }
         options.open(path)?
     };
-    file.write_all(text.as_bytes())?;
+    file.write_all(bytes)?;
     file.flush()
 }
 
@@ -940,6 +986,7 @@ fn unstarted() -> Option<SessionEnd> {
         crashed: true,
         by_itself: true,
         lived: Duration::ZERO,
+        command_guard: None,
     })
 }
 
@@ -1083,7 +1130,7 @@ pub(crate) async fn session(
         .span(&run.item, run.attempt, Step::SessionPrepare);
     // bosun's id, and for a resume the provider's id it continues (#299).
     let assigns = runner.assigns_session_id();
-    let (session_id, resumed) = match run.mode {
+    let (session_id, resumed, resume_note) = match run.mode {
         SpawnMode::Resume => {
             let last = resumed_run(shared, run).await;
             let Some((id, provider)) = resumed_ids(last.as_ref(), assigns, run) else {
@@ -1100,9 +1147,9 @@ pub(crate) async fn session(
                 };
                 return Some((event, None));
             };
-            (id, Some(provider))
+            (id, Some(provider), last.and_then(|last| last.resume_note))
         }
-        SpawnMode::Fresh | SpawnMode::Reset => (new_session_id(run), None),
+        SpawnMode::Fresh | SpawnMode::Reset => (new_session_id(run), None, None),
     };
     // Where the item's files are: its worktree in worktree mode (#8).
     let git_repo = Git::new(&claimed.workdir);
@@ -1204,14 +1251,15 @@ pub(crate) async fn session(
         let mcp = mcp_path(&dir.0, repo);
         write_private(
             &mcp,
-            &mcp_file(
+            mcp_file(
                 shared,
                 repo,
                 &run.item,
                 &session_id,
                 credential.token(),
                 commits_through_tool(shared, &claimed.asked.provider),
-            )?,
+            )?
+            .as_bytes(),
         )
         .map_err(|e| format!("{}: {e}", mcp.display()))?;
         let hooks = Hooks::install(dir.0.join("git-hooks"))
@@ -1237,6 +1285,7 @@ pub(crate) async fn session(
         writable_dirs: workspace::writable_dirs(repo),
         session_id: session_id.clone(),
         prompt: prompt.user,
+        resume_note,
         system_prompt_file: system_file,
         mcp_config_file,
         settings_file,
@@ -1355,6 +1404,15 @@ pub(crate) async fn session(
         cwd: command.cwd.clone(),
         stdin: command.stdin.clone().map(String::into_bytes),
     };
+    let guard = Guard::prepare(
+        repo,
+        claimed,
+        &runner,
+        &session_dir.0,
+        (&spec.cwd, &spec.env),
+        run,
+    )
+    .await;
     let tail_file = TailFile::open(tail_path(&shared.options.work_dir, session_id.as_str()));
     // Worktree mode (E19): the agent runs under the session shim.
     // Mutant (`mutant_loop_sessions_without_shim`): it is a plain child of the daemon.
@@ -1381,6 +1439,7 @@ pub(crate) async fn session(
                 Some(0),
                 None,
                 Some(reason),
+                None,
             )
             .await;
             return crash;
@@ -1423,6 +1482,7 @@ pub(crate) async fn session(
                 Some(0),
                 None,
                 Some(reason),
+                None,
             )
             .await;
             return Some((run.exited(Exit::Crash), unspawned.session_end()));
@@ -1446,6 +1506,7 @@ pub(crate) async fn session(
     });
     let following = Following {
         runner,
+        guard,
         session_id,
         credential: Some(credential),
         session_dir,
@@ -1576,6 +1637,7 @@ async fn record_child(shared: &Shared, run: &Run, key: bosun_proc::ProcessKey) {
 /// left running under its shim ([`attach`]).
 struct Following {
     runner: super::provider::AgentRunner,
+    guard: Option<Guard>,
     session_id: SessionId,
     /// The session's credential, revoked when the session's process is gone; `None` when it
     /// could not be re-admitted after a restart.
@@ -1623,6 +1685,7 @@ async fn follow(
 ) -> Ended {
     let Following {
         runner,
+        mut guard,
         session_id,
         credential,
         session_dir,
@@ -1729,6 +1792,7 @@ async fn follow(
     let mut missed = false;
     // Why the session was killed for reporting another provider's session than its own (#299).
     let mut rebound: Option<String> = None;
+    let mut guard_refusal = None;
     let refusal = |bound: &std::sync::Mutex<ProviderBinding>| {
         bound
             .lock()
@@ -1766,6 +1830,19 @@ async fn follow(
                     if !out_line.is_empty() {
                         consumed.0 += whole_line(&out_line);
                         on_line(OutputStream::Stdout, &out_line, &mut tail, &mut background);
+                        if let Some(guard) = guard.as_mut() {
+                            let killed = tokio::select! {
+                                refused = guard.judge(&runner, &out_line, run) => {
+                                    guard_refusal = refused;
+                                    false
+                                }
+                                () = killed(&mut kill) => true,
+                            };
+                            out_line.clear();
+                            if killed || guard_refusal.is_some() {
+                                break None;
+                            }
+                        }
                         out_line.clear();
                     }
                 }
@@ -1801,6 +1878,7 @@ async fn follow(
     let detached = status.is_none()
         && !missed
         && rebound.is_none()
+        && guard_refusal.is_none()
         && *kill.borrow() == Signal::Detach
         && !bosun_mutant::mutant!("mutant_loop_stop_kills_shim_sessions");
     if detached && let Some(shim_run) = shim_run.as_mut() {
@@ -1829,8 +1907,8 @@ async fn follow(
     // credential and its files.
     let _ = tree.kill_tree();
     drop(credential);
-    // Under the shim its directory, which holds the shim's files, goes once the shim is gone.
-    let session_dir = if under_shim {
+    // The shim's files and the guard for any remaining stdout stay through the drain.
+    let session_dir = if under_shim || guard.is_some() {
         Some(session_dir)
     } else {
         drop(session_dir);
@@ -1850,6 +1928,11 @@ async fn follow(
                 if !out_line.is_empty() {
                     consumed.0 += whole_line(&out_line);
                     on_line(OutputStream::Stdout, &out_line, &mut tail, &mut background);
+                    if status.is_some() && guard_refusal.is_none()
+                        && let Some(guard) = guard.as_mut()
+                    {
+                        guard_refusal = guard.judge(&runner, &out_line, run).await;
+                    }
                     out_line.clear();
                 }
             }
@@ -1881,13 +1964,15 @@ async fn follow(
     drop(session_dir);
     drop(drain);
     let ended = status.is_some();
+    let guarded = guard_refusal.is_some();
     // How it ended, for the fast-death breaker (#7): a re-attached session outlived a daemon.
     let end_of = |exit: Exit| SessionEnd {
         crashed: exit == Exit::Crash && spawned_at.is_some(),
-        by_itself: ended && !missed && !capped,
+        by_itself: ended && !missed && !capped && !guarded,
         lived,
+        command_guard: None,
     };
-    if missed {
+    if missed && guard_refusal.is_none() {
         let reason = format!(
             "bosun-mcp ({}) did not say hello within {} s of the spawn; the session was killed",
             shared.options.mcp.display(),
@@ -1906,6 +1991,7 @@ async fn follow(
             background_out,
             None,
             Some(reason),
+            None,
         )
         .await;
         shared.publish(EventBody::SessionEnded {
@@ -1937,6 +2023,7 @@ async fn follow(
             background_out,
             None,
             Some(reason),
+            None,
         )
         .await;
         shared.publish(EventBody::SessionEnded {
@@ -1947,25 +2034,40 @@ async fn follow(
         });
         return Some((run.exited(Exit::Crash), Some(end_of(Exit::Crash))));
     }
-    let (exit, published, window, reason) = match status {
-        Some(status) => {
-            let code = status.ok().and_then(|s| s.code());
-            let classified = runner.classify_exit(ProcessExit { code }, &tail);
-            let now = shared.deps.clock.wall_ms();
-            let exit = exit_of(&classified, now);
-            let window = window_of(&classified, &provider, now);
-            if let Some(window) = window.as_ref() {
-                hold_account(shared, &identity, window, now);
+    let mut guard_exhausted = false;
+    let (exit, published, window, reason) = if let Some(refusal) = &guard_refusal {
+        let (exhausted, reason) = refusal.outcome(shared, run).await;
+        guard_exhausted = exhausted;
+        let exit = if guard_exhausted {
+            Exit::Crash
+        } else {
+            // The same resume path as a busy CLI, with its wake time already due.
+            Exit::Limit {
+                reset_ms: Some(shared.deps.clock.wall_ms()),
             }
-            // A crash's reason, as the runner read it from the tail (#308).
-            let reason = match classified {
-                bosun_runner::Exit::Crash { reason } => Some(reason),
-                _ => None,
-            };
-            (exit, Some(exit), window, reason)
+        };
+        (exit, guard_exhausted.then_some(exit), None, Some(reason))
+    } else {
+        match status {
+            Some(status) => {
+                let code = status.ok().and_then(|s| s.code());
+                let classified = runner.classify_exit(ProcessExit { code }, &tail);
+                let now = shared.deps.clock.wall_ms();
+                let exit = exit_of(&classified, now);
+                let window = window_of(&classified, &provider, now);
+                if let Some(window) = window.as_ref() {
+                    hold_account(shared, &identity, window, now);
+                }
+                // A crash's reason, as the runner read it from the tail (#308).
+                let reason = match classified {
+                    bosun_runner::Exit::Crash { reason } => Some(reason),
+                    _ => None,
+                };
+                (exit, Some(exit), window, reason)
+            }
+            // Killed by the daemon: recorded as a crash; the machine has moved on already.
+            None => (Exit::Crash, None, None, None),
         }
-        // Killed by the daemon: recorded as a crash; the machine has moved on already.
-        None => (Exit::Crash, None, None, None),
     };
     let denials = runner.denials(&tail);
     let background_out = background_left(run, &background);
@@ -1979,6 +2081,7 @@ async fn follow(
         background_out,
         window,
         reason,
+        guard_refusal,
     )
     .await;
     shared.publish(EventBody::SessionEnded {
@@ -1987,7 +2090,7 @@ async fn follow(
         spawn: run.spawn,
         exit: events::exit_name(published).to_owned(),
     });
-    if capped && ended {
+    if capped && ended && !guarded {
         shared.trouble(format!(
             "{}: the session shim killed the session at the item's wall-clock cap ({} s)",
             run.item,
@@ -1995,7 +2098,11 @@ async fn follow(
         ));
         return Some((Event::BudgetExceeded, Some(end_of(exit))));
     }
-    if run.mode == SpawnMode::Resume && exit == Exit::Crash && ended && !up.load(Ordering::Relaxed)
+    if run.mode == SpawnMode::Resume
+        && exit == Exit::Crash
+        && !guard_exhausted
+        && ended
+        && !up.load(Ordering::Relaxed)
     {
         crate::log::log!(
             "bosund: {}: the resume of session {session_id} failed; a fresh session follows",
@@ -2007,7 +2114,18 @@ async fn follow(
         };
         return Some((event, Some(end_of(exit))));
     }
-    Some((run.exited(exit), Some(end_of(exit))))
+    let command_guard = guarded.then_some(if guard_exhausted {
+        GuardEnd::Exhausted
+    } else {
+        GuardEnd::Resume
+    });
+    Some((
+        run.exited(exit),
+        Some(SessionEnd {
+            command_guard,
+            ..end_of(exit)
+        }),
+    ))
 }
 
 /// A session a previous daemon left under its shim (#8, E3), as crash recovery found it: its
@@ -2190,6 +2308,15 @@ pub(crate) async fn attach(
         written: (process.stdout_offset, process.stderr_offset),
         written_at: Instant::now(),
     };
+    let guard = Guard::reattach(
+        repo,
+        claimed,
+        &runner,
+        &session_dir.0,
+        &shim_run.record,
+        run,
+    )
+    .await;
     crate::log::log!(
         "bosund: {}: re-attached session {session_id} under shim pid {} at offsets {}/{}",
         run.item,
@@ -2199,6 +2326,7 @@ pub(crate) async fn attach(
     );
     let following = Following {
         runner,
+        guard,
         session_id,
         credential,
         session_dir,
@@ -2549,6 +2677,7 @@ async fn end(
     background_out: Option<u32>,
     window: Option<LimitWindow>,
     reason: Option<String>,
+    guard: Option<command_guard::Refusal>,
 ) {
     let _t = shared
         .deps
@@ -2576,6 +2705,7 @@ async fn end(
         ended_ms: now_ms(),
         background_out,
         reason,
+        resume_note: guard.as_ref().map(command_guard::Refusal::note),
     })];
     if let (Some(base), Some(head), Some(commits)) = (start_head, head, commits) {
         writes.push(Write::RunCommits(RunCommits {
@@ -2588,7 +2718,9 @@ async fn end(
         }));
     }
     // Mutant (`mutant_loop_denials_not_written`): the session's denials are not stored.
-    if !denials.is_empty() && !bosun_mutant::mutant!("mutant_loop_denials_not_written") {
+    if (!denials.is_empty() || guard.is_some())
+        && !bosun_mutant::mutant!("mutant_loop_denials_not_written")
+    {
         writes.push(Write::RunDenials(RunDenials {
             item: run.item.clone(),
             attempt: run.attempt,
@@ -2601,6 +2733,12 @@ async fn end(
                     target: d.target.clone(),
                     reason: d.reason.clone(),
                 })
+                .chain(guard.map(|guard| DeniedCall {
+                    source: DenialSource::Hook,
+                    tool: "shell".to_owned(),
+                    target: Some(guard.command.chars().take(Denial::TARGET_CAP).collect()),
+                    reason: Some("guard".to_owned()),
+                }))
                 .collect(),
         }));
     }
@@ -2863,6 +3001,7 @@ mod tests {
                 crashed: true,
                 by_itself: true,
                 lived: Duration::ZERO,
+                command_guard: None,
             })
         );
     }

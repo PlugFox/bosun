@@ -585,6 +585,22 @@ impl Runner for ClaudeRunner {
         }
     }
 
+    fn commands(&self, line: &str) -> Vec<String> {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return Vec::new();
+        };
+        if value["type"].as_str() != Some("assistant") {
+            return Vec::new();
+        }
+        content(&value)
+            .filter(|block| {
+                block["type"].as_str() == Some("tool_use")
+                    && matches!(block["name"].as_str(), Some("Bash" | "PowerShell"))
+            })
+            .filter_map(|block| block["input"]["command"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     fn background(&self, line: &str) -> Vec<BackgroundEvent> {
         // Mutant (`mutant_runner_background_uncounted`): no line says anything.
         if bosun_mutant::mutant!("mutant_runner_background_uncounted") {

@@ -240,6 +240,7 @@ impl Machine {
             ended_ms: at(second),
             background_out: None,
             reason: None,
+            resume_note: None,
         }));
         self.writes.push(Write::RunCommits(RunCommits {
             item: id,

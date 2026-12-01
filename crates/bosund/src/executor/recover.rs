@@ -569,8 +569,13 @@ impl Loop {
                 session: session_child == Some(key),
             });
         }
-        if item.state == State::Running && attached.is_none() {
-            facts.tail = self.lost_exit(&item).await;
+        let mut guard = None;
+        if item.state == State::Running
+            && attached.is_none()
+            && let Some((exit, command_guard)) = self.lost_exit(&item).await
+        {
+            facts.tail = Some(exit);
+            guard = command_guard;
         }
         if bosun_mutant::mutant!("mutant_recover_resume_before_board") {
             // Mutant: the lost work is resumed before the board's command is looked at; the
@@ -655,7 +660,12 @@ impl Loop {
         for action in plan {
             match action {
                 Action::Apply(event) => {
-                    self.apply(event).await;
+                    let command_guard = if matches!(event, Event::Restarted { .. }) {
+                        guard.take()
+                    } else {
+                        None
+                    };
+                    self.apply_session_end(event, command_guard).await;
                     if self.halted {
                         return;
                     }
@@ -712,7 +722,10 @@ impl Loop {
     /// repository of the identity until the reset and is stored, first seen when the output was
     /// last written (else at the run's start, never after now). The hold comes before the
     /// write, so a failed write still holds the account until this daemon stops.
-    async fn lost_exit(&self, item: &bosun_core::Item) -> Option<Exit> {
+    async fn lost_exit(
+        &self,
+        item: &bosun_core::Item,
+    ) -> Option<(Exit, Option<session::GuardEnd>)> {
         let attempt = item.attempt.as_ref()?;
         let runs = self.shared.deps.reader.runs(&item.id).await.ok()?;
         let run = runs
@@ -720,7 +733,7 @@ impl Loop {
             .rev()
             .find(|r| r.attempt == attempt.number && r.spawn == attempt.spawn)?;
         if let Some(exit) = run.exit {
-            return Some(exit);
+            return Some((exit, session::GuardEnd::from_run(run)));
         }
         let path: PathBuf = session::tail_path(&self.shared.options.work_dir, &run.session_key);
         // Read once: the session it kept is over.
@@ -775,7 +788,7 @@ impl Loop {
                 ));
             }
         }
-        Some(exit)
+        Some((exit, None))
     }
 
     /// The provider's id the lost session `run` reported in `text`, its kept output, stored on

@@ -278,7 +278,12 @@ impl Loop {
                 };
                 self.apply(event).await;
             }
-            Done::Event { event, failing, .. } => {
+            Done::Event {
+                event,
+                failing,
+                session,
+                ..
+            } => {
                 // A not-ready run judged nothing: the failing tests of the first run that did
                 // stay (#204).
                 if matches!(event, Event::Verdict { result, .. } if result != bosun_core::RunResult::Unready)
@@ -290,7 +295,8 @@ impl Loop {
                 {
                     cur.failing = failing;
                 }
-                self.apply(event).await;
+                self.apply_session_end(event, session.and_then(|end| end.command_guard))
+                    .await;
             }
             Done::Followed { claimed, .. } => {
                 if cur.claimed.is_some() {

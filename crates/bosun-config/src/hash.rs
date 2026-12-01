@@ -175,6 +175,12 @@ fn policy(canon: &mut Canon, policy: &Policy) {
             .map(&census.keep)
             .map(&census.cap);
     }
+    if let Some(guard) = &policy.command_guard {
+        canon
+            .str("command_guard")
+            .str(&guard.file)
+            .strs(guard.run.iter().map(String::as_str));
+    }
 }
 
 fn repo(canon: &mut Canon, repo: &Repo) {

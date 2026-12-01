@@ -202,6 +202,8 @@ pub struct RunEnd {
     /// Why the session ended as it did, in a line (#308): the reason its runner gave for a
     /// crash, or why the daemon killed it. `None` for an end without one.
     pub reason: Option<String>,
+    /// The daemon's private resume prompt prefix after a command guard refusal.
+    pub resume_note: Option<String>,
 }
 
 /// The commit range of a session that ended (#72): HEAD when it started and when it ended, and
@@ -228,7 +230,7 @@ pub struct RunCommits {
 pub enum DenialSource {
     /// The agent CLI, under the permission lists.
     Permission,
-    /// A repository's `PreToolUse` hook (reserved: not read yet).
+    /// The repository's command guard, using the `PreToolUse` event format.
     Hook,
 }
 
@@ -240,7 +242,7 @@ impl DenialSource {
     }
 }
 
-/// One tool call a session's agent CLI refused (#7: refusals per attempt).
+/// One tool call refused during a session (#7: refusals per attempt).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeniedCall {
     pub source: DenialSource,
@@ -248,7 +250,7 @@ pub struct DeniedCall {
     pub tool: String,
     /// The call's subject (a command line, a path); `None` when the stream did not say.
     pub target: Option<String>,
-    /// Why it was refused, in the CLI's words (`rule`); `None` when the stream did not say.
+    /// The CLI's refusal reason (`rule`) or `guard` for a command guard refusal.
     pub reason: Option<String>,
 }
 

@@ -376,7 +376,7 @@ use std::time::Duration;
 pub use bosun_core::Scope;
 pub use disk::{Disk, DiskProbe, SystemProbe};
 pub use error::{Error, Location, Notice, Problem};
-pub use policy::{ALWAYS_PROTECTED, Census, Policy};
+pub use policy::{ALWAYS_PROTECTED, Census, CommandGuard, Policy};
 pub use settings::{CardKeys, Picked, Place, Setting, Settings, Source, resolve};
 
 /// The default of `identity.<name>.github_host`.

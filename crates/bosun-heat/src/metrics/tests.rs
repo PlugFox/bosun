@@ -218,6 +218,7 @@ pub(crate) fn closed(
             background_out: None,
             provider_session: None,
             end_reason: None,
+            resume_note: None,
         }],
         transitions,
         flaky_tests: Vec::new(),

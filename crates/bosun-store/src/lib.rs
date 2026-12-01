@@ -67,6 +67,9 @@ mod writer;
 
 pub use activity::RecentSession;
 pub use annotation::AnnotationRow;
+pub use cards::links::{
+    CachedIssue, CardLinkRole, CardLinkRow, CardLinkTarget, IssueRef, IssueState,
+};
 pub use cards::{
     CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardImage, CardOrigin,
     CardRow, ImportedCard, ImportedComment, NewCard,

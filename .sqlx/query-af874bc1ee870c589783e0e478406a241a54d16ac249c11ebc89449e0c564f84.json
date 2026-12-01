@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT issue_id FROM card_link WHERE card_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "issue_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_link",
+            "name": "issue_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "af874bc1ee870c589783e0e478406a241a54d16ac249c11ebc89449e0c564f84"
+}

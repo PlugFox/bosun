@@ -1,5 +1,140 @@
 use super::*;
 use crate::{Options, Store, Write};
+use links::{CachedIssue, CardLinkRole, CardLinkTarget, IssueRef, IssueState};
+
+fn issue(number: u64) -> CachedIssue {
+    CachedIssue {
+        reference: IssueRef {
+            host: "github.com".into(),
+            owner: "synthetic-owner".into(),
+            repo: "synthetic-repo".into(),
+            number,
+        },
+        node_id: format!("I_fake_{number}"),
+        title: "Synthetic issue".into(),
+        body: "Original text".into(),
+        state: IssueState::Open,
+        author: Some("synthetic-author".into()),
+        editor: None,
+        comments_json: "[]".into(),
+        comments_cut: 0,
+        updated_at: "2030-01-01T00:00:00Z".into(),
+        fetched_ms: 20,
+    }
+}
+
+fn link(card: u64, issue: &CachedIssue) -> Write {
+    Write::CardLinked {
+        card: CardLinkTarget::Id(card),
+        issue: issue.reference.clone(),
+        role: CardLinkRole::Refs,
+        inline: true,
+        at_ms: 20,
+    }
+}
+
+fn cache(issue: &CachedIssue, require_link: bool) -> Write {
+    Write::IssueCached {
+        issue: Box::new(issue.clone()),
+        require_link,
+    }
+}
+
+#[tokio::test]
+async fn two_cards_link_one_issue_and_share_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let a = create(&store, new_card("first")).await.id;
+    let b = create(&store, new_card("second")).await.id;
+    let mut issue = issue(1);
+    store
+        .writer()
+        .write(vec![cache(&issue, false), link(a, &issue), link(b, &issue)])
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .reader()
+            .issue_cards(&issue.reference)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    issue.body = "Refreshed text".into();
+    apply(&store, cache(&issue, true)).await;
+    for id in [a, b] {
+        let linked = store.reader().card_link(id).await.unwrap().unwrap();
+        assert_eq!(linked.role, CardLinkRole::Refs);
+        assert!(linked.inline);
+        assert_eq!(linked.issue, issue);
+        assert_eq!(
+            events(&store, id).await.last().unwrap().kind,
+            CardEventKind::Linked
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_second_link_of_a_card_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let card = create(&store, new_card("first")).await.id;
+    let first = issue(1);
+    let second = issue(2);
+    store
+        .writer()
+        .write(vec![cache(&first, false), link(card, &first)])
+        .await
+        .unwrap();
+    let error = store
+        .writer()
+        .write(vec![cache(&second, false), link(card, &second)])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("unlink first"), "{error}");
+    assert_eq!(
+        store.reader().card_link(card).await.unwrap().unwrap().issue,
+        first
+    );
+    let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM issue")
+        .fetch_one(&store.reader().pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn the_cache_row_goes_with_its_last_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(&dir).await;
+    let a = create(&store, new_card("first")).await.id;
+    let b = create(&store, new_card("second")).await.id;
+    let issue = issue(1);
+    store
+        .writer()
+        .write(vec![cache(&issue, false), link(a, &issue), link(b, &issue)])
+        .await
+        .unwrap();
+    apply(&store, Write::CardUnlinked { card: a, at_ms: 21 }).await;
+    assert!(store.reader().card_link(a).await.unwrap().is_none());
+    assert_eq!(
+        store.reader().card_link(b).await.unwrap().unwrap().issue,
+        issue
+    );
+    apply(&store, Write::CardUnlinked { card: b, at_ms: 22 }).await;
+    assert_eq!(
+        events(&store, b).await.last().unwrap().kind,
+        CardEventKind::Unlinked
+    );
+    let refresh = store.writer().write(vec![cache(&issue, true)]).await;
+    assert!(matches!(refresh, Err(Error::Refused(_))));
+    let count = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM issue")
+        .fetch_one(&store.reader().pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
 
 async fn open_store(dir: &tempfile::TempDir) -> Store {
     Store::open(dir.path().join("bosun.db"), Options::default())

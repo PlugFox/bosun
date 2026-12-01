@@ -359,6 +359,8 @@ pub enum QueueError {
     /// The item has no card on the board: its issue does not exist (or was deleted), or its
     /// card was removed. For an item in flight this is a cancel (#5).
     NotFound(ItemId),
+    /// No issue at the requested repository and number (possibly another kind of resource).
+    IssueNotFound(String),
     /// The item's issue left the repository mid-item (#5): a cancel, never retried.
     Gone(ItemId, Gone),
     /// A comment key the backend cannot carry; see [`crate::marker::valid_key`].
@@ -453,7 +455,10 @@ impl QueueError {
     /// drops its rows.
     #[must_use]
     pub fn is_cancel(&self) -> bool {
-        matches!(self, Self::NotFound(_) | Self::Gone(..))
+        matches!(
+            self,
+            Self::NotFound(_) | Self::IssueNotFound(_) | Self::Gone(..)
+        )
     }
 
     /// Whether the whole repository pauses with this error until the user acts.
@@ -470,6 +475,7 @@ impl fmt::Display for QueueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(item) => write!(f, "item {item} has no card on the board"),
+            Self::IssueNotFound(why) => f.write_str(why),
             Self::Gone(item, Gone::Transferred(to)) => {
                 write!(f, "the issue of item {item} was transferred to {to}")
             }

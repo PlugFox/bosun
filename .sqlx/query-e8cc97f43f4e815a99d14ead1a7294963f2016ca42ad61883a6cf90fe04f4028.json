@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM issue WHERE id = ? AND NOT EXISTS (SELECT 1 FROM card_link WHERE issue_id = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e8cc97f43f4e815a99d14ead1a7294963f2016ca42ad61883a6cf90fe04f4028"
+}

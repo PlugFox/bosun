@@ -85,11 +85,11 @@ impl World {
         world
     }
 
-    fn config(&self) -> bosun_config::Config {
+    pub(crate) fn config(&self) -> bosun_config::Config {
         bosun_config::load(&self.dir.path().join("config.toml"), &SystemProbe::new()).unwrap()
     }
 
-    async fn reload(&self, config: bosun_config::Config) {
+    pub(crate) async fn reload(&self, config: bosun_config::Config) {
         let (tx, mut rx) = tokio::sync::watch::channel(std::sync::Arc::new(config));
         rx.mark_changed();
         drop(tx);

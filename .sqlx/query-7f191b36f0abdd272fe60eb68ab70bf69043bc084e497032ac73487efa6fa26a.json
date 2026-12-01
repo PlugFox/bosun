@@ -1,0 +1,218 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.role, l.inline, l.created_ms, i.host, i.owner, i.repo, i.number,\n                    i.node_id, i.title, i.body, i.state, i.author, i.editor, i.comments_json,\n                    i.comments_cut, i.updated_at, i.fetched_ms\n             FROM card_link l JOIN issue i ON i.id = l.issue_id WHERE l.card_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "role",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_link",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "inline",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_link",
+            "name": "inline"
+          }
+        }
+      },
+      {
+        "name": "created_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_link",
+            "name": "created_ms"
+          }
+        }
+      },
+      {
+        "name": "host",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "name": "owner",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "name": "repo",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "repo"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "node_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "author",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "author"
+          }
+        }
+      },
+      {
+        "name": "editor",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "editor"
+          }
+        }
+      },
+      {
+        "name": "comments_json",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "comments_json"
+          }
+        }
+      },
+      {
+        "name": "comments_cut",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "comments_cut"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "fetched_ms",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "issue",
+            "name": "fetched_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7f191b36f0abdd272fe60eb68ab70bf69043bc084e497032ac73487efa6fa26a"
+}

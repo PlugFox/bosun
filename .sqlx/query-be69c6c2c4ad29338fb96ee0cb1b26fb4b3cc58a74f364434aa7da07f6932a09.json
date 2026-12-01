@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO issue (host, owner, repo, number, node_id, title, body, state, author, editor,\n                            comments_json, comments_cut, updated_at, fetched_ms)\n         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?\n         WHERE NOT ? OR EXISTS (\n             SELECT 1 FROM issue i JOIN card_link l ON l.issue_id = i.id\n             WHERE i.host = ? AND i.owner = ? AND i.repo = ? AND i.number = ?\n         )\n         ON CONFLICT (host, owner, repo, number) DO UPDATE SET\n             node_id = excluded.node_id, title = excluded.title, body = excluded.body,\n             state = excluded.state, author = excluded.author, editor = excluded.editor,\n             comments_json = excluded.comments_json, comments_cut = excluded.comments_cut,\n             updated_at = excluded.updated_at, fetched_ms = excluded.fetched_ms",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 19
+    },
+    "nullable": []
+  },
+  "hash": "be69c6c2c4ad29338fb96ee0cb1b26fb4b3cc58a74f364434aa7da07f6932a09"
+}

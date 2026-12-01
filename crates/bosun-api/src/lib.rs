@@ -60,7 +60,10 @@
 //! | `card.close` | [`CardCloseParams`] | [`CardChanged`] |
 //! | `card.archive` | [`CardArchiveParams`] | [`CardChanged`] |
 //! | `card.show` | [`CardShowParams`] | [`CardDetail`] |
-//! | `card.list` | [`CardListParams`] | List of [`CardListRow`] |
+//! | `card.list` | [`CardListParams`] | [`CardList`] |
+//! | `card.link` | [`CardLinkParams`] | [`CardChanged`] |
+//! | `card.unlink` | [`CardUnlinkParams`] | [`CardChanged`] |
+//! | `card.sync` | [`CardSyncParams`] | [`CardSync`] |
 //! | `card.migrate` | [`CardMigrateParams`] | [`CardMigration`] |
 //! | `card.export` | [`CardExportParams`] | [`CardExport`] |
 //! | `card.restore` | [`CardRestoreParams`] | [`CardRestore`] |
@@ -120,9 +123,10 @@ pub use agent::{
 pub use card::{
     CardArchiveParams, CardBackupFile, CardChanged, CardCloseParams, CardCommentParams,
     CardDaemonComment, CardDetail, CardEditParams, CardEdited, CardExport, CardExportParams,
-    CardHistoryEntry, CardJournalEntry, CardListParams, CardListRow, CardMigrateParams,
-    CardMigration, CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardRestore,
-    CardRestoreParams, CardShowParams,
+    CardHistoryEntry, CardIssueSync, CardJournalEntry, CardLinkDetail, CardLinkParams,
+    CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams, CardMigration,
+    CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardRestore, CardRestoreParams,
+    CardShowParams, CardSync, CardSyncParams, CardSyncStatus, CardUnlinkParams, IssueLocator,
 };
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
 pub use doctor::ProbeResult;
@@ -458,7 +462,7 @@ pub mod method {
         "card.new",
         crate::CardNewParams,
         crate::CardPlacement,
-        "Creates a card on the identity's board, in Backlog or linted into Ready. Takes the operator token."
+        "Creates a card in Backlog or linted into Ready, optionally linking a GitHub issue. Takes the operator token."
     );
     method!(
         CardEdit,
@@ -507,14 +511,35 @@ pub mod method {
         "card.show",
         crate::CardShowParams,
         crate::CardDetail,
-        "Shows one card, its item's recorded state, journal, daemon comments, history and blockers."
+        "Shows a card, its state, journal, daemon comments, history, blockers and linked issue metadata."
     );
     method!(
         CardList,
         "card.list",
         crate::CardListParams,
-        Vec<crate::CardListRow>,
-        "Lists the identity's cards in board order, with filters for repository, column and archival status."
+        crate::CardList,
+        "Lists cards in board order, with filters for repository, column, archival status and linked issue."
+    );
+    method!(
+        CardLink,
+        "card.link",
+        crate::CardLinkParams,
+        crate::CardChanged,
+        "Reads a GitHub issue into the identity's cache and links it to a card. Takes the operator token."
+    );
+    method!(
+        CardUnlink,
+        "card.unlink",
+        crate::CardUnlinkParams,
+        crate::CardChanged,
+        "Unlinks a card from its issue, dropping the cache entry on its last link. Takes the operator token."
+    );
+    method!(
+        CardSync,
+        "card.sync",
+        crate::CardSyncParams,
+        crate::CardSync,
+        "Refreshes linked GitHub issues for one card or the active board. Takes the operator token."
     );
     method!(
         CardMigrate,
@@ -703,6 +728,9 @@ pub const METHODS: &[&str] = &[
     method::CardArchive::NAME,
     method::CardShow::NAME,
     method::CardList::NAME,
+    method::CardLink::NAME,
+    method::CardUnlink::NAME,
+    method::CardSync::NAME,
     method::CardMigrate::NAME,
     method::CardExport::NAME,
     method::CardRestore::NAME,
@@ -1055,6 +1083,9 @@ pub fn schema() -> Value {
     add_method::<method::CardArchive>(&mut generator, &mut methods);
     add_method::<method::CardShow>(&mut generator, &mut methods);
     add_method::<method::CardList>(&mut generator, &mut methods);
+    add_method::<method::CardLink>(&mut generator, &mut methods);
+    add_method::<method::CardUnlink>(&mut generator, &mut methods);
+    add_method::<method::CardSync>(&mut generator, &mut methods);
     add_method::<method::CardMigrate>(&mut generator, &mut methods);
     add_method::<method::CardExport>(&mut generator, &mut methods);
     add_method::<method::CardRestore>(&mut generator, &mut methods);

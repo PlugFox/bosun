@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id, c.column_name FROM issue i\n             JOIN card_link l ON l.issue_id = i.id JOIN card c ON c.id = l.card_id\n             WHERE i.host = ? AND i.owner = ? AND i.repo = ? AND i.number = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "column_name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card",
+            "name": "column_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d53cb9ba504bdfde346a42e0569fa0cc73ce357f6c97102cfadfbbd2650474e1"
+}

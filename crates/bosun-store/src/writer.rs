@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
+use crate::cards::links::{self, CachedIssue, CardLinkRole, CardLinkTarget, IssueRef};
 use crate::cards::{
     self, CardActor, CardColumn, CardImage, CardRow, Change as CardChange, ImportedCard, NewCard,
 };
@@ -328,6 +329,22 @@ pub enum Write {
     ProposalFollowupPosted { key: String, at_ms: i64 },
     /// A new card at the bottom of the identity's rank order. Replays of the key are no-ops.
     CardCreated(NewCard),
+    /// Upsert an issue in the identity's cache. A new cache row is batched with its first link.
+    IssueCached {
+        issue: Box<CachedIssue>,
+        /// A refresh must not recreate an issue after its last link is removed.
+        require_link: bool,
+    },
+    /// Link a card to a cached issue, recording a linked event.
+    CardLinked {
+        card: CardLinkTarget,
+        issue: IssueRef,
+        role: CardLinkRole,
+        inline: bool,
+        at_ms: i64,
+    },
+    /// Remove a link and its cached issue if this was the last link.
+    CardUnlinked { card: u64, at_ms: i64 },
     /// Copy a board's cards in source order, with comments and new Done items in the same
     /// transaction as their cards. `repo_key` is the configured repository's path key.
     CardsImported {
@@ -792,6 +809,18 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
             proposal::followup_posted(conn, &key, at_ms).await
         }
         Write::CardCreated(new) => cards::create(conn, &new, None).await.map(drop),
+        Write::IssueCached {
+            issue,
+            require_link,
+        } => links::cache(conn, &issue, require_link).await,
+        Write::CardLinked {
+            card,
+            issue,
+            role,
+            inline,
+            at_ms,
+        } => links::link(conn, card, &issue, role, inline, at_ms).await,
+        Write::CardUnlinked { card, at_ms } => links::unlink(conn, card, at_ms).await,
         Write::CardsImported { repo_key, cards } => cards::import(conn, &repo_key, &cards).await,
         Write::CardRestored(image) => cards::restore(conn, &image)
             .await

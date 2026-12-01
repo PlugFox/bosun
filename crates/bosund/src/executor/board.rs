@@ -282,7 +282,7 @@ fn visibility(identity: &Identity, repo: &Repo) -> Visibility {
 }
 
 /// `gh api graphql` under the identity's own `gh` configuration (D5 of #7).
-fn gh(name: &str, identity: &Identity, path: &Path) -> Result<GhCli, QueueError> {
+pub(crate) fn gh(name: &str, identity: &Identity, path: &Path) -> Result<GhCli, QueueError> {
     let bundle = identity::bundle(name, identity, path).map_err(QueueError::Setup)?;
     let env = Env::tool(&bundle, &inherited());
     let mut transport = GhCli::new("gh", env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())));

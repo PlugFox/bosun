@@ -47,6 +47,10 @@ pub(crate) struct Served {
     /// The logins whose card text the snapshot inlines (`author_allowlist`), lowercased: what
     /// `queue.get` needs to tell an edit waiting for the next claim (#70).
     pub(crate) author_allowlist: Vec<String>,
+    /// Serializes issue reads followed by writes to the shared cache of this identity.
+    pub(crate) issue_writes: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    pub(crate) issue_github: Option<Arc<bosun_queue::projects_v2::fake::FakeGitHub>>,
     /// The names of `[resource.<name>]` as read at start (#8): what the lint of a repository
     /// in worktree mode admits in `needs`.
     pub(crate) resources: std::collections::BTreeSet<String>,
@@ -111,6 +115,14 @@ impl Served {
             .unwrap_or_else(PoisonError::into_inner)
             .current
             .budget
+            .clone()
+    }
+
+    pub(crate) fn identity_config(&self) -> Identity {
+        self.config
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .identity
             .clone()
     }
 
@@ -522,6 +534,9 @@ pub(crate) async fn open(
                 transcripts: plan.claude_projects,
                 repos,
                 author_allowlist,
+                issue_writes: tokio::sync::Mutex::new(()),
+                #[cfg(test)]
+                issue_github: None,
                 resources: config.resources.keys().cloned().collect(),
                 config: Mutex::new(ServedConfig {
                     current: current.clone(),

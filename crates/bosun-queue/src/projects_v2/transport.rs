@@ -217,6 +217,7 @@ pub struct GhCli {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
     hostname: Option<String>,
+    directory: Option<PathBuf>,
     timeout: Duration,
 }
 
@@ -228,6 +229,7 @@ impl fmt::Debug for GhCli {
             .field("program", &self.program)
             .field("env", &names)
             .field("hostname", &self.hostname)
+            .field("directory", &self.directory)
             .field("timeout", &self.timeout)
             .finish()
     }
@@ -245,6 +247,7 @@ impl GhCli {
             program: program.into(),
             env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
             hostname: None,
+            directory: None,
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -253,6 +256,13 @@ impl GhCli {
     #[must_use]
     pub fn with_hostname(mut self, hostname: impl Into<String>) -> Self {
         self.hostname = Some(hostname.into());
+        self
+    }
+
+    /// Runs requests from a repository of the identity.
+    #[must_use]
+    pub fn with_directory(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.directory = Some(directory.into());
         self
     }
 
@@ -268,6 +278,9 @@ impl GhCli {
         command.args(["api", "graphql", "--include", "--input", "-"]);
         if let Some(host) = &self.hostname {
             command.args(["--hostname", host]);
+        }
+        if let Some(directory) = &self.directory {
+            command.current_dir(directory);
         }
         command
             .env_clear()

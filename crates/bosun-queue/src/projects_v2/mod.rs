@@ -77,12 +77,14 @@
 //!   [`QueueError::NotFound`]: both [`QueueError::is_cancel`].
 
 mod pace;
+mod read_issue;
 mod transport;
 
 #[cfg(any(test, feature = "testsuite"))]
 pub mod fake;
 
 pub use pace::{ACTIVE, IDLE_MAX, Pacer, RESERVE_PERCENT};
+pub use read_issue::{IssueComment, IssueText, read_issue};
 pub use transport::{
     DEFAULT_TIMEOUT, GhCli, GraphQl, RateLimit, Reply, ReplyError, TransportError, parse_include,
 };
@@ -274,7 +276,6 @@ pub struct ProjectsV2<T> {
     binding: Binding,
     owner: String,
     name: String,
-    authors: BTreeSet<String>,
     projects: Vec<Resolved>,
     sizes: Sizes,
     meter: Mutex<Meter>,
@@ -352,7 +353,7 @@ const COMMENTS: &str = "query Comments($issue: ID!, $first: Int!, $after: String
     ... on Issue {
       comments(first: $first, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { id viewerDidAuthor author { login } editor { login } body }
+        nodes { id viewerDidAuthor author { login } editor { login } body createdAt }
       }
     }
   }
@@ -509,11 +510,6 @@ impl<T: GraphQl> ProjectsV2<T> {
         let mut backend = Self {
             owner: owner.to_owned(),
             name: name.to_owned(),
-            authors: binding
-                .authors
-                .iter()
-                .map(|a| a.to_ascii_lowercase())
-                .collect(),
             transport,
             projects: Vec::new(),
             sizes: SIZES,
@@ -581,55 +577,20 @@ impl<T: GraphQl> ProjectsV2<T> {
         let result = self.transport.execute(query, variables);
         let mut meter = self.meter.lock().unwrap_or_else(PoisonError::into_inner);
         meter.requests += 1;
-        let reply = match result {
-            Ok(reply) => reply,
-            Err(e) => {
-                if let TransportError::Status {
-                    rate_limit: Some(limit),
-                    ..
-                } = &e
-                {
+        match &result {
+            Ok(reply) => {
+                if let Some(limit) = &reply.rate_limit {
                     meter.rate_limit = Some(limit.clone());
                 }
-                return Err(transport_error(e));
             }
-        };
-        if let Some(limit) = &reply.rate_limit {
-            meter.rate_limit = Some(limit.clone());
+            Err(TransportError::Status {
+                rate_limit: Some(limit),
+                ..
+            }) => meter.rate_limit = Some(limit.clone()),
+            Err(_) => {}
         }
         drop(meter);
-        let unexpected: Vec<&ReplyError> = reply
-            .errors
-            .iter()
-            .filter(|e| !e.kind.as_deref().is_some_and(|k| allow.contains(&k)))
-            .collect();
-        if unexpected.is_empty() {
-            return Ok(reply.data);
-        }
-        let joined = || {
-            unexpected
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        };
-        let kind = |names: &[&str]| {
-            unexpected
-                .iter()
-                .any(|e| e.kind.as_deref().is_some_and(|k| names.contains(&k)))
-        };
-        if kind(&["RATE_LIMITED", "RATE_LIMIT"]) {
-            let secondary = unexpected.iter().any(|e| names_secondary(&e.message));
-            return Err(QueueError::RateLimited(RateLimited {
-                secondary,
-                retry_after: None,
-                reset: reply.rate_limit.map(|l| l.reset),
-            }));
-        }
-        if kind(&["INSUFFICIENT_SCOPES", "FORBIDDEN"]) {
-            return Err(QueueError::Scope(joined()));
-        }
-        Err(QueueError::Remote(joined()))
+        response(result, allow)
     }
 
     /// A mutation: `NOT_FOUND` is an answer (the node is gone), anything else unexpected fails.
@@ -826,30 +787,13 @@ impl<T: GraphQl> ProjectsV2<T> {
 
     /// An issue from the `Fields` fragment, its remaining comment pages fetched.
     fn issue(&self, id: &str, node: &Value) -> Result<Issue, QueueError> {
-        let mut comments = Vec::new();
-        let mut page = node["comments"].clone();
-        loop {
-            comments.extend(
-                page["nodes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(raw_comment),
-            );
-            if page["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
-                break;
-            }
-            let data = self.request(
-                COMMENTS,
-                &json!({
-                    "issue": id,
-                    "first": self.sizes.comments,
-                    "after": page["pageInfo"]["endCursor"],
-                }),
-                &[],
-            )?;
-            page = data["node"]["comments"].clone();
-        }
+        let comments = comment_pages(
+            id,
+            node["comments"].clone(),
+            self.sizes.comments,
+            |query, vars| self.request(query, vars, &[]),
+            |node| Ok(raw_comment(node)),
+        )?;
         Ok(Issue {
             number: number(node, "/number")?,
             title: text(node, "/title")?.to_owned(),
@@ -887,8 +831,7 @@ impl<T: GraphQl> ProjectsV2<T> {
     }
 
     fn allowed(&self, author: Option<&str>, editor: Option<&str>) -> bool {
-        let on_list = |login: &str| self.authors.contains(&login.to_ascii_lowercase());
-        author.is_some_and(on_list) && editor.is_none_or(on_list)
+        allowed(&self.binding.authors, author, editor)
     }
 
     /// The card of `issue` in `column`, with the allowlist applied: content by a login off the
@@ -1348,6 +1291,85 @@ impl<T: GraphQl> Queue for ProjectsV2<T> {
 
     fn rate_limit(&self) -> Option<RateLimit> {
         Self::rate_limit(self)
+    }
+}
+
+/// Whether the author and any editor of a piece of text are on the identity's allowlist.
+#[must_use]
+pub fn allowed(logins: &BTreeSet<String>, author: Option<&str>, editor: Option<&str>) -> bool {
+    let on_list = |login: &str| logins.iter().any(|name| name.eq_ignore_ascii_case(login));
+    author.is_some_and(on_list) && editor.is_none_or(on_list)
+}
+
+fn response(result: Result<Reply, TransportError>, allow: &[&str]) -> Result<Value, QueueError> {
+    let reply = result.map_err(transport_error)?;
+    let unexpected: Vec<&ReplyError> = reply
+        .errors
+        .iter()
+        .filter(|e| !e.kind.as_deref().is_some_and(|k| allow.contains(&k)))
+        .collect();
+    if unexpected.is_empty() {
+        return Ok(reply.data);
+    }
+    let joined = || {
+        unexpected
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let kind = |names: &[&str]| {
+        unexpected
+            .iter()
+            .any(|e| e.kind.as_deref().is_some_and(|k| names.contains(&k)))
+    };
+    if kind(&["RATE_LIMITED", "RATE_LIMIT"]) {
+        let secondary = unexpected.iter().any(|e| names_secondary(&e.message));
+        return Err(QueueError::RateLimited(RateLimited {
+            secondary,
+            retry_after: None,
+            reset: reply.rate_limit.map(|l| l.reset),
+        }));
+    }
+    if kind(&["INSUFFICIENT_SCOPES", "FORBIDDEN"]) {
+        return Err(QueueError::Scope(joined()));
+    }
+    Err(QueueError::Remote(joined()))
+}
+
+fn comment_pages<T>(
+    id: &str,
+    mut page: Value,
+    first: u64,
+    request: impl Fn(&str, &Value) -> Result<Value, QueueError>,
+    parse: impl Fn(&Value) -> Result<T, QueueError>,
+) -> Result<Vec<T>, QueueError> {
+    let mut comments = Vec::new();
+    let mut after = String::new();
+    loop {
+        let nodes = page["nodes"]
+            .as_array()
+            .ok_or_else(|| QueueError::Remote("the response has no issue comment page".into()))?;
+        for node in nodes {
+            comments.push(parse(node)?);
+        }
+        if page["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
+            return Ok(comments);
+        }
+        let cursor = text(&page, "/pageInfo/endCursor")?;
+        if cursor.is_empty() || cursor == after {
+            return Err(QueueError::Remote(
+                "the issue comment cursor did not advance".into(),
+            ));
+        }
+        cursor.clone_into(&mut after);
+        let mut data = request(
+            COMMENTS,
+            &json!({ "issue": id, "first": first, "after": after }),
+        )?;
+        page = data
+            .pointer_mut("/node/comments")
+            .map_or(Value::Null, Value::take);
     }
 }
 

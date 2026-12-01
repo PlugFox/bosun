@@ -52,6 +52,68 @@ fn put_issue(fake: &FakeGitHub, number: u64) {
     });
 }
 
+#[test]
+fn an_issue_is_read_with_its_comments_authors_and_state() {
+    let fake = FakeGitHub::new();
+    let repo = "synthetic-owner/synthetic-repo";
+    fake.issue(repo, 7, |issue| {
+        issue.title = "Synthetic issue".into();
+        issue.body = "Synthetic text".into();
+        issue.author = Some("synthetic-author".into());
+        issue.editor = Some("synthetic-editor".into());
+        issue.closed = true;
+        issue.comments = (0..=SIZES.comments)
+            .map(|i| FakeComment::by("synthetic-commenter", &format!("Comment {i}")))
+            .collect();
+        issue.comments.last_mut().unwrap().editor = Some("synthetic-editor".into());
+    });
+    let issue = read_issue(&fake, "synthetic-owner", "synthetic-repo", 7).unwrap();
+    assert_eq!(issue.title, "Synthetic issue");
+    assert_eq!(issue.body, "Synthetic text");
+    assert_eq!(issue.author.as_deref(), Some("synthetic-author"));
+    assert_eq!(issue.editor.as_deref(), Some("synthetic-editor"));
+    assert!(issue.closed);
+    assert!(issue.node_id.starts_with("I_"), "{}", issue.node_id);
+    assert!(issue.updated_at.ends_with('Z'), "{}", issue.updated_at);
+    assert_eq!(issue.comments.len() as u64, SIZES.comments + 1);
+    assert_eq!(issue.comments[0].body, "Comment 0");
+    assert_eq!(issue.comments[0].created_at, "2030-01-01T00:00:00Z");
+    let last = issue.comments.last().unwrap();
+    assert_eq!(last.body, format!("Comment {}", SIZES.comments));
+    assert_eq!(last.author.as_deref(), Some("synthetic-commenter"));
+    assert_eq!(last.editor.as_deref(), Some("synthetic-editor"));
+    assert!(last.created_at > issue.comments[0].created_at);
+    assert_eq!(fake.requests(), ["ReadIssue", "Comments"]);
+}
+
+#[test]
+fn a_missing_issue_and_a_pull_request_are_told_apart() {
+    let fake = FakeGitHub::new();
+    let repo = "synthetic-owner/synthetic-repo";
+    fake.pull_request(repo, 2);
+    fake.issue(repo, 3, |_| {});
+    fake.convert_issue(repo, 3);
+    for (number, reason) in [
+        (1, "does not exist"),
+        (2, "is a pull request"),
+        (3, "is a discussion"),
+    ] {
+        let error = read_issue(&fake, "synthetic-owner", "synthetic-repo", number).unwrap_err();
+        assert!(matches!(error, QueueError::IssueNotFound(_)));
+        assert_eq!(error.to_string(), format!("{repo}#{number} {reason}"));
+    }
+    fake.fail_next("ReadIssue", Fault::LostScope);
+    assert!(matches!(
+        read_issue(&fake, "synthetic-owner", "synthetic-repo", 1),
+        Err(QueueError::Scope(_))
+    ));
+    fake.fail_next("ReadIssue", Fault::SecondaryRateLimit { retry_after: 30 });
+    assert!(matches!(
+        read_issue(&fake, "synthetic-owner", "synthetic-repo", 1),
+        Err(QueueError::RateLimited(_))
+    ));
+}
+
 fn order(changes: &Changes) -> Vec<u64> {
     changes.cards.iter().map(|c| c.id.0).collect()
 }

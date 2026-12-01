@@ -162,6 +162,8 @@ struct State {
     repositories: BTreeSet<String>,
     /// Old (repository, number) to new, for transferred issues.
     transferred: BTreeMap<(String, u64), (String, u64)>,
+    /// (repository, number) of pull requests.
+    pulls: BTreeSet<(String, u64)>,
     /// (repository, number) of discussions converted from issues.
     discussions: BTreeSet<(String, u64)>,
     /// (repository, name) of labels defined without an issue carrying them.
@@ -526,6 +528,13 @@ impl FakeGitHub {
         state.discussions.insert(key);
     }
 
+    /// Registers a pull request at this repository and number.
+    pub fn pull_request(&self, repository: &str, number: u64) {
+        let mut state = self.lock();
+        state.repositories.insert(repository.to_owned());
+        state.pulls.insert((repository.to_owned(), number));
+    }
+
     /// Defines the label `name` in `repository`, carried by no issue yet.
     pub fn define_label(&self, repository: &str, name: &str) {
         let mut state = self.lock();
@@ -632,6 +641,7 @@ impl GraphQl for FakeGitHub {
             "Details" => details(&state, variables),
             "Comments" => comments_of(&state, variables),
             "Issue" => issue_query(&state, variables),
+            "ReadIssue" => read_issue_query(&state, variables),
             "Discussion" => discussion(&state, variables),
             "UpdateStatus" => update_status(&mut state, variables),
             "AddComment" => add_comment(&mut state, variables),
@@ -788,13 +798,15 @@ fn items(state: &State, variables: &Value) -> Value {
     } } })
 }
 
-fn comment_json(state: &State, comment: &FakeComment) -> Value {
+fn comment_json(state: &State, index: usize, comment: &FakeComment) -> Value {
     json!({
         "id": comment.id,
         "viewerDidAuthor": comment.author.as_deref() == Some(state.viewer.as_str()),
         "author": comment.author.as_ref().map(|l| json!({ "login": l })),
         "editor": comment.editor.as_ref().map(|l| json!({ "login": l })),
         "body": comment.body,
+        "createdAt": format!("2030-01-01T{:02}:{:02}:{:02}Z",
+            index / 3600 % 24, index / 60 % 60, index % 60),
     })
 }
 
@@ -803,7 +815,8 @@ fn issue_json(state: &State, key: &(String, u64), stored: &Stored, variables: &V
     let comments: Vec<Value> = issue
         .comments
         .iter()
-        .map(|c| comment_json(state, c))
+        .enumerate()
+        .map(|(i, c)| comment_json(state, i, c))
         .collect();
     let comments_page = page(&comments, &json!({ "first": var(variables, "first") }));
     let blocked_by: Vec<Value> = issue
@@ -821,6 +834,7 @@ fn issue_json(state: &State, key: &(String, u64), stored: &Stored, variables: &V
         "body": issue.body,
         "closed": issue.closed,
         "state": if issue.closed { "CLOSED" } else { "OPEN" },
+        "updatedAt": stored.updated_at,
         "author": issue.author.as_ref().map(|l| json!({ "login": l })),
         "editor": issue.editor.as_ref().map(|l| json!({ "login": l })),
         "labels": { "nodes": issue.labels.iter().map(|n| json!({ "id": label_id(n), "name": n }))
@@ -881,7 +895,8 @@ fn comments_of(state: &State, variables: &Value) -> Value {
                 .issue
                 .comments
                 .iter()
-                .map(|c| comment_json(state, c))
+                .enumerate()
+                .map(|(i, c)| comment_json(state, i, c))
                 .collect();
             json!({ "data": { "node": { "comments": page(&comments, variables) } } })
         }
@@ -933,6 +948,25 @@ fn discussion(state: &State, variables: &Value) -> Value {
             "errors": not_found("Could not resolve to a Discussion."),
         })
     }
+}
+
+fn read_issue_query(state: &State, variables: &Value) -> Value {
+    let key = (
+        repository_of(variables),
+        var(variables, "number").as_u64().unwrap_or_default(),
+    );
+    if state.pulls.contains(&key) {
+        return json!({ "data": { "repository": {
+            "issueOrPullRequest": { "__typename": "PullRequest" },
+        } } });
+    }
+    let mut reply = issue_query(state, variables);
+    if let Some(repo) = reply["data"]["repository"].as_object_mut()
+        && let Some(issue) = repo.remove("issue")
+    {
+        repo.insert("issueOrPullRequest".to_owned(), issue);
+    }
+    reply
 }
 
 fn update_status(state: &mut State, variables: &Value) -> Value {

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT coalesce(min(CASE WHEN c.repo <> '' THEN c.id END), min(c.id)) AS \"card!: i64\"\n               FROM card_link l JOIN card c ON c.id = l.card_id\n               WHERE c.archived_ms IS NULL AND c.column_name <> 'done'\n               GROUP BY l.issue_id ORDER BY min(c.id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "card!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7d2e24b907daf97037b2269c5114c3ba2c94e03aaca81ce79260289f0c7d4681"
+}

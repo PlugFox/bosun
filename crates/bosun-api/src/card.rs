@@ -1,9 +1,10 @@
 //! The identity's own cards (#300). The identity and card number identify a card, including
 //! one in the inbox. The operator token authorizes each write.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::LintFinding;
@@ -25,10 +26,105 @@ pub struct CardNewParams {
     /// `Backlog` (default) or `Ready`. An inbox card can only be in Backlog.
     #[serde(default = "backlog")]
     pub column: String,
+    /// Issue URL or `owner/repo#number` on the identity's host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    #[serde(default)]
+    pub role: CardLinkRole,
 }
 
 fn backlog() -> String {
     "Backlog".to_owned()
+}
+
+/// The relationship of a card to its linked issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CardLinkRole {
+    #[default]
+    Refs,
+    Closes,
+}
+
+/// Params of `card.link`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardLinkParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    /// Issue URL or `owner/repo#number` on the identity's host.
+    pub issue: String,
+    #[serde(default)]
+    pub role: CardLinkRole,
+}
+
+/// Params of `card.unlink`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardUnlinkParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+}
+
+/// Params of `card.sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardSyncParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    /// Omit to read each issue linked to a visible card outside Done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<u64>,
+}
+
+/// A parsed issue URL or short reference. A short reference has no host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssueLocator<'a> {
+    pub host: Option<&'a str>,
+    pub owner: &'a str,
+    pub repo: &'a str,
+    pub number: u64,
+}
+
+impl<'a> IssueLocator<'a> {
+    /// Parses the accepted issue reference forms.
+    #[must_use]
+    pub fn parse(value: &'a str) -> Option<Self> {
+        let (host, owner, repo, number) = if let Some(url) = value.strip_prefix("https://") {
+            let [host, owner, repo, "issues", number] = url.split('/').collect::<Vec<_>>()[..]
+            else {
+                return None;
+            };
+            if !host.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }) {
+                return None;
+            }
+            (Some(host), owner, repo, number)
+        } else {
+            let (repository, number) = value.split_once('#')?;
+            let (owner, repo) = repository.split_once('/')?;
+            (None, owner, repo, number)
+        };
+        let valid = |part: &str| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        };
+        if !valid(owner) || !valid(repo) || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let number: i32 = number.parse().ok()?;
+        Some(Self {
+            host,
+            owner,
+            repo,
+            number: u64::try_from(number).ok().filter(|n| *n > 0)?,
+        })
+    }
 }
 
 /// Params of `card.edit`. Each supplied field replaces its old value.
@@ -122,6 +218,9 @@ pub struct CardListParams {
     /// List archived cards when true, visible cards otherwise.
     #[serde(default)]
     pub archived: bool,
+    /// Filter by an issue URL or `owner/repo#number` on the identity's host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
 }
 
 /// Params of `card.migrate`.
@@ -252,6 +351,121 @@ pub struct CardListRow {
     pub column: String,
     pub labels: Vec<String>,
     pub rank: i64,
+    /// The linked issue's URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+}
+
+/// Result of `card.list`. The issue filter also returns progress across all its links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CardList {
+    Issue {
+        cards: Vec<CardListRow>,
+        done: usize,
+        total: usize,
+    },
+    /// The original array response, used when there is no issue filter.
+    #[serde(untagged)]
+    Rows(Vec<CardListRow>),
+}
+
+impl JsonSchema for CardList {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("CardList")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        // `items` applies to the legacy array. The object rules describe the tagged result.
+        json_schema!({
+            "type": ["array", "object"],
+            "description": "Card rows in board order, with progress when filtered by issue.",
+            "items": generator.subschema_for::<CardListRow>(),
+            "properties": {
+                "type": { "const": "issue" },
+                "cards": generator.subschema_for::<Vec<CardListRow>>(),
+                "done": generator.subschema_for::<usize>(),
+                "total": generator.subschema_for::<usize>(),
+            },
+            "required": ["type", "cards", "done", "total"],
+        })
+    }
+}
+
+impl CardList {
+    /// The filtered rows, in board order.
+    #[must_use]
+    pub fn rows(&self) -> &[CardListRow] {
+        match self {
+            Self::Rows(cards) | Self::Issue { cards, .. } => cards,
+        }
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use serde_json::{from_value, json, to_value};
+
+    use super::CardList;
+
+    #[test]
+    fn lists_preserve_the_array_and_tag_issue_progress() {
+        let filtered = CardList::Issue {
+            cards: Vec::new(),
+            done: 1,
+            total: 2,
+        };
+        for (list, wire) in [
+            (CardList::Rows(Vec::new()), json!([])),
+            (
+                filtered,
+                json!({"type": "issue", "cards": [], "done": 1, "total": 2}),
+            ),
+        ] {
+            assert_eq!(to_value(&list).unwrap(), wire);
+            assert_eq!(from_value::<CardList>(wire).unwrap(), list);
+        }
+    }
+}
+
+/// The linked issue's metadata, with provenance counts for the retained comments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardLinkDetail {
+    pub role: CardLinkRole,
+    pub issue: String,
+    pub title: String,
+    pub state: String,
+    pub updated_at: String,
+    pub fetched_ms: i64,
+    pub body_off_allowlist: bool,
+    pub comments_off_allowlist: usize,
+    pub comments_cut: i64,
+}
+
+/// The outcome of refreshing one linked issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CardSyncStatus {
+    Unchanged,
+    Updated,
+    NowClosed,
+    Failed,
+}
+
+/// One entry in the result of `card.sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardIssueSync {
+    pub issue: String,
+    pub status: CardSyncStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Issue refreshes attempted by `card.sync`, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardSync {
+    pub issues: Vec<CardIssueSync>,
+    pub rate_limited: bool,
 }
 
 /// Result of `card.show`.
@@ -259,6 +473,8 @@ pub struct CardListRow {
 pub struct CardDetail {
     #[serde(flatten)]
     pub row: CardListRow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<CardLinkDetail>,
     pub body: String,
     /// `<repo>#<card>`, absent for an inbox card.
     #[serde(skip_serializing_if = "Option::is_none")]

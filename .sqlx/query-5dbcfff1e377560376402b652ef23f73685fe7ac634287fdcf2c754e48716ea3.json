@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO card_link (card_id, issue_id, role, inline, created_ms)\n             SELECT ?, id, ?, ?, ? FROM issue WHERE host = ? AND owner = ? AND repo = ? AND number = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "5dbcfff1e377560376402b652ef23f73685fe7ac634287fdcf2c754e48716ea3"
+}

@@ -1,6 +1,7 @@
 //! The card methods (#325) through the API line handler, on the boards of two identities.
 
 mod export;
+mod link;
 mod migrate;
 
 use std::sync::Arc;

@@ -3,6 +3,7 @@
 //! when its next poll detects a board change.
 
 mod export;
+mod link;
 mod migrate;
 
 use std::fmt::Write as _;
@@ -10,8 +11,8 @@ use std::fmt::Write as _;
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     CardArchiveParams, CardChanged, CardDaemonComment, CardDetail, CardEditParams, CardEdited,
-    CardHistoryEntry, CardJournalEntry, CardListParams, CardListRow, CardMoveParams, CardNewParams,
-    CardPlacement, CardRankParams, LintFinding, Method, method,
+    CardHistoryEntry, CardJournalEntry, CardList, CardListParams, CardListRow, CardMoveParams,
+    CardNewParams, CardPlacement, CardRankParams, LintFinding, Method, method,
 };
 use bosun_queue::{Card, Column, Contract, marker};
 use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Write};
@@ -115,6 +116,27 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::CardList::NAME => {
             call::<method::CardList, _, _>(p, |p| async move {
                 list(state.identity(&p.identity)?, &p).await
+            })
+            .await
+        }
+        method::CardLink::NAME => {
+            call::<method::CardLink, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                link::link(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
+        method::CardUnlink::NAME => {
+            call::<method::CardUnlink, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                link::unlink(state, state.identity(&p.identity)?, p.card).await
+            })
+            .await
+        }
+        method::CardSync::NAME => {
+            call::<method::CardSync, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                link::sync(state, state.identity(&p.identity)?, p.card).await
             })
             .await
         }
@@ -240,6 +262,18 @@ async fn create(
         actor: CardActor::User,
         at_ms: now_ms(),
     }));
+    let _issue_guard = if let Some(issue) = p.issue {
+        let guard = served.issue_writes.lock().await;
+        let cached = link::read_for_link(served, &repo, &issue).await?;
+        batch.extend(link::writes(
+            bosun_store::CardLinkTarget::Key(key.clone()),
+            cached,
+            p.role,
+        ));
+        Some(guard)
+    } else {
+        None
+    };
     served.store.writer().write(batch).await.map_err(failed)?;
     let row = served
         .store
@@ -427,7 +461,7 @@ async fn archive(
     .await
 }
 
-fn list_row(row: &CardRow) -> CardListRow {
+fn list_row(row: &CardRow, issue: Option<String>) -> CardListRow {
     CardListRow {
         card: row.id,
         repo: repo_of(&row.repo).map(str::to_owned),
@@ -435,6 +469,7 @@ fn list_row(row: &CardRow) -> CardListRow {
         column: queue_column(row.column).name().to_owned(),
         labels: row.labels.clone(),
         rank: row.rank,
+        issue,
     }
 }
 
@@ -465,7 +500,8 @@ async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> 
         .collect();
     let blocked_by = Contract::parse(&row.body)
         .map_or_default(|contract| contract.blocked_by.into_iter().map(|id| id.0).collect());
-    let summary = list_row(&row);
+    let link = link::detail(served, row.id).await?;
+    let summary = list_row(&row, link.as_ref().map(|link| link.issue.clone()));
     let mut journal = Vec::new();
     let mut daemon_comments = Vec::new();
     for comment in row.comments {
@@ -484,6 +520,7 @@ async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> 
     }
     Ok(CardDetail {
         row: summary,
+        link,
         body: row.body,
         item,
         state,
@@ -503,7 +540,7 @@ async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> 
     })
 }
 
-async fn list(served: &Served, p: &CardListParams) -> Result<Vec<CardListRow>, ErrorObject> {
+async fn list(served: &Served, p: &CardListParams) -> Result<CardList, ErrorObject> {
     let column = p
         .column
         .as_deref()
@@ -513,15 +550,38 @@ async fn list(served: &Served, p: &CardListParams) -> Result<Vec<CardListRow>, E
             })
         })
         .transpose()?;
-    let rows = served
-        .store
-        .reader()
+    let reader = served.store.reader();
+    let filter = p
+        .issue
+        .as_deref()
+        .map(|value| link::list_reference(served, value))
+        .transpose()?;
+    let rows = reader
         .cards(p.repo.as_deref(), p.archived)
         .await
         .map_err(failed)?;
-    Ok(rows
+    let links = reader.card_issue_refs().await.map_err(failed)?;
+    let rows = rows
         .iter()
-        .filter(|row| column.is_none_or(|column| row.column == column))
-        .map(list_row)
-        .collect())
+        .filter(|row| column.is_none_or(|column| row.column == column));
+    if let Some(issue) = filter {
+        let linked = reader.issue_cards(&issue).await.map_err(failed)?;
+        let done = linked
+            .values()
+            .filter(|&&column| column == CardColumn::Done)
+            .count();
+        let cards = rows
+            .filter(|row| linked.contains_key(&row.id))
+            .map(|row| list_row(row, links.get(&row.id).map(bosun_store::IssueRef::url)))
+            .collect();
+        return Ok(CardList::Issue {
+            cards,
+            done,
+            total: linked.len(),
+        });
+    }
+    Ok(CardList::Rows(
+        rows.map(|row| list_row(row, links.get(&row.id).map(bosun_store::IssueRef::url)))
+            .collect(),
+    ))
 }

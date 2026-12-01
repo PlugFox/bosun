@@ -742,6 +742,13 @@
           },
           "type": "array"
         },
+        "issue": {
+          "description": "The linked issue's URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "item": {
           "description": "`<repo>#<card>`, absent for an inbox card.",
           "type": [
@@ -761,6 +768,16 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardLinkDetail"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "migrated_from": {
           "description": "The old `<repo>#<number>` of a card imported with renumbering.",
@@ -972,6 +989,28 @@
       ],
       "type": "object"
     },
+    "CardIssueSync": {
+      "description": "One entry in the result of `card.sync`.",
+      "properties": {
+        "issue": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/CardSyncStatus"
+        }
+      },
+      "required": [
+        "issue",
+        "status"
+      ],
+      "type": "object"
+    },
     "CardJournalEntry": {
       "description": "One entry in the card's journal.",
       "properties": {
@@ -1004,6 +1043,130 @@
       ],
       "type": "object"
     },
+    "CardLinkDetail": {
+      "description": "The linked issue's metadata, with provenance counts for the retained comments.",
+      "properties": {
+        "body_off_allowlist": {
+          "type": "boolean"
+        },
+        "comments_cut": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "comments_off_allowlist": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fetched_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/CardLinkRole"
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "issue",
+        "title",
+        "state",
+        "updated_at",
+        "fetched_ms",
+        "body_off_allowlist",
+        "comments_off_allowlist",
+        "comments_cut"
+      ],
+      "type": "object"
+    },
+    "CardLinkParams": {
+      "description": "Params of `card.link`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "issue": {
+          "description": "Issue URL or `owner/repo#number` on the identity's host.",
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/CardLinkRole",
+          "default": "refs"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "issue"
+      ],
+      "type": "object"
+    },
+    "CardLinkRole": {
+      "description": "The relationship of a card to its linked issue.",
+      "enum": [
+        "refs",
+        "closes"
+      ],
+      "type": "string"
+    },
+    "CardList": {
+      "description": "Card rows in board order, with progress when filtered by issue.",
+      "items": {
+        "$ref": "#/$defs/CardListRow"
+      },
+      "properties": {
+        "cards": {
+          "items": {
+            "$ref": "#/$defs/CardListRow"
+          },
+          "type": "array"
+        },
+        "done": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "issue"
+        }
+      },
+      "required": [
+        "type",
+        "cards",
+        "done",
+        "total"
+      ],
+      "type": [
+        "array",
+        "object"
+      ]
+    },
     "CardListParams": {
       "description": "Params of `card.list`.",
       "properties": {
@@ -1021,6 +1184,13 @@
         },
         "identity": {
           "type": "string"
+        },
+        "issue": {
+          "description": "Filter by an issue URL or `owner/repo#number` on the identity's host.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "repo": {
           "description": "Filter by repository name. Omit it for all repositories and the inbox.",
@@ -1045,6 +1215,13 @@
         },
         "column": {
           "type": "string"
+        },
+        "issue": {
+          "description": "The linked issue's URL.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "labels": {
           "items": {
@@ -1237,6 +1414,13 @@
         "identity": {
           "type": "string"
         },
+        "issue": {
+          "description": "Issue URL or `owner/repo#number` on the identity's host.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "labels": {
           "default": [],
           "items": {
@@ -1255,6 +1439,10 @@
             "string",
             "null"
           ]
+        },
+        "role": {
+          "$ref": "#/$defs/CardLinkRole",
+          "default": "refs"
         },
         "title": {
           "type": "string"
@@ -1389,6 +1577,82 @@
           "type": "integer"
         },
         "identity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card"
+      ],
+      "type": "object"
+    },
+    "CardSync": {
+      "description": "Issue refreshes attempted by `card.sync`, in order.",
+      "properties": {
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/CardIssueSync"
+          },
+          "type": "array"
+        },
+        "rate_limited": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "issues",
+        "rate_limited"
+      ],
+      "type": "object"
+    },
+    "CardSyncParams": {
+      "description": "Params of `card.sync`.",
+      "properties": {
+        "card": {
+          "description": "Omit to read each issue linked to a visible card outside Done.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity"
+      ],
+      "type": "object"
+    },
+    "CardSyncStatus": {
+      "description": "The outcome of refreshing one linked issue.",
+      "enum": [
+        "unchanged",
+        "updated",
+        "now_closed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "CardUnlinkParams": {
+      "description": "Params of `card.unlink`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
           "type": "string"
         }
       },
@@ -8359,16 +8623,22 @@
         "$ref": "#/$defs/CardExport"
       }
     },
+    "card.link": {
+      "description": "Reads a GitHub issue into the identity's cache and links it to a card. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardLinkParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardChanged"
+      }
+    },
     "card.list": {
-      "description": "Lists the identity's cards in board order, with filters for repository, column and archival status.",
+      "description": "Lists cards in board order, with filters for repository, column, archival status and linked issue.",
       "params": {
         "$ref": "#/$defs/CardListParams"
       },
       "result": {
-        "items": {
-          "$ref": "#/$defs/CardListRow"
-        },
-        "type": "array"
+        "$ref": "#/$defs/CardList"
       }
     },
     "card.migrate": {
@@ -8390,7 +8660,7 @@
       }
     },
     "card.new": {
-      "description": "Creates a card on the identity's board, in Backlog or linted into Ready. Takes the operator token.",
+      "description": "Creates a card in Backlog or linted into Ready, optionally linking a GitHub issue. Takes the operator token.",
       "params": {
         "$ref": "#/$defs/CardNewParams"
       },
@@ -8417,12 +8687,30 @@
       }
     },
     "card.show": {
-      "description": "Shows one card, its item's recorded state, journal, daemon comments, history and blockers.",
+      "description": "Shows a card, its state, journal, daemon comments, history, blockers and linked issue metadata.",
       "params": {
         "$ref": "#/$defs/CardShowParams"
       },
       "result": {
         "$ref": "#/$defs/CardDetail"
+      }
+    },
+    "card.sync": {
+      "description": "Refreshes linked GitHub issues for one card or the active board. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardSyncParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardSync"
+      }
+    },
+    "card.unlink": {
+      "description": "Unlinks a card from its issue, dropping the cache entry on its last link. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardUnlinkParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardChanged"
       }
     },
     "control.kill": {

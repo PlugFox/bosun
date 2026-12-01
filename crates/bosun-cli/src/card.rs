@@ -10,9 +10,10 @@ use std::str::FromStr;
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     CardArchiveParams, CardBackupFile, CardCloseParams, CardCommentParams, CardDetail,
-    CardEditParams, CardExportParams, CardListParams, CardListRow, CardMigrateParams,
-    CardMigration, CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardRestore,
-    CardRestoreParams, CardShowParams, LintFinding, method,
+    CardEditParams, CardExportParams, CardLinkParams, CardLinkRole, CardList, CardListParams,
+    CardListRow, CardMigrateParams, CardMigration, CardMoveParams, CardNewParams, CardPlacement,
+    CardRankParams, CardRestore, CardRestoreParams, CardShowParams, CardSyncParams, CardSyncStatus,
+    CardUnlinkParams, IssueLocator, LintFinding, method,
 };
 use bosun_client::{Client, Error};
 use clap::{ArgGroup, Args, Subcommand};
@@ -67,6 +68,12 @@ pub(crate) enum CardCommand {
     Show(IdArgs),
     /// List cards in board order.
     List(ListArgs),
+    /// Read a GitHub issue and link it to a card.
+    Link(LinkArgs),
+    /// Unlink a card from its issue.
+    Unlink(IdArgs),
+    /// Refresh linked issues for one card or the active board.
+    Sync(SyncArgs),
     /// Copy a legacy board into bosun's own board.
     Migrate(MigrateArgs),
     /// Write the identity's cards to a directory of Markdown files.
@@ -90,6 +97,26 @@ pub(crate) struct NewArgs {
     /// Read the body from a file, or from stdin with '-'. Otherwise open the editor.
     #[arg(long, value_name = "PATH")]
     file: Option<PathBuf>,
+    /// Link a GitHub issue by URL or owner/repo#number.
+    #[arg(long, value_parser = issue_reference)]
+    issue: Option<String>,
+    /// Record that this card closes the linked issue.
+    #[arg(long, requires = "issue")]
+    closes: bool,
+}
+
+fn issue_reference(value: &str) -> Result<String, String> {
+    IssueLocator::parse(value)
+        .map(|_| value.to_owned())
+        .ok_or_else(|| "use an HTTPS issue URL or owner/repo#number".to_owned())
+}
+
+fn link_role(closes: bool) -> CardLinkRole {
+    if closes {
+        CardLinkRole::Closes
+    } else {
+        CardLinkRole::Refs
+    }
 }
 
 #[derive(Debug, Args)]
@@ -167,6 +194,24 @@ pub(crate) struct IdArgs {
 }
 
 #[derive(Debug, Args)]
+pub(crate) struct LinkArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    /// GitHub issue URL or owner/repo#number.
+    #[arg(value_parser = issue_reference)]
+    issue: String,
+    /// Record that this card closes the issue.
+    #[arg(long)]
+    closes: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct SyncArgs {
+    #[arg(value_name = "CARD")]
+    card: Option<CardId>,
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct ListArgs {
     #[arg(long, value_name = "NAME")]
     repo: Option<String>,
@@ -175,6 +220,9 @@ pub(crate) struct ListArgs {
     /// List archived cards.
     #[arg(long)]
     archived: bool,
+    /// Filter by GitHub issue URL or owner/repo#number.
+    #[arg(long, value_parser = issue_reference)]
+    issue: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -221,6 +269,9 @@ pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String
         CardCommand::Archive(args) => archive(global, args).await,
         CardCommand::Show(args) => show(global, args).await,
         CardCommand::List(args) => list(global, args).await,
+        CardCommand::Link(args) => link(global, args).await,
+        CardCommand::Unlink(args) => unlink(global, args).await,
+        CardCommand::Sync(args) => sync(global, args).await,
         CardCommand::Migrate(args) => migrate(global, args).await,
         CardCommand::Export(args) => export(global, args).await,
         CardCommand::Restore(args) => restore(global, args).await,
@@ -650,6 +701,8 @@ async fn new(global: &Global, args: &NewArgs) -> Result<String, Failure> {
             body,
             labels: args.labels.clone(),
             column: if args.ready { "Ready" } else { "Backlog" }.to_owned(),
+            issue: args.issue.clone(),
+            role: link_role(args.closes),
         })
         .await
         .map_err(placement_failure)?;
@@ -753,8 +806,10 @@ async fn rank(global: &Global, args: &RankArgs) -> Result<String, Failure> {
                 repo: None,
                 column: None,
                 archived: false,
+                issue: None,
             })
             .await?
+            .rows()
             .first()
             .map(|row| row.card)
     } else {
@@ -835,6 +890,70 @@ async fn show(global: &Global, args: &IdArgs) -> Result<String, Failure> {
     })
 }
 
+async fn link(global: &Global, args: &LinkArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = card_identity(&mut client, global, args.card).await?;
+    let result = client
+        .call::<method::CardLink>(&CardLinkParams {
+            identity,
+            operator,
+            card: args.card.0,
+            issue: args.issue.clone(),
+            role: link_role(args.closes),
+        })
+        .await?;
+    Ok(format!("{}\n", CardId(result.card)))
+}
+
+async fn unlink(global: &Global, args: &IdArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = card_identity(&mut client, global, args.card).await?;
+    let result = client
+        .call::<method::CardUnlink>(&CardUnlinkParams {
+            identity,
+            operator,
+            card: args.card.0,
+        })
+        .await?;
+    Ok(format!("{}\n", CardId(result.card)))
+}
+
+async fn sync(global: &Global, args: &SyncArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    let identity = match args.card {
+        Some(card) => card_identity(&mut client, global, card).await?,
+        None => new_identity(global, None)?,
+    };
+    let result = client
+        .call::<method::CardSync>(&CardSyncParams {
+            identity,
+            operator,
+            card: args.card.map(|card| card.0),
+        })
+        .await?;
+    if global.format == Format::Json {
+        return Ok(json(&result));
+    }
+    let mut out = String::new();
+    for entry in result.issues {
+        let status = match entry.status {
+            CardSyncStatus::Unchanged => "unchanged",
+            CardSyncStatus::Updated => "updated",
+            CardSyncStatus::NowClosed => "now closed",
+            CardSyncStatus::Failed => "failed",
+        };
+        let _ = write!(out, "{}  {status}", entry.issue);
+        if let Some(reason) = entry.reason {
+            let _ = write!(out, " ({reason})");
+        }
+        out.push('\n');
+    }
+    if result.rate_limited {
+        out.push_str("Sync stopped at the GitHub rate limit.\n");
+    }
+    Ok(out)
+}
+
 fn render_show(detail: &CardDetail, format: Format) -> String {
     let row = &detail.row;
     let (title, field, section, entry) = if format == Format::Md {
@@ -860,6 +979,30 @@ fn render_show(detail: &CardDetail, format: Format) -> String {
     );
     if let Some(source) = &detail.migrated_from {
         let _ = writeln!(out, "{field}Migrated from: {source}");
+    }
+    if let Some(link) = &detail.link {
+        let role = match link.role {
+            CardLinkRole::Refs => "refs",
+            CardLinkRole::Closes => "closes",
+        };
+        let body = if link.body_off_allowlist {
+            "off allowlist"
+        } else {
+            "on allowlist"
+        };
+        let _ = writeln!(
+            out,
+            "\n{section}Linked issue\n\n{field}{role} {}\n{field}Title: {}\n\
+             {field}State: {}\n{field}Updated: {}\n{field}Fetched: {}\n\
+             {field}Body: {body}\n{field}Comments off allowlist: {}\n{field}Comments cut: {}",
+            link.issue,
+            link.title,
+            link.state,
+            link.updated_at,
+            crate::time::format(link.fetched_ms),
+            link.comments_off_allowlist,
+            link.comments_cut,
+        );
     }
     let _ = writeln!(
         out,
@@ -898,9 +1041,10 @@ async fn list(global: &Global, args: &ListArgs) -> Result<String, Failure> {
                 repo: args.repo.clone(),
                 column: args.column.clone(),
                 archived: args.archived,
+                issue: args.issue.clone(),
             })
             .await?;
-        sections.push(Section::of(identity, &result, |rows, out| {
+        sections.push(Section::of(identity, &result, |result, out| {
             if names.len() > 1 {
                 if global.format == Format::Md {
                     let _ = writeln!(out, "## {identity}\n");
@@ -908,7 +1052,10 @@ async fn list(global: &Global, args: &ListArgs) -> Result<String, Failure> {
                     out.push_str(&crate::render::header(identity));
                 }
             }
-            render_list(rows, global.format, out);
+            render_list(result.rows(), global.format, out);
+            if let CardList::Issue { done, total, .. } = result {
+                let _ = writeln!(out, "{done} of {total} cards Done");
+            }
         })?);
     }
     if global.format == Format::Json
@@ -922,7 +1069,7 @@ async fn list(global: &Global, args: &ListArgs) -> Result<String, Failure> {
 fn render_list(rows: &[CardListRow], format: Format, out: &mut String) {
     let prefix = if format == Format::Md { "- " } else { "" };
     for row in rows {
-        let _ = writeln!(
+        let _ = write!(
             out,
             "{prefix}{}  {}  {}  {}",
             CardId(row.card),
@@ -930,6 +1077,10 @@ fn render_list(rows: &[CardListRow], format: Format, out: &mut String) {
             row.repo.as_deref().unwrap_or("inbox"),
             row.title.replace(['\r', '\n'], " "),
         );
+        if let Some(issue) = &row.issue {
+            let _ = write!(out, "  {issue}");
+        }
+        out.push('\n');
     }
 }
 
@@ -942,6 +1093,72 @@ mod tests {
 
     use super::*;
     use crate::Cli;
+
+    #[test]
+    fn an_issue_is_read_as_a_url_or_a_short_reference() {
+        for issue in [
+            "https://github.example/synthetic-owner/synthetic-repo/issues/7",
+            "synthetic-owner/synthetic-repo#7",
+        ] {
+            let cli = Cli::try_parse_from([
+                "bosun", "card", "new", "--title", "A card", "--issue", issue, "--closes",
+            ])
+            .unwrap();
+            let crate::Command::Card(CardCommand::New(args)) = cli.command else {
+                panic!("expected card new");
+            };
+            assert_eq!(args.issue.as_deref(), Some(issue));
+            assert!(args.closes);
+            assert_eq!(IssueLocator::parse(issue).unwrap().number, 7);
+            let cli = Cli::try_parse_from(["bosun", "card", "list", "--issue", issue]).unwrap();
+            let crate::Command::Card(CardCommand::List(args)) = cli.command else {
+                panic!("expected card list");
+            };
+            assert_eq!(args.issue.as_deref(), Some(issue));
+        }
+        for invalid in [
+            "http://github.example/synthetic-owner/synthetic-repo/issues/7",
+            "https://github.example/synthetic-owner/synthetic-repo/pull/7",
+            "https://github.example/synthetic-owner/synthetic-repo/issues/7#comment",
+            "https://someone@github.example/synthetic-owner/synthetic-repo/issues/7",
+            "synthetic-owner/synthetic-repo#0",
+            "synthetic-owner/synthetic-repo#2147483648",
+        ] {
+            assert!(issue_reference(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn link_and_sync_parse() {
+        let cli = Cli::try_parse_from([
+            "bosun",
+            "card",
+            "link",
+            "C-12",
+            "synthetic-owner/synthetic-repo#7",
+            "--closes",
+        ])
+        .unwrap();
+        let crate::Command::Card(CardCommand::Link(args)) = cli.command else {
+            panic!("expected card link");
+        };
+        assert_eq!(args.card, CardId(12));
+        assert_eq!(args.issue, "synthetic-owner/synthetic-repo#7");
+        assert_eq!(link_role(args.closes), CardLinkRole::Closes);
+        let cli = Cli::try_parse_from(["bosun", "card", "unlink", "C-12"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            crate::Command::Card(CardCommand::Unlink(IdArgs { card: CardId(12) }))
+        ));
+        for (arg, expected) in [(Some("C-12"), Some(CardId(12))), (None, None)] {
+            let cli =
+                Cli::try_parse_from(["bosun", "card", "sync"].into_iter().chain(arg)).unwrap();
+            let crate::Command::Card(CardCommand::Sync(args)) = cli.command else {
+                panic!("expected card sync");
+            };
+            assert_eq!(args.card, expected);
+        }
+    }
 
     #[test]
     fn export_refuses_a_directory_that_holds_cards() {
@@ -1227,8 +1444,10 @@ mod tests {
                 column: "Ready".to_owned(),
                 labels: vec!["urgent".to_owned()],
                 rank: 1,
+                issue: None,
             },
             body: "The body of the card.\n".to_owned(),
+            link: None,
             item: Some("demo#12".to_owned()),
             state: Some("waiting".to_owned()),
             note: None,

@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_link_writes_issue"
+breaks = "linking a card posts a comment to the issue"
+package = "bosund"
+test = "cards_tests::link::linking_and_syncing_send_no_mutation"
+
+[[mutant]]
+name = "mutant_link_unread_issue_linked"
+breaks = "linking stores a placeholder for an unread issue"
+package = "bosund"
+test = "cards_tests::link::a_failed_read_links_nothing_and_creates_no_card"
+
+[[mutant]]
+name = "mutant_link_other_host"
+breaks = "the issue URL may name any host"
+package = "bosund"
+test = "cards_tests::link::an_issue_of_another_host_is_refused"
+
+[[mutant]]
+name = "mutant_link_sync_keeps_state"
+breaks = "sync saves the issue's old state"
+package = "bosund"
+test = "cards_tests::link::sync_updates_the_cache_and_reports_a_closed_issue"

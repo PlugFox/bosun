@@ -18,6 +18,7 @@ use bosun_store::{
     AgentCall, AgentCallKind, AttemptTiming, DenialSource, DeniedCall, NewItem, Options,
     RunCommits, RunDenials, RunEnd, RunStart, StepSum, Store, Write,
 };
+use serde_json::json;
 use tempfile::TempDir;
 
 use crate::Scope;
@@ -33,6 +34,8 @@ const S2: &str = "00000000-0000-4000-8000-072000000002";
 const S3: &str = "00000000-0000-4000-8000-072000000003";
 const I1: &str = "00000000-0000-4000-8000-072000000009";
 const AGENT: &str = "a0000000072000001";
+const TASK_CALL: &str = "toolu_000000000000000072000001";
+const BASH_CALL: &str = "toolu_000000000000000072000002";
 
 fn at(seconds: i64) -> i64 {
     T0 + seconds * 1000
@@ -145,7 +148,7 @@ fn messages() -> Vec<Msg> {
     out
 }
 
-fn write_transcripts(projects: &Path) {
+fn write_transcripts(projects: &Path, tool_calls: bool) {
     let dir = projects.join("-fixture-repo-a");
     std::fs::create_dir_all(&dir).unwrap();
     let mut files: BTreeMap<PathBuf, String> = BTreeMap::new();
@@ -157,7 +160,36 @@ fn write_transcripts(projects: &Path) {
                 .join("subagents")
                 .join(format!("agent-{agent}.jsonl")),
         };
-        files.entry(path).or_default().push_str(&m.line());
+        let text = files.entry(path).or_default();
+        let line = m.line();
+        if tool_calls && m.session == S1 && m.second == 2 {
+            let mut line: serde_json::Value = serde_json::from_str(&line).unwrap();
+            line["message"]["content"] = json!([
+                {"type": "tool_use", "id": BASH_CALL, "name": "Bash",
+                 "input": {"command": "cargo test -p demo"}},
+                {"type": "tool_use", "id": TASK_CALL, "name": "Task",
+                 "input": {"description": "Synthetic task", "prompt": "Check the fixture."}}
+            ]);
+            text.push_str(&line.to_string());
+            text.push('\n');
+        } else {
+            text.push_str(&line);
+        }
+        if tool_calls && m.session == S1 && m.second == 4 {
+            for (id, timestamp) in [
+                (BASH_CALL, "2000-01-10T00:00:07.000Z"),
+                (TASK_CALL, "2000-01-10T00:00:08.000Z"),
+            ] {
+                let line = json!({
+                    "type": "user", "sessionId": S1, "cwd": ROOT, "timestamp": timestamp,
+                    "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": id, "content": "Synthetic result."}
+                    ]}
+                });
+                text.push_str(&line.to_string());
+                text.push('\n');
+            }
+        }
     }
     for (path, text) in files {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -169,7 +201,12 @@ fn write_transcripts(projects: &Path) {
         .join(format!("agent-{AGENT}.meta.json"));
     std::fs::write(
         meta,
-        r#"{"agentType":"general-purpose","description":"Synthetic task","model":"claude-sonnet-5-5","requestNonInteractive":false,"spawnDepth":1,"toolUseId":"toolu_000000000000000072000001","isFork":false}"#,
+        json!({
+            "agentType": "general-purpose", "description": "Synthetic task",
+            "model": "claude-sonnet-5-5", "requestNonInteractive": false,
+            "spawnDepth": 1, "toolUseId": TASK_CALL, "isFork": false
+        })
+        .to_string(),
     )
     .unwrap();
 }
@@ -462,9 +499,13 @@ struct Seeded {
 
 impl Seeded {
     async fn new() -> Self {
+        Self::with_tool_calls(false).await
+    }
+
+    async fn with_tool_calls(tool_calls: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let projects = dir.path().join("projects");
-        write_transcripts(&projects);
+        write_transcripts(&projects, tool_calls);
         let store = Store::open(dir.path().join("bosun.db"), Options::default())
             .await
             .unwrap();
@@ -835,7 +876,7 @@ pub(crate) fn check_golden(name: &str, text: &str) {
 
 /// The same store with timing rows, over the full range and over the first attempt's start.
 pub(crate) async fn seeded_reflections() -> (Reflect, Reflect) {
-    let seeded = Seeded::new().await;
+    let seeded = Seeded::with_tool_calls(true).await;
     let timing = |item, attempt, total_ms, seconds, steps: &[(&str, bool, u32, u64, u64)]| {
         Write::AttemptTiming(AttemptTiming {
             item,

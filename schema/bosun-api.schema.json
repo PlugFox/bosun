@@ -5540,6 +5540,58 @@
       ],
       "type": "object"
     },
+    "ReflectCommand": {
+      "description": "The calls of one tool or shell command head, with timing figures from completed intervals.",
+      "properties": {
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "p90_ms": {
+          "description": "The nearest-rank 90th percentile of the call durations.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "share_ppm": {
+          "description": "Parts per million of `session_ms`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subject": {
+          "description": "The tool name and, for a shell, its scrubbed command head.",
+          "type": "string"
+        },
+        "wall_ms": {
+          "description": "The sum of the call durations, including calls that ran in parallel.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "subject",
+        "calls",
+        "sessions",
+        "wall_ms",
+        "share_ppm",
+        "p90_ms",
+        "max_ms"
+      ],
+      "type": "object"
+    },
     "ReflectGroup": {
       "description": "The attempts in one repository whose first session is of the same provider.",
       "properties": {
@@ -5570,6 +5622,24 @@
         },
         "repo": {
           "$ref": "#/$defs/RepoRef"
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReflectSession"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`null` when the group's tool figures are unavailable."
+        },
+        "session_reason": {
+          "description": "Why the group's tool figures are unavailable, if they are.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "slowest": {
           "description": "Up to five timed attempts, longest wall time first, then by item and attempt.",
@@ -5620,6 +5690,63 @@
         "other_ms",
         "steps",
         "slowest"
+      ],
+      "type": "object"
+    },
+    "ReflectSession": {
+      "description": "The time of the group's outermost session steps, with the calls of their run sessions.",
+      "properties": {
+        "commands": {
+          "description": "Up to 15 subjects, descending by total call duration, then by subject.",
+          "items": {
+            "$ref": "#/$defs/ReflectCommand"
+          },
+          "type": "array"
+        },
+        "model_ms": {
+          "description": "Session time outside the tool call intervals counted in `tools_ms`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "more_commands": {
+          "description": "How many subjects remain after the first 15.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subagent_ms": {
+          "description": "The union of subagent run intervals per session, measured separately from `tools_ms`\nand bounded by `session_ms`. It can overlap other calls.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tools_ms": {
+          "description": "The union of tool call intervals per run session, bounded by `session_ms`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "untimed_calls": {
+          "description": "Calls whose result time is missing.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session_ms",
+        "tools_ms",
+        "model_ms",
+        "subagent_ms",
+        "untimed_calls",
+        "commands",
+        "more_commands"
       ],
       "type": "object"
     },

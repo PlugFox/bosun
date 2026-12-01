@@ -88,6 +88,26 @@
           "git": 2
         }
       ],
+      "session": {
+        "session_ms": 398000,
+        "tools_ms": 5000,
+        "model_ms": 393000,
+        "subagent_ms": 6000,
+        "untimed_calls": 0,
+        "commands": [
+          {
+            "subject": "Bash cargo",
+            "calls": 1,
+            "sessions": 1,
+            "wall_ms": 5000,
+            "share_ppm": 12562,
+            "p90_ms": 5000,
+            "max_ms": 5000
+          }
+        ],
+        "more_commands": 0
+      },
+      "session_reason": null,
       "tokens": {
         "eqv": 3283,
         "by_category": [

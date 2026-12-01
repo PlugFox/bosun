@@ -160,7 +160,8 @@ pub use queue::{
     QueueView, RepoQueue, SettingView,
 };
 pub use reflect::{
-    Reflect, ReflectAttempt, ReflectCategory, ReflectGroup, ReflectStep, ReflectTokens,
+    Reflect, ReflectAttempt, ReflectCategory, ReflectCommand, ReflectGroup, ReflectSession,
+    ReflectStep, ReflectTokens,
 };
 pub use report::{
     AbsentModel, Agreement, CategoryRow, CheckTokens, CommitPeriod, CommitRow, CommitScan,

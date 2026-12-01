@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_reflect_overlap_counted_twice"
+breaks = "Reflect sums the durations of overlapping tool calls"
+package = "bosun-heat"
+test = "reflect::tests::calls_running_at_once_are_counted_once_in_the_tools_time"
+
+[[mutant]]
+name = "mutant_reflect_subagent_is_command"
+breaks = "Reflect counts subagent tools as commands and includes them in tool time"
+package = "bosun-heat"
+test = "reflect::tests::a_subagents_run_is_not_a_command"
+
+[[mutant]]
+name = "mutant_reflect_old_parser_counted"
+breaks = "Reflect reports session figures for calls from an old parser"
+package = "bosun-heat"
+test = "reflect::tests::messages_of_an_older_parser_give_no_session_figures"

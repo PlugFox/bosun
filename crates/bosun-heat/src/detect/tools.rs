@@ -24,7 +24,7 @@
 //!   the call. `bosun reingest` corrects it.
 //! - T1 leaves out the subagent tools ([`SUBAGENTS`]); X1 and M1 count them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use bosun_core::publish::scrub;
 use bosun_store::ToolRow;
@@ -57,7 +57,7 @@ const SHELLS: [&str; 2] = ["Bash", "PowerShell"];
 /// The tools that run a subagent, which T1 leaves out: their wall time is the subagent's whole
 /// run, so in run sessions their p90 is nearly always over T1's threshold, a finding no remedy
 /// of a tool can move.
-const SUBAGENTS: [&str; 2] = ["Task", "Agent"];
+pub(crate) const SUBAGENTS: [&str; 2] = ["Task", "Agent"];
 
 /// The tools M1's evidence names at most.
 const TOP_TOOLS: usize = 3;
@@ -97,7 +97,7 @@ pub(crate) struct ToolCalls<'a> {
 /// T1's subject of `call`: its tool, and for a shell its command head, scrubbed (cleaned of
 /// invisible characters, then redacted, #138) as R1's and V1's are: a token typed as a
 /// command's first word does not reach a proposal.
-fn subject(call: &ToolRow) -> String {
+pub(crate) fn subject(call: &ToolRow) -> String {
     match &call.target {
         // Mutant (`mutant_heat_t1_subject_unscrubbed`): the head goes into the subject raw.
         Some(head) if SHELLS.contains(&call.name.as_str()) => {
@@ -109,6 +109,12 @@ fn subject(call: &ToolRow) -> String {
         }
         _ => call.name.clone(),
     }
+}
+
+/// The ends of a call's interval, when both are known and in order.
+pub(crate) fn interval(call: &ToolRow) -> Option<(i64, i64)> {
+    let (from, to) = (call.call_ts_ms?, call.result_ts_ms?);
+    (from <= to).then_some((from, to))
 }
 
 impl<'a> ToolCalls<'a> {
@@ -133,10 +139,8 @@ impl<'a> ToolCalls<'a> {
             || !SUBAGENTS.contains(&call.name.as_str())
         {
             let timed = self.timed.entry(subject(call)).or_default();
-            match (call.call_ts_ms, call.result_ts_ms) {
-                (Some(called), Some(answered)) if answered >= called => {
-                    timed.calls.push((session, called, answered));
-                }
+            match interval(call) {
+                Some((called, answered)) => timed.calls.push((session, called, answered)),
                 _ => timed.skipped += 1,
             }
         }
@@ -147,9 +151,7 @@ impl<'a> ToolCalls<'a> {
     /// Whether every call of the group was parsed by [`MIN_PARSER_VERSION`] or later (a group
     /// without a call is).
     pub(crate) fn current(&self) -> bool {
-        // Mutant (`mutant_heat_ignore_parser_version`): the gate is skipped.
-        bosun_mutant::mutant!("mutant_heat_ignore_parser_version")
-            || self.min_parser.is_none_or(|v| v >= MIN_PARSER_VERSION)
+        current_parser(self.min_parser)
     }
 
     fn media_bytes(&self) -> u64 {
@@ -171,15 +173,26 @@ pub(crate) fn sample(context: &Context<'_, '_>) -> (u64, &'static str) {
 /// [`super::Insufficient::reason`] says it (`Some` for the parser gate, `None` below the
 /// minimum sample).
 pub(crate) fn sufficient(context: &Context<'_, '_>) -> Result<(), Option<&'static str>> {
+    parser_gate(context.provider, context.tools.min_parser).map_err(Some)?;
+    if context.run_sessions < context.thresholds.min_run_sessions {
+        return Err(None);
+    }
+    Ok(())
+}
+
+fn current_parser(min_parser: Option<u32>) -> bool {
+    // Mutant (`mutant_heat_ignore_parser_version`): the gate is skipped.
+    bosun_mutant::mutant!("mutant_heat_ignore_parser_version")
+        || min_parser.is_none_or(|version| version >= MIN_PARSER_VERSION)
+}
+
+/// Whether the provider and parser version supply tool figures.
+pub(crate) fn parser_gate(provider: &str, min_parser: Option<u32>) -> Result<(), &'static str> {
     // Mutant (`mutant_heat_tool_gate_any_provider`): the gate compares the version only.
-    if !bosun_mutant::mutant!("mutant_heat_tool_gate_any_provider")
-        && context.provider != TOOL_PROVIDER
-    {
-        Err(Some(NO_TOOL_FIGURES))
-    } else if !context.tools.current() {
-        Err(Some(REINGEST_NEEDED))
-    } else if context.run_sessions < context.thresholds.min_run_sessions {
-        Err(None)
+    if !bosun_mutant::mutant!("mutant_heat_tool_gate_any_provider") && provider != TOOL_PROVIDER {
+        Err(NO_TOOL_FIGURES)
+    } else if !current_parser(min_parser) {
+        Err(REINGEST_NEEDED)
     } else {
         Ok(())
     }
@@ -207,7 +220,7 @@ fn walls(timed: &Timed<'_>) -> Vec<u64> {
     let mut walls: Vec<u64> = timed
         .calls
         .iter()
-        .map(|(_, called, answered)| u64::try_from(answered - called).unwrap_or(0))
+        .map(|(_, called, answered)| answered.abs_diff(*called))
         .collect();
     walls.sort_unstable();
     walls
@@ -418,39 +431,37 @@ fn x1(context: &Context<'_, '_>) -> Vec<Finding> {
 
 /// The union of the intervals of `calls` per session and the calls that overlap another one
 /// of their session.
-fn overlap(calls: &[(&str, i64, i64)]) -> (u64, u64) {
+pub(crate) fn overlap(calls: &[(&str, i64, i64)]) -> (u64, u64) {
     let mut by_session: BTreeMap<&str, Vec<(i64, i64)>> = BTreeMap::new();
     for (session, from, to) in calls {
         by_session.entry(session).or_default().push((*from, *to));
     }
-    let (mut union, mut parallel) = (0_i64, 0_u64);
+    let (mut union, mut parallel) = (0_u64, 0_u64);
     for intervals in by_session.values_mut() {
         intervals.sort_unstable();
-        let mut overlapping: BTreeSet<usize> = BTreeSet::new();
-        for (i, a) in intervals.iter().enumerate() {
-            for (j, b) in intervals.iter().enumerate().skip(i + 1) {
-                if b.0 < a.1 && a.0 < b.1 {
-                    overlapping.extend([i, j]);
-                }
-            }
-        }
-        parallel += overlapping.len() as u64;
         let mut current: Option<(i64, i64)> = None;
-        for &(from, to) in intervals.iter() {
+        for (index, &(from, to)) in intervals.iter().enumerate() {
+            // The merged end is the farthest end seen. For later intervals, the next
+            // start suffices since ties are ordered by end and the intervals are valid.
+            let earlier = current.is_some_and(|(_, end)| from < end);
+            let later = intervals
+                .get(index + 1)
+                .is_some_and(|&(start, _)| start < to);
+            parallel += u64::from(earlier || later);
             current = match current {
                 Some((start, end)) if from <= end => Some((start, end.max(to))),
                 Some((start, end)) => {
-                    union += end - start;
+                    union = union.saturating_add(end.abs_diff(start));
                     Some((from, to))
                 }
                 None => Some((from, to)),
             };
         }
         if let Some((start, end)) = current {
-            union += end - start;
+            union = union.saturating_add(end.abs_diff(start));
         }
     }
-    (u64::try_from(union).unwrap_or(0), parallel)
+    (union, parallel)
 }
 
 /// T1: per tool (and shell command head), the p90 of its wall times.

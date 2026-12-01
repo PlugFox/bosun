@@ -28,7 +28,7 @@ use crate::metrics::{Inputs, closed_items, join};
 pub(crate) mod context;
 mod files;
 mod loops;
-mod tools;
+pub(crate) mod tools;
 
 pub use context::{ANY_PROVIDER, INSTRUCTION_FILES};
 pub use tools::{

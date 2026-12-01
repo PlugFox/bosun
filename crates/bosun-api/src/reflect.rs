@@ -34,10 +34,49 @@ pub struct ReflectGroup {
     pub other_ms: u64,
     /// Descending by total time, then by step name and nesting.
     pub steps: Vec<ReflectStep>,
+    /// `null` when the group's tool figures are unavailable.
+    pub session: Option<ReflectSession>,
+    /// Why the group's tool figures are unavailable, if they are.
+    pub session_reason: Option<String>,
     /// `null` when none of the group's run sessions has a stored message.
     pub tokens: Option<ReflectTokens>,
     /// Up to five timed attempts, longest wall time first, then by item and attempt.
     pub slowest: Vec<ReflectAttempt>,
+}
+
+/// The time of the group's outermost session steps, with the calls of their run sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectSession {
+    pub session_ms: u64,
+    /// The union of tool call intervals per run session, bounded by `session_ms`.
+    pub tools_ms: u64,
+    /// Session time outside the tool call intervals counted in `tools_ms`.
+    pub model_ms: u64,
+    /// The union of subagent run intervals per session, measured separately from `tools_ms`
+    /// and bounded by `session_ms`. It can overlap other calls.
+    pub subagent_ms: u64,
+    /// Calls whose result time is missing.
+    pub untimed_calls: u64,
+    /// Up to 15 subjects, descending by total call duration, then by subject.
+    pub commands: Vec<ReflectCommand>,
+    /// How many subjects remain after the first 15.
+    pub more_commands: u64,
+}
+
+/// The calls of one tool or shell command head, with timing figures from completed intervals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectCommand {
+    /// The tool name and, for a shell, its scrubbed command head.
+    pub subject: String,
+    pub calls: u64,
+    pub sessions: u64,
+    /// The sum of the call durations, including calls that ran in parallel.
+    pub wall_ms: u64,
+    /// Parts per million of `session_ms`.
+    pub share_ppm: u64,
+    /// The nearest-rank 90th percentile of the call durations.
+    pub p90_ms: u64,
+    pub max_ms: u64,
 }
 
 /// One step name and nesting level across the timed attempts. Percentiles are nearest-rank.

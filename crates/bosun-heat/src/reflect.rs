@@ -1,20 +1,25 @@
-//! `reflect.get` rolls up attempt timings and the stored cost of their run sessions.
+//! `reflect.get` rolls up attempt timings, tool calls and the stored cost of their run sessions.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bosun_api::{
-    Reflect, ReflectAttempt, ReflectCategory, ReflectGroup, ReflectStep, ReflectTokens, RepoRef,
+    Reflect, ReflectAttempt, ReflectCategory, ReflectCommand, ReflectGroup, ReflectSession,
+    ReflectStep, ReflectTokens, RepoRef,
 };
 use bosun_core::{Cost, PriceTable};
-use bosun_store::{AttemptTimingRow, ItemHistory, Reader, RunRow, StepSum, UsageRow};
+use bosun_store::{AttemptTimingRow, ItemHistory, Reader, RunRow, StepSum, ToolRow, UsageRow};
 
 use crate::detect::p90;
+use crate::detect::tools::{SUBAGENTS, TOOL_PROVIDER, interval, overlap, parser_gate, subject};
 use crate::exact::{rates, split};
-use crate::metrics::ppm;
+use crate::metrics::{join, ppm};
 use crate::{Inputs, Scope};
 
 type Session<'a> = (&'a str, &'a str);
+type CallsBySession<'a> = BTreeMap<Session<'a>, Vec<&'a ToolRow>>;
+
+const TOP_COMMANDS: usize = 15;
 
 fn session_key(run: &RunRow) -> Session<'_> {
     (&run.provider, run.transcript_key())
@@ -188,6 +193,105 @@ fn whole(value: u128) -> u64 {
 }
 
 #[derive(Default)]
+struct Command<'a> {
+    calls: u64,
+    sessions: BTreeSet<&'a str>,
+    durations: Vec<u64>,
+}
+
+impl Command<'_> {
+    fn finish(mut self, subject: String, session_ms: u64) -> ReflectCommand {
+        self.durations.sort_unstable();
+        let wall_ms = self.durations.iter().copied().fold(0, u64::saturating_add);
+        ReflectCommand {
+            subject,
+            calls: self.calls,
+            sessions: self.sessions.len() as u64,
+            wall_ms,
+            share_ppm: ppm(wall_ms, session_ms),
+            p90_ms: p90(&self.durations),
+            max_ms: self.durations.last().copied().unwrap_or_default(),
+        }
+    }
+}
+
+fn session_figures(
+    provider: &str,
+    session_ms: u64,
+    runs: &BTreeSet<Session<'_>>,
+    calls: &CallsBySession<'_>,
+) -> Result<ReflectSession, &'static str> {
+    let calls = runs.iter().flat_map(|key| {
+        calls
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(|&call| (key.1, call))
+    });
+    // Mutant (`mutant_reflect_old_parser_counted`): skip the parser and provider gate.
+    if !bosun_mutant::mutant!("mutant_reflect_old_parser_counted") {
+        parser_gate(
+            provider,
+            calls.clone().map(|(_, call)| call.parser_version).min(),
+        )?;
+    }
+    let mut commands: BTreeMap<String, Command<'_>> = BTreeMap::new();
+    let (mut tools, mut subagents) = (Vec::new(), Vec::new());
+    let mut untimed_calls = 0;
+    for (session, call) in calls {
+        untimed_calls += u64::from(call.result_ts_ms.is_none());
+        let time = interval(call);
+        // Mutant (`mutant_reflect_subagent_is_command`): rank Task and Agent with the other tools.
+        if SUBAGENTS.contains(&call.name.as_str())
+            && !bosun_mutant::mutant!("mutant_reflect_subagent_is_command")
+        {
+            if let Some((from, to)) = time {
+                subagents.push((session, from, to));
+            }
+            continue;
+        }
+        let command = commands.entry(subject(call)).or_default();
+        command.calls += 1;
+        command.sessions.insert(session);
+        if let Some((from, to)) = time {
+            command.durations.push(to.abs_diff(from));
+            tools.push((session, from, to));
+        }
+    }
+    // Mutant (`mutant_reflect_overlap_counted_twice`): sum call durations in place of their union.
+    let tools_ms = if bosun_mutant::mutant!("mutant_reflect_overlap_counted_twice") {
+        tools
+            .iter()
+            .map(|&(_, from, to)| to.abs_diff(from))
+            .fold(0, u64::saturating_add)
+    } else {
+        overlap(&tools).0
+    }
+    .min(session_ms);
+    let mut commands: Vec<_> = commands
+        .into_iter()
+        .map(|(subject, command)| command.finish(subject, session_ms))
+        .collect();
+    commands.sort_unstable_by(|left, right| {
+        right
+            .wall_ms
+            .cmp(&left.wall_ms)
+            .then_with(|| left.subject.cmp(&right.subject))
+    });
+    let more_commands = commands.len().saturating_sub(TOP_COMMANDS) as u64;
+    commands.truncate(TOP_COMMANDS);
+    Ok(ReflectSession {
+        session_ms,
+        tools_ms,
+        model_ms: session_ms - tools_ms,
+        subagent_ms: overlap(&subagents).0.min(session_ms),
+        untimed_calls,
+        commands,
+        more_commands,
+    })
+}
+
+#[derive(Default)]
 struct Group<'a> {
     items: BTreeSet<&'a str>,
     attempts: u64,
@@ -197,6 +301,7 @@ struct Group<'a> {
     steps: BTreeMap<(&'a str, bool), Step<'a>>,
     slowest: Vec<ReflectAttempt>,
     seen: BTreeSet<Session<'a>>,
+    timed_runs: BTreeSet<Session<'a>>,
     tokens: TokenFold,
     attempt_eqv: Vec<u64>,
     commits: u64,
@@ -240,7 +345,7 @@ impl<'a> Group<'a> {
     ) {
         let mut parked_ms = 0;
         let mut covered_ms = 0;
-        let mut session_ms = 0;
+        let mut session_ms = None;
         let mut verdict_ms = 0;
         for step in &timing.steps {
             let name = step.step.as_str();
@@ -254,7 +359,7 @@ impl<'a> Group<'a> {
                 covered_ms += step.elapsed_ms;
             }
             match (name, step.nested) {
-                ("session", false) => session_ms += step.elapsed_ms,
+                ("session", false) => *session_ms.get_or_insert(0) += step.elapsed_ms,
                 ("verdict", false) => verdict_ms += step.elapsed_ms,
                 _ => {}
             }
@@ -273,17 +378,26 @@ impl<'a> Group<'a> {
         self.wall_ms += wall_ms;
         self.parked_ms += parked_ms;
         self.other_ms += wall_ms.saturating_sub(covered_ms);
+        if session_ms.is_some() {
+            self.timed_runs.extend(attempt.runs().map(session_key));
+        }
         self.slowest.push(ReflectAttempt {
             item: attempt.item().to_owned(),
             attempt: attempt.number,
             wall_ms,
-            session_ms,
+            session_ms: session_ms.unwrap_or_default(),
             verdict_ms,
             eqv,
         });
     }
 
-    fn finish(mut self, repo: RepoRef, provider: &str, unit: u128) -> ReflectGroup {
+    fn finish(
+        mut self,
+        repo: RepoRef,
+        provider: &str,
+        unit: u128,
+        calls: &CallsBySession<'_>,
+    ) -> ReflectGroup {
         let timed_attempts = self.slowest.len() as u64;
         self.slowest.sort_unstable_by(|left, right| {
             right
@@ -293,6 +407,15 @@ impl<'a> Group<'a> {
                 .then_with(|| left.attempt.cmp(&right.attempt))
         });
         self.slowest.truncate(5);
+        let session_ms = self
+            .steps
+            .get(&("session", false))
+            .map_or(0, |step| step.total_ms);
+        let (session, session_reason) =
+            match session_figures(provider, session_ms, &self.timed_runs, calls) {
+                Ok(session) => (Some(session), None),
+                Err(reason) => (None, Some(reason.to_owned())),
+            };
         let mut steps: Vec<_> = self
             .steps
             .into_iter()
@@ -330,13 +453,15 @@ impl<'a> Group<'a> {
             parked_ms: self.parked_ms,
             other_ms: self.other_ms,
             steps,
+            session,
+            session_reason,
             tokens,
             slowest: self.slowest,
         }
     }
 }
 
-/// Compute a reflection over the supplied item histories and their session messages.
+/// Compute a reflection over the supplied item histories, session messages and tool calls.
 #[must_use]
 pub fn reflection(
     inputs: &Inputs<'_>,
@@ -350,6 +475,13 @@ pub fn reflection(
             .entry((&row.provider, &row.session))
             .or_default()
             .add(inputs.table, row);
+    }
+    let mut calls = CallsBySession::new();
+    for joined in join(inputs) {
+        calls
+            .entry((&joined.message.provider, &joined.message.session))
+            .or_default()
+            .push(joined.call);
     }
     let unit = u128::from(inputs.table.eqv(Cost::ZERO).reference_input());
     let mut groups: BTreeMap<_, Group<'_>> = BTreeMap::new();
@@ -377,12 +509,12 @@ pub fn reflection(
         repo: scope.repo.map(&repo_ref),
         groups: groups
             .into_iter()
-            .map(|((repo, provider), group)| group.finish(repo_ref(repo), provider, unit))
+            .map(|((repo, provider), group)| group.finish(repo_ref(repo), provider, unit, &calls))
             .collect(),
     }
 }
 
-/// Read the attempts that start in scope, with their run transcripts and linked commits.
+/// Read the attempts that start in scope, with their run transcripts, calls and linked commits.
 ///
 /// # Errors
 ///
@@ -407,10 +539,22 @@ pub async fn reflect(
     }
     let sessions: Vec<_> = sessions.into_iter().collect();
     let (table, usage) = reader.session_usage(&sessions).await?;
+    // The attempt's start selects its entire transcript. Bound the call query by the
+    // messages read for the supported provider and join them by provider and message id.
+    let mut times = usage
+        .iter()
+        .filter(|row| row.provider == TOOL_PROVIDER)
+        .map(|row| row.ts_ms);
+    let calls = if let Some(first) = times.next() {
+        let last = times.next_back().unwrap_or(first);
+        reader.tool_calls(first, last.saturating_add(1)).await?
+    } else {
+        Vec::new()
+    };
     let inputs = Inputs {
         table: &table,
         usage: &usage,
-        calls: &[],
+        calls: &calls,
         histories: &histories,
         run_commits: &[],
         documents: None,

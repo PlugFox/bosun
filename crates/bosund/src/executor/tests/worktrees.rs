@@ -12,6 +12,7 @@ use bosun_store::{WorktreeKind, WorktreeState};
 
 use super::*;
 use crate::events::{Batch, Subscriber};
+use crate::executor::timing::Step;
 
 /// How long one item of these scenes may take.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -437,6 +438,56 @@ async fn the_setup_command_runs_in_the_verdict_checkout() {
     assert_eq!(rows.len(), 2, "{rows:?}");
 }
 
+/// The item's worktree and both verdict checkouts each run setup. The landing and the final
+/// close have outermost spans. `mutant_timing_checkout_in_no_step` and
+/// `mutant_timing_landing_untimed` omit their respective spans.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_attempt_times_its_checkouts_its_landing_and_its_close() {
+    let scene = Scene::with_worktrees(Some("echo ready > setup-ran")).await;
+    scene.write_board(&[card(
+        1,
+        "Time the worktree attempt",
+        "test -f setup-ran && test -f a.txt",
+        "Item one.",
+    )]);
+    scene.script(1, &["commit a.txt a".to_owned()]);
+    let (task, watcher) = scene.start(None);
+    let state = ended(&scene, 1, LIMIT).await;
+    let line = super::profile::attempt_line(&scene, 1, 1).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let attempts = scene.timings.attempts(&item(1));
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    let attempt = &attempts[0];
+    for (step, nested, expected) in [
+        (Step::WorktreeOpen, true, 1),
+        (Step::Setup, true, 3),
+        (Step::VerdictCheckout, true, 2),
+        (Step::WorktreeClose, true, 2),
+        (Step::Landing, false, 1),
+        (Step::WorktreeClose, false, 1),
+    ] {
+        let count = attempt
+            .steps
+            .iter()
+            .filter(|s| s.step == step && s.nested == nested)
+            .count();
+        assert_eq!(
+            count, expected,
+            "{step:?} with nested={nested}: {attempt:#?}"
+        );
+    }
+    assert!(attempt.unaccounted() < Duration::from_secs(2), "{line}");
+    for name in ["landing", "worktree close"] {
+        assert!(line.contains(&format!(", {name} ")), "{line}");
+    }
+    for name in ["worktree open", "setup", "verdict checkout"] {
+        assert!(!line.contains(name), "{line}");
+    }
+}
+
 /// A verdict that fails its first run and passes when re-run: each run had its own checkout,
 /// and both are gone once the item is Done, as is the checkout of the verdict on the base
 /// commit. Three rows of kind `verdict`, all `removed`; the
@@ -755,7 +806,14 @@ async fn a_quarantined_worktree_is_removed_once_it_is_free() {
         .unwrap();
     let config = scene.config();
     let closed_as = ws
-        .close(&shared, &config.identities["test"], &planted, None, None)
+        .close(
+            &shared,
+            &config.identities["test"],
+            &planted,
+            None,
+            None,
+            None,
+        )
         .await;
     assert!(
         matches!(closed_as, workspace::Closed::Quarantined(_)),

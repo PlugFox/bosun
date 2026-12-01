@@ -686,6 +686,8 @@ struct Current {
     failing: Vec<String>,
     /// The running session's child, for the wake check.
     child: park::ChildSlot,
+    /// When this loop parked the item, on the same clock as the reset timer.
+    parked_since_ms: Option<i64>,
     /// The ignored files before the first session of the attempt numbered here (#59).
     ignored: Option<(u32, Arc<bosun_git::Ignored>)>,
     /// How many times in a row the landing reported one head rebased in one attempt (#8):
@@ -693,6 +695,16 @@ struct Current {
     rebased: Arc<std::sync::Mutex<Option<landing::Streak>>>,
     /// Whether the census's unknown `allow-census` names were logged for this item (#7).
     census_logged: bool,
+}
+
+impl Current {
+    /// The attempt in flight, or the one its claim is preparing.
+    fn timing_attempt(&self) -> u32 {
+        self.item
+            .attempt
+            .as_ref()
+            .map_or(self.item.attempts + 1, |a| a.number)
+    }
 }
 
 /// A lint result, cached per card body and labels and per configuration.

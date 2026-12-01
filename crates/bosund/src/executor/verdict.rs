@@ -179,7 +179,9 @@ pub(crate) async fn verdict(
     if !bosun_mutant::mutant!("mutant_loop_keep_verdict_checkout") {
         // A quarantine is reported by the workspace; the run's result stands. A kill of the run
         // ends its teardown too.
-        checkout.close(shared, identity, Some(&mut kill)).await;
+        checkout
+            .close(shared, identity, (&run.item, run.attempt), Some(&mut kill))
+            .await;
     }
     if matches!(
         ran.0,
@@ -215,7 +217,7 @@ async fn make_checkout(
     loop {
         let made = wt
             .workspace
-            .checkout(shared, identity, &run.item, name, head, kill)
+            .checkout(shared, identity, (&run.item, run.attempt), name, head, kill)
             .await;
         match made {
             Ok(checkout) => return Ok(checkout),

@@ -8,6 +8,12 @@
 //! line) count only the outermost spans, so nothing is counted twice and the rest of the
 //! attempt's wall time is what no span covers.
 //!
+//! In worktree mode, `worktree open` is nested in `claim`. Each `setup` is nested in the
+//! claim, a verdict or session preparation; `verdict checkout` and its `worktree close` are
+//! nested in `base verdict` or `verdict`. `landing` and the item's final `worktree close`
+//! are outermost. The loop records `parked` as an outermost step at the wake, with no git
+//! count or span held across loop turns ([`Timings::record`]).
+//!
 //! The git processes are counted with [`bosun_git::watch_spawns`] on the directories the loop
 //! names ([`Timings::count_git_in`]): the repository's checkout, and the worktree root in
 //! worktree mode. A span counts every git process started there while it is open, its own and
@@ -42,10 +48,16 @@ pub(crate) enum Step {
     ReadyToClaim,
     /// B: the claim task, from the board write to the snapshot row.
     Claim,
+    /// The target fetch, sweep and opening of the item's worktree.
+    WorktreeOpen,
+    /// A configured setup command.
+    Setup,
     /// B4: the base of the claim.
     BaseCapture,
     /// B5: the verdict on the base commit, with the restore of the checkout after it.
     BaseVerdict,
+    /// The making of a throwaway checkout for a verdict.
+    VerdictCheckout,
     /// B7: git's own configuration at claim.
     GitConfigCapture,
     /// C1: the ignored files before the attempt's first session, and their row.
@@ -61,24 +73,33 @@ pub(crate) enum Step {
     Drain,
     /// C14: the session's commit range and its end row.
     SessionEnd,
+    /// The wait from parking to the wake.
+    Parked,
     /// D: the guards of #59 and the verdict preconditions.
     Preconditions,
     /// E: a verdict run.
     Verdict,
+    /// A landing task.
+    Landing,
     /// A transition's write (one store commit with its outbox rows).
     StoreWrite,
     /// F: the set-aside of an item that did not end Done.
     SetAside,
+    /// The closing of an item's worktree or a verdict checkout.
+    WorktreeClose,
 }
 
 impl Step {
     /// Every step, in the order of an attempt.
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::Lint,
         Self::ReadyToClaim,
         Self::Claim,
+        Self::WorktreeOpen,
+        Self::Setup,
         Self::BaseCapture,
         Self::BaseVerdict,
+        Self::VerdictCheckout,
         Self::GitConfigCapture,
         Self::Guards,
         Self::Identity,
@@ -86,10 +107,13 @@ impl Step {
         Self::Session,
         Self::Drain,
         Self::SessionEnd,
+        Self::Parked,
         Self::Preconditions,
         Self::Verdict,
+        Self::Landing,
         Self::StoreWrite,
         Self::SetAside,
+        Self::WorktreeClose,
     ];
 
     /// The step's name in the log line and the store.
@@ -98,8 +122,11 @@ impl Step {
             Self::Lint => "lint",
             Self::ReadyToClaim => "ready to claim",
             Self::Claim => "claim",
+            Self::WorktreeOpen => "worktree open",
+            Self::Setup => "setup",
             Self::BaseCapture => "base capture",
             Self::BaseVerdict => "base verdict",
+            Self::VerdictCheckout => "verdict checkout",
             Self::GitConfigCapture => "git config capture",
             Self::Guards => "guards",
             Self::Identity => "identity",
@@ -107,10 +134,13 @@ impl Step {
             Self::Session => "session",
             Self::Drain => "drain",
             Self::SessionEnd => "session end",
+            Self::Parked => "parked",
             Self::Preconditions => "preconditions",
             Self::Verdict => "verdict",
+            Self::Landing => "landing",
             Self::StoreWrite => "store write",
             Self::SetAside => "set aside",
+            Self::WorktreeClose => "worktree close",
         }
     }
 }
@@ -215,11 +245,33 @@ struct Inner {
 }
 
 impl Inner {
-    fn find(&mut self, item: &ItemId, attempt: u32) -> Option<&mut Record> {
+    fn index_of(&self, item: &ItemId, attempt: u32) -> Option<usize> {
         self.records
-            .iter_mut()
-            .rev()
-            .find(|r| r.attempt == attempt && r.item == *item)
+            .iter()
+            .rposition(|r| r.attempt == attempt && r.item == *item)
+    }
+
+    fn find(&mut self, item: &ItemId, attempt: u32) -> Option<&mut Record> {
+        let index = self.index_of(item, attempt)?;
+        self.records.get_mut(index)
+    }
+
+    fn find_or_start(&mut self, item: &ItemId, attempt: u32, started: Instant) -> &mut Record {
+        if let Some(index) = self.index_of(item, attempt) {
+            return &mut self.records[index];
+        }
+        if self.records.len() >= KEPT {
+            self.records.pop_front();
+        }
+        self.records.push_back_mut(Record {
+            item: item.clone(),
+            attempt,
+            started,
+            ended: None,
+            open: 0,
+            steps: Vec::new(),
+            line: None,
+        })
     }
 }
 
@@ -244,24 +296,9 @@ impl Timings {
         let mut inner = self.lock();
         let watches = inner.dirs.iter().map(bosun_git::watch_spawns).collect();
         let started = Instant::now();
-        let nested = if let Some(record) = inner.find(item, attempt) {
-            record.open += 1;
-            record.open > 1
-        } else {
-            if inner.records.len() >= KEPT {
-                inner.records.pop_front();
-            }
-            inner.records.push_back(Record {
-                item: item.clone(),
-                attempt,
-                started,
-                ended: None,
-                open: 1,
-                steps: Vec::new(),
-                line: None,
-            });
-            false
-        };
+        let record = inner.find_or_start(item, attempt, started);
+        let nested = record.open > 0;
+        record.open += 1;
         Span {
             timings: self,
             item: item.clone(),
@@ -273,8 +310,23 @@ impl Timings {
         }
     }
 
+    /// Records a completed outermost step with a known duration and no git count.
+    pub(crate) fn record(&self, item: &ItemId, attempt: u32, step: Step, elapsed: Duration) {
+        let now = Instant::now();
+        let started = now.checked_sub(elapsed).unwrap_or(now);
+        let mut inner = self.lock();
+        let record = inner.find_or_start(item, attempt, started);
+        record.steps.push(StepTime {
+            step,
+            attempt,
+            elapsed,
+            git: 0,
+            nested: false,
+        });
+    }
+
     /// Stops the wall time of `item`'s `attempt` and returns its log line and record (the first
-    /// time only; `None` for an attempt with no span, or attempt 0).
+    /// time only; `None` for an attempt with no timing record, or attempt 0).
     pub(crate) fn end(&self, item: &ItemId, attempt: u32) -> Option<(String, AttemptTime)> {
         if attempt == 0 {
             return None;
@@ -441,6 +493,24 @@ mod tests {
         let attempts = timings.attempts(&item);
         assert_eq!(attempts.len(), 1);
         assert_eq!(attempts[0].top().count(), 2);
+    }
+
+    #[test]
+    fn a_recorded_step_is_outermost_and_counts_no_git() {
+        let timings = Timings::default();
+        let item = ItemId::new("demo#1");
+        let elapsed = Duration::from_secs(3);
+        {
+            let _claim = timings.span(&item, 1, Step::Claim);
+            timings.record(&item, 1, Step::Parked, elapsed);
+        }
+        let (line, attempt) = timings.end(&item, 1).unwrap();
+        let parked = attempt.top().find(|s| s.step == Step::Parked).unwrap();
+        assert_eq!(
+            (parked.attempt, parked.elapsed, parked.git),
+            (1, elapsed, 0)
+        );
+        assert!(line.contains(", parked 3.0 s"), "{line}");
     }
 
     #[test]

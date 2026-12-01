@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_timing_landing_untimed"
+breaks = "The landing task has no timing span."
+package = "bosund"
+test = "executor::tests::worktrees::a_worktree_attempt_times_its_checkouts_its_landing_and_its_close"
+
+[[mutant]]
+name = "mutant_timing_checkout_in_no_step"
+breaks = "Making a verdict checkout has no timing span of its own."
+package = "bosund"
+test = "executor::tests::worktrees::a_worktree_attempt_times_its_checkouts_its_landing_and_its_close"
+
+[[mutant]]
+name = "mutant_timing_park_untimed"
+breaks = "The wake records no parked step."
+package = "bosund"
+test = "executor::tests::profile::the_time_parked_is_a_step_of_its_own"

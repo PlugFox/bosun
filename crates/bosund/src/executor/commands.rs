@@ -329,7 +329,7 @@ impl Loop {
     /// Before a claim of the item in flight that ran already (a restart): its task ends, its
     /// work is set aside and the checkout goes back to its base, so it starts again from the
     /// base it was first claimed at.
-    pub(crate) async fn before_claim(&mut self) {
+    pub(super) async fn before_claim(&mut self, attempt: u32) {
         let Some(cur) = self.current.as_mut() else {
             return;
         };
@@ -343,7 +343,8 @@ impl Loop {
         }
         // Worktree mode: the old worktree is closed with its work kept; the claim opens a new one.
         if let Some(wt) = &claimed.worktree {
-            self.close_worktree(wt, Some(&item)).await;
+            self.close_worktree(wt, Some((&item, attempt)), Some(&item))
+                .await;
             return;
         }
         let config = self.config();

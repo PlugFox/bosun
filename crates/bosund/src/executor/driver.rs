@@ -355,9 +355,12 @@ impl Loop {
             let Some(stepped) = step(&cur.item, &event, &ctx) else {
                 continue;
             };
+            let finishing_attempt = cur.timing_attempt();
             if bosun_mutant::mutant!("mutant_loop_effect_before_transition") {
                 // Mutant: the effects are performed first and the row written after.
-                let follow = self.perform(&stepped.transition.effects).await;
+                let follow = self
+                    .perform(&stepped.transition.effects, finishing_attempt)
+                    .await;
                 if let Err(e) = self.record(&stepped).await {
                     self.halt("a transition", &e.to_string());
                     return;
@@ -368,6 +371,10 @@ impl Loop {
                 pending.extend(follow);
             } else {
                 let before = cur.item.attempt.as_ref().map(|a| a.number);
+                // If a restart or requeue clears the attempt, its worktree closes before
+                // its timing is stored. A retry with the same worktree ends it here.
+                let closes_worktree = stepped.item.attempt.is_none()
+                    && cur.claimed.as_ref().is_some_and(|c| c.worktree.is_some());
                 let recorded = {
                     let attempt = stepped
                         .item
@@ -387,15 +394,26 @@ impl Loop {
                     return;
                 }
                 if let Some(cur) = self.current.as_mut() {
+                    cur.time_park(&stepped.item.state, ctx.now_ms, &self.shared.deps.timings);
                     cur.item = stepped.item.clone();
                 }
                 // A new attempt ends the one before it (#255).
                 if let Some(before) = before
                     && stepped.item.attempt.as_ref().map(|a| a.number) != Some(before)
+                    && !closes_worktree
                 {
                     self.attempt_ended(&stepped.item.id, before).await;
                 }
-                pending.extend(self.perform(&stepped.transition.effects).await);
+                pending.extend(
+                    self.perform(&stepped.transition.effects, finishing_attempt)
+                        .await,
+                );
+                if closes_worktree
+                    && stepped.item.state.is_active()
+                    && let Some(before) = before
+                {
+                    self.attempt_ended(&stepped.item.id, before).await;
+                }
             }
             let state = stepped.item.state;
             // A parked item waits for its limit's reset, often for hours, holding nothing (E24):
@@ -409,7 +427,7 @@ impl Loop {
                 self.release_leases(&cur.item.id, true).await;
             }
             if !state.is_active() {
-                self.finish().await;
+                self.finish(finishing_attempt).await;
                 return;
             }
         }
@@ -420,9 +438,11 @@ impl Loop {
     /// [`Event::Stale`] took are performed (its child is killed), and the item leaves the loop
     /// ([`Loop::finish`]) whether it stepped or not: the loop is free for the next card.
     pub(super) async fn refused_in_flight(&mut self, error: bosun_store::Error) {
-        let Some(id) = self.current.as_ref().map(|c| c.item.id.clone()) else {
+        let Some(cur) = self.current.as_ref() else {
             return;
         };
+        let id = cur.item.id.clone();
+        let attempt = cur.timing_attempt();
         let Some((stored, stepped)) = self.stale_refused(&id, error).await else {
             return;
         };
@@ -432,19 +452,19 @@ impl Loop {
         }
         if let Some(stepped) = stepped {
             // The arrow ends the item: what its effects would start next is dropped.
-            let _ = self.perform(&stepped.transition.effects).await;
+            let _ = self.perform(&stepped.transition.effects, attempt).await;
         }
-        self.finish().await;
+        self.finish(attempt).await;
     }
 
     /// Performs `effects` in order; returns the events of those that complete at once.
-    pub(super) async fn perform(&mut self, effects: &[Effect]) -> Vec<Event> {
+    async fn perform(&mut self, effects: &[Effect], finishing_attempt: u32) -> Vec<Event> {
         let mut follow = Vec::new();
         for effect in effects {
             match effect.kind {
                 EffectKind::Claim => {
                     // A restart claims again: the old attempt's work is set aside first.
-                    self.before_claim().await;
+                    self.before_claim(finishing_attempt).await;
                     self.start_claim(effect);
                 }
                 EffectKind::Spawn {

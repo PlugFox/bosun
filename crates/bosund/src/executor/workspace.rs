@@ -45,7 +45,7 @@
 //!   the clone, below no disk floor, and recorded ([`Write::Worktree`]). The configured
 //!   `setup` command runs in it ([`Workspace::setup`]) the way a verdict command runs; a
 //!   failure is the caller's Needs you, not a failed attempt, and leaves no worktree behind
-//!   ([`Workspace::open_with_setup`]). The disk floor is read through [`super::Deps`]'s
+//!   ([`Workspace::setup_opened`]). The disk floor is read through [`super::Deps`]'s
 //!   `free_space` ([`Disk`] in the daemon).
 //! - `setup` and `teardown` end at once when the task's kill is raised (a cancel, the kill
 //!   switch): a killed command is [`Unopened::Killed`], not a failed setup.
@@ -89,7 +89,7 @@ use bosun_runner::verdict::{Limits, Outcome, VerdictSpec};
 use bosun_store::{NewWorktree, WorktreeKind, WorktreeRow, WorktreeState, Write};
 use tokio::sync::{oneshot, watch};
 
-use super::{Shared, Signal, blocking, identity, now_ms};
+use super::{Shared, Signal, blocking, identity, now_ms, timing::Step};
 
 /// The name of the daemon's clone under the worktree root.
 pub(crate) const CLONE: &str = ".clone";
@@ -330,7 +330,7 @@ impl fmt::Display for SetupFailed {
     }
 }
 
-/// Why [`Workspace::open_with_setup`] made no worktree, or why a `setup` did not end well.
+/// Why an opening made no worktree, or why a `setup` did not end well.
 #[derive(Debug)]
 pub(crate) enum Unopened {
     /// It was not made.
@@ -374,10 +374,11 @@ impl Checkout {
         self,
         shared: &Shared,
         identity: &Identity,
+        attempt: (&ItemId, u32),
         kill: Option<&mut watch::Receiver<Signal>>,
     ) -> Closed {
         self.workspace
-            .close(shared, identity, &self.worktree, None, kill)
+            .close(shared, identity, &self.worktree, Some(attempt), None, kill)
             .await
     }
 }
@@ -716,12 +717,14 @@ impl Workspace {
         &self,
         shared: &Shared,
         identity: &Identity,
+        (item, attempt): (&ItemId, u32),
         worktree: &Worktree,
         kill: &mut watch::Receiver<Signal>,
     ) -> Result<(), Unopened> {
         let Some(command) = &self.config.setup else {
             return Ok(());
         };
+        let _t = shared.deps.timings.span(item, attempt, Step::Setup);
         let ran = self
             .run(shared, identity, &worktree.path, command, Some(kill))
             .await;
@@ -734,31 +737,22 @@ impl Workspace {
         ran
     }
 
-    /// [`Workspace::open`], then [`Workspace::setup`]; a worktree whose setup failed or was
-    /// killed is closed again.
+    /// Sets up a newly opened worktree and closes it if setup fails or is killed.
     ///
     /// # Errors
     ///
-    /// It was not made, or its setup failed or was killed (and it is gone, or quarantined and
-    /// reported).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn open_with_setup(
+    /// Its setup failed or was killed (and it is gone, or quarantined and reported).
+    pub(crate) async fn setup_opened(
         &self,
         shared: &Shared,
         identity: &Identity,
-        item: &ItemId,
-        name: &str,
-        at: &str,
-        kind: WorktreeKind,
-        user_base: Option<String>,
+        attempt: (&ItemId, u32),
+        made: Worktree,
         kill: &mut watch::Receiver<Signal>,
     ) -> Result<Worktree, Unopened> {
-        let made = self
-            .open(shared, item, name, at, kind, user_base)
-            .await
-            .map_err(Unopened::Error)?;
-        if let Err(unopened) = self.setup(shared, identity, &made, kill).await {
-            self.close(shared, identity, &made, None, Some(kill)).await;
+        if let Err(unopened) = self.setup(shared, identity, attempt, &made, kill).await {
+            self.close(shared, identity, &made, Some(attempt), None, Some(kill))
+                .await;
             return Err(unopened);
         }
         Ok(made)
@@ -777,30 +771,30 @@ impl Workspace {
         &self,
         shared: &Shared,
         identity: &Identity,
-        item: &ItemId,
+        (item, attempt): (&ItemId, u32),
         name: &str,
         at: &str,
         kill: &mut watch::Receiver<Signal>,
     ) -> Result<Checkout, Unopened> {
-        let worktree = if bosun_mutant::mutant!("mutant_loop_verdict_checkout_without_setup") {
-            // Mutant (`mutant_loop_verdict_checkout_without_setup`): the verdict checkout is
-            // not set up.
+        let mut worktree = {
+            // Mutant (`mutant_timing_checkout_in_no_step`): the checkout's making has no span.
+            let _t = (!bosun_mutant::mutant!("mutant_timing_checkout_in_no_step")).then(|| {
+                shared
+                    .deps
+                    .timings
+                    .span(item, attempt, Step::VerdictCheckout)
+            });
             self.open(shared, item, name, at, WorktreeKind::Verdict, None)
                 .await
                 .map_err(Unopened::Error)?
-        } else {
-            self.open_with_setup(
-                shared,
-                identity,
-                item,
-                name,
-                at,
-                WorktreeKind::Verdict,
-                None,
-                kill,
-            )
-            .await?
         };
+        // Mutant (`mutant_loop_verdict_checkout_without_setup`): the verdict checkout is
+        // not set up.
+        if !bosun_mutant::mutant!("mutant_loop_verdict_checkout_without_setup") {
+            worktree = self
+                .setup_opened(shared, identity, (item, attempt), worktree, kill)
+                .await?;
+        }
         Ok(Checkout {
             workspace: self.clone(),
             worktree,
@@ -817,9 +811,12 @@ impl Workspace {
         shared: &Shared,
         identity: &Identity,
         worktree: &Worktree,
+        attempt: Option<(&ItemId, u32)>,
         aside: Option<&ItemId>,
         kill: Option<&mut watch::Receiver<Signal>>,
     ) -> Closed {
+        let _t = attempt
+            .map(|(item, attempt)| shared.deps.timings.span(item, attempt, Step::WorktreeClose));
         let closed = self
             .close_held(shared, identity, worktree, aside, kill)
             .await;
@@ -1123,7 +1120,8 @@ impl Workspace {
             return;
         }
         let aside = (row.kind == WorktreeKind::Item).then_some(&row.item);
-        self.close(shared, identity, &worktree, aside, None).await;
+        self.close(shared, identity, &worktree, None, aside, None)
+            .await;
     }
 
     /// Step 3: tries the quarantined worktree of `row` again; reported only once removed.
@@ -1965,7 +1963,8 @@ mod tests {
         assert!(stray.join("mine.txt").is_file());
 
         assert_eq!(
-            ws.close(&w.shared, w.identity(), &made, None, None).await,
+            ws.close(&w.shared, w.identity(), &made, None, None, None)
+                .await,
             Closed::Removed
         );
     }
@@ -1977,17 +1976,12 @@ mod tests {
         failing.ensure_clone().unwrap();
         let at = failing.sync_target("main").unwrap();
 
+        let made = failing
+            .open(&w.shared, &w.item, "demo-1", &at, WorktreeKind::Item, None)
+            .await
+            .unwrap();
         let result = failing
-            .open_with_setup(
-                &w.shared,
-                w.identity(),
-                &w.item,
-                "demo-1",
-                &at,
-                WorktreeKind::Item,
-                None,
-                &mut kill(),
-            )
+            .setup_opened(&w.shared, w.identity(), (&w.item, 1), made, &mut kill())
             .await;
         let Err(Unopened::Setup(failed)) = result else {
             panic!("a failing setup was {result:?}");
@@ -2005,22 +1999,17 @@ mod tests {
 
         let passing = w.workspace(|c| c.setup = Some("echo ok > made-by-setup".to_owned()));
         let made = passing
-            .open_with_setup(
-                &w.shared,
-                w.identity(),
-                &w.item,
-                "demo-1",
-                &at,
-                WorktreeKind::Item,
-                None,
-                &mut kill(),
-            )
+            .open(&w.shared, &w.item, "demo-1", &at, WorktreeKind::Item, None)
+            .await
+            .unwrap();
+        let made = passing
+            .setup_opened(&w.shared, w.identity(), (&w.item, 1), made, &mut kill())
             .await
             .unwrap();
         assert!(made.path.join("made-by-setup").is_file());
         assert_eq!(
             passing
-                .close(&w.shared, w.identity(), &made, None, None)
+                .close(&w.shared, w.identity(), &made, None, None, None)
                 .await,
             Closed::Removed
         );
@@ -2042,7 +2031,7 @@ mod tests {
         std::fs::write(made.path.join("loose.txt"), "not committed\n").unwrap();
 
         let closed = ws
-            .close(&w.shared, w.identity(), &made, Some(&w.item), None)
+            .close(&w.shared, w.identity(), &made, None, Some(&w.item), None)
             .await;
         assert_eq!(closed, Closed::Removed);
 
@@ -2082,7 +2071,9 @@ mod tests {
             .open(&held)
             .unwrap();
 
-        let closed = ws.close(&w.shared, w.identity(), &made, None, None).await;
+        let closed = ws
+            .close(&w.shared, w.identity(), &made, None, None, None)
+            .await;
         let Closed::Quarantined(report) = closed else {
             panic!("a worktree with a file held open was closed as {closed:?}");
         };
@@ -2105,7 +2096,8 @@ mod tests {
 
         drop(handle);
         assert_eq!(
-            ws.close(&w.shared, w.identity(), &again, None, None).await,
+            ws.close(&w.shared, w.identity(), &again, None, None, None)
+                .await,
             Closed::Removed
         );
     }

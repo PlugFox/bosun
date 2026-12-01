@@ -242,7 +242,16 @@ pub(crate) async fn claim(
             return ClaimOutcome::Failed(format!("the item's leases: {e}"));
         }
     }
-    let opened = match open_worktree(shared, identity, repo, &workspace, item, &mut kill).await {
+    let opened = match open_worktree(
+        shared,
+        identity,
+        repo,
+        &workspace,
+        (item, attempt),
+        &mut kill,
+    )
+    .await
+    {
         Ok(opened) => opened,
         Err(outcome) => {
             release(shared, item).await;
@@ -275,7 +284,14 @@ pub(crate) async fn claim(
     {
         let aside = dropped.then_some(item);
         workspace
-            .close(shared, identity, &worktree, aside, Some(&mut kill))
+            .close(
+                shared,
+                identity,
+                &worktree,
+                Some((item, attempt)),
+                aside,
+                Some(&mut kill),
+            )
             .await;
         // After the teardown, which ran under them.
         release(shared, item).await;
@@ -299,7 +315,7 @@ async fn open_worktree(
     identity: &Identity,
     repo: &Repo,
     workspace: &Workspace,
-    item: &ItemId,
+    (item, attempt): (&ItemId, u32),
     kill: &mut watch::Receiver<Signal>,
 ) -> Result<ItemWorktree, ClaimOutcome> {
     let (ws, user, target) = (
@@ -321,6 +337,7 @@ async fn open_worktree(
     } else {
         None
     };
+    let opening = shared.deps.timings.span(item, attempt, Step::WorktreeOpen);
     let prepared = blocking(move || -> Result<(String, String, UserCheckout), String> {
         ws.ensure_clone()
             .map_err(|e| format!("the daemon's clone: {e}"))?;
@@ -363,17 +380,20 @@ async fn open_worktree(
     // What no item owns goes before the item gets its worktree: nothing else of the loop runs
     // now, and the item's own earlier worktree (a claim redone) is not its to keep.
     workspace.sweep(shared, identity, &[], false).await;
-    let opened = workspace
-        .open_with_setup(
+    let made = workspace
+        .open(
             shared,
-            identity,
             item,
             &item.0,
             &at,
             WorktreeKind::Item,
             Some(user.to_json()),
-            kill,
         )
+        .await;
+    drop(opening);
+    let made = made.map_err(|e| ClaimOutcome::Failed(format!("the item's worktree: {e}")))?;
+    let opened = workspace
+        .setup_opened(shared, identity, (item, attempt), made, kill)
         .await;
     match opened {
         Ok(worktree) => Ok(ItemWorktree {
@@ -451,7 +471,7 @@ async fn confirm(
             let name = format!("{item}-base");
             let checkout = match wt
                 .workspace
-                .checkout(shared, identity, item, &name, &base.head, kill)
+                .checkout(shared, identity, (item, attempt), &name, &base.head, kill)
                 .await
             {
                 Ok(checkout) => checkout,
@@ -464,7 +484,9 @@ async fn confirm(
                 }
             };
             let passes = base_verdict(shared, config, repo, checkout.path(), &snapshot, kill).await;
-            checkout.close(shared, identity, Some(kill)).await;
+            checkout
+                .close(shared, identity, (item, attempt), Some(kill))
+                .await;
             passes
         } else {
             let passes = base_verdict(shared, config, repo, &workdir, &snapshot, kill).await;

@@ -10,7 +10,7 @@ use super::{
 
 impl Loop {
     /// The item left the loop: its task ends, the checkout goes back to the claim branch.
-    pub(super) async fn finish(&mut self) {
+    pub(super) async fn finish(&mut self, attempt: u32) {
         let Some(mut cur) = self.current.take() else {
             return;
         };
@@ -62,7 +62,8 @@ impl Loop {
                     ));
                 }
             }
-            self.close_worktree(wt, aside).await;
+            self.close_worktree(wt, Some((&cur.item.id, attempt)), aside)
+                .await;
             // Its leases are held through its verdicts, its landing and its teardown (#8, E1):
             // until now.
             if !bosun_mutant::mutant!("mutant_loop_release_before_teardown") {
@@ -184,7 +185,12 @@ impl Loop {
 
     /// Closes the worktree of the item in flight (#8); `aside`: its work is kept first. What
     /// cannot be removed is quarantined and reported by the workspace; the loop goes on.
-    pub(super) async fn close_worktree(&self, wt: &ItemWorktree, aside: Option<&ItemId>) {
+    pub(super) async fn close_worktree(
+        &self,
+        wt: &ItemWorktree,
+        attempt: Option<(&ItemId, u32)>,
+        aside: Option<&ItemId>,
+    ) {
         let config = self.config();
         let Some((_, identity)) = lookup(&config, &self.shared.options.repo) else {
             self.shared.trouble(format!(
@@ -194,7 +200,7 @@ impl Loop {
             return;
         };
         wt.workspace
-            .close(&self.shared, identity, &wt.worktree, aside, None)
+            .close(&self.shared, identity, &wt.worktree, attempt, aside, None)
             .await;
     }
 
@@ -214,7 +220,7 @@ impl Loop {
             } = done
                 && let Some(wt) = &claimed.worktree
             {
-                self.close_worktree(wt, Some(&item)).await;
+                self.close_worktree(wt, None, Some(&item)).await;
                 // The claim's leases, kept for a first session that never comes.
                 self.release_leases(&item, true).await;
             }

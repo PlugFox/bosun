@@ -589,6 +589,7 @@ impl Loop {
             power: None,
             failing: Vec::new(),
             child: park::ChildSlot::default(),
+            parked_since_ms: None,
             ignored,
             rebased: Arc::default(),
             census_logged: false,

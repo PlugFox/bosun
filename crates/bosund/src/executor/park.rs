@@ -13,6 +13,33 @@ use std::time::{Duration, Instant};
 
 use bosun_proc::ProcessKey;
 
+use super::{
+    Current, State,
+    timing::{Step, Timings},
+};
+
+impl Current {
+    /// Tracks the park between committed transitions, using their loop clock times.
+    pub(super) fn time_park(&mut self, next: &State, now_ms: i64, timings: &Timings) {
+        if matches!(next, State::Parked(_)) {
+            if !matches!(self.item.state, State::Parked(_)) {
+                self.parked_since_ms = Some(now_ms);
+            }
+        } else if let Some(start) = self.parked_since_ms.take() {
+            // Mutant (`mutant_timing_park_untimed`): the wake records no parked step.
+            if !bosun_mutant::mutant!("mutant_timing_park_untimed") {
+                let elapsed = u64::try_from(now_ms.saturating_sub(start)).unwrap_or_default();
+                timings.record(
+                    &self.item.id,
+                    self.timing_attempt(),
+                    Step::Parked,
+                    Duration::from_millis(elapsed),
+                );
+            }
+        }
+    }
+}
+
 /// A gap between ticks longer than this, beyond the tick's own period, is taken for a sleep.
 /// A false alarm only costs a liveness check of the child.
 pub(crate) const SLEEP_GAP: Duration = Duration::from_mins(1);

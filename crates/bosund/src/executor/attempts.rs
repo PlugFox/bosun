@@ -367,7 +367,16 @@ impl Loop {
                 title,
                 card: card_number,
             };
-            let mut landed = landing::land(&shared, &config, &claimed, &spec, kill_rx).await;
+            let mut landed = {
+                // Mutant (`mutant_timing_landing_untimed`): the landing task has no span.
+                let _t = (!bosun_mutant::mutant!("mutant_timing_landing_untimed")).then(|| {
+                    shared
+                        .deps
+                        .timings
+                        .span(&item, attempt, timing::Step::Landing)
+                });
+                landing::land(&shared, &config, &claimed, &spec, kill_rx).await
+            };
             if let Some(head) = landed.rebased.take() {
                 // A verified head the verdict cannot record comes back rebased each time.
                 let next = {

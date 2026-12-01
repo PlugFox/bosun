@@ -70,7 +70,7 @@ const EVERY_ATTEMPT: [Step; 5] = [
 const FIRST_ATTEMPT: [Step; 2] = [Step::Claim, Step::BaseVerdict];
 
 /// Waits until `card`'s attempt `attempt` has ended in the loop's timings: its log line.
-async fn attempt_line(scene: &Scene, card: u64, attempt: u32) -> String {
+pub(super) async fn attempt_line(scene: &Scene, card: u64, attempt: u32) -> String {
     let id = ItemId::new(format!("demo#{card}"));
     let mut line = None;
     wait_for(
@@ -126,6 +126,57 @@ async fn every_step_of_an_attempt_is_timed() {
         scene.timings.of(&id).len() > steps.len(),
         "the steps before the claim are kept under attempt 0"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_time_parked_is_a_step_of_its_own() {
+    let scene = Scene::new().await;
+    scene.write_board(&[card(1, "Limited", "test -f one.txt", "Item one.")]);
+    scene.script(
+        1,
+        &[
+            format!(
+                "once {} replay {}",
+                scene.path("limited").display(),
+                Scene::stream("limit-no-reset.jsonl")
+            ),
+            format!("once {} exit 1", scene.path("limited-exit").display()),
+            "commit one.txt one".to_owned(),
+        ],
+    );
+    let deadline = SceneDeadline::new(Duration::from_secs(120));
+    let (task, watcher) = scene.start(None);
+    wait_by("the limit to park the item", &deadline, async || {
+        let state = scene.state(1).await;
+        assert!(!terminal(state), "the item ended before parking: {state:?}");
+        matches!(
+            state,
+            Some(State::Parked(bosun_core::Park {
+                reason: ParkReason::Limit,
+                ..
+            }))
+        )
+    })
+    .await;
+    let advanced = Duration::from_mins(16);
+    scene.clock.advance(advanced);
+    let state = ended_by(&scene, 1, &deadline).await;
+    let line = attempt_line(&scene, 1, 1).await;
+    task.abort();
+    watcher.abort();
+
+    assert_eq!(state, State::Done(Outcome::Pass));
+    let attempts = scene.timings.attempts(&ItemId::new("demo#1"));
+    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    let attempt = &attempts[0];
+    assert_eq!(count(&attempt.steps, Step::Parked), 1, "{attempt:#?}");
+    let parked = attempt.top().find(|s| s.step == Step::Parked).unwrap();
+    assert!(parked.elapsed >= advanced, "{parked:?}");
+    let sessions: Vec<_> = attempt.top().filter(|s| s.step == Step::Session).collect();
+    assert_eq!(sessions.len(), 2, "{attempt:#?}");
+    let session_time: Duration = sessions.iter().map(|s| s.elapsed).sum();
+    assert!(session_time < advanced, "{sessions:?}");
+    assert!(line.contains(", parked "), "{line}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

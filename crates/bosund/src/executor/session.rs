@@ -1108,7 +1108,13 @@ pub(crate) async fn session(
         {
             match wt
                 .workspace
-                .setup(shared, identity, &wt.worktree, &mut kill)
+                .setup(
+                    shared,
+                    identity,
+                    (&run.item, run.attempt),
+                    &wt.worktree,
+                    &mut kill,
+                )
                 .await
             {
                 Ok(()) => {}

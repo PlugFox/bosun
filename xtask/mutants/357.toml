@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_night_mcp_search_uncapped"
+breaks = "Board search returns every match instead of at most the limit"
+package = "bosun-mcp"
+test = "board::tests::board_search_bounds_its_results"
+
+[[mutant]]
+name = "mutant_night_mcp_read_keeps_timed_out_client"
+breaks = "Board reads keep the stream of a timed-out read for the next request"
+package = "bosun-mcp"
+test = "board::tests::board_read_timeout_discards_connection"

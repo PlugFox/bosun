@@ -4,17 +4,24 @@
 use std::time::Duration;
 
 use bosun_api::rpc::code;
-use bosun_api::{CardLinkRole, CardListParams, CardNewParams, CardShowParams, Method, method};
+use bosun_api::{
+    CardLinkRole, CardListParams, CardListRow, CardNewParams, CardShowParams, Method, method,
+};
 use bosun_client::Error;
 use serde_json::{Map, Value, json};
 
 use crate::server::{ToolError, Tools, structured_result};
 use crate::{Connect, Connection, transport_error};
 
+const SEARCH: &str = "board_search_cards";
 const LIST: &str = "board_list_cards";
 const SHOW: &str = "board_show_card";
 const CREATE: &str = "board_create_backlog_card";
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
+/// One deadline for a read, covering the reconnect after a lost connection.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const SEARCH_LIMIT: u64 = 20;
+const SEARCH_MAX: u64 = 50;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Args {
@@ -60,6 +67,7 @@ pub(crate) struct Board<C, F> {
     identity: String,
     connection: Connection<C>,
     read_operator: Option<F>,
+    read_timeout: Duration,
 }
 
 impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
@@ -68,16 +76,111 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
             identity,
             connection: Connection::new(connect),
             read_operator,
+            read_timeout: READ_TIMEOUT,
         }
     }
 
+    #[cfg(test)]
+    const fn with_read_timeout(mut self, read_timeout: Duration) -> Self {
+        self.read_timeout = read_timeout;
+        self
+    }
+
     async fn read<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, ToolError> {
-        let result = match self.connection.call::<M>(params).await {
-            // It is safe to repeat a read on a fresh connection after losing its answer.
-            Err(e) if transport_error(&e) => self.connection.call::<M>(params).await,
-            result => result,
+        let result = tokio::time::timeout(self.read_timeout, async {
+            match self.connection.call::<M>(params).await {
+                // It is safe to repeat a read on a fresh connection after losing its answer.
+                Err(e) if transport_error(&e) => self.connection.call::<M>(params).await,
+                result => result,
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            // A late reply could still arrive on this stream and answer the next request.
+            // Mutant (`mutant_night_mcp_read_keeps_timed_out_client`): keep the stale stream.
+            if !bosun_mutant::mutant!("mutant_night_mcp_read_keeps_timed_out_client") {
+                self.connection.client = None;
+            }
+            Err(Error::Timeout)
+        });
+        result.map_err(read_error)
+    }
+
+    async fn list_rows(
+        &mut self,
+        identity: String,
+        args: &Map<String, Value>,
+    ) -> Result<(String, Vec<CardListRow>), ToolError> {
+        let filter = |key| match args.get(key) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(_) => Err(ToolError::InvalidArguments(format!(
+                "`{key}` must be a string"
+            ))),
         };
-        result.map_err(|e| ToolError::Failed(e.to_string()))
+        let params = CardListParams {
+            identity,
+            repo: filter("repo")?,
+            column: filter("column")?,
+            archived: false,
+            issue: None,
+        };
+        let cards = self.read::<method::CardList>(&params).await?;
+        Ok((params.identity, cards.rows().to_vec()))
+    }
+
+    async fn search(
+        &mut self,
+        identity: String,
+        args: &Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        use ToolError::InvalidArguments;
+
+        let query = match args.get("query") {
+            None => None,
+            Some(Value::String(query)) => Some(query.trim().to_owned()),
+            Some(_) => return Err(InvalidArguments("`query` must be a string".to_owned())),
+        };
+        let limit = match args.get("limit") {
+            None => SEARCH_LIMIT,
+            Some(value) => value
+                .as_u64()
+                .filter(|limit| (1..=SEARCH_MAX).contains(limit))
+                .ok_or_else(|| {
+                    InvalidArguments(format!("`limit` must be an integer from 1 to {SEARCH_MAX}"))
+                })?,
+        };
+        // Mutant (`mutant_night_mcp_search_uncapped`): return every match.
+        let limit = if bosun_mutant::mutant!("mutant_night_mcp_search_uncapped") {
+            usize::MAX
+        } else {
+            usize::try_from(limit).unwrap_or(usize::MAX)
+        };
+        let (identity, rows) = self.list_rows(identity, args).await?;
+        let id = query
+            .as_ref()
+            .and_then(|query| card_id(Some(&json!(query))));
+        let needle = query.map(|query| query.to_lowercase());
+        let mut matches = rows.into_iter().filter(|row| {
+            needle.as_ref().is_none_or(|needle| {
+                Some(row.card) == id || row.title.to_lowercase().contains(needle.as_str())
+            })
+        });
+        let cards: Vec<Value> = matches
+            .by_ref()
+            .take(limit)
+            .map(|row| {
+                json!({
+                    "card": row.card,
+                    "repo": row.repo,
+                    "title": row.title,
+                    "column": row.column,
+                    "rank": row.rank,
+                })
+            })
+            .collect();
+        let has_more = matches.next().is_some();
+        Ok(json!({"identity": identity, "cards": cards, "has_more": has_more}))
     }
 
     async fn create(&mut self, args: &Map<String, Value>) -> Result<Value, ToolError> {
@@ -178,6 +281,28 @@ fn create_error(error: Error) -> ToolError {
     ToolError::Failed(message.to_owned())
 }
 
+fn read_error(error: Error) -> ToolError {
+    // Transport and daemon diagnostics may carry endpoints or credential material.
+    let message = match error {
+        Error::NotRunning { .. } => "Cannot reach the daemon. Check the configured endpoint.",
+        Error::UnsupportedVersion { .. } => "The daemon's API version is incompatible.",
+        Error::Timeout => {
+            "The daemon did not answer the read in time. The next read opens a new connection."
+        }
+        Error::Rpc(error) if error.code == code::NOT_FOUND => {
+            "There is no card with that id in this identity."
+        }
+        Error::Rpc(error) if error.code == code::UNKNOWN_IDENTITY => {
+            "The daemon does not serve the configured identity. Check --identity."
+        }
+        Error::Rpc(error) if error.code == code::INVALID_PARAMS => {
+            "The daemon rejected the read. Check that repo and column exist for this identity."
+        }
+        _ => "The board read failed. Check that the daemon is running and try again.",
+    };
+    ToolError::Failed(message.to_owned())
+}
+
 fn card_id(value: Option<&Value>) -> Option<u64> {
     let value = value?;
     if let Some(text) = value.as_str() {
@@ -196,14 +321,33 @@ fn card_id(value: Option<&Value>) -> Option<u64> {
 
 impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
     const INSTRUCTIONS: &str = "Read cards from the local board of the configured identity. \
-        List cards with optional repo and column filters, then show a card for its details \
-        and dependencies.";
+        Start with board_search_cards: it returns at most 50 compact rows in board order and \
+        says whether more matched. Then show a card for its details and dependencies. \
+        board_list_cards returns every visible card and can be large.";
 
     fn list(&self) -> Vec<Value> {
         let mut tools = vec![
             json!({
+                "name": SEARCH,
+                "description": "Search this identity's board by card id or title text. Returns compact rows \
+                    (card, repo, title, column, rank) in board order and has_more when more cards matched. \
+                    Use this first; it never returns bodies or history.",
+                "annotations": {"readOnlyHint": true},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "A card id such as 12 or C-12, or text in the title (any case). Omit to match every card."},
+                        "repo": {"type": "string", "description": "Repository name. Omit for all repositories and the inbox."},
+                        "column": {"type": "string", "description": "Board column name. Omit for every column."},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_MAX, "default": SEARCH_LIMIT, "description": "Most rows to return."}
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
                 "name": LIST,
-                "description": "List visible cards on this identity's board in board order.",
+                "description": "List every visible card on this identity's board in board order. \
+                    Prefer board_search_cards, which is bounded.",
                 "annotations": {"readOnlyHint": true},
                 "inputSchema": {
                     "type": "object",
@@ -265,6 +409,7 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
         use ToolError::InvalidArguments;
 
         let known: &[&str] = match name {
+            SEARCH => &["query", "repo", "column", "limit"],
             LIST => &["repo", "column"],
             SHOW => &["card"],
             CREATE => return self.create(args).await,
@@ -286,21 +431,11 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
         }
         let identity = identity_override.unwrap_or(&self.identity).to_owned();
 
-        let data = if name == LIST {
-            let filter = |key| match args.get(key) {
-                None => Ok(None),
-                Some(Value::String(value)) => Ok(Some(value.clone())),
-                Some(_) => Err(InvalidArguments(format!("`{key}` must be a string"))),
-            };
-            let params = CardListParams {
-                identity,
-                repo: filter("repo")?,
-                column: filter("column")?,
-                archived: false,
-                issue: None,
-            };
-            let cards = self.read::<method::CardList>(&params).await?;
-            json!({"identity": params.identity, "cards": cards.rows()})
+        let data = if name == SEARCH {
+            self.search(identity, args).await?
+        } else if name == LIST {
+            let (identity, cards) = self.list_rows(identity, args).await?;
+            json!({"identity": identity, "cards": cards})
         } else {
             let card = card_id(args.get("card")).ok_or_else(|| {
                 InvalidArguments("`card` must be a card id such as 12 or C-12".to_owned())

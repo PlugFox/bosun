@@ -121,11 +121,19 @@ The server uses the daemon's owner-only named pipe or Unix socket. Add `--endpoi
 value to the argument array for an explicit endpoint. Otherwise the server uses
 `BOSUN_ENDPOINT` when set, followed by the per-user default.
 
-`board_list_cards` reads visible cards, with optional `repo` and `column` filters.
+Agents should start with `board_search_cards`. It takes an optional `query` (a card id such
+as `12` or `C-12`, or text matched against titles without regard to case), optional `repo` and
+`column` filters, and an optional `limit` (default 20, at most 50). It returns compact rows
+(`card`, `repo`, `title`, `column`, `rank`) in board order, without bodies or history, plus
+`has_more`, which is true when more cards matched than were returned. An empty `cards` with
+`has_more` false means nothing matched.
+`board_list_cards` reads every visible card, with optional `repo` and `column` filters.
 `board_show_card` takes `card` (for example, `12` or `"C-12"`) and returns the card's details,
-including its `blocked_by` dependencies. Both results include the identity selected on the
+including its `blocked_by` dependencies. All results include the identity selected on the
 command line. Board mode is read-only by default and requires `BOSUN_AGENT_CREDENTIAL`
 to be unset, even if its value would be empty. Reads use the daemon's local access checks.
+Each read, including one reconnect after a lost connection, has a 30-second deadline; after a
+timeout the server drops the connection and the next read opens a new one.
 
 Add `"--allow-backlog-create"` to the argument array to expose `board_create_backlog_card`.
 It takes a `title` and `body`, plus an optional configured `repo` and an optional array of

@@ -24,6 +24,10 @@ enum Reply {
     Refuse,
     Error(ErrorObject),
     Drop,
+    /// Read the request, wait, then close the connection without an answer.
+    LateDrop(Duration),
+    /// Read the request and keep the connection open without ever answering.
+    Stall,
 }
 
 #[derive(Clone)]
@@ -57,10 +61,15 @@ impl Fake {
                 Reply::Value(value) => Response::result(id, value),
                 Reply::Refuse => Response::error(
                     id,
-                    ErrorObject::new(code::NOT_FOUND, "no card in this identity"),
+                    ErrorObject::new(code::NOT_FOUND, format!("no card for {OPERATOR}")),
                 ),
                 Reply::Error(error) => Response::error(id, error),
                 Reply::Drop => return,
+                Reply::LateDrop(wait) => {
+                    tokio::time::sleep(wait).await;
+                    return;
+                }
+                Reply::Stall => std::future::pending().await,
             };
             framing::write_message(stream.get_mut(), &response)
                 .await
@@ -105,6 +114,15 @@ fn host_with_options(
     options: &[&str],
     read_operator: impl Fn() -> Result<String, String> + Send + 'static,
 ) -> (BufReader<DuplexStream>, JoinHandle<Result<(), String>>) {
+    host_with(fake, options, read_operator, READ_TIMEOUT)
+}
+
+fn host_with(
+    fake: &Fake,
+    options: &[&str],
+    read_operator: impl Fn() -> Result<String, String> + Send + 'static,
+    read_timeout: Duration,
+) -> (BufReader<DuplexStream>, JoinHandle<Result<(), String>>) {
     let mut args = command(&["board", "--identity", IDENTITY, "--endpoint", "fixture"]);
     args.extend(command(options));
     let Startup::Board(args) = startup(&args, || None).unwrap() else {
@@ -115,7 +133,8 @@ fn host_with_options(
         fake.clone(),
         args.identity,
         args.allow_backlog_create.then_some(read_operator),
-    );
+    )
+    .with_read_timeout(read_timeout);
     let (host, server) = tokio::io::duplex(16_384);
     let (read, write) = tokio::io::split(server);
     let task = tokio::spawn(async move {
@@ -215,8 +234,8 @@ async fn board_mcp_create_is_pinned_to_backlog() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, [LIST, SHOW, CREATE]);
-    let schema = &tools[2]["inputSchema"];
+    assert_eq!(names, [SEARCH, LIST, SHOW, CREATE]);
+    let schema = &tools[3]["inputSchema"];
     let properties = schema["properties"].as_object().unwrap();
     assert_eq!(properties.len(), 4);
     for key in ["title", "body", "repo", "labels"] {
@@ -354,11 +373,24 @@ async fn board_mcp_discovers_only_board_tools_and_maps_reads() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["board_list_cards", "board_show_card"]);
+    assert_eq!(
+        names,
+        ["board_search_cards", "board_list_cards", "board_show_card"]
+    );
     for tool in tools {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
     }
     assert!(fake.calls.lock().unwrap().is_empty());
+    for commit_tool in [false, true] {
+        let session = crate::server::tools(commit_tool);
+        assert!(
+            session
+                .iter()
+                .all(|tool| !tool["name"].as_str().unwrap().starts_with("board_")),
+            "the per-session server gained a board tool"
+        );
+    }
 
     let list = call(&mut host, LIST, json!({"repo": "demo", "column": "Ready"})).await;
     assert_eq!(
@@ -373,13 +405,7 @@ async fn board_mcp_discovers_only_board_tools_and_maps_reads() {
     let note = call(&mut host, "note", json!({"text": "fixture"})).await;
     assert_eq!(note["error"]["code"], -32602, "{note}");
     let missing = call(&mut host, SHOW, json!({"card": 9})).await;
-    assert_eq!(missing["result"]["isError"], true, "{missing}");
-    assert!(
-        missing["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("no card in this identity")
-    );
+    assert!(tool_error(&missing).contains("no card with that id in this identity"));
 
     drop(host);
     task.await.unwrap().unwrap();
@@ -414,6 +440,15 @@ async fn board_mcp_pins_identity_and_rejects_extra_arguments() {
         (LIST, json!({"identity": "other"})),
         (LIST, json!({"operator": "fixture"})),
         (LIST, json!({"repo": 42})),
+        (SEARCH, json!({"identity": "other"})),
+        (SEARCH, json!({"query": "plan", "operator": "fixture"})),
+        (SEARCH, json!({"body": "plan"})),
+        (SEARCH, json!({"query": 7})),
+        (SEARCH, json!({"column": ["Ready"]})),
+        (SEARCH, json!({"limit": 0})),
+        (SEARCH, json!({"limit": 51})),
+        (SEARCH, json!({"limit": "5"})),
+        (SEARCH, json!({"limit": 2.5})),
         (SHOW, json!({"card": 7, "identity": "other"})),
         (SHOW, json!({"card": 7, "operator": "fixture"})),
         (SHOW, json!({"card": 7, "archived": true})),
@@ -452,6 +487,167 @@ async fn board_mcp_pins_identity_and_rejects_extra_arguments() {
             ),
         ]
     );
+}
+
+/// A synthetic board of imported size, in board order: by column, then rank.
+fn imported_board(size: u64) -> Vec<Value> {
+    let columns = ["Backlog", "Ready", "In progress", "Verify", "Done"];
+    (1..=size)
+        .map(|card| {
+            let column = columns[usize::try_from(card * 5 / (size + 1)).unwrap()];
+            let title = if card % 7 == 0 {
+                format!("Plan the Rollout step {card}")
+            } else {
+                format!("Synthetic task {card}")
+            };
+            json!({"card": card, "repo": format!("demo-{}", card % 3), "title": title,
+                "column": column, "labels": ["imported"], "rank": card * 10,
+                "issue": format!("https://example.invalid/demo/issues/{card}")})
+        })
+        .collect()
+}
+
+fn compact(row: &Value) -> Value {
+    json!({"card": row["card"], "repo": row["repo"], "title": row["title"],
+        "column": row["column"], "rank": row["rank"]})
+}
+
+#[tokio::test]
+async fn board_search_bounds_its_results() {
+    let board = imported_board(600);
+    let rollout: Vec<Value> = board
+        .iter()
+        .filter(|row| row["title"].as_str().unwrap().contains("Rollout"))
+        .take(5)
+        .cloned()
+        .collect();
+    let fake = Fake::new([vec![
+        Reply::Value(json!(board)),
+        Reply::Value(json!(board)),
+        Reply::Value(json!(board)),
+        Reply::Value(json!(board)),
+        Reply::Value(json!(rollout)),
+        Reply::Value(json!(rollout)),
+        Reply::Value(json!(board)),
+    ]]);
+    let (mut host, task) = host(&fake);
+    let listed = request(&mut host, "tools/list", json!({})).await;
+    let schema = &listed["result"]["tools"][0]["inputSchema"];
+    assert_eq!(listed["result"]["tools"][0]["name"], SEARCH);
+    assert_eq!(
+        schema["properties"]["limit"],
+        json!({"type": "integer", "minimum": 1, "maximum": 50, "default": 20,
+            "description": "Most rows to return."})
+    );
+    let keys: Vec<_> = schema["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 4, "{schema}");
+    assert_eq!(schema["additionalProperties"], false);
+
+    let first = call(&mut host, SEARCH, json!({})).await;
+    let expected: Vec<Value> = board.iter().take(20).map(compact).collect();
+    assert_eq!(
+        structured(&first),
+        &json!({"identity": IDENTITY, "cards": expected, "has_more": true})
+    );
+    assert!(!first.to_string().contains("example.invalid"));
+
+    let widest = call(&mut host, SEARCH, json!({"limit": 50})).await;
+    let expected: Vec<Value> = board.iter().take(50).map(compact).collect();
+    assert_eq!(structured(&widest)["cards"], json!(expected));
+    assert_eq!(structured(&widest)["has_more"], true);
+
+    let none = call(&mut host, SEARCH, json!({"query": "no such title"})).await;
+    assert_eq!(
+        structured(&none),
+        &json!({"identity": IDENTITY, "cards": [], "has_more": false})
+    );
+
+    let by_id = call(&mut host, SEARCH, json!({"query": "C-123"})).await;
+    assert_eq!(structured(&by_id)["cards"], json!([compact(&board[122])]));
+    assert_eq!(structured(&by_id)["has_more"], false);
+
+    let args = json!({"query": "rollout", "repo": "demo-1", "column": "Ready", "limit": 5});
+    let exact = call(&mut host, SEARCH, args).await;
+    let expected: Vec<Value> = rollout.iter().map(compact).collect();
+    assert_eq!(structured(&exact)["cards"], json!(expected));
+    assert_eq!(structured(&exact)["has_more"], false);
+    let short = call(&mut host, SEARCH, json!({"query": "ROLLOUT", "limit": 4})).await;
+    assert_eq!(structured(&short)["cards"], json!(expected[..4]));
+    assert_eq!(structured(&short)["has_more"], true);
+
+    // Both old tools still read the whole board.
+    let list = call(&mut host, LIST, json!({})).await;
+    assert_eq!(structured(&list)["cards"].as_array().unwrap().len(), 600);
+
+    drop(host);
+    task.await.unwrap().unwrap();
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!(calls.len(), 8);
+    assert!(calls[1..].iter().all(|(method, _)| method == "card.list"));
+    assert_eq!(
+        calls[5].1,
+        json!({"identity": IDENTITY, "repo": "demo-1", "column": "Ready", "archived": false})
+    );
+}
+
+#[tokio::test]
+async fn board_read_timeout_discards_connection() {
+    let deadline = Duration::from_millis(1_000);
+    let fake = Fake::new([
+        // The first answer is lost late, and the reconnect stalls.
+        vec![Reply::LateDrop(Duration::from_millis(800))],
+        vec![Reply::Stall],
+        vec![Reply::Value(json!([row()])), Reply::Value(detail())],
+    ]);
+    let (mut host, task) = host_with(
+        &fake,
+        &[],
+        || panic!("read-only mode used the token"),
+        deadline,
+    );
+    let started = std::time::Instant::now();
+    let timed_out = call(&mut host, SEARCH, json!({"query": "plan"})).await;
+    let elapsed = started.elapsed();
+    assert!(tool_error(&timed_out).contains("in time"), "{timed_out}");
+    assert!(
+        elapsed >= deadline && elapsed < Duration::from_millis(1_600),
+        "the reconnect extended the deadline: {elapsed:?}"
+    );
+
+    let list = call(&mut host, LIST, json!({})).await;
+    assert_eq!(structured(&list)["cards"], json!([row()]));
+    let show = call(&mut host, SHOW, json!({"card": 7})).await;
+    assert_eq!(structured(&show)["card"], detail());
+
+    drop(host);
+    task.await.unwrap().unwrap();
+    let calls = fake.calls.lock().unwrap();
+    let hellos = calls.iter().filter(|(method, _)| method == "hello").count();
+    assert_eq!(
+        hellos, 3,
+        "the read after a timeout must open a fresh connection"
+    );
+}
+
+#[tokio::test]
+async fn board_read_failures_omit_daemon_details() {
+    let fake = Fake::new([vec![
+        Reply::Error(ErrorObject::new(code::FAILED, OPERATOR)),
+        Reply::Error(ErrorObject::new(code::UNKNOWN_IDENTITY, OPERATOR)),
+        Reply::Error(ErrorObject::new(code::INVALID_PARAMS, OPERATOR)),
+    ]]);
+    let (mut host, task) = host(&fake);
+    for name in [SEARCH, LIST, SHOW] {
+        let args = if name == SHOW {
+            json!({"card": 7})
+        } else {
+            json!({})
+        };
+        let failed = call(&mut host, name, args).await;
+        tool_error(&failed);
+    }
+    drop(host);
+    task.await.unwrap().unwrap();
 }
 
 #[test]

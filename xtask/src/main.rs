@@ -38,7 +38,7 @@ tasks:
   test-setup <helpers|daemon>
                       nextest's setup scripts: build the binaries a set of tests runs, once
                       per run, and export their paths through $NEXTEST_ENV
-  web [--gen-wire]    install the frozen web dependencies, check the wire types and build
+  web [--gen-wire]    install the frozen web dependencies, check the wire types, test and build
                       the shell, or regenerate the committed TypeScript wire types";
 
 fn main() -> ExitCode {

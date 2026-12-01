@@ -1,12 +1,5 @@
 import { render } from "solid-js/web";
+import { BoardApp } from "./board";
 import "./style.css";
 
-function BoardShell() {
-  return (
-    <main>
-      <h1>Bosun board</h1>
-    </main>
-  );
-}
-
-render(() => <BoardShell />, document.getElementById("app")!);
+render(() => <BoardApp />, document.getElementById("app")!);

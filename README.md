@@ -52,7 +52,7 @@ flight, and `bosun card` to create, edit and inspect cards on an identity's boar
 
 ### Local board HTTP
 
-For the SolidJS shell, use Node **26.4.0** and npm **11.17.0**, pinned in `mise.toml`. Run these
+For the SolidJS board, use Node **26.4.0** and npm **11.17.0**, pinned in `mise.toml`. Run these
 commands from the worktree root.
 
 ```sh
@@ -61,10 +61,10 @@ cargo build -p bosund --features web
 ```
 
 With the pinned tools already on PATH, use `cargo xtask web` directly. It runs `npm ci` from the
-committed lockfile, checks the generated wire types and TypeScript, and runs the Vite production
-build. The staging package, npm cache, `node_modules` and `dist` live under the worktree's
-`target/web`. After changing the board RPC schema, run `cargo xtask web --gen-wire` with the same
-tools and commit the updated `web/src/wire.ts`.
+committed lockfile, checks the generated wire types and TypeScript, runs the board DOM tests, and
+builds the Vite production bundle. The staging package, npm cache, `node_modules` and `dist`
+live under the worktree's `target/web`. After changing the board RPC schema, run
+`cargo xtask web --gen-wire` with the same tools and commit the updated `web/src/wire.ts`.
 
 The `web` feature embeds `target/web/dist` at compile time. Set `BOSUN_WEB_DIST` for the Cargo
 build to select an already-built bundle by absolute path or by path relative to the worktree

@@ -1,4 +1,4 @@
-//! Build the web package inside this worktree's target directory.
+//! Check, test and build the web package inside this worktree's target directory.
 
 use std::fs;
 use std::path::Path;
@@ -37,13 +37,18 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "index.html",
         "tsconfig.json",
         "vite.config.ts",
+        "src/board-read.ts",
+        "src/board.tsx",
         "src/main.tsx",
+        "src/rpc.ts",
         "src/style.css",
         "src/wire.ts",
+        "tests/board.test.tsx",
     ] {
         stage_file(&source, &stage, name)?;
     }
     npm(&stage, &source, &["run", "type-check"])?;
+    npm(&stage, &source, &["test"])?;
     npm(&stage, &source, &["run", "build"])?;
     println!("Web assets in {}", stage.join("dist").display());
     Ok(())

@@ -513,7 +513,7 @@ impl Loop {
         );
         let card_owned = card.clone();
         let resources = lint_resources(repo, &self.shared.deps.leases.names());
-        let presets = self.shared.preset_names();
+        let presets = self.shared.presets.clone();
         let repo_owned = repo.clone();
         let on_board = on_board.clone();
         let lint = blocking(move || {

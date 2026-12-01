@@ -450,6 +450,12 @@ fn render_item(d: &ItemDetail, out: &mut String) {
     }
     for a in &d.attempts {
         let _ = writeln!(out, "attempt {}: {}", a.number, a.state);
+        if let Some(provider) = &a.unread_provider {
+            let _ = writeln!(
+                out,
+                "  cost: not counted (no transcript reader for `{provider}`)"
+            );
+        }
         for s in &a.sessions {
             let exit = s.exit.as_deref().unwrap_or("running");
             let _ = writeln!(

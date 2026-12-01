@@ -207,6 +207,7 @@ pub(crate) mod timing;
 mod verdict;
 mod workspace;
 
+pub(crate) use claim::static_lint;
 pub(crate) use provider::DEFAULT_PROVIDER;
 pub(crate) use workspace::Disk;
 
@@ -467,11 +468,6 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
-    /// The names of [`Shared::presets`]: what lint checks a card's labels against.
-    pub(crate) fn preset_names(&self) -> BTreeSet<String> {
-        self.presets.keys().cloned().collect()
-    }
-
     fn publish(&self, body: EventBody) {
         self.deps.events.publish(body);
     }

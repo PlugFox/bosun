@@ -484,6 +484,13 @@
           "description": "`spawned`, `exited`, `verdict_running`, `pass`, `fail`, ...",
           "type": "string"
         },
+        "unread_provider": {
+          "description": "The provider's name when the daemon cannot count its transcript usage.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "verdicts": {
           "description": "Its verdict runs, in order.",
           "items": {

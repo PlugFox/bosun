@@ -362,8 +362,8 @@ impl Loop {
         }
     }
 
-    /// The item's caps: the card's, else `[budget]`. Over one, the item is killed and goes to
-    /// Needs you.
+    /// The item's caps: the card's, else `[budget]`. Wall time applies to every provider.
+    /// The eqv cap requires a transcript reader. Over a cap, the item goes to Needs you.
     async fn item_caps(&mut self, now: i64) {
         if bosun_mutant::mutant!("mutant_budget_ignore_item_cap") {
             // Mutant: no item is held to its caps.
@@ -393,6 +393,7 @@ impl Loop {
         }
         if over.is_none()
             && let Some(limit) = eqv_cap
+            && super::provider::reads_transcripts(&claimed.asked.provider)
         {
             match self.item_eqv(&item, meter.start_ms).await {
                 Ok(used) if used >= limit => over = Some(("item_eqv", used, limit)),

@@ -48,6 +48,8 @@ pub struct AttemptRow {
     pub attempt: Attempt,
     /// The hash of the snapshot it ran from.
     pub snapshot_hash: Option<String>,
+    /// The provider requested in that snapshot, when the snapshot recorded it.
+    pub snapshot_provider: Option<String>,
     pub head_sha: Option<String>,
     pub started_ms: i64,
     pub ended_ms: Option<i64>,
@@ -437,7 +439,10 @@ impl Reader {
             r#"SELECT a.number, a.spawn, a.run, a.state, a.first_run, a.crash_retries,
                       a.head_sha, a.started_ms, a.ended_ms, a.refusal, a.effort,
                       a.preset,
-                      s.hash AS "snapshot_hash?: String"
+                      s.hash AS "snapshot_hash?: String",
+                      CASE WHEN json_valid(s.contract_json) THEN
+                          json_extract(s.contract_json, '$.session_provider')
+                      END AS "snapshot_provider?: String"
                FROM attempt a
                JOIN item i ON i.id = a.item_id
                LEFT JOIN snapshot s ON s.id = a.snapshot_id
@@ -462,6 +467,7 @@ impl Reader {
                         crash_retries: number(row.crash_retries, "crash retries")?,
                     },
                     snapshot_hash: row.snapshot_hash,
+                    snapshot_provider: row.snapshot_provider,
                     head_sha: row.head_sha,
                     started_ms: row.started_ms,
                     ended_ms: row.ended_ms,

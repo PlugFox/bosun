@@ -26,7 +26,8 @@
 //! | `codex` | an identity runs Codex (it names a `codex_home` or has a preset of provider `codex`) and `codex` is not on the daemon's `PATH` (fail); no Codex check runs when no identity runs Codex |
 //! | `codex_version` | `codex --version` names another version than the one bosun is tested with, `0.172.0` (#299), or does not answer (warn) |
 //! | `codex_home` | per Codex identity: its `codex_home` is not set, is not a directory, or holds no `auth.json` (fail; fix `CODEX_HOME=<dir> codex login`). Two identities naming one `codex_home` is already the `config` check's failure (#2) |
-//! | `codex_sandbox` | Windows, per Codex identity: a sandboxed command (`codex sandbox -P :workspace -C <a new temporary directory> -- cmd /c exit 0`, under the identity's `CODEX_HOME`) does not finish within 30 s: the sandbox's one-time setup is pending, and a session's MCP server would miss its one-minute hello (warn, the probe's process tree is killed; the fix names the command to run once by hand). Skipped on macOS and Linux, whose sandboxes have no such setup |
+//! | `codex_sandbox` | per Codex identity: a sandboxed command under its `CODEX_HOME` fails or times out (warn, with one-time sandbox setup guidance on Windows) |
+//! | `codex_sandbox_tool` | per Codex identity and program: `git`, `cargo` or a name in `identity.<name>.codex_probe` fails or times out when run with `--version` inside the sandbox (warn) |
 //! | `registration` | no logon registration (fail); its daemon is missing (fail); it is not loaded or enabled (warn) |
 //! | `endpoint` | nothing listens at the endpoint (fail) |
 //! | `endpoint_acl` | Unix: the socket's mode is not 0600 (fail). Windows: skipped, see below |
@@ -71,7 +72,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bosun_api::rpc::code;
 use bosun_api::{
@@ -1046,8 +1047,8 @@ const CODEX_TESTED_VERSION: &str = "0.172.0";
 /// How long `codex --version` has to answer.
 const CODEX_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long the sandbox probe may take before its one-time setup is reported as pending
-/// (#299): the daemon gives a session's MCP server one minute (`HANDSHAKE`) to say hello.
+/// How long each sandboxed command may take. On Windows, a startup timeout warns about
+/// one-time setup (#299): a session's MCP server has one minute (`HANDSHAKE`) to say hello.
 const SANDBOX_PROBE_LIMIT: Duration = Duration::from_secs(30);
 
 /// How a bounded program run ended.
@@ -1056,6 +1057,7 @@ enum Ran {
     /// It exited: whether it succeeded, its trimmed stdout and the first line of its stderr.
     Exited {
         success: bool,
+        status: String,
         stdout: String,
         stderr: String,
     },
@@ -1171,6 +1173,7 @@ fn run_bounded(mut command: Command, limit: Option<Duration>) -> (Ran, Duration)
     let (stdout, stderr) = (stdout.bytes(), stderr.bytes());
     let ran = Ran::Exited {
         success: status.success(),
+        status: status.to_string(),
         stdout: String::from_utf8_lossy(&stdout).trim().to_owned(),
         stderr: String::from_utf8_lossy(&stderr)
             .lines()
@@ -1202,7 +1205,7 @@ fn runs_codex(identity: &bosun_config::Identity) -> bool {
 
 /// The Codex checks (#299, #302) of each identity that runs Codex (of `only`, when given):
 /// `codex` on the daemon's `PATH`, its `codex_version`, and per identity `codex_home` and
-/// `codex_sandbox`. Nothing when no identity runs Codex.
+/// `codex_sandbox` and its tool checks. Nothing when no identity runs Codex.
 fn codex(config: &Config, only: Option<&str>, path: &DaemonPath, limit: Duration) -> Vec<Check> {
     let identities: Vec<_> = config
         .identities
@@ -1236,17 +1239,21 @@ fn codex(config: &Config, only: Option<&str>, path: &DaemonPath, limit: Duration
     for (name, identity) in identities {
         checks.push(codex_home(name, identity.codex_home.as_deref()).of(name));
         let sandbox = match (&program, &identity.codex_home) {
-            _ if !cfg!(windows) => Check::skip(
+            (None, _) => vec![Check::skip(
                 "codex_sandbox",
-                "the macOS and Linux sandboxes have no one-time setup",
+                "no codex on the daemon's PATH",
+            )],
+            (Some(codex), Some(dir)) if dir.is_dir() => sandbox_probe(
+                codex,
+                dir,
+                &work_dir(name, identity),
+                path,
+                limit,
+                &identity.codex_probe,
             ),
-            (None, _) => Check::skip("codex_sandbox", "no codex on the daemon's PATH"),
-            (Some(codex), Some(dir)) if dir.is_dir() => {
-                sandbox_probe(codex, dir, &work_dir(name, identity), path, limit)
-            }
-            _ => Check::skip("codex_sandbox", "no codex_home directory"),
+            _ => vec![Check::skip("codex_sandbox", "no codex_home directory")],
         };
-        checks.push(sandbox.of(name));
+        checks.extend(sandbox.into_iter().map(|check| check.of(name)));
     }
     checks
 }
@@ -1347,19 +1354,17 @@ fn work_dir(name: &str, identity: &bosun_config::Identity) -> PathBuf {
         .join(name)
 }
 
-/// `codex_sandbox` (Windows): runs one sandboxed command with a writable root in a new
-/// directory under `work_dir` (the identity's work directory, where its sessions' files are,
-/// so the probe's root is where a session's would be, not the system's temporary directory),
-/// under the identity's `CODEX_HOME`, for at most `limit`. The first such command sets the
-/// sandbox up once (granting ACLs over the user profile, measured at 11 minutes, #299); later
-/// ones start at once. Over the limit the probe's process tree is killed and the check warns.
+/// Checks sandbox startup, then runs each tool in the same sandbox profile, directory and
+/// `CODEX_HOME`, with its own time limit. The first command on Windows can trigger one-time
+/// setup (measured at 11 minutes, #299). The writable root is under the identity's work dir.
 fn sandbox_probe(
     codex: &Path,
     codex_home: &Path,
     work_dir: &Path,
     path: &DaemonPath,
     limit: Duration,
-) -> Check {
+    extra: &BTreeSet<String>,
+) -> Vec<Check> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
@@ -1368,29 +1373,69 @@ fn sandbox_probe(
         std::process::id()
     ));
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        return Check::skip(
+        return vec![Check::skip(
             "codex_sandbox",
             format!("cannot create {}: {e}", dir.display()),
-        );
+        )];
     }
     let args = ["sandbox", "-P", ":workspace", "-C"];
-    let tail = ["--", "cmd", "/c", "exit", "0"];
-    let mut command = program_command(codex, path);
-    command
-        .args(args)
-        .arg(&dir)
-        .args(tail)
-        .env("CODEX_HOME", codex_home);
+    let tail: &[&str] = if cfg!(windows) {
+        &["cmd", "/d", "/c", "exit", "0"]
+    } else {
+        &["/bin/sh", "-c", "exit 0"]
+    };
+    let command = |tail: &[&str]| {
+        let mut command = program_command(codex, path);
+        command
+            .args(args)
+            .arg(&dir)
+            .arg("--")
+            .args(tail)
+            .env("CODEX_HOME", codex_home);
+        command
+    };
     // Mutant (`mutant_doctor_codex_probe_unbounded`): the probe is waited for, however long.
     let bound = (!bosun_mutant::mutant!("mutant_doctor_codex_probe_unbounded")).then_some(limit);
-    let (ran, took) = run_bounded(command, bound);
-    let _ = std::fs::remove_dir_all(&dir);
+    let (ran, took) = run_bounded(command(tail), bound);
     let by_hand = format!(
-        "CODEX_HOME={} codex {} <a new directory> {}",
+        "CODEX_HOME={} codex {} <a new directory> -- {}",
         codex_home.display(),
         args.join(" "),
-        tail.join(" ")
+        if cfg!(windows) {
+            tail.join(" ")
+        } else {
+            "/bin/sh -c 'exit 0'".to_owned()
+        }
     );
+    let startup = sandbox_startup(ran, took, limit, &by_hand);
+    let mut checks = vec![startup];
+    // Mutant (`mutant_doctor_probe_tools_skipped`): the probe runs only the startup command.
+    if checks[0].status == Status::Ok && !bosun_mutant::mutant!("mutant_doctor_probe_tools_skipped")
+    {
+        let defaults = ["git", "cargo"];
+        let extra = extra
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !defaults.contains(name));
+        for program in defaults.into_iter().chain(extra) {
+            // cmd resolves batch-file shims as well as .exe files, with AutoRun disabled.
+            let tail: &[&str] = if cfg!(windows) {
+                &["cmd", "/d", "/c", program, "--version"]
+            } else {
+                &[program, "--version"]
+            };
+            checks.push(sandbox_tool(
+                program,
+                run_bounded(command(tail), Some(limit)).0,
+                limit,
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    checks
+}
+
+fn sandbox_startup(ran: Ran, took: Duration, limit: Duration, by_hand: &str) -> Check {
     match ran {
         Ran::Exited { success: true, .. } => Check::ok(
             "codex_sandbox",
@@ -1401,7 +1446,7 @@ fn sandbox_probe(
             format!("the sandbox probe failed: {stderr}"),
             format!("run it by hand to see why: {by_hand}"),
         ),
-        Ran::TimedOut => Check::warn(
+        Ran::TimedOut if cfg!(windows) => Check::warn(
             "codex_sandbox",
             format!(
                 "the sandbox probe ran past {} s and was killed: the sandbox's one-time setup \
@@ -1413,12 +1458,51 @@ fn sandbox_probe(
                  Codex card: {by_hand}"
             ),
         ),
+        Ran::TimedOut => Check::warn(
+            "codex_sandbox",
+            format!(
+                "the sandbox probe ran past {} s and was killed",
+                limit.as_secs()
+            ),
+            format!("run it by hand to see why: {by_hand}"),
+        ),
         Ran::Failed(why) => Check::warn(
             "codex_sandbox",
             format!("the sandbox probe: {why}"),
             format!("run it by hand to see why: {by_hand}"),
         ),
     }
+}
+
+fn sandbox_tool(program: &str, ran: Ran, limit: Duration) -> Check {
+    const NAME: &str = "codex_sandbox_tool";
+    let why = match ran {
+        Ran::Exited { success: true, .. } => return Check::ok(NAME, format!("{program} runs")),
+        Ran::Exited {
+            status,
+            stdout,
+            stderr,
+            ..
+        } => {
+            let output = if stderr.is_empty() {
+                stdout.lines().next().unwrap_or("")
+            } else {
+                &stderr
+            };
+            if output.is_empty() {
+                status
+            } else {
+                format!("{status}: {output}")
+            }
+        }
+        Ran::TimedOut => format!("did not finish within {} s and was killed", limit.as_secs()),
+        Ran::Failed(why) => why,
+    };
+    Check::warn(
+        NAME,
+        format!("{program} --version failed in the Codex sandbox: {why}"),
+        "install it outside the user profile, or put it on a path the sandbox user can read",
+    )
 }
 
 fn registration_check(
@@ -2561,12 +2645,7 @@ mod tests {
             "{checks:?}"
         );
         let sandbox = named(&checks, "codex_sandbox");
-        let expected = if cfg!(windows) {
-            Status::Ok
-        } else {
-            Status::Skip
-        };
-        assert_eq!(sandbox.status, expected, "{sandbox:?}");
+        assert_eq!(sandbox.status, Status::Ok, "{sandbox:?}");
 
         // Without codex on the PATH the program fails, and the probe is skipped.
         let checks = codex(
@@ -2577,6 +2656,95 @@ mod tests {
         );
         assert_eq!(named(&checks, "codex").status, Status::Fail, "{checks:?}");
         assert_eq!(named(&checks, "codex_sandbox").status, Status::Skip);
+    }
+
+    #[test]
+    fn the_sandbox_probe_reports_each_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("auth.json"), "{}").unwrap();
+        let config = codex_config(
+            dir.path(),
+            &format!(
+                "codex_home = '{}'\ncodex_probe = ['typos', 'formatter']",
+                home.display()
+            ),
+        );
+        let tools = dir.path().join("tools");
+        let codex = codex_double(&tools, CODEX_TESTED_VERSION, 0);
+        let sandbox_tools = tools.join("sandbox-tools");
+        std::fs::create_dir(&sandbox_tools).unwrap();
+        for name in ["git", "cargo", "formatter"] {
+            if cfg!(windows) {
+                std::fs::write(
+                    sandbox_tools.join(format!("{name}.cmd")),
+                    "@echo off\r\nif \"%~1\"==\"--version\" exit /b 0\r\nexit /b 1\r\n",
+                )
+                .unwrap();
+            } else {
+                let tool = sandbox_tools.join(name);
+                std::fs::write(&tool, "#!/bin/sh\n[ \"$1\" = --version ]\n").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
+                }
+            }
+        }
+        let fake = if cfg!(windows) {
+            format!(
+                "@echo off\r\nif \"%~1\"==\"--version\" (\r\n echo codex-cli {CODEX_TESTED_VERSION}\r\n exit /b 0\r\n)\r\n\
+                 if not \"%~1\"==\"sandbox\" exit /b 2\r\ncd /d \"%~5\" || exit /b 2\r\n\
+                 set \"PATH=%~dp0sandbox-tools\"\r\nshift\r\nshift\r\nshift\r\nshift\r\nshift\r\nshift\r\n\
+                 \"%SystemRoot%\\System32\\cmd.exe\" %2 %3 %4 %5\r\nexit /b %errorlevel%\r\n"
+            )
+        } else {
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli {CODEX_TESTED_VERSION}'; exit 0; fi\n\
+                 [ \"$1\" = sandbox ] || exit 2\ncd \"$5\" || exit 2\nshift 6\n\
+                 export PATH=\"${{0%/*}}/sandbox-tools\"\nexec \"$@\"\n"
+            )
+        };
+        std::fs::write(codex, fake).unwrap();
+
+        let checks = super::codex(&config, None, &on(&tools), Duration::from_secs(10));
+        assert_eq!(
+            named(&checks, "codex_sandbox").status,
+            Status::Ok,
+            "{checks:?}"
+        );
+        let probes: Vec<_> = checks
+            .iter()
+            .filter(|c| c.name == "codex_sandbox_tool")
+            .collect();
+        assert_eq!(probes.len(), 4, "{checks:?}");
+        for name in ["git", "cargo", "formatter"] {
+            assert!(
+                probes
+                    .iter()
+                    .any(|c| c.status == Status::Ok && c.detail == format!("{name} runs")),
+                "{checks:?}"
+            );
+        }
+        let missing = probes.iter().find(|c| c.status == Status::Warn).unwrap();
+        assert_eq!(missing.identity.as_deref(), Some("test"));
+        assert!(
+            missing.detail.contains("typos --version failed"),
+            "{missing:?}"
+        );
+        assert!(
+            missing.detail.matches("typos").count() >= 2,
+            "the program's error: {missing:?}"
+        );
+        assert!(
+            missing
+                .fix
+                .as_deref()
+                .unwrap()
+                .contains("outside the user profile")
+        );
     }
 
     #[test]
@@ -2594,6 +2762,7 @@ mod tests {
 
         let tested = Ran::Exited {
             success: true,
+            status: "exit status: 0".to_owned(),
             stdout: format!("codex-cli {CODEX_TESTED_VERSION}"),
             stderr: String::new(),
         };
@@ -2709,10 +2878,18 @@ mod tests {
 
         let started = Instant::now();
         let work = dir.path().join("bosun-work").join("test");
-        let check = sandbox_probe(&codex, &home, &work, &on(&tools), Duration::from_secs(1));
+        let checks = sandbox_probe(
+            &codex,
+            &home,
+            &work,
+            &on(&tools),
+            Duration::from_secs(1),
+            &BTreeSet::new(),
+        );
+        let check = named(&checks, "codex_sandbox");
         let took = started.elapsed();
         assert_eq!(check.status, Status::Warn, "{check:?}");
-        assert!(check.detail.contains("one-time setup"), "{check:?}");
+        assert!(check.detail.contains("was killed"), "{check:?}");
         let fix = check.fix.as_deref().unwrap();
         assert!(
             fix.contains("codex sandbox -P :workspace -C") && fix.contains("by hand"),

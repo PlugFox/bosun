@@ -132,6 +132,7 @@ fn attempt_ended(
     history.attempts.push(AttemptRow {
         attempt: row,
         snapshot_hash: None,
+        snapshot_provider: None,
         head_sha: None,
         started_ms: T + DAY,
         ended_ms: Some(T + DAY + 1),

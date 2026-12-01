@@ -135,6 +135,10 @@ impl World {
     /// Writes alpha#3 as the loop does: claimed, a snapshot of its card, running with a
     /// session.
     async fn claim_three(&self) -> String {
+        self.claim_three_as("claude", true).await
+    }
+
+    async fn claim_three_as(&self, provider: &str, spawned: bool) -> String {
         let served = &self.state.identities["a"];
         let id = ItemId::new("alpha#3");
         let go =
@@ -151,49 +155,52 @@ impl World {
             stepped: stepped.clone(),
             at_ms: T0 + i64::from(stepped.transition.key.seq),
         };
-        served
-            .store
-            .writer()
-            .write(vec![
-                Write::Item(NewItem {
-                    item: id.clone(),
-                    name: served.repos.snapshot().list[0].0.clone(),
-                    repo: served.repos.snapshot().list[0].1.key.clone(),
-                    card_key: Some("3".to_owned()),
-                    at_ms: T0,
-                }),
-                transition(&claimed),
-                Write::Snapshot(Snapshot {
-                    item: id.clone(),
-                    key: "alpha#3/claim".to_owned(),
-                    taken_ms: T0,
-                    hash: snapshot.hash.clone(),
-                    body: snapshot.body,
-                    contract_json: "{}".to_owned(),
-                    comments_json: "[]".to_owned(),
-                    config_hash: None,
-                    policy_hash: None,
-                    base_sha: Some("base".to_owned()),
-                    branch: Some("main".to_owned()),
-                    base_refs_json: None,
-                    base_stash_json: None,
-                }),
-                transition(&running),
-                Write::Run(RunStart {
-                    item: id,
-                    attempt: 1,
-                    spawn: 1,
-                    mode: SpawnMode::Fresh,
-                    provider: "claude".to_owned(),
-                    session_key: "session-3".to_owned(),
-                    started_ms: T0 + 10,
-                    start_sha: None,
-                    effort: None,
-                    preset: None,
-                }),
-            ])
-            .await
-            .unwrap();
+        let contract_json = if spawned {
+            "{}".to_owned()
+        } else {
+            json!({"session_provider": provider}).to_string()
+        };
+        let mut writes = vec![
+            Write::Item(NewItem {
+                item: id.clone(),
+                name: served.repos.snapshot().list[0].0.clone(),
+                repo: served.repos.snapshot().list[0].1.key.clone(),
+                card_key: Some("3".to_owned()),
+                at_ms: T0,
+            }),
+            transition(&claimed),
+            Write::Snapshot(Snapshot {
+                item: id.clone(),
+                key: "alpha#3/claim".to_owned(),
+                taken_ms: T0,
+                hash: snapshot.hash.clone(),
+                body: snapshot.body,
+                contract_json,
+                comments_json: "[]".to_owned(),
+                config_hash: None,
+                policy_hash: None,
+                base_sha: Some("base".to_owned()),
+                branch: Some("main".to_owned()),
+                base_refs_json: None,
+                base_stash_json: None,
+            }),
+            transition(&running),
+        ];
+        if spawned {
+            writes.push(Write::Run(RunStart {
+                item: id,
+                attempt: 1,
+                spawn: 1,
+                mode: SpawnMode::Fresh,
+                provider: provider.to_owned(),
+                session_key: "session-3".to_owned(),
+                started_ms: T0 + 10,
+                start_sha: None,
+                effort: None,
+                preset: None,
+            }));
+        }
+        served.store.writer().write(writes).await.unwrap();
         snapshot.hash
     }
 
@@ -642,6 +649,66 @@ async fn the_queue_methods_and_restart_item_work_on_a_projects_v2_board() {
     );
     world.close().await;
 }
+
+#[tokio::test]
+async fn lint_warns_about_a_codex_cards_eqv_budget() {
+    let world = World::new().await;
+    let budget = "Item.\n\n```bosun\nverdict = 'true'\nrunner = 'codex'\nmodel = 'gpt'\n\
+                  budget = { eqv = '2M', wall = '2h' }\n```";
+    let codex = card(1, Column::Ready, None, budget);
+    let claude = card(
+        2,
+        Column::Ready,
+        None,
+        &budget.replace("runner = 'codex'", "runner = 'claude'"),
+    );
+    let wall_only = card(3, Column::Ready, None, &budget.replace("eqv = '2M', ", ""));
+    world.board("alpha", &[codex, claude, wall_only]);
+
+    for n in 1..=3 {
+        let lint = world
+            .ok(
+                "queue.lint",
+                json!({"identity": "a", "repo": "alpha", "card": n}),
+            )
+            .await;
+        assert_eq!(lint["claimable"], true, "{lint}");
+        let expected = if n == 1 {
+            json!([{"severity": "warning", "message": "the `eqv` budget is not enforced because there is no transcript reader for `codex`. The wall-clock cap still applies."}])
+        } else {
+            json!([])
+        };
+        assert_eq!(lint["findings"], expected, "{lint}");
+    }
+    world.close().await;
+}
+
+#[tokio::test]
+async fn an_items_unread_provider_is_visible_before_and_after_spawn() {
+    for spawned in [false, true] {
+        let world = World::new().await;
+        world.claim_three_as("codex", spawned).await;
+        let detail = world
+            .ok("item.get", json!({"identity": "a", "item": "alpha#3"}))
+            .await;
+        assert_eq!(
+            detail["attempts"][0]["unread_provider"], "codex",
+            "{detail}"
+        );
+        let facts = crate::executor::outbox::report_facts(
+            world.state.identities["a"].store.reader(),
+            &ItemId::new("alpha#3"),
+            "Card 3".to_owned(),
+            "alpha",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(facts.attempts[0].unread_provider.as_deref(), Some("codex"));
+        world.close().await;
+    }
+}
+
 /// A stored message of window `session` at `ts_ms`: `input` uncached and `cached` read from
 /// the cache, of the reference model (one eqv per uncached input token).
 fn message(n: u64, session: &str, ts_ms: i64, input: u64, cached: u64) -> Vec<Write> {

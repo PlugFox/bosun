@@ -69,6 +69,7 @@ pub(crate) struct DraftIdentity {
     pub(crate) git_config: Option<PathValue>,
     pub(crate) ssh_key: Option<PathValue>,
     pub(crate) codex_home: Option<PathValue>,
+    pub(crate) codex_probe: BTreeSet<String>,
     pub(crate) remote_allowlist: BTreeSet<String>,
     pub(crate) author_allowlist: BTreeSet<String>,
     pub(crate) presets: BTreeMap<String, Preset>,
@@ -357,6 +358,7 @@ impl Reader<'_> {
             git_config: None,
             ssh_key: None,
             codex_home: None,
+            codex_probe: BTreeSet::new(),
             remote_allowlist: BTreeSet::new(),
             author_allowlist: BTreeSet::new(),
             presets: BTreeMap::new(),
@@ -382,6 +384,9 @@ impl Reader<'_> {
                 "git_config" => identity.git_config = self.path(item, &what),
                 "ssh_key" => identity.ssh_key = self.path(item, &what),
                 "codex_home" => identity.codex_home = self.path(item, &what),
+                "codex_probe" => {
+                    identity.codex_probe = self.program_names(item, &what).unwrap_or_default();
+                }
                 "remote_allowlist" => {
                     identity.remote_allowlist = self.words(item, &what).unwrap_or_default();
                 }
@@ -1950,6 +1955,29 @@ impl Reader<'_> {
     fn strings(&mut self, item: &Item, what: &str) -> Option<Vec<String>> {
         let array = self.string_array(item, what)?;
         Some(array.into_iter().map(|(s, _)| s.to_owned()).collect())
+    }
+
+    /// Bare program names that can be passed as literal arguments to the probe shell.
+    fn program_names(&mut self, item: &Item, what: &str) -> Option<BTreeSet<String>> {
+        let mut names = BTreeSet::new();
+        for (name, at) in self.string_array(item, what)? {
+            if name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+            {
+                names.insert(name.to_owned());
+            } else {
+                self.problem(
+                    at,
+                    format!("`{what}` needs a bare program name, got {name:?}"),
+                );
+            }
+        }
+        Some(names)
     }
 
     /// A set of words (logins, owners): order and duplicates do not matter.

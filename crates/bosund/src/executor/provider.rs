@@ -69,6 +69,28 @@ pub(crate) const DEFAULT_PROVIDER: &str = "claude";
 /// The Codex provider (#299): [`CodexRunner`].
 pub(crate) const CODEX: &str = "codex";
 
+/// Providers for which the daemon ingests usage from transcripts. This is independent of
+/// the ability to read CLI output or look up a limit in a rollout.
+const TRANSCRIPT_READERS: &[&str] = &[bosun_ingest::claude::PROVIDER];
+
+pub(crate) fn reads_transcripts(provider: &str) -> bool {
+    TRANSCRIPT_READERS.contains(&provider)
+}
+
+/// The provider of an attempt whose usage the daemon cannot count. Before its first run,
+/// use the provider in the snapshot bound to that attempt.
+pub(crate) fn unread_provider(
+    runs: &[bosun_store::RunRow],
+    attempt: &bosun_store::AttemptRow,
+) -> Option<String> {
+    runs.iter()
+        .find(|run| run.attempt == attempt.attempt.number)
+        .map(|run| run.provider.as_str())
+        .or(attempt.snapshot_provider.as_deref())
+        .filter(|provider| !reads_transcripts(provider))
+        .map(str::to_owned)
+}
+
 /// The runner of a provider's sessions: the Claude runner, which takes the daemon's session id,
 /// for `claude`; [`CodexRunner`] for [`CODEX`]; for a test provider of
 /// [`super::Options::providers`] the Claude runner reporting that it does not assign

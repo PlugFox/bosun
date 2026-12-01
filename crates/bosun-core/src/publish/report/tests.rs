@@ -9,6 +9,7 @@ fn attempt(number: u32, state: AttemptState, tail: &str) -> AttemptFacts {
     AttemptFacts {
         number,
         state,
+        unread_provider: None,
         preset: None,
         model: Some("model-a".into()),
         effort: None,
@@ -129,6 +130,38 @@ fn the_body_starts_with_the_hidden_key() {
     assert!(
         code_blocks(&body).iter().any(|b| b.contains("error: two")),
         "{body}"
+    );
+}
+
+#[test]
+fn an_unread_providers_cost_is_not_counted() {
+    let mut facts = facts();
+    facts.bill = Bill {
+        wall_clock_ms: 754_000,
+        commits: 2,
+        ..Bill::default()
+    };
+    let options = ReportOptions::for_repository(false);
+
+    let claude = render_report(&facts, options);
+    assert!(
+        claude.contains("Cost: eqv 0; tokens 0 in, 0 out, 0 cache read, 0 cache write"),
+        "{claude}"
+    );
+    assert!(claude.contains("eqv per commit 0"), "{claude}");
+
+    facts.attempts[0].unread_provider = Some("codex".to_owned());
+    let codex = render_report(&facts, options);
+    assert!(
+        codex.contains("Cost: not counted (no transcript reader for `codex`); wall clock"),
+        "{codex}"
+    );
+    assert!(!codex.contains("eqv per commit"), "{codex}");
+    assert!(
+        codex.contains(
+            "The item eqv cap is not enforced for this provider. The wall-clock cap still applies."
+        ),
+        "{codex}"
     );
 }
 
@@ -400,6 +433,7 @@ fn maximal_facts_stay_under_the_cap() {
             .map(|i| AttemptFacts {
                 number: i,
                 state: AttemptState::Fail,
+                unread_provider: Some(big.clone()),
                 preset: Some(big.clone()),
                 model: Some(big.clone()),
                 effort: Some(big.clone()),

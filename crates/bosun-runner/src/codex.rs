@@ -66,13 +66,18 @@
 //! guard before the verdict is the enforcement, as it is for every provider. The daemon runs a
 //! Codex card only in worktree mode and never where the policy lets a session push (#309).
 //!
-//! # What the sandbox does not keep from a session
+//! # What a sandboxed command can read and run
 //!
-//! Codex's sandbox on Windows has no read deny list: a Codex session can read whatever the
-//! sandbox's user can read. Claude's settings deny a session the operator token file and the
-//! identity's `gh_config_dir`; nothing here can deny them to Codex. The sandbox's user is
-//! another Windows account, so the real smoke checks whether it can read the identity's
-//! `gh_config_dir`; bosun does not enforce it.
+//! On Windows, commands run as a separate sandbox user and can read whatever that user can
+//! read. In the #299 probes, files on other disks were readable, while the operator profile's
+//! `.gitconfig`, `.ssh` and GitHub CLI hosts file were denied. In the #312 smoke, `cargo` ran
+//! and the `typos` shim under the operator profile returned `Access is denied`. Tools and
+//! configuration used by a session need a path the sandbox user can read. `bosun doctor`
+//! checks `git`, `cargo` and the identity's `codex_probe` programs in the sandbox.
+//!
+//! Windows has no per-session read deny list here. Access to an identity's files outside the
+//! profile depends on the sandbox user's permissions, including access to `gh_config_dir`
+//! and to the operator token file.
 //!
 //! # The stream
 //!

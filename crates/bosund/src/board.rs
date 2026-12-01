@@ -7,26 +7,25 @@
 //! repositories of the identity the request names are read (#2, rule 4): their boards and their
 //! items live in that identity's configuration and store only.
 //!
-//! The lint is the loop's static lint (`executor::claim::static_lint`): programs resolve through
-//! the repository's verdict shell in its checkout, and `blocked-by` targets must be on the board.
+//! The lint is the loop's static lint ([`static_lint`]): programs resolve through the
+//! repository's verdict shell in its checkout, and `blocked-by` targets must be on the board.
 //! It runs on the blocking pool, as the loop's does.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     CardView, ColumnView, LintFinding, LintResult, Method, QueueView, RepoQueue, method,
 };
 use bosun_config::Repo;
-use bosun_queue::lint::verdict_shell;
-use bosun_queue::{Card, Column, Lint, LintContext, Severity, ShellResolver, Snapshot};
+use bosun_queue::{Card, Column, Lint, Severity, Snapshot};
 use bosun_store::StoredItem;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::api::{call, failed};
 use crate::executor::board::Shared;
+use crate::executor::static_lint;
 use crate::overview::queue_kind;
 use crate::state::{Served, State};
 
@@ -108,7 +107,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 })?;
                 let on_board: BTreeSet<u64> = cards.iter().map(|c| c.id.0).collect();
                 let resources = crate::executor::lint_resources(&repo, &served.resources);
-                let presets = served.preset_names();
+                let presets = served.presets.clone();
                 let lint =
                     blocking(move || static_lint(&card, &repo, &on_board, &resources, &presets))
                         .await;
@@ -193,7 +192,7 @@ async fn repo_queue(
         .collect();
     let lint_repo = repo.clone();
     let resources = crate::executor::lint_resources(repo, &served.resources);
-    let presets = served.preset_names();
+    let presets = served.presets.clone();
     let lints: BTreeMap<u64, Vec<LintFinding>> = blocking(move || {
         ready
             .iter()
@@ -265,31 +264,6 @@ fn edit_pending(served: &Served, card: &Card, item: &StoredItem) -> bool {
                 .contains(&c.author.to_ascii_lowercase())
     });
     now.map_or(true, |snapshot| snapshot.hash != stored)
-}
-
-/// The static lint of `card`, as the loop runs it before a claim: `resources` are the names a
-/// card may need ([`crate::executor::lint_resources`]); `presets` the preset names of the
-/// identity (#9), as read at start.
-fn static_lint(
-    card: &Card,
-    repo: &Repo,
-    on_board: &BTreeSet<u64>,
-    resources: &BTreeSet<String>,
-    presets: &BTreeSet<String>,
-) -> Lint {
-    let shell =
-        verdict_shell(repo.verdict.shell.as_deref().map(Path::new)).unwrap_or_else(|| "sh".into());
-    let resolver = ShellResolver::new(shell, &repo.path);
-    let exists = |id: bosun_queue::ItemId| on_board.contains(&id.0);
-    bosun_queue::lint(
-        card,
-        &LintContext {
-            resolver: &resolver,
-            resources,
-            presets,
-            item_exists: &exists,
-        },
-    )
 }
 
 fn findings(lint: &Lint) -> Vec<LintFinding> {

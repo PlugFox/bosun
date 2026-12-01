@@ -46,6 +46,7 @@
 //! git_config = 'C:\Users\me\.gitconfig-personal'           # GIT_CONFIG_GLOBAL
 //! ssh_key = 'C:\Users\me\.ssh\id_personal'                 # GIT_SSH_COMMAND -i
 //! codex_home = 'C:\Users\me\.codex-personal'               # CODEX_HOME
+//! codex_probe = ["typos"]                                 # extra tools for bosun doctor
 //! remote_allowlist = ["me"]     # owners whose repositories this identity may touch
 //! author_allowlist = ["me"]     # logins whose text is inlined into prompts
 //! sessions = 1                  # items of the identity in flight at once; default 1
@@ -164,12 +165,14 @@
 //!   `<label>` exactly (case-sensitive); a card without such a label gets `medium` (#277).
 //!   `provider` (required) is one of [`PRESET_PROVIDERS`], the providers that have a runner:
 //!   `claude` (the identity's Claude account) or `codex` (its Codex account, which needs the
-//!   identity's `codex_home`; until the daemon has a Codex runner, a card resolving to `codex`
-//!   is refused at claim, #299); `model` (required) is a non-empty word;
+//!   identity's `codex_home`, #299); `model` (required) is a non-empty word;
 //!   `effort` (optional) is one of [`bosun_core::EFFORT_LEVELS`]. An unknown key is refused, so
 //!   that a misspelt `effort` cannot run without it. The presets are read at daemon start: a
 //!   change takes effect at the next daemon start. The repository hash covers the presets of
 //!   the repository's identity only when it has one.
+//! - `identity.<name>.codex_probe`: additional program names for `bosun doctor` to run with
+//!   `--version` in the Codex sandbox. `git` and `cargo` are always checked. Names consist of
+//!   ASCII letters, digits, `.`, `_`, `+` or `-` and start with a letter or digit.
 //! - `repo.<name>.landing` (#8): how an item's commits land. `mode` is `local` (the default),
 //!   `merge` or `pr`. `local` is not "stage 1 only": it is the dogfood mode, `merge` with the
 //!   method `ff` and no push onto the branch the item was claimed from (E6, E20); without a
@@ -407,6 +410,8 @@ pub struct Identity {
     pub ssh_key: Option<PathBuf>,
     /// `codex_home`: the identity's `CODEX_HOME`.
     pub codex_home: Option<PathBuf>,
+    /// Additional programs for `bosun doctor` to check inside the Codex sandbox.
+    pub codex_probe: BTreeSet<String>,
     /// `remote_allowlist`: owners or organisations whose repositories this identity may touch.
     pub remote_allowlist: BTreeSet<String>,
     /// `author_allowlist`: logins whose issue bodies and comments are inlined into prompts.
@@ -885,8 +890,8 @@ pub struct McpServer {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Budget {
-    /// `item_eqv`: per item; exceeding it kills the session and sends the item to Needs you.
-    /// Default `None`: no cap.
+    /// `item_eqv`: per item for providers with a transcript reader. Exceeding it kills the
+    /// session and sends the item to Needs you. Default `None`: no cap.
     pub item_eqv: Option<u64>,
     /// `item_wall_clock`: per item, the same. Default `None`.
     pub item_wall_clock: Option<Duration>,
@@ -988,6 +993,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     git_config: path(i.git_config),
                     ssh_key: path(i.ssh_key),
                     codex_home: path(i.codex_home),
+                    codex_probe: i.codex_probe,
                     remote_allowlist: i.remote_allowlist,
                     author_allowlist: i.author_allowlist,
                     presets: i.presets,

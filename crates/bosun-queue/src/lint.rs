@@ -82,6 +82,8 @@ pub enum Code {
     TailOfNonRunner,
     /// The card leans on an issue by number, which the session cannot read (warning).
     UnquotedReference(u64),
+    /// The card sets an eqv budget for a provider whose transcript usage is unavailable.
+    UnreadProviderBudget(String),
 }
 
 /// One problem found by [`lint`].
@@ -112,6 +114,11 @@ impl fmt::Display for Finding {
             Code::TwoPresets(a, b) => {
                 write!(f, "the labels `{a}` and `{b}` both name a preset; keep one")
             }
+            Code::UnreadProviderBudget(provider) => write!(
+                f,
+                "the `eqv` budget is not enforced because there is no transcript reader for \
+                 `{provider}`. The wall-clock cap still applies."
+            ),
             Code::QuietGrepUnderPipefail => f.write_str(
                 "the verdict sets `pipefail` and pipes into a quiet `grep`: `grep -q` exits at its \
                  first match, and the broken pipe of the command before it fails the verdict even \

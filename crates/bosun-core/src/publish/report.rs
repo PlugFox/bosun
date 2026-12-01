@@ -102,6 +102,8 @@ pub struct AttemptFacts {
     pub number: u32,
     /// Its state.
     pub state: AttemptState,
+    /// The provider's name when the daemon cannot count its transcript usage.
+    pub unread_provider: Option<String>,
     /// The preset its sessions ran with (#9): the card's preset label, else `medium`; `None`
     /// when no preset applied.
     pub preset: Option<String>,
@@ -376,6 +378,22 @@ fn facts_list(body: &mut String, facts: &ReportFacts) {
         );
     }
     let bill = &facts.bill;
+    // Mutant (`mutant_report_unread_cost_zero`): unread usage is shown as a measured zero.
+    if !bosun_mutant::mutant!("mutant_report_unread_cost_zero")
+        && let Some(provider) = facts
+            .attempts
+            .iter()
+            .find_map(|a| a.unread_provider.as_deref())
+    {
+        let _ = write!(
+            body,
+            "\n- Cost: {}; wall clock {}. The item eqv cap is not enforced for this provider. \
+             The wall-clock cap still applies.",
+            unread_cost(provider),
+            duration(bill.wall_clock_ms)
+        );
+        return;
+    }
     let _ = write!(
         body,
         "\n- Cost: eqv {}; tokens {} in, {} out, {} cache read, {} cache write; wall clock {}",
@@ -393,6 +411,13 @@ fn facts_list(body: &mut String, facts: &ReportFacts) {
             eqv(bill.eqv / f64::from(bill.commits))
         );
     }
+}
+
+fn unread_cost(provider: &str) -> String {
+    format!(
+        "not counted (no transcript reader for {})",
+        name(provider, ID_CAP)
+    )
 }
 
 /// `1 not-ready run`, `2 not-ready runs`.
@@ -422,7 +447,7 @@ fn attempts<'a>(
     let candidates = &attempts[attempts.len().saturating_sub(ATTEMPTS_MAX)..];
     let lines: Vec<String> = candidates
         .iter()
-        .map(|attempt| attempt_line(attempt, refusals))
+        .map(|attempt| attempt_line(attempt, refusals, attempts.len() > 1))
         .collect();
     let skipped_line = |skipped: usize| {
         if skipped > 0 {
@@ -459,7 +484,7 @@ fn attempts<'a>(
 }
 
 /// One attempt's line of the list, its leading line break included.
-fn attempt_line(attempt: &AttemptFacts, refusals: bool) -> String {
+fn attempt_line(attempt: &AttemptFacts, refusals: bool, show_cost: bool) -> String {
     let mut line = String::new();
     let body = &mut line;
     let _ = write!(
@@ -527,6 +552,9 @@ fn attempt_line(attempt: &AttemptFacts, refusals: bool) -> String {
     }
     if let Some(effort) = &attempt.effort {
         let _ = write!(body, "; effort {}", name(effort, ID_CAP));
+    }
+    if show_cost && let Some(provider) = &attempt.unread_provider {
+        let _ = write!(body, "; cost {}", unread_cost(provider));
     }
     if !attempt.sessions.is_empty() {
         let shown = &attempt.sessions[..attempt.sessions.len().min(SESSIONS_MAX)];

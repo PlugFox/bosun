@@ -86,11 +86,6 @@ impl Served {
             .collect()
     }
 
-    /// The names of [`Served::presets`].
-    pub(crate) fn preset_names(&self) -> std::collections::BTreeSet<String> {
-        self.presets.keys().cloned().collect()
-    }
-
     /// `[budget]` as in force now.
     pub(crate) fn budget(&self) -> Budget {
         self.budget

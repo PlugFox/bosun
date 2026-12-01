@@ -15,16 +15,18 @@
 //! ends the claim as a killed base verdict does. A claim that ends any other way than confirmed
 //! after the worktree was opened closes it again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bosun_config::{Config, Identity, Repo};
+use bosun_config::{Config, Identity, Preset, Repo};
 use bosun_core::ItemId;
 use bosun_git::{Base, Git, GitConfig};
 use bosun_queue::claim::other_claimants;
 use bosun_queue::lint::verdict_shell;
-use bosun_queue::{Card, Claim, Lint, LintContext, QueueError, ShellResolver, Snapshot};
+use bosun_queue::{
+    Card, Claim, Code, Finding, Lint, LintContext, QueueError, Severity, ShellResolver, Snapshot,
+};
 use bosun_runner::verdict::{Limits, Outcome, VerdictSpec};
 use bosun_store::{WorktreeKind, Write};
 use sha2::{Digest, Sha256};
@@ -60,28 +62,40 @@ pub(crate) fn hashes(config: &Config, repo: &str) -> Option<(String, String)> {
 
 /// The static lint of `card` (#5): programs resolve through the repository's verdict shell in
 /// its checkout; `blocked-by` targets must be on the board; `needs` names `resources`
-/// ([`super::lint_resources`]); at most one label names one of `presets`, the preset names of
-/// the repository's identity (#9).
+/// ([`super::lint_resources`]); at most one label names one of the identity's `presets` (#9).
 pub(crate) fn static_lint(
     card: &Card,
     repo: &Repo,
     on_board: &BTreeSet<u64>,
     resources: &BTreeSet<String>,
-    presets: &BTreeSet<String>,
+    presets: &BTreeMap<String, Preset>,
 ) -> Lint {
     let shell =
         verdict_shell(repo.verdict.shell.as_deref().map(Path::new)).unwrap_or_else(|| "sh".into());
     let resolver = ShellResolver::new(shell, &repo.path);
     let exists = |id: bosun_queue::ItemId| on_board.contains(&id.0);
-    bosun_queue::lint(
+    let names = presets.keys().cloned().collect();
+    let mut lint = bosun_queue::lint(
         card,
         &LintContext {
             resolver: &resolver,
             resources,
-            presets,
+            presets: &names,
             item_exists: &exists,
         },
-    )
+    );
+    if let Some(contract) = &lint.contract
+        && contract.budget.eqv.is_some()
+    {
+        let asked = super::session::session_asked(contract, &card.labels, presets, repo);
+        if !super::provider::reads_transcripts(&asked.provider) {
+            lint.findings.push(Finding {
+                severity: Severity::Warning,
+                code: Code::UnreadProviderBudget(asked.provider),
+            });
+        }
+    }
+    lint
 }
 
 /// Runs the claim of `card` for `item`; `key` is the claim effect's key, which keys the
@@ -154,7 +168,7 @@ pub(crate) async fn claim(
     let on_board = BTreeSet::from([card.id.0]);
     let (lint_card, lint_repo) = (card.clone(), repo.clone());
     let resources = super::lint_resources(repo, &shared.deps.leases.names());
-    let presets = shared.preset_names();
+    let presets = shared.presets.clone();
     let lint_span = shared.deps.timings.span(item, attempt, Step::Lint);
     let lint = blocking(move || {
         // The re-read card's blockers were checked against the whole board before the claim;

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_report_unread_cost_zero"
+breaks = "The report shows unread provider usage as zero"
+package = "bosun-core"
+test = "publish::report::tests::an_unread_providers_cost_is_not_counted"
+
+[[mutant]]
+name = "mutant_doctor_probe_tools_skipped"
+breaks = "The Codex sandbox probe checks startup only and skips every tool"
+package = "bosun-cli"
+test = "doctor::tests::the_sandbox_probe_reports_each_program"

@@ -111,6 +111,9 @@ pub struct AttemptView {
     /// The hash of the snapshot it ran from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_hash: Option<String>,
+    /// The provider's name when the daemon cannot count its transcript usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_provider: Option<String>,
     /// Its sessions, in order.
     pub sessions: Vec<SessionInfo>,
     /// Its verdict runs, in order.

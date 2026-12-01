@@ -871,6 +871,7 @@ pub(crate) async fn report_facts(
             AttemptFacts {
                 number,
                 state: row.attempt.state,
+                unread_provider: super::provider::unread_provider(&runs, row),
                 preset: row.preset.clone(),
                 model: models_of(number),
                 effort: row.effort.clone(),

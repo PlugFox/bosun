@@ -12,7 +12,7 @@ use bosun_api::{
     SessionTail, SnapshotView, TailParams, TransitionView, VerdictView, method,
 };
 use bosun_core::{ItemId, SpawnMode};
-use bosun_store::{AgentCallKind, RunRow, StoredItem};
+use bosun_store::{AgentCallKind, RunRow, StoredItem, VerdictRow};
 use serde_json::Value;
 
 use crate::api::{call, failed};
@@ -252,6 +252,7 @@ async fn detail(served: &Served, item: &StoredItem) -> Result<ItemDetail, ErrorO
                     state: a.attempt.state.as_str().to_owned(),
                     started_ms: a.started_ms,
                     ended_ms: a.ended_ms,
+                    unread_provider: crate::executor::provider::unread_provider(&runs, &a),
                     snapshot_hash: a.snapshot_hash,
                     sessions: runs
                         .iter()
@@ -261,17 +262,7 @@ async fn detail(served: &Served, item: &StoredItem) -> Result<ItemDetail, ErrorO
                     verdicts: verdicts
                         .iter()
                         .filter(|v| v.attempt == number)
-                        .map(|v| VerdictView {
-                            run: v.run,
-                            command: v.command.clone(),
-                            started_ms: v.started_ms,
-                            ended_ms: v.ended_ms,
-                            result: v
-                                .result
-                                .map(|r| crate::events::run_result_name(r).to_owned()),
-                            exit_code: v.exit_code,
-                            verdict_line: v.verdict_line.clone(),
-                        })
+                        .map(verdict_view)
                         .collect(),
                     refusal: a.refusal,
                 }
@@ -298,6 +289,20 @@ async fn detail(served: &Served, item: &StoredItem) -> Result<ItemDetail, ErrorO
             })
             .collect(),
     })
+}
+
+fn verdict_view(v: &VerdictRow) -> VerdictView {
+    VerdictView {
+        run: v.run,
+        command: v.command.clone(),
+        started_ms: v.started_ms,
+        ended_ms: v.ended_ms,
+        result: v
+            .result
+            .map(|r| crate::events::run_result_name(r).to_owned()),
+        exit_code: v.exit_code,
+        verdict_line: v.verdict_line.clone(),
+    }
 }
 
 /// The latest session of item `id`.

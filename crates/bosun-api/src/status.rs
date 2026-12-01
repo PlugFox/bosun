@@ -117,11 +117,11 @@ pub struct RepoOverview {
     pub repo: String,
     /// Its checkout as configured.
     pub path: String,
-    /// Its queue's kind: `local_file`, `projects_v2`, or `none` when it has no queue.
+    /// Its queue's kind: `local_file`, `projects_v2`, `board`, or `none` when it has no queue.
     pub queue: String,
     /// Where its queue is, as the daemon read it at start: the local file's path as
-    /// configured, or `<owner>/<number>` of a Projects v2 board; absent for no queue or
-    /// another kind. `bosun doctor` compares it with the configuration (#186).
+    /// configured, or `<owner>/<number>` of a Projects v2 board. The identity's own board
+    /// has no source. `bosun doctor` compares it with the configuration (#186).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_source: Option<String>,
     /// `working` while an item of the repository is in flight, else `idle`.

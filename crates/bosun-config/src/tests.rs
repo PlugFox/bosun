@@ -256,6 +256,51 @@ fn the_stage_1_keys_are_read() {
 }
 
 #[test]
+fn a_board_queue_is_read() {
+    let text = with_repo("queue = { kind = 'board' }\nmodel = 'opus'\n");
+    let config = parse(&text, &Local).unwrap();
+    assert_eq!(config.repos["bosun"].queue, Some(Queue::Board));
+    assert!(config.notices.is_empty(), "{:?}", config.notices);
+
+    let extra = text.replace("kind = 'board'", "kind = 'board', owner = 'someone'");
+    let config = parse(&extra, &Local).unwrap();
+    assert_eq!(config.repos["bosun"].queue, Some(Queue::Board));
+    assert_eq!(config.notices.len(), 1);
+    assert!(
+        config.notices[0]
+            .to_string()
+            .contains("`repo.bosun.queue.owner` is not read in this version; ignored")
+    );
+
+    let found = problems(&text.replace("'board'", "'jira'"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    for kind in ["local_file", "projects", "board"] {
+        assert!(found[0].contains(&format!("\"{kind}\"")), "{found:#?}");
+    }
+}
+
+#[test]
+fn the_board_kind_changes_the_hash() {
+    let hash = |queue: &str| {
+        parse(&with_repo(&format!("model = 'opus'\n{queue}")), &Local)
+            .unwrap()
+            .repo_hash("bosun")
+            .unwrap()
+    };
+    let board = hash("queue = { kind = 'board' }\n");
+    for other in [
+        String::new(),
+        format!(
+            "queue = {{ kind = 'local_file', file = '{}' }}\n",
+            abs("git/bosun/cards.toml")
+        ),
+        "queue = { kind = 'projects', owner = 'someone', number = 7 }\n".to_owned(),
+    ] {
+        assert_ne!(board, hash(&other), "{other:?}");
+    }
+}
+
+#[test]
 fn later_sections_and_keys_are_ignored_with_a_notice() {
     let text = format!(
         "[daemon]\nhttp_port = 8080\n\

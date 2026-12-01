@@ -30,7 +30,7 @@ pub struct QueueView {
 pub struct RepoQueue {
     /// Its name in the configuration.
     pub repo: String,
-    /// The queue's kind: `local_file`, `projects_v2`, or `none`.
+    /// The queue's kind: `local_file`, `projects_v2`, `board`, or `none`.
     pub queue: String,
     /// The hash of the board as read: the `hash` of the `queue_changed` event that announced
     /// it. Absent when the board could not be read.

@@ -31,9 +31,9 @@
 //!
 //! # The pace (#60, #106)
 //!
-//! [`Pace`] says when the board is read next. A local file is read every tick. A Projects v2
-//! board follows [`Pacer`]: every 30 s while an item is in flight or the last poll found a
-//! change, backing off to five minutes while the board stays idle.
+//! [`Pace`] says when the board is read next. A local file or the identity's own board is read
+//! every tick. A Projects v2 board follows [`Pacer`]: every 30 s while an item is in flight or
+//! the last poll found a change, backing off to five minutes while the board stays idle.
 //!
 //! The quota counts too ([`Queue::rate_limit`]): while less than [`RESERVE_PERCENT`] of it is
 //! left, the next read waits for the quota's reset (on the pace's clock, never more than an
@@ -53,8 +53,11 @@ use bosun_queue::{
     Card, Changes, Cursor, Draft, ItemId, LocalFile, Owned, ProjectsV2, Queue, QueueError,
     RateLimit,
 };
+use bosun_store::{Reader, Writer};
+use tokio::runtime::Handle;
 
 use super::identity;
+use super::own_board::OwnBoard;
 
 /// When the board is read next, on the loop's monotonic clock.
 #[derive(Debug, Clone)]
@@ -142,14 +145,21 @@ impl fmt::Debug for Board {
 }
 
 impl Board {
-    /// The board of `repo` in `config`: a local file, or a Projects v2 board connected on
-    /// first use. Nothing is read here. The error says why the repository has none this
-    /// version reads.
-    pub(crate) fn of(config: &Config, repo: &Repo) -> Result<Self, String> {
+    /// Binds the configured repository `name` to its queue. Pass the handles of its identity's
+    /// open store. An own board uses the current Tokio runtime for its store calls. No queue
+    /// is read here.
+    pub(crate) fn of(
+        config: &Config,
+        name: &str,
+        repo: &Repo,
+        store: Option<(&Reader, &Writer)>,
+    ) -> Result<Self, String> {
         let identity = config
             .identities
             .get(&repo.identity)
             .ok_or_else(|| format!("the identity {} is not configured", repo.identity))?;
+        let (reader, writer) =
+            store.ok_or_else(|| "the identity's store is not open".to_owned())?;
         let visibility = Arc::new(visibility(identity, repo));
         match &repo.queue {
             Some(QueueConfig::LocalFile { file }) => Ok(Self {
@@ -162,6 +172,19 @@ impl Board {
                 idle_backoff: true,
                 visibility,
             }),
+            // Mutant (`mutant_ownboard_not_bound`): fall through to the unknown kind.
+            Some(QueueConfig::Board) if !bosun_mutant::mutant!("mutant_ownboard_not_bound") => {
+                Ok(Self {
+                    queue: Arc::new(OwnBoard::new(
+                        reader.clone(),
+                        writer.clone(),
+                        name.to_owned(),
+                        Handle::current(),
+                    )),
+                    idle_backoff: false,
+                    visibility,
+                })
+            }
             Some(_) => Err("this queue kind is not read by this version".to_owned()),
             None => Err("the repository has no queue".to_owned()),
         }
@@ -404,9 +427,68 @@ fn origin_repository(path: &Path) -> Result<String, QueueError> {
 mod tests {
     use std::time::Duration;
 
+    use bosun_config::SystemProbe;
     use bosun_queue::projects_v2::{ACTIVE, IDLE_MAX};
+    use bosun_store::{CardActor, CardColumn, CardOrigin, NewCard, Store, Write};
 
-    use super::{Pace, Visibility, repository_of};
+    use super::{Board, Pace, Visibility, repository_of};
+
+    #[tokio::test]
+    async fn a_board_kind_is_bound_to_the_identitys_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display();
+        let database = dir.path().join("bosun.db");
+        let config = bosun_config::parse(
+            &format!(
+                "[identity.test]\nclaude_config_dir = '{path}'\ndatabase = '{}'\n\
+                 [repo.alpha]\npath = '{path}'\nidentity = 'test'\n\
+                 queue = {{ kind = 'board' }}\nmodel = 'opus'\n",
+                database.display()
+            ),
+            &SystemProbe::new(),
+        )
+        .unwrap();
+        let repo = &config.repos["alpha"];
+        assert_eq!(
+            Board::of(&config, "alpha", repo, None).unwrap_err(),
+            "the identity's store is not open"
+        );
+        let store = Store::open(database, bosun_store::Options::default())
+            .await
+            .unwrap();
+        store
+            .writer()
+            .write(vec![Write::CardCreated(NewCard {
+                key: "fixture:7".to_owned(),
+                id: Some(7),
+                repo: "alpha".to_owned(),
+                title: "From the identity's store".to_owned(),
+                body: String::new(),
+                column: CardColumn::Ready,
+                labels: Vec::new(),
+                origin: CardOrigin::Import,
+                origin_key: None,
+                actor: CardActor::User,
+                at_ms: 0,
+            })])
+            .await
+            .unwrap();
+        let board = Board::of(
+            &config,
+            "alpha",
+            repo,
+            Some((store.reader(), store.writer())),
+        )
+        .unwrap();
+        assert!(!board.idle_backoff);
+        let changes = crate::executor::blocking(move || board.queue.poll(None))
+            .await
+            .unwrap();
+        assert_eq!(changes.cards.len(), 1);
+        assert_eq!(changes.cards[0].id.0, 7);
+        assert_eq!(changes.cards[0].title, "From the identity's store");
+        store.close().await.unwrap();
+    }
 
     /// #111: the visibility is asked until GitHub answers, then kept; no answer is public.
     #[test]

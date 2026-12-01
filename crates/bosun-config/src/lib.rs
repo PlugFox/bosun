@@ -712,6 +712,8 @@ pub enum Queue {
         /// The project's number.
         number: u64,
     },
+    /// `kind = "board"`: cards in the identity's database.
+    Board,
 }
 
 /// `repo.<name>.verdict`.

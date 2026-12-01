@@ -1845,6 +1845,7 @@ fn queue_kind(queue: Option<&Queue>) -> &'static str {
     match queue {
         Some(Queue::LocalFile { .. }) => "local_file",
         Some(Queue::Projects { .. }) => "projects_v2",
+        Some(Queue::Board) => "board",
         Some(_) => "other",
         None => "none",
     }
@@ -1855,7 +1856,7 @@ fn queue_source(queue: Option<&Queue>) -> Option<String> {
     match queue {
         Some(Queue::LocalFile { file }) => Some(file.display().to_string()),
         Some(Queue::Projects { owner, number }) => Some(format!("{owner}/{number}")),
-        Some(_) | None => None,
+        Some(Queue::Board | _) | None => None,
     }
 }
 
@@ -2391,7 +2392,8 @@ mod tests {
              [identity.other]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\n\
              [repo.demo]\npath = '{}'\nidentity = 'test'\n\
              queue = {{ kind = 'local_file', file = '{}' }}\nmodel = 'opus'\n\n\
-             [repo.beta]\npath = '{}'\nidentity = 'test'\n",
+             [repo.beta]\npath = '{}'\nidentity = 'test'\n\
+             queue = {{ kind = 'board' }}\nmodel = 'opus'\n",
             d.join("claude").display(),
             d.join("test.db").display(),
             d.join("claude-other").display(),
@@ -2401,10 +2403,10 @@ mod tests {
             d.join("beta").display(),
         );
         let config = bosun_config::parse(&text, &NoProbe).unwrap();
-        let overview = |repo: &str, source: Option<String>| RepoOverview {
+        let overview = |repo: &str, queue: &str, source: Option<String>| RepoOverview {
             repo: repo.to_owned(),
             path: config.repos[repo].path.display().to_string(),
-            queue: queue_kind(config.repos[repo].queue.as_ref()).to_owned(),
+            queue: queue.to_owned(),
             queue_source: source,
             state: "idle".to_owned(),
             hold: None,
@@ -2415,10 +2417,10 @@ mod tests {
             priority: 0,
             slot: None,
         };
-        let moved = d.join("moved.toml").display().to_string();
+        let drift = overview("demo", "local_file", Some("moved.toml".to_owned()));
         let served = BTreeMap::from([
             ("other".to_owned(), Err(NOT_SERVED.to_owned())),
-            ("test".to_owned(), Ok(vec![overview("demo", Some(moved))])),
+            ("test".to_owned(), Ok(vec![drift])),
         ]);
         let checks = served_config(&config, &served);
         assert!(
@@ -2445,8 +2447,8 @@ mod tests {
             (
                 "test".to_owned(),
                 Ok(vec![
-                    overview("beta", None),
-                    overview("demo", Some(board.display().to_string())),
+                    overview("beta", "board", None),
+                    overview("demo", "local_file", Some(board.display().to_string())),
                 ]),
             ),
         ]);
@@ -2466,8 +2468,8 @@ mod tests {
         let only_test = BTreeMap::from([(
             "test".to_owned(),
             Ok(vec![
-                overview("beta", None),
-                overview("demo", Some(board.display().to_string())),
+                overview("beta", "board", None),
+                overview("demo", "local_file", Some(board.display().to_string())),
             ]),
         )]);
         let checks = served_config(&config, &only_test);

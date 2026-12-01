@@ -1,6 +1,6 @@
 //! The read methods and restart-item of #70 over a served state: two identities, each with a
 //! local-file board, their stores written as the loop writes them; and the same methods on a
-//! fake Projects v2 board (#111).
+//! fake Projects v2 board (#111) and on an own board (#300).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,10 @@ use bosun_api::rpc::code;
 use bosun_config::SystemProbe;
 use bosun_core::{Ctx, Event, Item, ItemId, SpawnMode, Stepped, step};
 use bosun_queue::{Card, Column, LocalFile, Queue};
-use bosun_store::{LimitWindow, NewItem, RunStart, Snapshot, WindowSource, Write};
+use bosun_store::{
+    CardActor, CardColumn, CardOrigin, LimitWindow, NewCard, NewItem, RunStart, Snapshot,
+    WindowSource, Write,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -60,6 +63,10 @@ impl World {
     }
 
     async fn with_config(extra: &str) -> Self {
+        Self::with_queue(extra, false).await
+    }
+
+    async fn with_queue(extra: &str, own_board: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let mut config = String::new();
@@ -67,17 +74,24 @@ impl World {
             let claude = d.join(identity).join("claude");
             std::fs::create_dir_all(claude.join("projects")).unwrap();
             std::fs::create_dir_all(d.join(repo)).unwrap();
+            let queue = if own_board {
+                "{ kind = 'board' }".to_owned()
+            } else {
+                format!(
+                    "{{ kind = 'local_file', file = '{}' }}",
+                    d.join(format!("{repo}.toml")).display()
+                )
+            };
             let _ = write!(
                 config,
                 "[identity.{identity}]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
                  author_allowlist = ['me']\n\n\
                  [repo.{repo}]\npath = '{}'\nidentity = '{identity}'\n\
-                 queue = {{ kind = 'local_file', file = '{}' }}\n\
+                 queue = {queue}\n\
                  model = 'opus'\n\n",
                 claude.display(),
                 d.join(identity).join("bosun.db").display(),
                 d.join(repo).display(),
-                d.join(format!("{repo}.toml")).display(),
             );
         }
         config.push_str(extra);
@@ -106,18 +120,20 @@ impl World {
             },
             dir,
         };
-        world.board(
-            "alpha",
-            &[
-                card(1, Column::Ready, Some("true"), "Good."),
-                card(2, Column::Ready, None, "No contract block."),
-                card(3, Column::InProgress, Some("true"), "In flight."),
-            ],
-        );
-        world.board(
-            "beta",
-            &[card(7, Column::Ready, Some("true"), "Beta's own.")],
-        );
+        if !own_board {
+            world.board(
+                "alpha",
+                &[
+                    card(1, Column::Ready, Some("true"), "Good."),
+                    card(2, Column::Ready, None, "No contract block."),
+                    card(3, Column::InProgress, Some("true"), "In flight."),
+                ],
+            );
+            world.board(
+                "beta",
+                &[card(7, Column::Ready, Some("true"), "Beta's own.")],
+            );
+        }
         world
     }
 
@@ -274,6 +290,46 @@ async fn a_queue_holds_only_the_identitys_repositories() {
     );
     let view = world.ok("queue.get", json!({"identity": "b"})).await;
     assert_eq!(repo_names(&view), ["beta"]);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn the_queue_view_names_the_board_kind() {
+    let world = World::with_queue("", true).await;
+    for (identity, id, column, title) in [
+        ("a", 1, CardColumn::Ready, "Ready to run"),
+        ("a", 2, CardColumn::Done, "Already finished"),
+        ("b", 1, CardColumn::Ready, "Another identity's card"),
+    ] {
+        world.state.identities[identity]
+            .store
+            .writer()
+            .write(vec![Write::CardCreated(NewCard {
+                key: format!("fixture:{id}"),
+                id: Some(id),
+                repo: "alpha".to_owned(),
+                title: title.to_owned(),
+                body: body(Some("true"), "A test card."),
+                column,
+                labels: Vec::new(),
+                origin: CardOrigin::Import,
+                origin_key: None,
+                actor: CardActor::User,
+                at_ms: T0,
+            })])
+            .await
+            .unwrap();
+    }
+
+    let view = world
+        .ok("queue.get", json!({"identity": "a", "repo": "alpha"}))
+        .await;
+    assert_eq!(view["repos"][0]["queue"], "board");
+    assert_eq!(card_of(&view, "Ready", 1)["title"], "Ready to run");
+    assert_eq!(card_of(&view, "Done", 2)["title"], "Already finished");
+    let overview = world.ok("status.overview", json!({"identity": "a"})).await;
+    assert_eq!(overview["repos"][0]["queue"], "board");
+    assert!(overview["repos"][0].get("queue_source").is_none());
     world.close().await;
 }
 

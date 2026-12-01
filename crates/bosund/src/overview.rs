@@ -27,18 +27,19 @@ pub(crate) fn queue_kind(queue: Option<&Queue>) -> &'static str {
     match queue {
         Some(Queue::LocalFile { .. }) => "local_file",
         Some(Queue::Projects { .. }) => "projects_v2",
+        Some(Queue::Board) => "board",
         Some(_) => "other",
         None => "none",
     }
 }
 
 /// Where a repository's queue is: the local file's path as configured, or `<owner>/<number>`
-/// of a Projects v2 board; `None` for no queue or another kind.
+/// of a Projects v2 board.
 pub(crate) fn queue_source(queue: Option<&Queue>) -> Option<String> {
     match queue {
         Some(Queue::LocalFile { file }) => Some(file.display().to_string()),
         Some(Queue::Projects { owner, number }) => Some(format!("{owner}/{number}")),
-        Some(_) | None => None,
+        Some(Queue::Board | _) | None => None,
     }
 }
 

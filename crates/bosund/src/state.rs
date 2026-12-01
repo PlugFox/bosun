@@ -451,7 +451,15 @@ pub(crate) async fn open(
             .collect::<Vec<_>>();
         let boards: BTreeMap<String, Result<executor::board::Board, String>> = repos
             .iter()
-            .map(|(name, repo)| (name.clone(), executor::board::Board::of(config, repo)))
+            .map(|(name, repo)| {
+                let board = executor::board::Board::of(
+                    config,
+                    name,
+                    repo,
+                    Some((store.reader(), store.writer())),
+                );
+                (name.clone(), board)
+            })
             .collect();
         // One set of the identity's repositories, which the API, the commit reader and heat
         // read at each use (#10).

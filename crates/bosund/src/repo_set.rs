@@ -136,7 +136,12 @@ mod tests {
             "{missing:?}"
         );
 
-        let board = crate::executor::board::Board::of(&with_beta, &beta_repo);
+        let board = crate::executor::board::Board::of(
+            &with_beta,
+            "beta",
+            &beta_repo,
+            Some((served.store.reader(), served.store.writer())),
+        );
         let beta_key = beta_repo.key.clone();
         served.repos.insert("beta", beta_repo, board);
         let evaluated = served

@@ -568,7 +568,7 @@ impl Reader<'_> {
         let Some(kind_item) = table.get("kind") else {
             self.problem(
                 at,
-                format!("`{what}` has no `kind`; it is \"local_file\" or \"projects\""),
+                format!("`{what}` has no `kind`; it is \"local_file\", \"projects\", or \"board\""),
             );
             return None;
         };
@@ -606,12 +606,15 @@ impl Reader<'_> {
                     number: number?,
                 })
             }
+            // Mutant (`mutant_config_board_kind_unread`): the own board is an unknown kind.
+            "board" if !bosun_mutant::mutant!("mutant_config_board_kind_unread") => {
+                Some(Queue::Board)
+            }
             other => {
                 self.problem(
                     kind_at,
                     format!(
-                        "`{what}.kind` is {other:?}; it is \"local_file\" or \"projects\" \
-                         (a Projects v2 board)"
+                        "`{what}.kind` is {other:?}; it is \"local_file\", \"projects\", or \"board\""
                     ),
                 );
                 None

@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_config_board_kind_unread"
+breaks = "The board kind is refused as unknown"
+package = "bosun-config"
+test = "tests::a_board_queue_is_read"
+
+[[mutant]]
+name = "mutant_ownboard_not_bound"
+breaks = "Board::of refuses the board kind"
+package = "bosund"
+test = "executor::board::tests::a_board_kind_is_bound_to_the_identitys_store"
+
+[[mutant]]
+name = "mutant_ownboard_project_dropped"
+breaks = "OwnBoard drops column projections"
+package = "bosund"
+test = "executor::tests::own_board::a_card_on_the_own_board_runs_to_done"
+
+[[mutant]]
+name = "mutant_ownboard_journal_inlines_anyone"
+breaks = "OwnBoard identifies every unkeyed comment as the operator's"
+package = "bosund"
+test = "executor::tests::own_board::the_users_journal_comment_is_in_the_snapshot_and_a_strangers_is_not"

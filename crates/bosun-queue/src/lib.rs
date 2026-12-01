@@ -55,6 +55,10 @@ pub use projects_v2::ProjectsV2;
 pub use queue::{Changes, Cursor, Gone, Queue, QueueError, RateLimit, RateLimited};
 pub use snapshot::Snapshot;
 
+/// The identity's own board uses this author for the operator's journal comments. A GitHub
+/// login cannot contain a colon, and the local file is the user's own.
+pub const OPERATOR_AUTHOR: &str = "bosun:operator";
+
 /// Lowercase hex of `bytes`.
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;

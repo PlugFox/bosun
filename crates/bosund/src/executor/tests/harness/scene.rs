@@ -3,9 +3,12 @@
 use bosun_queue::ProjectsV2;
 use bosun_queue::projects_v2::fake::FakeItem;
 use bosun_queue::projects_v2::{Binding, ProjectRef};
-use bosun_store::{Options as StoreOptions, Store};
+use bosun_store::{CardActor, CardOrigin, NewCard, Options as StoreOptions, Store, Write};
+use tokio::runtime::Handle;
+use tokio::task::block_in_place;
 
 use super::super::*;
+use crate::executor::own_board::{OwnBoard, store_column};
 
 /// Where a scene lives: a temporary directory it owns, or one a parent test process owns (the
 /// child daemon of the crash tests, #68).
@@ -53,8 +56,10 @@ pub(crate) struct Scene {
     /// The control state of #67, and the loop's events.
     pub(crate) control: crate::control::Control,
     pub(crate) events: Events,
-    /// The fake GitHub of a scene on a Projects v2 board; `None` on the local file.
+    /// The fake GitHub of a scene on a Projects v2 board.
     pub(crate) projects: Option<Arc<FakeGitHub>>,
+    /// Whether the scene uses the identity's database as its board.
+    own_board: bool,
     /// Whether [`LOGIN`] is on the identity's author allowlist (#106).
     pub(crate) login_listed: bool,
     /// Worktree mode (#8): `repo.demo.worktree` with its root at `<scene>/wt`; `false`: stage 1.
@@ -168,6 +173,14 @@ impl Scene {
     /// The configuration file's text, with `protected` as the policy's list.
     pub(crate) fn config_text(&self, protected: &str) -> String {
         let d = self.dir.path();
+        let queue = if self.own_board {
+            "{ kind = 'board' }".to_owned()
+        } else {
+            format!(
+                "{{ kind = 'local_file', file = '{}' }}",
+                self.board.display()
+            )
+        };
         format!(
             "[identity.test]\n\
              claude_config_dir = '{claude}'\n\
@@ -181,7 +194,7 @@ impl Scene {
              [repo.{name}]\n\
              path = '{repo}'\n\
              identity = 'test'\n\
-             queue = {{ kind = 'local_file', file = '{board}' }}\n\
+             queue = {queue}\n\
              model = 'opus'\n\
              verdict = {{ timeout = '60s' }}\n\
              build_dirs = ['target']\n\
@@ -198,7 +211,6 @@ impl Scene {
             gh = d.join("gh").display(),
             gitconfig = self.gitconfig.display(),
             repo = self.repo.display(),
-            board = self.board.display(),
             worktree = self.worktree_line(),
             authors = self
                 .authors()
@@ -232,6 +244,14 @@ impl Scene {
 
     pub(crate) async fn new() -> Self {
         Self::on(None).await
+    }
+
+    /// A scene whose board is in its own store. Use a multi-thread Tokio runtime.
+    pub(crate) async fn on_own_board() -> Self {
+        let mut scene = Self::new().await;
+        scene.own_board = true;
+        std::fs::write(&scene.config_path, scene.config_text("'docs/frozen'")).unwrap();
+        scene
     }
 
     /// A scene in worktree mode (#8): the same configuration plus `repo.demo.worktree`, its
@@ -348,6 +368,7 @@ impl Scene {
             control,
             events: Events::new("test", EventOptions::default()),
             projects,
+            own_board: false,
             login_listed: true,
             worktrees: false,
             setup: None,
@@ -420,10 +441,34 @@ impl Scene {
         .unwrap();
     }
 
-    /// The board holds `cards`, in this order: the local file rewritten (atomically, as an
-    /// editor that saves atomically does: the loop polls it meanwhile), or the fake's issues
-    /// edited (only what changed moves their `updatedAt`) and its project's items set.
+    /// Put `cards` on the board in this order. Rewrite the local file atomically, update the
+    /// fake project's issues and items, or seed the own board with explicit ids. In an own-board
+    /// scene, subsequent edits use the store directly.
     pub(crate) fn write_board(&self, cards: &[Card]) {
+        if self.own_board {
+            let at_ms = self.clock.wall_ms();
+            let writes = cards
+                .iter()
+                .map(|card| {
+                    Write::CardCreated(NewCard {
+                        key: format!("fixture:{}", card.id.0),
+                        id: Some(card.id.0),
+                        repo: self.name.clone(),
+                        title: card.title.clone(),
+                        body: card.body.clone(),
+                        column: store_column(card.column),
+                        labels: card.labels.clone(),
+                        origin: CardOrigin::Import,
+                        origin_key: None,
+                        actor: CardActor::User,
+                        at_ms,
+                    })
+                })
+                .collect();
+            block_in_place(|| Handle::current().block_on(self.store.writer().write(writes)))
+                .unwrap();
+            return;
+        }
         let Some(fake) = &self.projects else {
             let temp = self.board.with_extension("toml.saving");
             std::fs::write(&temp, LocalFile::render(cards)).unwrap();
@@ -476,6 +521,9 @@ impl Scene {
     }
 
     pub(crate) fn cards(&self) -> Vec<Card> {
+        if self.own_board {
+            return block_in_place(|| self.queue().poll(None).unwrap().cards);
+        }
         match &self.projects {
             None => LocalFile::new(&self.board).poll(None).unwrap().cards,
             Some(fake) => {
@@ -489,7 +537,7 @@ impl Scene {
     }
 
     /// The repository's visibility: the fake's answer for a Projects v2 scene (private unless
-    /// a scenario makes it public); a local-file scene has no GitHub to ask, so it is public.
+    /// a scenario makes it public); scenes on local boards count as public.
     pub(crate) fn visibility(&self) -> board::Visibility {
         match &self.projects {
             None => board::Visibility::fixed(true),
@@ -503,8 +551,16 @@ impl Scene {
         }
     }
 
-    /// The loop's board: the local file, or the fake connected at the loop's first poll.
+    /// The loop's board. The fake connects at the loop's first poll.
     pub(crate) fn queue(&self) -> board::Shared {
+        if self.own_board {
+            return Arc::new(OwnBoard::new(
+                self.store.reader().clone(),
+                self.store.writer().clone(),
+                self.name.clone(),
+                Handle::current(),
+            ));
+        }
         match &self.projects {
             None => Arc::new(LocalFile::new(&self.board)),
             Some(fake) => {

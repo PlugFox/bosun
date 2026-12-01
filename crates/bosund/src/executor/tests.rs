@@ -39,6 +39,7 @@ mod leases;
 mod lfs;
 mod moved;
 mod notify;
+mod own_board;
 mod presets;
 mod priority;
 mod probes;

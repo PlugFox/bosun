@@ -25,7 +25,8 @@ use bosun_git::{Base, Git, GitConfig};
 use bosun_queue::claim::other_claimants;
 use bosun_queue::lint::verdict_shell;
 use bosun_queue::{
-    Card, Claim, Code, Finding, Lint, LintContext, QueueError, Severity, ShellResolver, Snapshot,
+    Card, Claim, Code, Finding, Lint, LintContext, OPERATOR_AUTHOR, QueueError, Severity,
+    ShellResolver, Snapshot,
 };
 use bosun_runner::verdict::{Limits, Outcome, VerdictSpec};
 use bosun_store::{WorktreeKind, Write};
@@ -152,14 +153,15 @@ pub(crate) async fn claim(
         }
     }
 
-    // Only text by logins on the author allowlist is inlined, never the daemon's (#2).
+    // Inline the operator's journal and comments by logins on the author allowlist (#2).
     let allowed: BTreeSet<String> = identity
         .author_allowlist
         .iter()
         .map(|a| a.to_ascii_lowercase())
         .collect();
     let snapshot = match Snapshot::take(&card, |c| {
-        c.key.is_none() && allowed.contains(&c.author.to_ascii_lowercase())
+        c.key.is_none()
+            && (c.author == OPERATOR_AUTHOR || allowed.contains(&c.author.to_ascii_lowercase()))
     }) {
         Ok(snapshot) => snapshot,
         Err(errors) => {

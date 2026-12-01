@@ -2,10 +2,9 @@
 //! lint of one card.
 //!
 //! The board is read through the backend the loop reads (#111: the repository's
-//! [`crate::executor::board::Board`], a local file re-read whole or the Projects v2 board the
-//! loop connected), so the answer is the board now, not the loop's last poll. Only the
-//! repositories of the identity the request names are read (#2, rule 4): their boards and their
-//! items live in that identity's configuration and store only.
+//! [`crate::executor::board::Board`]), so the answer is the board now, not the loop's last poll.
+//! Only the repositories of the identity the request names are read (#2, rule 4): their boards
+//! and their items live in that identity's configuration and store only.
 //!
 //! The lint is the loop's static lint ([`static_lint`]): programs resolve through the
 //! repository's verdict shell in its checkout, and `blocked-by` targets must be on the board.
@@ -18,7 +17,7 @@ use bosun_api::{
     CardView, ColumnView, LintFinding, LintResult, Method, QueueView, RepoQueue, method,
 };
 use bosun_config::Repo;
-use bosun_queue::{Card, Column, Lint, Severity, Snapshot};
+use bosun_queue::{Card, Column, Lint, OPERATOR_AUTHOR, Severity, Snapshot};
 use bosun_store::StoredItem;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -261,12 +260,13 @@ fn edit_pending(served: &Served, card: &Card, item: &StoredItem) -> bool {
     let Some(stored) = item.snapshot_hash.as_deref().filter(|_| owned) else {
         return false;
     };
-    // The comments the claim inlines: by a login of the allowlist, never the daemon's (#2).
+    // The claim inlines the operator's journal and comments by logins on the allowlist (#2).
     let now = Snapshot::take(card, |c| {
         c.key.is_none()
-            && served
-                .author_allowlist
-                .contains(&c.author.to_ascii_lowercase())
+            && (c.author == OPERATOR_AUTHOR
+                || served
+                    .author_allowlist
+                    .contains(&c.author.to_ascii_lowercase()))
     });
     now.map_or(true, |snapshot| snapshot.hash != stored)
 }

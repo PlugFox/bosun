@@ -82,6 +82,9 @@ protected = ["tests/harness", "tools/gate.sh", "clippy.toml"]
 push = false
 ```
 
+With `queue = { kind = "board" }`, the cards are in the identity's database and are managed
+with `bosun card`.
+
 - `policy.protected`: the freeze list. An entry with no `/` matches that name at any depth; an
   entry with a `/` matches that path and everything under it; there are no wildcards. Paths are
   relative to the repository and `/`-separated. `.gitignore` is always protected. If an item's

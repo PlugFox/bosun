@@ -182,6 +182,7 @@ fn repo(canon: &mut Canon, repo: &Repo) {
         None => canon.str("none"),
         Some(Queue::LocalFile { file }) => canon.str("local_file").path(file),
         Some(Queue::Projects { owner, number }) => canon.str("projects").str(owner).u64(*number),
+        Some(Queue::Board) => canon.str("board"),
     };
     canon.opt_str(repo.model.as_deref());
     canon

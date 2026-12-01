@@ -1,5 +1,5 @@
-//! The repositories' loops (#62, #10): one per repository with a queue, a local file (#62) or a
-//! Projects v2 board (#99).
+//! The repositories' loops (#62, #10): one per repository with a queue, a local file (#62),
+//! a Projects v2 board (#99), or the identity's own board (#300).
 //!
 //! A loop is started from what its identity serves: the repository's board in
 //! [`Served::repos`] (the one the API reads and writes, #111, never built again), the
@@ -409,7 +409,12 @@ impl Loops {
         let board = match served.repos.snapshot().boards.get(name) {
             // Mutant (`mutant_loops_board_rebuilt`): the loop builds a board of its own.
             Some(Ok(_)) if bosun_mutant::mutant!("mutant_loops_board_rebuilt") => {
-                match executor::board::Board::of(&self.config.borrow(), repo) {
+                match executor::board::Board::of(
+                    &self.config.borrow(),
+                    name,
+                    repo,
+                    Some((served.store.reader(), served.store.writer())),
+                ) {
                     Ok(board) => board,
                     Err(_) => return false,
                 }
@@ -612,7 +617,12 @@ impl Loops {
             }
         }
         // The identities as served, not as edited: an identity's edit waits for a restart.
-        let board = executor::board::Board::of(&that, repo);
+        let board = executor::board::Board::of(
+            &that,
+            name,
+            repo,
+            Some((served.store.reader(), served.store.writer())),
+        );
         served.repos.insert(name, repo.clone(), board);
         let commits = served.commits.clone();
         let scanned = name.to_owned();

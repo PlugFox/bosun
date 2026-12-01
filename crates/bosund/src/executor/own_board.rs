@@ -11,7 +11,8 @@ use std::{future::Future, io, sync::mpsc};
 
 use bosun_queue::marker;
 use bosun_queue::{
-    Card, Changes, Column, Comment, Cursor, Draft, ItemId, Owned, Queue, QueueError,
+    Card, Changes, Column, Comment, Cursor, Draft, ItemId, OPERATOR_AUTHOR, Owned, Queue,
+    QueueError,
 };
 use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Reader, Write, Writer};
 use tokio::runtime::Handle;
@@ -121,6 +122,10 @@ impl Queue for OwnBoard {
     }
 
     fn project(&self, item: ItemId, state: Owned, note: Option<&str>) -> Result<(), QueueError> {
+        // Mutant (`mutant_ownboard_project_dropped`): column changes are never written.
+        if bosun_mutant::mutant!("mutant_ownboard_project_dropped") {
+            return Ok(());
+        }
         self.write(
             item,
             Write::CardMoved {
@@ -217,7 +222,7 @@ fn marked_body(key: &str, body: &str) -> Result<String, QueueError> {
     Ok(marker::embed(key, body))
 }
 
-fn store_column(column: Column) -> CardColumn {
+pub(super) fn store_column(column: Column) -> CardColumn {
     match column {
         Column::Backlog => CardColumn::Backlog,
         Column::Ready => CardColumn::Ready,
@@ -249,12 +254,22 @@ fn queue_card(row: CardRow) -> Card {
             .comments
             .into_iter()
             .map(|row| {
+                // Mutant (`mutant_ownboard_journal_inlines_anyone`): every unkeyed comment
+                // appears to come from the operator.
+                let author = if row.author == "user"
+                    || (row.key.is_none()
+                        && bosun_mutant::mutant!("mutant_ownboard_journal_inlines_anyone"))
+                {
+                    OPERATOR_AUTHOR.to_owned()
+                } else {
+                    row.author
+                };
                 let body = match &row.key {
                     Some(key) => marker::without(key, &row.body).to_owned(),
                     None => row.body,
                 };
                 Comment {
-                    author: row.author,
+                    author,
                     key: row.key,
                     body,
                 }

@@ -4935,11 +4935,11 @@
           "type": "integer"
         },
         "queue": {
-          "description": "Its queue's kind: `local_file`, `projects_v2`, or `none` when it has no queue.",
+          "description": "Its queue's kind: `local_file`, `projects_v2`, `board`, or `none` when it has no queue.",
           "type": "string"
         },
         "queue_source": {
-          "description": "Where its queue is, as the daemon read it at start: the local file's path as\nconfigured, or `<owner>/<number>` of a Projects v2 board; absent for no queue or\nanother kind. `bosun doctor` compares it with the configuration (#186).",
+          "description": "Where its queue is, as the daemon read it at start: the local file's path as\nconfigured, or `<owner>/<number>` of a Projects v2 board. The identity's own board\nhas no source. `bosun doctor` compares it with the configuration (#186).",
           "type": [
             "string",
             "null"
@@ -5008,7 +5008,7 @@
           ]
         },
         "queue": {
-          "description": "The queue's kind: `local_file`, `projects_v2`, or `none`.",
+          "description": "The queue's kind: `local_file`, `projects_v2`, `board`, or `none`.",
           "type": "string"
         },
         "repo": {

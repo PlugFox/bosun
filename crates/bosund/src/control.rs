@@ -153,7 +153,7 @@ pub(crate) fn hold_name(hold: Hold) -> &'static str {
 pub(crate) struct Reserve {
     /// The share of the window, in percent, that runs may not consume, as configured.
     pub(crate) share_pct: u8,
-    /// The kind of the window the figure is of; `None` while no window's size is learned.
+    /// The kind of the window the figure is of; `None` while no window is known.
     pub(crate) kind: Option<String>,
     /// The learned size of the window, in eqv; `None`: unknown.
     pub(crate) size_eqv: Option<u64>,
@@ -161,7 +161,20 @@ pub(crate) struct Reserve {
     pub(crate) used_eqv: u64,
     /// What runs may reach: the size less the share.
     pub(crate) limit_eqv: u64,
+    /// The figure for a window whose used share the provider reported.
+    pub(crate) reported: Option<Reported>,
     /// The reserve holds the account's repositories.
+    pub(crate) held: bool,
+}
+
+/// One reported window's reserve check, with shares in basis points.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Reported {
+    pub(crate) window_minutes: u32,
+    pub(crate) used_bp: u32,
+    pub(crate) limit_bp: u32,
+    pub(crate) reset_ms: Option<i64>,
+    pub(crate) observed_ms: i64,
     pub(crate) held: bool,
 }
 
@@ -905,6 +918,7 @@ mod tests {
             size_eqv: Some(1000),
             used_eqv: 850,
             limit_eqv: 800,
+            reported: None,
             held: true,
         };
         assert!(control.set_reserve("me", "claude", Some(held.clone())));

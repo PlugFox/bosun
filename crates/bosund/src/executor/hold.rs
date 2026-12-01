@@ -9,8 +9,8 @@
 //! - Every few ticks ([`Watch::due`]) the loop reads the store: the interactive sessions in the
 //!   repository's checkout (the automatic pause), the identity's eqv since local midnight (the
 //!   daily cap, less the reserve), and the item's own eqv and active wall-clock time against its
-//!   effective caps, and the account's window spend against its reserve
-//!   (`super::reserve`). An item over a cap is killed and goes to Needs you; the
+//!   effective caps, and the account's window spend against its reserve, learned for Claude
+//!   and reported for Codex (`super::reserve`). An item over a cap is killed and goes to Needs you; the
 //!   figure is the `budget_exceeded` event, the daemon's log, and the item's note, which its
 //!   Needs-you comment and sticky report show (#111).
 //! - A window limit is the account's (identity and provider, #10, #2 rule 3): a session that

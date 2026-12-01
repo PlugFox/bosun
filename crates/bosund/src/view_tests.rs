@@ -788,9 +788,31 @@ async fn the_overview_shows_an_accounts_reserve_to_its_own_identity_only() {
         size_eqv: Some(10_000_000),
         used_eqv: 8_500_000,
         limit_eqv: 8_000_000,
+        reported: None,
         held: true,
     };
     world.state.control.set_reserve("a", "claude", Some(held));
+    let now = crate::overview::now_ms();
+    let reported = crate::control::Reserve {
+        share_pct: 20,
+        kind: Some("10080m".to_owned()),
+        size_eqv: None,
+        used_eqv: 0,
+        limit_eqv: 0,
+        held: true,
+        reported: Some(crate::control::Reported {
+            window_minutes: 10_080,
+            used_bp: 8_312,
+            limit_bp: 8_000,
+            reset_ms: Some(now + 3_600_000),
+            observed_ms: now,
+            held: true,
+        }),
+    };
+    world
+        .state
+        .control
+        .set_reserve("a", "codex", Some(reported));
 
     let overview = world.ok("status.overview", json!({"identity": "a"})).await;
     assert_eq!(
@@ -804,6 +826,22 @@ async fn the_overview_shows_an_accounts_reserve_to_its_own_identity_only() {
                 "used_eqv": "8500000",
                 "limit_eqv": "8000000",
                 "held": true,
+            },
+        }, {
+            "provider": "codex",
+            "reserve": {
+                "share_pct": 20,
+                "kind": "10080m",
+                "used_eqv": "0",
+                "limit_eqv": "0",
+                "held": true,
+                "reported": {
+                    "window_minutes": 10080,
+                    "used_pct": 83.12,
+                    "limit_pct": 80,
+                    "reset_ms": now + 3_600_000,
+                    "observed_ms": now,
+                },
             },
         }]),
         "{overview}"

@@ -6,7 +6,7 @@
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     AccountLimit, CurrentItem, LastVerdict, LimitWindowView, Method, Overview, RepoOverview,
-    ReserveView, SessionSlots, StreamStatus, Wide, method,
+    ReportedReserve, ReserveView, SessionSlots, StreamStatus, Wide, method,
 };
 use bosun_config::Queue;
 use bosun_store::StoredItem;
@@ -207,6 +207,13 @@ async fn accounts(
                 size_eqv: r.size_eqv.map(Wide),
                 used_eqv: Wide(r.used_eqv),
                 limit_eqv: Wide(r.limit_eqv),
+                reported: r.reported.map(|r| ReportedReserve {
+                    window_minutes: r.window_minutes,
+                    used_pct: f64::from(r.used_bp) / 100.0,
+                    limit_pct: r.limit_bp / 100,
+                    reset_ms: r.reset_ms,
+                    observed_ms: r.observed_ms,
+                }),
                 held: r.held,
             });
     }

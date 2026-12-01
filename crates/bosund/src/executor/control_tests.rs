@@ -3,9 +3,10 @@
 
 use bosun_api::EventFilter;
 use bosun_api::rpc::code;
-use bosun_core::{Message, Origin, Tokens, Usage, WindowKey};
+use bosun_core::{LimitSample, Message, Origin, Tokens, Usage, WindowKey};
 use bosun_store::{Repo as StoreRepo, SourceFile, Write};
 
+use super::providers::with_codex;
 use super::*;
 use crate::events::{Batch, Subscriber};
 
@@ -621,6 +622,74 @@ async fn a_spent_reserve_holds_runs_and_counts_interactive_work() {
         scene.control.hold("test", "demo", scene.clock.wall_ms()),
         None
     );
+}
+
+/// A reported Codex reserve holds only Codex claims until a new sample frees the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reported_codex_reserve_holds_codex_cards_and_no_claude_card() {
+    let mut scene = Scene::with_worktrees(None).await;
+    scene.config_more = "[identity.test.budget]\nreserve = '20%'\n".to_owned();
+    with_codex(&mut scene, true);
+    let mut codex = card(1, "Codex", "test -f one.txt", "Item one.");
+    codex.labels.push("fast".to_owned());
+    scene.write_board(&[codex, card(2, "Claude", "test -f two.txt", "Item two.")]);
+    scene.script(1, &["commit one.txt one".to_owned()]);
+    scene.script(2, &["commit two.txt two".to_owned()]);
+
+    let now = scene.clock.wall_ms();
+    let reset = now + 3_600_000;
+    let sample = LimitSample {
+        provider: "codex".to_owned(),
+        bucket: "codex".to_owned(),
+        window_minutes: 10_080,
+        used_bp: 8_500,
+        reset_ms: Some(reset),
+        observed_ms: now,
+    };
+    let writer = scene.store.writer();
+    writer
+        .write(vec![Write::LimitSample(sample.clone())])
+        .await
+        .unwrap();
+    let mut events = scene.subscribe("budget_exceeded");
+    let (task, watcher) = scene.start(None);
+
+    let limit = Duration::from_secs(60);
+    wait_for("Claude to finish while Codex waits", limit, async || {
+        terminal(scene.state(2).await) || !scene.runs(1).await.is_empty()
+    })
+    .await;
+    assert!(
+        scene.runs(1).await.is_empty(),
+        "Codex must wait for its reserve"
+    );
+    assert!(
+        scene
+            .cards()
+            .iter()
+            .any(|card| card.id.0 == 1 && card.column == Column::Ready)
+    );
+    assert_eq!(scene.state(2).await, Some(State::Done(Outcome::Pass)));
+    assert_eq!(scene.runs(2).await[0].provider, "claude");
+    let figures = bodies(&mut events);
+    assert_eq!(figures.len(), 1, "{figures:?}");
+    assert_eq!(figures[0]["cap"], "window_reserve_reported");
+    assert_eq!(figures[0]["used"], "85");
+    assert_eq!(figures[0]["limit"], "80");
+    assert_eq!(figures[0]["until_ms"], reset);
+
+    writer
+        .write(vec![Write::LimitSample(LimitSample {
+            used_bp: 1_000,
+            observed_ms: scene.clock.wall_ms(),
+            ..sample
+        })])
+        .await
+        .unwrap();
+    assert_eq!(ended(&scene, 1, limit).await, State::Done(Outcome::Pass));
+    task.abort();
+    watcher.abort();
+    assert_eq!(scene.runs(1).await[0].provider, "codex");
 }
 
 /// The daily-cap scene, started at `start_minutes` past local midnight: 1.6 M eqv of

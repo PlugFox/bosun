@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_loop_reserve_reported_ignores_share"
+breaks = "Holds a reported window only when its used share reaches 100 percent."
+package = "bosund"
+test = "executor::reserve::tests::a_reported_window_holds_once_its_used_share_reaches_the_limit"
+
+[[mutant]]
+name = "mutant_loop_reserve_stale_sample_holds"
+breaks = "Keeps a reported sample in force after its reset."
+package = "bosund"
+test = "executor::reserve::tests::a_window_past_its_reset_holds_nothing"
+
+[[mutant]]
+name = "mutant_loop_reserve_reported_under_claude"
+breaks = "Writes the Codex reserve under the Claude provider."
+package = "bosund"
+test = "executor::tests::control::a_reported_codex_reserve_holds_codex_cards_and_no_claude_card"

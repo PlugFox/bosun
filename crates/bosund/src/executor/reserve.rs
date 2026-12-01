@@ -1,51 +1,44 @@
 //! The account's reserve (#10, #2): the share of a provider window that runs leave for
 //! interactive work.
 //!
-//! `[identity.<name>.budget] reserve = "20%"` keeps 20 % of each of the identity's accounts'
-//! windows (one account per provider; only the default provider's, [`PROVIDER`], is learned now:
-//! the windows of another arrive with its runner, #299) out of the runs' reach. The rules:
+//! `[identity.<name>.budget] reserve = "20%"` keeps 20 % of each account window for interactive
+//! work. Each loop of the identity reads the same store and writes one figure per account
+//! (identity and provider) to [`crate::control::Control`]. A held reserve blocks new claims and
+//! sessions for that account across the identity's repositories.
 //!
-//! - **A window's length** is its kind's ([`length_ms`]): `five_hour` 5 h, `seven_day` 7 d. Any
-//!   other kind has no length, and so no size.
-//! - **The size is learned.** The provider says nothing of a window's size, so bosun measures
-//!   it: for each kind with a length, the stored `limit_window` row of the provider with the
-//!   latest reset among those of the last [`LEARN_SPAN`] (whatever its reset: an open window at
-//!   its limit has spent its size as well). Its span runs from the window's start (a window of
-//!   fixed length starts its length before its reset) to the moment the provider refused a
-//!   session (the row's `start_ms`). The size is the eqv of every session of the account in the
-//!   span, run and interactive, rounded down ([`learn`]). An empty span or a size of 0 is no
-//!   size. Its label is `learned`: the reset is the provider's (`reported`), the size bosun's own
-//!   measure.
-//! - **The current window** of a kind starts at the later of `now - length` and the latest
-//!   stored reset of that kind at or before now ([`current_from`]). With a reset inside the last
-//!   length it is exact (the next window started with the first message after the reset);
-//!   without one it is the trailing length, which can only over-count: the window in force
-//!   started within it.
-//! - **The check** ([`judge`]): runs may use `size * (100 - share) / 100`; the used figure is the
-//!   eqv of every session of the account in the current window, run and interactive, since
-//!   interactive use spends the same window and the reserve exists so that runs do not starve
-//!   it. Held when used reaches the limit. With several kinds learned the reserve holds when any
-//!   of them holds; the figure kept is the held kind's, else the one nearest its limit
-//!   ([`figure`]).
-//! - **An unknown size** holds nothing: until a window's size is learned, the configured day
-//!   budget (`[budget] daily_eqv` less `reserve_eqv`, the loop's daily cap) is the limit. The
-//!   daily cap stays independent of the reserve once a size is learned.
+//! - **Learned (Claude).** For `five_hour` (5 h) and `seven_day` (7 d), [`learn`] uses the
+//!   stored window with the latest reset in the last [`LEARN_SPAN`], including a window still at
+//!   its limit. Its size is the eqv of run and interactive sessions from `reset - length` to
+//!   the refusal (`start_ms`), rounded down. An empty span or zero spend gives an unknown size
+//!   and holds nothing. The current window starts at the later of `now - length` and the last
+//!   reset at or before now ([`current_from`]). The trailing length can over-count when the
+//!   actual start is unknown. [`judge`] holds when current spend reaches
+//!   `size * (100 - share) / 100`; [`figure`] shows a held window or the one nearest its limit.
+//!   The hold lifts as spend leaves the window or the window resets. The event has no deadline
+//!   because the loop does not know when that will happen.
+//! - **Reported (Codex).** [`judge_reported`] holds when any current sample reaches
+//!   `100 - share` percent, across all buckets until the bucket-to-model mapping is known. The
+//!   figure shows the held window with the latest reset, or the fullest window when none holds.
+//!   A sample lapses at its reported reset, or one window length after observation if no reset
+//!   was reported. The hold lifts when no sample in force reaches the limit. The sample is only
+//!   as fresh as the identity's last Codex turn here: it cannot see use of the account elsewhere
+//!   since the last rollout line on this machine. Status shows the sample's age.
+//! - The daily cap (`[budget] daily_eqv` less `reserve_eqv`) applies independently.
 //! - **During a session** (#10's live check): the check runs at every usage read of the loop,
 //!   a session in flight included. A held reserve does not kill the session in flight: it
 //!   finishes its attempt (its verdict runs), as under the daily cap, and the next session or
 //!   claim parks (`ParkReason::Limit`). Killing it would lose the attempt's work, and its
 //!   overshoot is bounded by the item's eqv cap. Interactive work is never limited by bosun.
-//! - Every loop of the identity reads the same database and writes the same figure to
-//!   [`crate::control::Control`], which holds every repository of the identity while it holds.
-//!   The hold lifts by itself once the spend leaves the window or the window resets; bosun
-//!   cannot date that, so the `budget_exceeded` event carries no `until_ms`.
 
 use bosun_api::{EventBody, Wide};
+use bosun_core::LimitSample;
 use bosun_store::{LimitWindow, Spend};
 
 use super::hold::whole;
-use super::{DEFAULT_PROVIDER as PROVIDER, Loop};
-use crate::control::Reserve;
+use super::{DEFAULT_PROVIDER as CLAUDE, Loop};
+use crate::control::{Reported, Reserve};
+
+const CODEX: &str = "codex";
 
 /// How far back a window at its limit teaches a size: 30 days.
 pub(super) const LEARN_SPAN: i64 = 30 * 86_400_000;
@@ -137,6 +130,40 @@ pub(super) fn judge(size_eqv: u64, spend: &Spend, share_pct: u8) -> (u64, u64, b
     (used, limit, used >= limit)
 }
 
+/// Whether a reported window has yet to reset, using its length when the reset is unknown.
+fn in_force(sample: &LimitSample, now_ms: i64) -> bool {
+    if let Some(reset) = sample.reset_ms {
+        // Mutant (`mutant_loop_reserve_stale_sample_holds`): a reported reset never expires.
+        return bosun_mutant::mutant!("mutant_loop_reserve_stale_sample_holds") || reset > now_ms;
+    }
+    sample
+        .observed_ms
+        .saturating_add(i64::from(sample.window_minutes) * 60_000)
+        > now_ms
+}
+
+/// The held window with the latest reported reset, or the fullest current window.
+fn judge_reported(samples: &[LimitSample], share_pct: u8, now_ms: i64) -> Option<Reported> {
+    // Mutant (`mutant_loop_reserve_reported_ignores_share`): runs may use the entire window.
+    let limit_bp = if bosun_mutant::mutant!("mutant_loop_reserve_reported_ignores_share") {
+        10_000
+    } else {
+        u32::from(100 - share_pct.min(100)) * 100
+    };
+    samples
+        .iter()
+        .filter(|sample| in_force(sample, now_ms))
+        .map(|sample| Reported {
+            window_minutes: sample.window_minutes,
+            used_bp: sample.used_bp,
+            limit_bp,
+            reset_ms: sample.reset_ms,
+            observed_ms: sample.observed_ms,
+            held: sample.used_bp >= limit_bp,
+        })
+        .max_by_key(|r| (r.held, if r.held { r.reset_ms } else { None }, r.used_bp))
+}
+
 /// One learned window's check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Judged {
@@ -164,6 +191,7 @@ pub(super) fn figure(share_pct: u8, judged: &[Judged]) -> Reserve {
             size_eqv: Some(j.size_eqv),
             used_eqv: j.used_eqv,
             limit_eqv: j.limit_eqv,
+            reported: None,
             held: j.held,
         },
         None => Reserve {
@@ -172,6 +200,7 @@ pub(super) fn figure(share_pct: u8, judged: &[Judged]) -> Reserve {
             size_eqv: None,
             used_eqv: 0,
             limit_eqv: 0,
+            reported: None,
             // Mutant (`mutant_loop_reserve_unknown_size_holds`): an unknown size holds.
             held: bosun_mutant::mutant!("mutant_loop_reserve_unknown_size_holds"),
         },
@@ -179,19 +208,32 @@ pub(super) fn figure(share_pct: u8, judged: &[Judged]) -> Reserve {
 }
 
 impl Loop {
-    /// The account's reserve at `now`: learns the windows' sizes, checks the current windows'
-    /// spend and writes the figure; logs and publishes when whether it holds changed. A read
-    /// error leaves the figure as it was.
-    pub(super) async fn reserve(&mut self, now: i64) {
+    /// Checks each of the identity's accounts and writes its reserve figure at `now`.
+    pub(super) async fn reserve(&self, now: i64) {
         let Some(identity) = self.identity_name() else {
             return;
         };
         let config = self.config();
         let control = &self.shared.deps.control;
-        let Some(share) = config.identities.get(&identity).and_then(|i| i.reserve_pct) else {
-            control.set_reserve(&identity, PROVIDER, None);
+        let Some((share, has_codex)) = config
+            .identities
+            .get(&identity)
+            .and_then(|i| i.reserve_pct.map(|share| (share, i.codex_home.is_some())))
+        else {
+            control.set_reserve(&identity, CLAUDE, None);
+            control.set_reserve(&identity, CODEX, None);
             return;
         };
+        self.reserve_learned(&identity, share, now).await;
+        if has_codex {
+            self.reserve_reported(&identity, share, now).await;
+        } else {
+            control.set_reserve(&identity, CODEX, None);
+        }
+    }
+
+    /// Checks Claude's learned windows. A read error leaves the previous figure in place.
+    async fn reserve_learned(&self, identity: &str, share: u8, now: i64) {
         let figure = match self.judge_windows(share, now).await {
             Ok(judged) => figure(share, &judged),
             Err(e) => {
@@ -201,7 +243,7 @@ impl Loop {
             }
         };
         let control = &self.shared.deps.control;
-        if !control.set_reserve(&identity, PROVIDER, Some(figure.clone())) {
+        if !control.set_reserve(identity, CLAUDE, Some(figure.clone())) {
             return;
         }
         let kind = figure.kind.as_deref().unwrap_or("unknown");
@@ -228,22 +270,76 @@ impl Loop {
         }
     }
 
-    /// The check of every window of [`PROVIDER`] whose size is learned.
+    /// Checks Codex's reported windows. A read error leaves the previous figure in place.
+    async fn reserve_reported(&self, identity: &str, share: u8, now: i64) {
+        let samples = match self.shared.deps.reader.limit_samples(CODEX).await {
+            Ok(samples) => samples,
+            Err(e) => {
+                self.shared.trouble(format!(
+                    "the reserve's Codex limit samples cannot be read: {e}"
+                ));
+                return;
+            }
+        };
+        let reported = judge_reported(&samples, share, now);
+        let figure = Reserve {
+            share_pct: share,
+            kind: reported.as_ref().map(|r| format!("{}m", r.window_minutes)),
+            size_eqv: None,
+            used_eqv: 0,
+            limit_eqv: 0,
+            held: reported.as_ref().is_some_and(|r| r.held),
+            reported,
+        };
+        let control = &self.shared.deps.control;
+        // Mutant (`mutant_loop_reserve_reported_under_claude`): the figure holds Claude cards.
+        let provider = if bosun_mutant::mutant!("mutant_loop_reserve_reported_under_claude") {
+            CLAUDE
+        } else {
+            CODEX
+        };
+        if !control.set_reserve(identity, provider, Some(figure.clone())) {
+            return;
+        }
+        if let Some(r) = figure.reported.filter(|r| r.held) {
+            let used = r.used_bp / 100;
+            let limit = r.limit_bp / 100;
+            let minutes = r.window_minutes;
+            crate::log::log!(
+                "bosund: identity {identity}: codex reported {used}% used of the {minutes}m \
+                 window (runs stop at {limit}%, {share}% kept for interactive work); nothing \
+                 new starts until it frees"
+            );
+            self.shared.publish(EventBody::BudgetExceeded {
+                cap: "window_reserve_reported".to_owned(),
+                item: None,
+                used: Wide(u64::from(used)),
+                limit: Wide(u64::from(limit)),
+                until_ms: r.reset_ms,
+            });
+        } else {
+            crate::log::log!(
+                "bosund: identity {identity}: the codex reserve is free again; the queue goes on"
+            );
+        }
+    }
+
+    /// The check of every Claude window whose size is learned.
     async fn judge_windows(&self, share: u8, now: i64) -> Result<Vec<Judged>, bosun_store::Error> {
         let reader = &self.shared.deps.reader;
         let windows = reader.limit_windows(now - LEARN_SPAN).await?;
         let mut judged = Vec::new();
-        for span in learn(&windows, PROVIDER, now) {
+        for span in learn(&windows, CLAUDE, now) {
             if span.from_ms >= span.to_ms {
                 continue;
             }
-            let spent = reader.spend(PROVIDER, span.from_ms, span.to_ms).await?;
+            let spent = reader.spend(CLAUDE, span.from_ms, span.to_ms).await?;
             let size = whole(spent.run.tokens() + spent.interactive.tokens());
             if size == 0 {
                 continue;
             }
-            let from = current_from(&windows, PROVIDER, &span.kind, span.length_ms, now);
-            let current = reader.spend(PROVIDER, from, now.saturating_add(1)).await?;
+            let from = current_from(&windows, CLAUDE, &span.kind, span.length_ms, now);
+            let current = reader.spend(CLAUDE, from, now.saturating_add(1)).await?;
             let (used_eqv, limit_eqv, held) = judge(size, &current, share);
             judged.push(Judged {
                 kind: span.kind,
@@ -275,6 +371,68 @@ mod tests {
             reset_ms,
             source: WindowSource::Reported,
         }
+    }
+
+    fn sample(window_minutes: u32, used_bp: u32, reset_ms: Option<i64>) -> LimitSample {
+        LimitSample {
+            provider: CODEX.to_owned(),
+            bucket: "codex".to_owned(),
+            window_minutes,
+            used_bp,
+            reset_ms,
+            observed_ms: NOW,
+        }
+    }
+
+    #[test]
+    fn a_reported_window_holds_once_its_used_share_reaches_the_limit() {
+        let reset = Some(NOW + H);
+        let free = judge_reported(&[sample(300, 7_999, reset)], 20, NOW).unwrap();
+        assert_eq!(
+            (free.used_bp, free.limit_bp, free.held),
+            (7_999, 8_000, false)
+        );
+        let held = judge_reported(&[sample(300, 8_000, reset)], 20, NOW).unwrap();
+        assert_eq!(
+            (held.used_bp, held.limit_bp, held.held),
+            (8_000, 8_000, true)
+        );
+    }
+
+    #[test]
+    fn a_window_past_its_reset_holds_nothing() {
+        let samples = [sample(300, 8_500, Some(NOW + H))];
+        assert!(judge_reported(&samples, 20, NOW + H - 1).unwrap().held);
+        assert_eq!(judge_reported(&samples, 20, NOW + H), None);
+        assert_eq!(judge_reported(&samples, 20, NOW + H + 1), None);
+    }
+
+    #[test]
+    fn a_sample_without_a_reset_lapses_with_its_window() {
+        let samples = [sample(300, 8_500, None)];
+        assert!(judge_reported(&samples, 20, NOW + 5 * H - 1).unwrap().held);
+        assert_eq!(judge_reported(&samples, 20, NOW + 5 * H), None);
+    }
+
+    #[test]
+    fn of_several_windows_the_held_one_is_the_figure() {
+        let mut samples = [
+            sample(300, 3_000, Some(NOW + H)),
+            LimitSample {
+                bucket: "another-bucket".to_owned(),
+                ..sample(10_080, 8_500, Some(NOW + 24 * H))
+            },
+        ];
+        let held = judge_reported(&samples, 20, NOW).unwrap();
+        assert_eq!((held.window_minutes, held.held), (10_080, true));
+
+        samples[0].used_bp = 9_000;
+        assert_eq!(judge_reported(&samples, 20, NOW).unwrap(), held);
+
+        samples[0].used_bp = 7_000;
+        samples[1].used_bp = 6_000;
+        let free = judge_reported(&samples, 20, NOW).unwrap();
+        assert_eq!((free.window_minutes, free.held), (300, false));
     }
 
     fn eqv(tokens: u64) -> Eqv {
@@ -422,6 +580,7 @@ mod tests {
                 size_eqv: None,
                 used_eqv: 0,
                 limit_eqv: 0,
+                reported: None,
                 held: false,
             }
         );

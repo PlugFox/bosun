@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::Wide;
 
 /// Result of `status.overview`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Overview {
     pub identity: String,
     pub daemon_version: String,
@@ -21,8 +21,8 @@ pub struct Overview {
     /// The daily cap parks the identity's queue until this time (local midnight).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_cap_until_ms: Option<i64>,
-    /// The identity's accounts (one per provider) with a known limit window or a limit hold
-    /// in force (#10); absent when none. Only this identity's own accounts (#2).
+    /// The identity's accounts (one per provider) with a known limit window, a limit hold in
+    /// force, or a reserve (#10); absent when none. Only this identity's own accounts (#2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<AccountLimit>,
     /// The identity's session slots (#10): how many items of its repositories may be in
@@ -57,10 +57,10 @@ pub struct StreamStatus {
     pub subscribers: u64,
 }
 
-/// An account of the identity (one provider) with a known limit window or a limit hold (#10).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// An account of the identity (one provider) with a limit window, a limit hold, or a reserve.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AccountLimit {
-    /// The runner's provider: `claude`.
+    /// The runner's provider, such as `claude` or `codex`.
     pub provider: String,
     /// The window limit holds every repository of the identity that runs this provider until
     /// this time; absent when it holds nothing.
@@ -77,24 +77,43 @@ pub struct AccountLimit {
 
 /// The reserve of an account (#10): runs stop once every session of the account has used the
 /// window's size less the share.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ReserveView {
     /// The share of the window, in percent, that runs may not consume, as configured.
     pub share_pct: u8,
-    /// The kind of the window the figure is of (`five_hour`, `seven_day`); absent while no
-    /// window's size is learned.
+    /// The kind of the window the figure is of (`five_hour`, `seven_day`, or e.g. `300m`);
+    /// absent while no window is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// The window's size in eqv, learned by bosun from the spend between a window's start and
-    /// the provider's refusal; absent: not learned yet, and the daily cap is the limit.
+    /// the provider's refusal; present once learned for Claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_eqv: Option<Wide>,
-    /// The eqv of every session of the account (run and interactive) in the current window.
+    /// The eqv of every session of the account in a learned window, otherwise 0.
     pub used_eqv: Wide,
     /// What runs may reach: the size less the share; 0 while the size is not learned.
     pub limit_eqv: Wide,
+    /// The current figure for a window whose used share Codex reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<ReportedReserve>,
     /// The reserve holds every repository of the identity that runs this provider.
     pub held: bool,
+}
+
+/// A reserve figure based on the provider's reported used share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReportedReserve {
+    /// The length of the window, in minutes.
+    pub window_minutes: u32,
+    /// The used share in percent, to two decimal places.
+    pub used_pct: f64,
+    /// The percentage of the window that runs may use.
+    pub limit_pct: u32,
+    /// The time at which the window resets, if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_ms: Option<i64>,
+    /// The time of the rollout line that reported the used share.
+    pub observed_ms: i64,
 }
 
 /// A provider window seen at its limit (#10).

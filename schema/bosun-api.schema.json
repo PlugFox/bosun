@@ -28,7 +28,7 @@
       "type": "object"
     },
     "AccountLimit": {
-      "description": "An account of the identity (one provider) with a known limit window or a limit hold (#10).",
+      "description": "An account of the identity (one provider) with a limit window, a limit hold, or a reserve.",
       "properties": {
         "held_until_ms": {
           "description": "The window limit holds every repository of the identity that runs this provider until\nthis time; absent when it holds nothing.",
@@ -39,7 +39,7 @@
           ]
         },
         "provider": {
-          "description": "The runner's provider: `claude`.",
+          "description": "The runner's provider, such as `claude` or `codex`.",
           "type": "string"
         },
         "reserve": {
@@ -4722,7 +4722,7 @@
       "description": "Result of `status.overview`.",
       "properties": {
         "accounts": {
-          "description": "The identity's accounts (one per provider) with a known limit window or a limit hold\nin force (#10); absent when none. Only this identity's own accounts (#2).",
+          "description": "The identity's accounts (one per provider) with a known limit window, a limit hold in\nforce, or a reserve (#10); absent when none. Only this identity's own accounts (#2).",
           "items": {
             "$ref": "#/$defs/AccountLimit"
           },
@@ -5933,6 +5933,48 @@
       ],
       "type": "object"
     },
+    "ReportedReserve": {
+      "description": "A reserve figure based on the provider's reported used share.",
+      "properties": {
+        "limit_pct": {
+          "description": "The percentage of the window that runs may use.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "observed_ms": {
+          "description": "The time of the rollout line that reported the used share.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "reset_ms": {
+          "description": "The time at which the window resets, if reported.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "used_pct": {
+          "description": "The used share in percent, to two decimal places.",
+          "format": "double",
+          "type": "number"
+        },
+        "window_minutes": {
+          "description": "The length of the window, in minutes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "window_minutes",
+        "used_pct",
+        "limit_pct",
+        "observed_ms"
+      ],
+      "type": "object"
+    },
     "ReserveView": {
       "description": "The reserve of an account (#10): runs stop once every session of the account has used the\nwindow's size less the share.",
       "properties": {
@@ -5941,7 +5983,7 @@
           "type": "boolean"
         },
         "kind": {
-          "description": "The kind of the window the figure is of (`five_hour`, `seven_day`); absent while no\nwindow's size is learned.",
+          "description": "The kind of the window the figure is of (`five_hour`, `seven_day`, or e.g. `300m`);\nabsent while no window is known.",
           "type": [
             "string",
             "null"
@@ -5950,6 +5992,17 @@
         "limit_eqv": {
           "$ref": "#/$defs/Wide",
           "description": "What runs may reach: the size less the share; 0 while the size is not learned."
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportedReserve"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The current figure for a window whose used share Codex reported."
         },
         "share_pct": {
           "description": "The share of the window, in percent, that runs may not consume, as configured.",
@@ -5967,11 +6020,11 @@
               "type": "null"
             }
           ],
-          "description": "The window's size in eqv, learned by bosun from the spend between a window's start and\nthe provider's refusal; absent: not learned yet, and the daily cap is the limit."
+          "description": "The window's size in eqv, learned by bosun from the spend between a window's start and\nthe provider's refusal; present once learned for Claude."
         },
         "used_eqv": {
           "$ref": "#/$defs/Wide",
-          "description": "The eqv of every session of the account (run and interactive) in the current window."
+          "description": "The eqv of every session of the account in a learned window, otherwise 0."
         }
       },
       "required": [

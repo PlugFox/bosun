@@ -121,7 +121,7 @@ pub(crate) async fn status(global: &Global) -> Result<String, Failure> {
 }
 
 /// The identity's accounts with their window limits (#10).
-fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
+fn render_accounts(accounts: &[bosun_api::AccountLimit], now_ms: i64, out: &mut String) {
     for account in accounts {
         if bosun_mutant::mutant!("mutant_cli_status_window_unshown") {
             // Mutant (`mutant_cli_status_window_unshown`): no account line is printed.
@@ -144,7 +144,7 @@ fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
         if let Some(r) = &account.reserve
             && !bosun_mutant::mutant!("mutant_cli_status_reserve_unshown")
         {
-            render_reserve(r, out);
+            render_reserve(r, &account.provider, now_ms, out);
         }
         for w in &account.windows {
             let _ = writeln!(
@@ -159,9 +159,35 @@ fn render_accounts(accounts: &[bosun_api::AccountLimit], out: &mut String) {
     }
 }
 
-/// An account's reserve (#10): its share, and once the window's size is learned, the spend of
-/// every session against what runs may use.
-fn render_reserve(r: &bosun_api::ReserveView, out: &mut String) {
+/// An account's reserve (#10): its share and the reported or learned use of its window.
+fn render_reserve(r: &bosun_api::ReserveView, provider: &str, now_ms: i64, out: &mut String) {
+    if let Some(reported) = &r.reported {
+        let age = now_ms.saturating_sub(reported.observed_ms).max(0) / 60_000;
+        let reset = reported.reset_ms.map_or_else(
+            || "reset unknown".to_owned(),
+            |reset| format!("resets {}", time::format(reset)),
+        );
+        let runs = match (r.held, reported.reset_ms) {
+            (true, Some(_)) => "runs wait until it resets",
+            (true, None) => "runs wait until it frees",
+            (false, _) => "runs go on",
+        };
+        let _ = writeln!(
+            out,
+            "  reserve {}% of the {}m window: {:.2}% used as {provider} reported {age} min ago \
+             (runs stop at {}%), {reset}; {runs}",
+            r.share_pct, reported.window_minutes, reported.used_pct, reported.limit_pct,
+        );
+        return;
+    }
+    if provider == "codex" {
+        let _ = writeln!(
+            out,
+            "  reserve {}%: codex has reported no window yet; nothing is held",
+            r.share_pct
+        );
+        return;
+    }
     match (&r.kind, r.size_eqv) {
         (Some(kind), Some(size)) => {
             let _ = writeln!(
@@ -210,7 +236,7 @@ fn render_status(o: &Overview, out: &mut String) {
             time::format(until)
         );
     }
-    render_accounts(&o.accounts, out);
+    render_accounts(&o.accounts, o.now_ms, out);
     // The identity's session slots (#10).
     // Mutant (`mutant_cli_status_slots_unshown`): the line is not printed.
     if let Some(slots) = &o.sessions
@@ -1213,6 +1239,73 @@ waits on demo#1 (needs_you)
             out.contains(
                 "  reserve 20%: the window's size is not learned yet; the daily cap is the limit\n"
             ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_reported_reserve_reads_as_a_share_with_its_age() {
+        let reset_ms = 3_600_000;
+        let render = |reserve: serde_json::Value| {
+            let overview: Overview = serde_json::from_value(serde_json::json!({
+                "identity": "personal",
+                "daemon_version": "0.0.0",
+                "started_ms": 0,
+                "now_ms": 780_000,
+                "killed": false,
+                "paused": false,
+                "accounts": [{"provider": "codex", "reserve": reserve}],
+                "events": {"epoch": "1-1", "head": 0, "subscribers": 0},
+                "repos": [],
+            }))
+            .unwrap();
+            let mut out = String::new();
+            render_status(&overview, &mut out);
+            out
+        };
+        let mut reserve = serde_json::json!({
+            "share_pct": 20,
+            "kind": "10080m",
+            "used_eqv": "0",
+            "limit_eqv": "0",
+            "held": true,
+            "reported": {
+                "window_minutes": 10080,
+                "used_pct": 83.0,
+                "limit_pct": 80,
+                "reset_ms": reset_ms,
+                "observed_ms": 60_000,
+            },
+        });
+        let reset = time::format(reset_ms);
+        let out = render(reserve.clone());
+        assert!(
+            out.contains(&format!(
+                "  reserve 20% of the 10080m window: 83.00% used as codex reported 12 min ago \
+             (runs stop at 80%), resets {reset}; runs wait until it resets\n"
+            )),
+            "{out}"
+        );
+
+        reserve["reported"]["used_pct"] = 7.99.into();
+        reserve["held"] = false.into();
+        let out = render(reserve);
+        assert!(
+            out.contains(&format!(
+                "  reserve 20% of the 10080m window: 7.99% used as codex reported 12 min ago \
+             (runs stop at 80%), resets {reset}; runs go on\n"
+            )),
+            "{out}"
+        );
+
+        let out = render(serde_json::json!({
+            "share_pct": 20,
+            "used_eqv": "0",
+            "limit_eqv": "0",
+            "held": false,
+        }));
+        assert!(
+            out.contains("  reserve 20%: codex has reported no window yet; nothing is held\n"),
             "{out}"
         );
     }

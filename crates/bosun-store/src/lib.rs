@@ -11,6 +11,9 @@
 //! - The loop's tables (#7, #57): items, snapshots, attempts, run sessions, verdict runs, the
 //!   transition log and the outbox. A transition is written under its idempotence key in one
 //!   transaction with the item it produced and its board writes, so a replay is a no-op.
+//! - The identity's board (#300, #322): cards with one id counter and rank order across
+//!   repositories, an append-only event history, and a journal with durable comment keys
+//!   ([`CardRow`], [`CardEventRow`], [`CardCommentRow`]).
 //! - Stage 2's tables (#8): worktrees, session shims and their output offsets, the history of
 //!   lease waits (the live leases are the daemon's, E15) and landings. Every write is keyed, so
 //!   a replay stores nothing new.
@@ -48,6 +51,7 @@
 
 mod activity;
 mod annotation;
+mod cards;
 mod device;
 mod error;
 mod heat;
@@ -63,6 +67,10 @@ mod writer;
 
 pub use activity::RecentSession;
 pub use annotation::AnnotationRow;
+pub use cards::{
+    CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardOrigin, CardRow,
+    NewCard,
+};
 pub use device::{DeviceSample, DeviceState};
 pub use error::Error;
 pub use heat::{ERROR_CAP as HEAT_ERROR_CAP, HeatEvaluationRow};

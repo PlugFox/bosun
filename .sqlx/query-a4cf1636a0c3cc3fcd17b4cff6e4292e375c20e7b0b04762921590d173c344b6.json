@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE card_comment SET removed_ms = ?, updated_ms = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a4cf1636a0c3cc3fcd17b4cff6e4292e375c20e7b0b04762921590d173c344b6"
+}

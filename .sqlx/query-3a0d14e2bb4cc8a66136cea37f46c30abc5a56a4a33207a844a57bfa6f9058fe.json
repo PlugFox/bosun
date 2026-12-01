@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE card SET archived_ms = ?, updated_ms = ?\n         WHERE id = ? AND (archived_ms IS NOT NULL) <> ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3a0d14e2bb4cc8a66136cea37f46c30abc5a56a4a33207a844a57bfa6f9058fe"
+}

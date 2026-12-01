@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO card_event (card_id, kind, actor, detail_json, at_ms)\n             VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "5f8f48eebce30d55b475ec74af2b68512254c1fd8a6ed6d0b1a8a06edb7bac1d"
+}

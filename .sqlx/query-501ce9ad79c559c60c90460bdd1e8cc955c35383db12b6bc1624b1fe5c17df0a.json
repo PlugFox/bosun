@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE card SET title = coalesce(?, title), body = coalesce(?, body),\n                           labels_json = coalesce(?, labels_json), repo = coalesce(?, repo),\n                           revision = revision + ?, updated_ms = ?\n           WHERE id = ? RETURNING revision AS \"revision!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "revision!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card",
+            "name": "revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "501ce9ad79c559c60c90460bdd1e8cc955c35383db12b6bc1624b1fe5c17df0a"
+}

@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, card_id, author, comment_key, body, created_ms, updated_ms, removed_ms, recreated\n         FROM card_comment\n         WHERE removed_ms IS NULL AND card_id IN (SELECT value FROM json_each(?))\n         ORDER BY card_id, created_ms, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "card_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "card_id"
+          }
+        }
+      },
+      {
+        "name": "author",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "author"
+          }
+        }
+      },
+      {
+        "name": "comment_key",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "comment_key"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "created_ms",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "created_ms"
+          }
+        }
+      },
+      {
+        "name": "updated_ms",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "updated_ms"
+          }
+        }
+      },
+      {
+        "name": "removed_ms",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "removed_ms"
+          }
+        }
+      },
+      {
+        "name": "recreated",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "recreated"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "2def85e8444d9dea1113f16622777bda7e6aed314c7f73c3f66efa3417f4712d"
+}

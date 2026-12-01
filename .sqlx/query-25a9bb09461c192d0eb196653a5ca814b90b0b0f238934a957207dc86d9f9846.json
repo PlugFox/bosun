@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO card_comment (card_id, author, comment_key, body, created_ms, updated_ms)\n             VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "25a9bb09461c192d0eb196653a5ca814b90b0b0f238934a957207dc86d9f9846"
+}

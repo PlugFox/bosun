@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO card (id, card_key, repo, title, body, column_name, rank, labels_json,\n                            origin, origin_key, created_ms, updated_ms)\n           VALUES (?, CASE WHEN ? THEN lower(hex(randomblob(16))) ELSE ? END, ?, ?, ?, ?,\n                   (SELECT coalesce(max(rank), 0) + 1 FROM card), ?, ?, ?, ?, ?)\n           ON CONFLICT (id) DO UPDATE SET card_key = excluded.card_key, repo = excluded.repo,\n               title = excluded.title, body = excluded.body, column_name = excluded.column_name,\n               rank = excluded.rank, labels_json = excluded.labels_json, note = NULL,\n               origin = excluded.origin, origin_key = excluded.origin_key, revision = 1,\n               closed_ms = NULL, archived_ms = NULL, created_ms = excluded.created_ms,\n               updated_ms = excluded.updated_ms\n           WHERE ?\n           RETURNING id AS \"id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 13
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0c42ca9fc1335fc74f1ced5238970dc7327f7549924fe2463e5310e038a1c4d5"
+}

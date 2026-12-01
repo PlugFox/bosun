@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, body, removed_ms, recreated FROM card_comment\n         WHERE card_id = ? AND comment_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "removed_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "removed_ms"
+          }
+        }
+      },
+      {
+        "name": "recreated",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "recreated"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "cc2fac1b7e49f373111367117a7180026bdc75fae2c3ff2f8dc0fddd9b78d9bc"
+}

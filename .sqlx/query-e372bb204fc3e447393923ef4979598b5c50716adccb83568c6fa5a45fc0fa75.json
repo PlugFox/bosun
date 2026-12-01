@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE card_comment SET body = ?, updated_ms = ?, removed_ms = NULL,\n                                     recreated = recreated + ?,\n                                     created_ms = CASE WHEN ? THEN ? ELSE created_ms END\n             WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "e372bb204fc3e447393923ef4979598b5c50716adccb83568c6fa5a45fc0fa75"
+}

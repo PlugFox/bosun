@@ -1,0 +1,863 @@
+//! The identity's board (#300, #322, migration 39).
+//!
+//! Cards are shown as C-12, with one increasing id counter per identity. An import keeps its
+//! explicit id if it is free and raises the counter when needed. A creation key makes retries
+//! no-ops, and a separate, unique origin key identifies a daemon proposal or follow-up. Read a
+//! creation back with [`Reader::card_by_key`].
+//!
+//! A card stores its title, the body including its fenced `bosun` block, fixed board column,
+//! daemon note, labels, origin and lifecycle timestamps. Its repository is the configuration
+//! name, empty only for a Backlog inbox card. New cards go below every card of the identity.
+//! Ranking puts a card before another or at the bottom and renumbers all ranks in the same
+//! transaction, across repositories, columns and archived cards.
+//!
+//! Each change and its append-only event are part of the writer's transaction. Events record
+//! the actor, UTC millisecond time and details of the change. Title and body edits increment
+//! the revision once. An unchanged edit writes nothing, and a same-column move updates only
+//! the note. Closing and archiving are independent and reversible. A write that names a
+//! missing card is refused.
+//!
+//! The journal keeps removed comments as tombstones. A plain keyed post can appear only once,
+//! even after removal. An upsert can replace the body or revive a removed row once. The row's
+//! key and recreation count survive a restart. Unkeyed comments each get their own row.
+//!
+//! [`Reader::cards`] returns either shown or archived cards in board order, optionally filtered
+//! by repository. It and the lookups by id, creation key and origin key include the live
+//! journal in chronological order. [`Reader::card_events`] reads the history oldest first.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+use sqlx::sqlite::SqliteConnection;
+
+use crate::error::{Error, from_db, to_db};
+use crate::read::Reader;
+
+macro_rules! card_enum {
+    ($(#[$doc:meta])* pub enum $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            /// The spelling stored in the database.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            /// Parses the stored spelling, returning `None` for an unknown value.
+            #[must_use]
+            pub fn parse(value: &str) -> Option<Self> {
+                match value {
+                    $($text => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+card_enum! {
+    /// The six columns of the identity's board.
+    pub enum CardColumn {
+        Backlog = "backlog",
+        Ready = "ready",
+        InProgress = "in_progress",
+        Verify = "verify",
+        Done = "done",
+        NeedsYou = "needs_you",
+    }
+}
+
+card_enum! {
+    /// How a card came to be on the board.
+    pub enum CardOrigin {
+        User = "user",
+        Import = "import",
+        Heat = "heat",
+        FollowUp = "follow-up",
+    }
+}
+
+card_enum! {
+    /// Who made a change recorded in the card's history.
+    pub enum CardActor {
+        User = "user",
+        Bosun = "bosun",
+        Session = "session",
+        Import = "import",
+    }
+}
+
+card_enum! {
+    /// A change recorded in a card's history.
+    pub enum CardEventKind {
+        Created = "created",
+        Edited = "edited",
+        Moved = "moved",
+        Ranked = "ranked",
+        Labelled = "labelled",
+        Commented = "commented",
+        Closed = "closed",
+        Reopened = "reopened",
+        Archived = "archived",
+        Restored = "restored",
+        Linked = "linked",
+        Unlinked = "unlinked",
+    }
+}
+
+/// A creation to be replayed under its caller's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCard {
+    pub key: String,
+    /// An import's original number, or `None` to allocate the next id.
+    pub id: Option<u64>,
+    /// The repository's configuration name. An inbox card uses an empty name.
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    pub column: CardColumn,
+    pub labels: Vec<String>,
+    pub origin: CardOrigin,
+    pub origin_key: Option<String>,
+    pub actor: CardActor,
+    pub at_ms: i64,
+}
+
+/// A card and its live comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardRow {
+    pub id: u64,
+    pub key: String,
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    pub column: CardColumn,
+    pub rank: i64,
+    pub labels: Vec<String>,
+    pub note: Option<String>,
+    pub origin: CardOrigin,
+    pub origin_key: Option<String>,
+    pub revision: u64,
+    pub closed_ms: Option<i64>,
+    pub archived_ms: Option<i64>,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    pub comments: Vec<CardCommentRow>,
+}
+
+/// A row in a card's journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardCommentRow {
+    pub id: u64,
+    pub card_id: u64,
+    pub author: String,
+    pub key: Option<String>,
+    pub body: String,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    pub removed_ms: Option<i64>,
+    pub recreated: u64,
+}
+
+/// One entry in the append-only card history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardEventRow {
+    pub id: u64,
+    pub card_id: u64,
+    pub kind: CardEventKind,
+    pub actor: CardActor,
+    pub detail_json: String,
+    pub at_ms: i64,
+}
+
+pub(crate) struct Change {
+    pub actor: CardActor,
+    pub at_ms: i64,
+}
+
+impl Change {
+    async fn touch(&self, conn: &mut SqliteConnection, card: i64) -> Result<(), Error> {
+        sqlx::query!(
+            "UPDATE card SET updated_ms = ? WHERE id = ?",
+            self.at_ms,
+            card
+        )
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    async fn record(
+        &self,
+        conn: &mut SqliteConnection,
+        card: i64,
+        kind: CardEventKind,
+        detail: &Value,
+    ) -> Result<(), Error> {
+        let kind = kind.as_str();
+        let actor = self.actor.as_str();
+        let detail = detail.to_string();
+        sqlx::query!(
+            "INSERT INTO card_event (card_id, kind, actor, detail_json, at_ms)
+             VALUES (?, ?, ?, ?, ?)",
+            card,
+            kind,
+            actor,
+            detail,
+            self.at_ms,
+        )
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+}
+
+fn write_id(id: u64) -> Result<i64, Error> {
+    to_db(id, "the card id")
+        .map_err(|_| Error::Refused(format!("card C-{id} is outside the database id range")))
+}
+
+fn missing_card(card: i64) -> Error {
+    Error::Refused(format!("card C-{card} does not exist"))
+}
+
+async fn require_card(conn: &mut SqliteConnection, card: i64) -> Result<(), Error> {
+    sqlx::query_scalar!("SELECT id FROM card WHERE id = ?", card)
+        .fetch_optional(conn)
+        .await?
+        .ok_or_else(|| missing_card(card))?;
+    Ok(())
+}
+
+fn validate_title(title: &str) -> Result<(), Error> {
+    if title.is_empty() {
+        return Err(Error::Refused("a card needs a title".into()));
+    }
+    Ok(())
+}
+
+fn validate_repo(repo: &str, column: CardColumn) -> Result<(), Error> {
+    if repo.is_empty() && column != CardColumn::Backlog {
+        return Err(Error::Refused(
+            "a card outside Backlog needs a repository".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn read_column(column: &str) -> Result<CardColumn, Error> {
+    CardColumn::parse(column).ok_or_else(|| Error::Corrupt(format!("card column {column:?}")))
+}
+
+fn read_labels(labels: &str) -> Result<Vec<String>, Error> {
+    serde_json::from_str(labels).map_err(|e| Error::Corrupt(format!("card labels: {e}")))
+}
+
+pub(crate) async fn create(conn: &mut SqliteConnection, new: &NewCard) -> Result<(), Error> {
+    let existing = sqlx::query_scalar!("SELECT id FROM card WHERE card_key = ?", new.key)
+        .fetch_optional(&mut *conn)
+        .await?;
+    // Mutant (`mutant_store_card_key_twice`): a replay gets a fresh key and creates another card.
+    let replay = existing.is_some() && bosun_mutant::mutant!("mutant_store_card_key_twice");
+    if existing.is_some() && !replay {
+        return Ok(());
+    }
+    let id = new.id.map(write_id).transpose()?;
+    validate_title(&new.title)?;
+    validate_repo(&new.repo, new.column)?;
+    if let Some(key) = &new.origin_key
+        && sqlx::query_scalar!("SELECT id FROM card WHERE origin_key = ?", key)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some()
+    {
+        return Err(Error::Refused(format!(
+            "a card with origin key {key:?} exists"
+        )));
+    }
+
+    let column = new.column.as_str();
+    let origin = new.origin.as_str();
+    let labels = json!(new.labels).to_string();
+    // Mutant (`mutant_store_card_explicit_id_overwrites`): an import overwrites an occupied id.
+    let overwrite = bosun_mutant::mutant!("mutant_store_card_explicit_id_overwrites");
+    let card = sqlx::query_scalar!(
+        r#"INSERT INTO card (id, card_key, repo, title, body, column_name, rank, labels_json,
+                            origin, origin_key, created_ms, updated_ms)
+           VALUES (?, CASE WHEN ? THEN lower(hex(randomblob(16))) ELSE ? END, ?, ?, ?, ?,
+                   (SELECT coalesce(max(rank), 0) + 1 FROM card), ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET card_key = excluded.card_key, repo = excluded.repo,
+               title = excluded.title, body = excluded.body, column_name = excluded.column_name,
+               rank = excluded.rank, labels_json = excluded.labels_json, note = NULL,
+               origin = excluded.origin, origin_key = excluded.origin_key, revision = 1,
+               closed_ms = NULL, archived_ms = NULL, created_ms = excluded.created_ms,
+               updated_ms = excluded.updated_ms
+           WHERE ?
+           RETURNING id AS "id!: i64""#,
+        id,
+        replay,
+        new.key,
+        new.repo,
+        new.title,
+        new.body,
+        column,
+        labels,
+        origin,
+        new.origin_key,
+        new.at_ms,
+        new.at_ms,
+        overwrite,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| Error::Refused(format!("card C-{} already exists", id.unwrap_or_default())))?;
+    Change {
+        actor: new.actor,
+        at_ms: new.at_ms,
+    }
+    .record(
+        conn,
+        card,
+        CardEventKind::Created,
+        &json!({ "column": column }),
+    )
+    .await
+}
+
+pub(crate) async fn edit(
+    conn: &mut SqliteConnection,
+    card: u64,
+    title: Option<&str>,
+    body: Option<&str>,
+    labels: Option<&[String]>,
+    repo: Option<&str>,
+    change: Change,
+) -> Result<(), Error> {
+    let card = write_id(card)?;
+    let old = sqlx::query!(
+        "SELECT title, body, labels_json, repo, column_name FROM card WHERE id = ?",
+        card,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| missing_card(card))?;
+    let old_labels = read_labels(&old.labels_json)?;
+    let title = title.filter(|value| *value != old.title);
+    let body = body.filter(|value| *value != old.body);
+    let labels = labels.filter(|value| *value != old_labels);
+    let repo = repo.filter(|value| *value != old.repo);
+    let fields = [
+        title.map(|_| "title"),
+        body.map(|_| "body"),
+        labels.map(|_| "labels"),
+        repo.map(|_| "repo"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    if fields.is_empty() {
+        return Ok(());
+    }
+    if let Some(title) = title {
+        validate_title(title)?;
+    }
+    if let Some(repo) = repo {
+        validate_repo(repo, read_column(&old.column_name)?)?;
+    }
+    let labels = labels.map(|labels| json!(labels).to_string());
+    let bump = title.is_some() || body.is_some();
+    let revision = sqlx::query_scalar!(
+        r#"UPDATE card SET title = coalesce(?, title), body = coalesce(?, body),
+                           labels_json = coalesce(?, labels_json), repo = coalesce(?, repo),
+                           revision = revision + ?, updated_ms = ?
+           WHERE id = ? RETURNING revision AS "revision!: i64""#,
+        title,
+        body,
+        labels,
+        repo,
+        bump,
+        change.at_ms,
+        card,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let kind = if fields == ["labels"] {
+        CardEventKind::Labelled
+    } else {
+        CardEventKind::Edited
+    };
+    change
+        .record(
+            conn,
+            card,
+            kind,
+            &json!({ "fields": fields, "revision": revision }),
+        )
+        .await
+}
+
+pub(crate) async fn move_card(
+    conn: &mut SqliteConnection,
+    card: u64,
+    column: CardColumn,
+    note: Option<&str>,
+    change: Change,
+) -> Result<(), Error> {
+    let card = write_id(card)?;
+    let old = sqlx::query!(
+        "SELECT repo, column_name, note FROM card WHERE id = ?",
+        card
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| missing_card(card))?;
+    validate_repo(&old.repo, column)?;
+    let column = column.as_str();
+    let moved = old.column_name != column;
+    if moved || old.note.as_deref() != note {
+        sqlx::query!(
+            "UPDATE card SET column_name = ?, note = ?,
+                             updated_ms = CASE WHEN ? THEN ? ELSE updated_ms END
+             WHERE id = ?",
+            column,
+            note,
+            moved,
+            change.at_ms,
+            card,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    // Mutant (`mutant_store_card_event_skipped`): moving a card skips its history entry.
+    if moved && !bosun_mutant::mutant!("mutant_store_card_event_skipped") {
+        change
+            .record(
+                conn,
+                card,
+                CardEventKind::Moved,
+                &json!({ "from": old.column_name, "to": column }),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn rank(
+    conn: &mut SqliteConnection,
+    card: u64,
+    before: Option<u64>,
+    change: Change,
+) -> Result<(), Error> {
+    let card = write_id(card)?;
+    let before = before.map(write_id).transpose()?;
+    let mut rows = sqlx::query!("SELECT id, rank FROM card ORDER BY rank, id")
+        .fetch_all(&mut *conn)
+        .await?;
+    let from = rows
+        .iter()
+        .position(|row| row.id == card)
+        .ok_or_else(|| missing_card(card))?;
+    if before != Some(card) {
+        let row = rows.remove(from);
+        let to = match before {
+            None => rows.len(),
+            Some(id) => rows
+                .iter()
+                .position(|row| row.id == id)
+                .ok_or_else(|| missing_card(id))?,
+        };
+        rows.insert(to, row);
+    }
+    for (rank, row) in (1_i64..).zip(rows) {
+        if rank != row.rank {
+            sqlx::query!("UPDATE card SET rank = ? WHERE id = ?", rank, row.id)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    change.touch(conn, card).await?;
+    change
+        .record(
+            conn,
+            card,
+            CardEventKind::Ranked,
+            &json!({ "before": before }),
+        )
+        .await
+}
+
+pub(crate) async fn close(
+    conn: &mut SqliteConnection,
+    card: u64,
+    closed: bool,
+    change: Change,
+) -> Result<(), Error> {
+    let card = write_id(card)?;
+    let closed_ms = closed.then_some(change.at_ms);
+    let updated = sqlx::query!(
+        "UPDATE card SET closed_ms = ?, updated_ms = ?
+         WHERE id = ? AND (closed_ms IS NOT NULL) <> ?",
+        closed_ms,
+        change.at_ms,
+        card,
+        closed,
+    )
+    .execute(&mut *conn)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return require_card(conn, card).await;
+    }
+    let kind = if closed {
+        CardEventKind::Closed
+    } else {
+        CardEventKind::Reopened
+    };
+    change.record(conn, card, kind, &json!({})).await
+}
+
+pub(crate) async fn archive(
+    conn: &mut SqliteConnection,
+    card: u64,
+    archived: bool,
+    change: Change,
+) -> Result<(), Error> {
+    let card = write_id(card)?;
+    let archived_ms = archived.then_some(change.at_ms);
+    let updated = sqlx::query!(
+        "UPDATE card SET archived_ms = ?, updated_ms = ?
+         WHERE id = ? AND (archived_ms IS NOT NULL) <> ?",
+        archived_ms,
+        change.at_ms,
+        card,
+        archived,
+    )
+    .execute(&mut *conn)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return require_card(conn, card).await;
+    }
+    let kind = if archived {
+        CardEventKind::Archived
+    } else {
+        CardEventKind::Restored
+    };
+    change.record(conn, card, kind, &json!({})).await
+}
+
+pub(crate) async fn comment(
+    conn: &mut SqliteConnection,
+    card: u64,
+    author: &str,
+    key: Option<&str>,
+    body: &str,
+    upsert: bool,
+    change: Change,
+) -> Result<(), Error> {
+    let card = write_id(card)?;
+    require_card(conn, card).await?;
+    let existing = sqlx::query!(
+        "SELECT id, body, removed_ms, recreated FROM card_comment
+         WHERE card_id = ? AND comment_key = ?",
+        card,
+        key,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let (id, action) = if let Some(old) = existing {
+        let removed = old.removed_ms.is_some();
+        // Mutant (`mutant_store_card_comment_reposted`): a plain post revives a removed comment.
+        let repost = removed && bosun_mutant::mutant!("mutant_store_card_comment_reposted");
+        if !(upsert || repost) || (removed && old.recreated != 0) || (!removed && old.body == body)
+        {
+            return Ok(());
+        }
+        sqlx::query!(
+            "UPDATE card_comment SET body = ?, updated_ms = ?, removed_ms = NULL,
+                                     recreated = recreated + ?,
+                                     created_ms = CASE WHEN ? THEN ? ELSE created_ms END
+             WHERE id = ?",
+            body,
+            change.at_ms,
+            removed,
+            removed,
+            change.at_ms,
+            old.id,
+        )
+        .execute(&mut *conn)
+        .await?;
+        (old.id, if removed { "recreated" } else { "edited" })
+    } else {
+        let id = sqlx::query!(
+            "INSERT INTO card_comment (card_id, author, comment_key, body, created_ms, updated_ms)
+             VALUES (?, ?, ?, ?, ?, ?)",
+            card,
+            author,
+            key,
+            body,
+            change.at_ms,
+            change.at_ms,
+        )
+        .execute(&mut *conn)
+        .await?
+        .last_insert_rowid();
+        (id, "created")
+    };
+    change.touch(conn, card).await?;
+    change
+        .record(
+            conn,
+            card,
+            CardEventKind::Commented,
+            &json!({ "comment_id": id, "action": action }),
+        )
+        .await
+}
+
+pub(crate) async fn remove_comment(
+    conn: &mut SqliteConnection,
+    card: u64,
+    comment: u64,
+    change: Change,
+) -> Result<(), Error> {
+    let card = write_id(card)?;
+    require_card(conn, card).await?;
+    let comment = to_db(comment, "the comment id")?;
+    let old = sqlx::query!(
+        "SELECT removed_ms FROM card_comment WHERE card_id = ? AND id = ?",
+        card,
+        comment
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| Error::Refused(format!("card C-{card} has no comment {comment}")))?;
+    if old.removed_ms.is_some() {
+        return Ok(());
+    }
+    sqlx::query!(
+        "UPDATE card_comment SET removed_ms = ?, updated_ms = ? WHERE id = ?",
+        change.at_ms,
+        change.at_ms,
+        comment,
+    )
+    .execute(&mut *conn)
+    .await?;
+    change.touch(conn, card).await?;
+    change
+        .record(
+            conn,
+            card,
+            CardEventKind::Commented,
+            &json!({ "comment_id": comment, "action": "removed" }),
+        )
+        .await
+}
+
+struct StoredCard {
+    id: i64,
+    card_key: String,
+    repo: String,
+    title: String,
+    body: String,
+    column_name: String,
+    rank: i64,
+    labels_json: String,
+    note: Option<String>,
+    origin: String,
+    origin_key: Option<String>,
+    revision: i64,
+    closed_ms: Option<i64>,
+    archived_ms: Option<i64>,
+    created_ms: i64,
+    updated_ms: i64,
+}
+
+impl StoredCard {
+    fn into_row(self, comments: Vec<CardCommentRow>) -> Result<CardRow, Error> {
+        Ok(CardRow {
+            id: from_db(self.id, "the card id")?,
+            key: self.card_key,
+            repo: self.repo,
+            title: self.title,
+            body: self.body,
+            column: read_column(&self.column_name)?,
+            rank: self.rank,
+            labels: read_labels(&self.labels_json)?,
+            note: self.note,
+            origin: CardOrigin::parse(&self.origin)
+                .ok_or_else(|| Error::Corrupt(format!("card origin {:?}", self.origin)))?,
+            origin_key: self.origin_key,
+            revision: from_db(self.revision, "the card revision")?,
+            closed_ms: self.closed_ms,
+            archived_ms: self.archived_ms,
+            created_ms: self.created_ms,
+            updated_ms: self.updated_ms,
+            comments,
+        })
+    }
+}
+
+async fn live_comments(
+    conn: &mut SqliteConnection,
+    cards: &[StoredCard],
+) -> Result<BTreeMap<i64, Vec<CardCommentRow>>, Error> {
+    // One bound array keeps the query within SQLite's parameter limit for any board size.
+    let ids = json!(cards.iter().map(|card| card.id).collect::<Vec<_>>()).to_string();
+    let rows = sqlx::query!(
+        "SELECT id, card_id, author, comment_key, body, created_ms, updated_ms, removed_ms, recreated
+         FROM card_comment
+         WHERE removed_ms IS NULL AND card_id IN (SELECT value FROM json_each(?))
+         ORDER BY card_id, created_ms, id",
+        ids,
+    )
+    .fetch_all(conn)
+    .await?;
+    let mut comments: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for row in rows {
+        comments
+            .entry(row.card_id)
+            .or_default()
+            .push(CardCommentRow {
+                id: from_db(row.id, "the comment id")?,
+                card_id: from_db(row.card_id, "the card id")?,
+                author: row.author,
+                key: row.comment_key,
+                body: row.body,
+                created_ms: row.created_ms,
+                updated_ms: row.updated_ms,
+                removed_ms: row.removed_ms,
+                recreated: from_db(row.recreated, "the comment recreation count")?,
+            });
+    }
+    Ok(comments)
+}
+
+impl Reader {
+    /// The shown or archived cards of the identity, optionally by repository, in board order.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn cards(&self, repo: Option<&str>, archived: bool) -> Result<Vec<CardRow>, Error> {
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query_as!(
+            StoredCard,
+            "SELECT id, card_key, repo, title, body, column_name, rank, labels_json, note,
+                    origin, origin_key, revision, closed_ms, archived_ms, created_ms, updated_ms
+             FROM card
+             WHERE (? IS NULL OR repo = ?) AND (archived_ms IS NOT NULL) = ?
+             ORDER BY CASE column_name WHEN 'backlog' THEN 1 WHEN 'ready' THEN 2
+                      WHEN 'in_progress' THEN 3 WHEN 'verify' THEN 4 WHEN 'done' THEN 5
+                      WHEN 'needs_you' THEN 6 END, rank, id",
+            repo,
+            repo,
+            archived,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut comments = live_comments(&mut tx, &rows).await?;
+        tx.commit().await?;
+        rows.into_iter()
+            .map(|row| {
+                let journal = comments.remove(&row.id).unwrap_or_default();
+                row.into_row(journal)
+            })
+            .collect()
+    }
+
+    /// A card and its live comments by id, including an archived card.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a value that cannot be read or represented in SQLite.
+    pub async fn card(&self, id: u64) -> Result<Option<CardRow>, Error> {
+        self.find_card(Some(to_db(id, "the card id")?), None, None)
+            .await
+    }
+
+    /// A card and its live comments by creation key, including an archived card.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn card_by_key(&self, key: &str) -> Result<Option<CardRow>, Error> {
+        self.find_card(None, Some(key), None).await
+    }
+
+    /// A card and its live comments by origin key, including an archived card.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn card_by_origin_key(&self, key: &str) -> Result<Option<CardRow>, Error> {
+        self.find_card(None, None, Some(key)).await
+    }
+
+    async fn find_card(
+        &self,
+        id: Option<i64>,
+        key: Option<&str>,
+        origin_key: Option<&str>,
+    ) -> Result<Option<CardRow>, Error> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query_as!(
+            StoredCard,
+            "SELECT id, card_key, repo, title, body, column_name, rank, labels_json, note,
+                    origin, origin_key, revision, closed_ms, archived_ms, created_ms, updated_ms
+             FROM card WHERE id = coalesce(?, (SELECT id FROM card WHERE card_key = ?),
+                                               (SELECT id FROM card WHERE origin_key = ?))",
+            id,
+            key,
+            origin_key,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut comments = live_comments(&mut tx, std::slice::from_ref(&row)).await?;
+        tx.commit().await?;
+        let journal = comments.remove(&row.id).unwrap_or_default();
+        Ok(Some(row.into_row(journal)?))
+    }
+
+    /// A card's history, oldest first. An unknown id has no history.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a value that cannot be read or represented in SQLite.
+    pub async fn card_events(&self, id: u64) -> Result<Vec<CardEventRow>, Error> {
+        let id = to_db(id, "the card id")?;
+        let rows = sqlx::query!(
+            "SELECT id, card_id, kind, actor, detail_json, at_ms
+             FROM card_event WHERE card_id = ? ORDER BY at_ms, id",
+            id,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(CardEventRow {
+                    id: from_db(row.id, "the card event id")?,
+                    card_id: from_db(row.card_id, "the card id")?,
+                    kind: CardEventKind::parse(&row.kind)
+                        .ok_or_else(|| Error::Corrupt(format!("card event kind {:?}", row.kind)))?,
+                    actor: CardActor::parse(&row.actor).ok_or_else(|| {
+                        Error::Corrupt(format!("card event actor {:?}", row.actor))
+                    })?,
+                    detail_json: row.detail_json,
+                    at_ms: row.at_ms,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

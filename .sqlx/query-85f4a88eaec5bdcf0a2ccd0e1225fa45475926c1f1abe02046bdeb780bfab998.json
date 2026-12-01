@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE card SET column_name = ?, note = ?,\n                             updated_ms = CASE WHEN ? THEN ? ELSE updated_ms END\n             WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "85f4a88eaec5bdcf0a2ccd0e1225fa45475926c1f1abe02046bdeb780bfab998"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE card SET closed_ms = ?, updated_ms = ?\n         WHERE id = ? AND (closed_ms IS NOT NULL) <> ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "f35c2e5055c298994cae0ebee7e1435f479e7bfa3854265c8192f8fcae93faa9"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT removed_ms FROM card_comment WHERE card_id = ? AND id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "removed_ms",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "card_comment",
+            "name": "removed_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "bb75ca368ae64c944161ea974cee78b9d1345a29f8193ee1e47e9e308d073e32"
+}

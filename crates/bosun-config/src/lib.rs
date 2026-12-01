@@ -52,9 +52,14 @@
 //! sessions = 1                  # items of the identity in flight at once; default 1
 //!
 //! [identity.personal.preset.high] # what a card labelled `high` runs with (#9)
-//! provider = "claude"           # the identity's Claude account; the only provider now
+//! provider = "claude"           # the identity's Claude account
 //! model = "opus"
 //! effort = "high"               # optional
+//! fallback = ["night"]         # try this preset when the Claude account is held
+//!
+//! [identity.personal.preset.night]
+//! provider = "codex"
+//! model = "gpt-test"
 //!
 //! [identity.personal.budget]
 //! reserve = "20%"           # share of each account's window runs leave for interactive work (#10)
@@ -173,8 +178,12 @@
 //!   `provider` (required) is one of [`PRESET_PROVIDERS`], the providers that have a runner:
 //!   `claude` (the identity's Claude account) or `codex` (its Codex account, which needs the
 //!   identity's `codex_home`, #299); `model` (required) is a non-empty word;
-//!   `effort` (optional) is one of [`bosun_core::EFFORT_LEVELS`]. An unknown key is refused, so
-//!   that a misspelt `effort` cannot run without it. Presets are read live. An edit takes effect
+//!   `effort` (optional) is one of [`bosun_core::EFFORT_LEVELS`]. `fallback` is an optional array
+//!   of distinct labels of other presets of this identity. When the selected preset's account
+//!   is held, its fallbacks are tried in the listed order. Only the selected preset's list is
+//!   read, so two presets may list each other. A card may select a fallback by its label like
+//!   any other preset. A card that names `model` or `runner` uses only its first candidate.
+//!   Unknown keys are refused. Presets are read live. An edit takes effect
 //!   at the next claim. An item in flight keeps what it was claimed with.
 //! - `identity.<name>.codex_probe`: additional program names for `bosun doctor` to run with
 //!   `--version` in the Codex sandbox. `git` and `cargo` are always checked. Names consist of
@@ -456,6 +465,8 @@ pub struct Preset {
     pub model: String,
     /// `effort`: the effort level the session asks for (`--effort`); `None`: none passed.
     pub effort: Option<String>,
+    /// `fallback`: other presets of this identity, in order. Only this list is followed.
+    pub fallback: Vec<String>,
 }
 
 /// `[repo.<name>]`.

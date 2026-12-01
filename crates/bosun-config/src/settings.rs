@@ -6,6 +6,7 @@
 //! | `provider` | The selected preset's `provider`, then the card's `runner`, then `claude`. |
 //! | `model` | The card's `model`, then the selected preset's `model` (or `repo.<name>.model` when no preset applies), then none. |
 //! | `effort` | The card's `effort`, then the selected preset's `effort`, then `repo.<name>.effort`, then none. |
+//! | `fallback` | The resolved settings come first, then the selected preset's listed fallbacks in order. A card with `model` or `runner` uses only the first candidate. Each fallback supplies its own provider and model, and uses the same effort precedence with its own `effort`. The fallbacks' lists are ignored. |
 //! | `verdict-timeout` | The card's `verdict-timeout`, then `repo.<name>.verdict.timeout` (including its parsed default). |
 //! | `budget.eqv` | The card's `budget.eqv`, then `repo.<name>.budget.eqv`, then `[budget] item_eqv`, then none. |
 //! | `budget.wall` | The card's `budget.wall`, then `repo.<name>.budget.wall`, then `[budget] item_wall_clock`, then none. |
@@ -135,10 +136,29 @@ pub struct Settings {
     pub provider: Setting<String>,
     pub model: Setting<Option<String>>,
     pub effort: Setting<Option<String>>,
+    /// The resolved settings first, followed by any fallback presets in order.
+    pub candidates: Vec<Candidate>,
+    fallback_pin: Option<&'static str>,
     pub verdict_timeout: Setting<Duration>,
     pub budget_eqv: Setting<Option<u64>>,
     pub budget_wall: Setting<Option<Duration>>,
     pub landing: Setting<LandingMode>,
+}
+
+/// The provider, model and effort that one candidate would run with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub preset: Option<String>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// The candidate to use and the indices passed over because they were held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub index: usize,
+    pub held: Vec<usize>,
 }
 
 fn chosen_preset<'a>(
@@ -210,7 +230,7 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
             .clone()
             .map(|s| Setting::new(s, repo_source("effort")))
     };
-    let (preset, provider, model, effort) =
+    let (preset, provider, model, effort, fallbacks) =
         if let Some((label, preset, picked)) = chosen_preset(place, card) {
             let source = |key| preset_source(place.identity_name, label, &picked, key);
             // Mutant (`mutant_loop_preset_card_key_ignored`): the preset's model wins over the card's.
@@ -230,6 +250,7 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
                             .map(|s| Setting::new(s, source(Some("effort"))))
                     })
                     .or_else(repo_effort),
+                preset.fallback.as_slice(),
             )
         } else {
             // Mutant (`mutant_runner_no_default_model`): the repository's default is not passed.
@@ -254,6 +275,7 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
                 card_text(card_effort, "effort")
                     .or_else(repo_effort)
                     .or(default_effort),
+                [].as_slice(),
             )
         };
 
@@ -261,16 +283,12 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
     let card_timeout = card
         .verdict_timeout
         .filter(|_| !bosun_mutant::mutant!("mutant_settings_card_timeout_ignored"));
+    let card_timeout_source = Source::Card {
+        key: "verdict-timeout",
+    };
     let verdict_timeout = card_timeout.map_or_else(
         || Setting::new(place.repo.verdict.timeout, repo_source("verdict.timeout")),
-        |value| {
-            Setting::new(
-                value,
-                Source::Card {
-                    key: "verdict-timeout",
-                },
-            )
-        },
+        |value| Setting::new(value, card_timeout_source),
     );
 
     // Mutant (`mutant_settings_repo_budget_ignored`): the repository's caps are skipped.
@@ -284,6 +302,8 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
         provider,
         model: optional(model),
         effort: optional(effort),
+        candidates: Vec::new(),
+        fallback_pin: None,
         verdict_timeout,
         budget_eqv: cap(
             card.budget_eqv,
@@ -303,6 +323,7 @@ pub fn resolve(place: &Place<'_>, card: &CardKeys<'_>) -> Settings {
         ),
         landing: Setting::new(place.repo.landing.mode, repo_source("landing.mode")),
     }
+    .with_candidates(place, card, fallbacks)
 }
 
 fn cap<T>(
@@ -337,6 +358,73 @@ fn cap<T>(
 }
 
 impl Settings {
+    fn with_candidates(
+        mut self,
+        place: &Place<'_>,
+        card: &CardKeys<'_>,
+        labels: &[String],
+    ) -> Self {
+        self.candidates.push(Candidate {
+            preset: self.preset.as_ref().map(|setting| setting.value.clone()),
+            provider: self.provider.value.clone(),
+            model: self.model.value.clone(),
+            effort: self.effort.value.clone(),
+        });
+        // Mutant (`mutant_chain_pinned_card_falls_back`): naming a model still allows fallbacks.
+        self.fallback_pin = (card.model.is_some()
+            && !bosun_mutant::mutant!("mutant_chain_pinned_card_falls_back"))
+        .then_some("model")
+        .or(card.runner.map(|_| "runner"));
+        if self.fallback_pin.is_some() {
+            return self;
+        }
+
+        let candidate = |label: &str, preset: &Preset| Candidate {
+            preset: Some(label.to_owned()),
+            provider: preset.provider.clone(),
+            model: Some(preset.model.clone()),
+            effort: card
+                .effort
+                .or(preset.effort.as_deref())
+                .or(place.repo.effort.as_deref())
+                .map(str::to_owned),
+        };
+        for label in labels {
+            let Some(fallback) = place.presets.get(label) else {
+                continue;
+            };
+            self.candidates.push(candidate(label, fallback));
+            // Mutant (`mutant_chain_transitive`): the fallback's own list is followed too.
+            if bosun_mutant::mutant!("mutant_chain_transitive") {
+                self.candidates
+                    .extend(fallback.fallback.iter().filter_map(|label| {
+                        let preset = place.presets.get(label)?;
+                        Some(candidate(label, preset))
+                    }));
+            }
+        }
+        self
+    }
+
+    /// Chooses the first free candidate. If all are held, the card waits on the first.
+    #[must_use]
+    pub fn choose(&self, free: &dyn Fn(&Candidate) -> bool) -> Choice {
+        let mut held = Vec::new();
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            if free(candidate) {
+                // Mutant (`mutant_chain_choose_first_always`): always choose index zero.
+                let index = if bosun_mutant::mutant!("mutant_chain_choose_first_always") {
+                    0
+                } else {
+                    index
+                };
+                return Choice { index, held };
+            }
+            held.push(index);
+        }
+        Choice { index: 0, held }
+    }
+
     /// The settings in display order, as a key, an optional value and a source.
     #[must_use]
     pub fn rows(&self) -> Vec<(&'static str, Option<String>, String)> {
@@ -344,11 +432,40 @@ impl Settings {
             || ("preset", None, Source::Default.to_string()),
             |setting| setting.row("preset", |value| Some(value.clone())),
         );
-        vec![
+        let mut rows = vec![
             preset,
             self.provider.row("provider", |value| Some(value.clone())),
             self.model.row("model", Clone::clone),
             self.effort.row("effort", Clone::clone),
+        ];
+        if let Some(key) = self.fallback_pin {
+            rows.push(("fallback", None, Source::Card { key }.to_string()));
+        } else if self.candidates.len() > 1
+            && let Some(Setting {
+                source: Source::Preset {
+                    identity, label, ..
+                },
+                ..
+            }) = &self.preset
+        {
+            let values: Vec<_> = self.candidates[1..]
+                .iter()
+                .filter_map(|candidate| {
+                    Some(format!(
+                        "{} ({}, {})",
+                        candidate.preset.as_deref()?,
+                        candidate.provider,
+                        candidate.model.as_deref()?
+                    ))
+                })
+                .collect();
+            rows.push((
+                "fallback",
+                Some(values.join(", ")),
+                format!("`identity.{identity}.preset.{label}.fallback`"),
+            ));
+        }
+        rows.extend([
             self.verdict_timeout
                 .row("verdict-timeout", |&value| Some(duration_text(value))),
             self.budget_eqv
@@ -365,7 +482,8 @@ impl Settings {
                     .to_owned(),
                 )
             }),
-        ]
+        ]);
+        rows
     }
 }
 
@@ -444,6 +562,154 @@ model = 'gpt-test'
 
     fn settings(config: &Config, card: CardKeys<'_>) -> Settings {
         resolve(&place(config, "demo"), &card)
+    }
+
+    fn fallback_config() -> Config {
+        config(
+            &format!(
+                "[identity.test.preset.night]\nprovider = 'codex'\nmodel = 'gpt-test'\n\
+                 effort = 'xhigh'\nfallback = ['deep', 'medium']\n\
+                 [identity.test.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\n\
+                 fallback = ['night']\n{MEDIUM}"
+            ),
+            "effort = 'low'\n",
+            "",
+        )
+    }
+
+    fn night_card() -> CardKeys<'static> {
+        CardKeys {
+            preset_label: Some("night"),
+            ..CardKeys::default()
+        }
+    }
+
+    #[test]
+    fn the_candidates_are_the_preset_then_its_fallbacks_in_order() {
+        let config = fallback_config();
+        let expected = [
+            Candidate {
+                preset: Some("night".to_owned()),
+                provider: "codex".to_owned(),
+                model: Some("gpt-test".to_owned()),
+                effort: Some("xhigh".to_owned()),
+            },
+            Candidate {
+                preset: Some("deep".to_owned()),
+                provider: "claude".to_owned(),
+                model: Some("opus".to_owned()),
+                effort: Some("low".to_owned()),
+            },
+            Candidate {
+                preset: Some("medium".to_owned()),
+                provider: "claude".to_owned(),
+                model: Some("sonnet".to_owned()),
+                effort: Some("medium".to_owned()),
+            },
+        ];
+        assert_eq!(settings(&config, night_card()).candidates, expected);
+        let with_effort = settings(
+            &config,
+            CardKeys {
+                effort: Some("max"),
+                ..night_card()
+            },
+        );
+        let overridden = expected.clone().map(|candidate| Candidate {
+            effort: Some("max".to_owned()),
+            ..candidate
+        });
+        assert_eq!(with_effort.candidates, overridden);
+
+        let deep_card = CardKeys {
+            preset_label: Some("deep"),
+            ..CardKeys::default()
+        };
+        assert_eq!(
+            settings(&config, deep_card).candidates,
+            [expected[1].clone(), expected[0].clone()]
+        );
+    }
+
+    #[test]
+    fn a_card_that_names_its_model_or_runner_has_no_fallback() {
+        let config = fallback_config();
+        for (key, model, runner) in [
+            ("model", Some("gpt-other"), None),
+            ("runner", None, Some("codex")),
+            ("model", Some("gpt-other"), Some("codex")),
+        ] {
+            let pinned = settings(
+                &config,
+                CardKeys {
+                    runner,
+                    model,
+                    ..night_card()
+                },
+            );
+            assert_eq!(
+                pinned.candidates,
+                [Candidate {
+                    preset: Some("night".to_owned()),
+                    provider: "codex".to_owned(),
+                    model: Some(model.unwrap_or("gpt-test").to_owned()),
+                    effort: Some("xhigh".to_owned()),
+                }],
+                "{key}"
+            );
+            assert_eq!(
+                pinned.rows()[4],
+                ("fallback", None, format!("the card's `{key}`"))
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_free_candidate_is_chosen_and_none_free_waits_on_the_first() {
+        let settings = settings(&fallback_config(), night_card());
+        assert_eq!(
+            settings.choose(&|_| true),
+            Choice {
+                index: 0,
+                held: vec![],
+            }
+        );
+        assert_eq!(
+            settings.choose(&|c| c.provider != "codex"),
+            Choice {
+                index: 1,
+                held: vec![0],
+            }
+        );
+        assert_eq!(
+            settings.choose(&|_| false),
+            Choice {
+                index: 0,
+                held: vec![0, 1, 2],
+            }
+        );
+    }
+
+    #[test]
+    fn the_fallback_row_lists_the_candidates() {
+        let presets = fallback_config();
+        let rows = settings(&presets, night_card()).rows();
+        assert_eq!(rows[3].0, "effort");
+        assert_eq!(
+            rows[4],
+            (
+                "fallback",
+                Some("deep (claude, opus), medium (claude, sonnet)".to_owned()),
+                "`identity.test.preset.night.fallback`".to_owned(),
+            )
+        );
+        let without_fallback = settings(&presets, CardKeys::default());
+        let without_preset = settings(&config("", "", ""), CardKeys::default());
+        for (single, label) in [(without_fallback, Some("medium")), (without_preset, None)] {
+            assert_eq!(single.candidates.len(), 1);
+            assert_eq!(single.candidates[0].preset.as_deref(), label);
+            assert!(single.rows().iter().all(|(key, _, _)| *key != "fallback"));
+        }
     }
 
     #[test]
@@ -595,8 +861,8 @@ model = 'gpt-test'
 
     #[test]
     fn each_value_comes_from_the_highest_layer_that_sets_it() {
-        let expected = [
-            [
+        let expected: [&[Option<&str>]; 6] = [
+            &[
                 Some("medium"),
                 Some("claude"),
                 Some("sonnet"),
@@ -606,7 +872,7 @@ model = 'gpt-test'
                 Some("2h"),
                 Some("local"),
             ],
-            [
+            &[
                 Some("high"),
                 Some("codex"),
                 Some("gpt-test"),
@@ -616,17 +882,18 @@ model = 'gpt-test'
                 Some("2h"),
                 Some("local"),
             ],
-            [
+            &[
                 Some("high"),
                 Some("codex"),
                 Some("haiku"),
                 Some("max"),
+                None,
                 Some("45m"),
                 Some("9000000"),
                 Some("3h"),
                 Some("local"),
             ],
-            [
+            &[
                 None,
                 Some("claude"),
                 Some("opus"),
@@ -636,17 +903,18 @@ model = 'gpt-test'
                 None,
                 Some("local"),
             ],
-            [
+            &[
                 None,
                 Some("agy"),
                 Some("opus"),
                 Some("high"),
+                None,
                 Some("20m"),
                 Some("5000000"),
                 None,
                 Some("local"),
             ],
-            [
+            &[
                 None,
                 Some("claude"),
                 None,
@@ -658,19 +926,16 @@ model = 'gpt-test'
             ],
         ];
         for (settings, expected) in cases().into_iter().zip(expected) {
-            let values: Vec<_> = settings
-                .rows()
-                .into_iter()
-                .map(|(_, value, _)| value)
-                .collect();
-            assert_eq!(values, expected.map(|value| value.map(str::to_owned)));
+            let rows = settings.rows();
+            let values: Vec<_> = rows.iter().map(|(_, value, _)| value.as_deref()).collect();
+            assert_eq!(values, expected);
         }
     }
 
     #[test]
     fn each_value_names_its_source() {
-        let expected = [
-            [
+        let expected: [&[&str]; 6] = [
+            &[
                 "`identity.test.preset.medium` (no preset label)",
                 "`identity.test.preset.medium.provider` (no preset label)",
                 "`identity.test.preset.medium.model` (no preset label)",
@@ -680,7 +945,7 @@ model = 'gpt-test'
                 "`[budget] item_wall_clock`",
                 "`repo.demo.landing.mode`",
             ],
-            [
+            &[
                 "`identity.test.preset.high` (the card's label)",
                 "`identity.test.preset.high.provider` (the card's label)",
                 "`identity.test.preset.high.model` (the card's label)",
@@ -690,17 +955,18 @@ model = 'gpt-test'
                 "`[budget] item_wall_clock`",
                 "`repo.demo.landing.mode`",
             ],
-            [
+            &[
                 "`identity.test.preset.high` (the card's label)",
                 "`identity.test.preset.high.provider` (the card's label)",
                 "the card's `model`",
                 "the card's `effort`",
+                "the card's `model`",
                 "the card's `verdict-timeout`",
                 "the card's `budget.eqv`",
                 "the card's `budget.wall`",
                 "`repo.demo.landing.mode`",
             ],
-            [
+            &[
                 "the default",
                 "the default",
                 "`repo.demo.model`",
@@ -710,17 +976,18 @@ model = 'gpt-test'
                 "the default",
                 "`repo.demo.landing.mode`",
             ],
-            [
+            &[
                 "the default",
                 "the card's `runner`",
                 "`repo.demo.model`",
                 "the card's `effort`",
+                "the card's `runner`",
                 "`repo.demo.verdict.timeout`",
                 "`[budget] item_eqv`",
                 "the default",
                 "`repo.demo.landing.mode`",
             ],
-            [
+            &[
                 "the default",
                 "the default",
                 "the default",

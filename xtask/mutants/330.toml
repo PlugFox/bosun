@@ -1,0 +1,23 @@
+[[mutant]]
+name = "mutant_config_fallback_unchecked"
+breaks = "a preset's fallback can name a label missing from the identity"
+package = "bosun-config"
+test = "tests::a_presets_fallback_names_other_presets_of_its_identity"
+
+[[mutant]]
+name = "mutant_chain_pinned_card_falls_back"
+breaks = "a card that names its model still has fallback candidates"
+package = "bosun-config"
+test = "settings::tests::a_card_that_names_its_model_or_runner_has_no_fallback"
+
+[[mutant]]
+name = "mutant_chain_transitive"
+breaks = "a fallback preset's own fallback list is followed"
+package = "bosun-config"
+test = "settings::tests::the_candidates_are_the_preset_then_its_fallbacks_in_order"
+
+[[mutant]]
+name = "mutant_chain_choose_first_always"
+breaks = "choosing a free candidate always returns index zero"
+package = "bosun-config"
+test = "settings::tests::the_first_free_candidate_is_chosen_and_none_free_waits_on_the_first"

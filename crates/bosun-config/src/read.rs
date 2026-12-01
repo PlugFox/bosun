@@ -396,9 +396,10 @@ impl Reader<'_> {
                     identity.author_allowlist = self.words(item, &what).unwrap_or_default();
                 }
                 "preset" => {
-                    let section = format!("{path}.preset");
-                    for (label, item, at) in self.named_tables(item, &section, key_at) {
-                        if let Some(preset) = self.preset(&format!("{section}.{label}"), item, at) {
+                    let tables = self.named_tables(item, &what, key_at);
+                    let labels = tables.iter().map(|&(label, _, _)| label).collect();
+                    for (label, item, at) in tables {
+                        if let Some(preset) = self.preset(name, label, &labels, item, at) {
                             identity.presets.insert(label.to_owned(), preset);
                         }
                     }
@@ -1515,11 +1516,19 @@ impl Reader<'_> {
         share
     }
 
-    /// Reads `[identity.<name>.preset.<label>]` (#9). An unknown key is refused: a misspelt
-    /// `effort` must not silently run without it. A preset with a problem is left out.
-    fn preset(&mut self, path: &str, item: &Item, at: Option<Location>) -> Option<Preset> {
+    /// Reads `[identity.<name>.preset.<label>]` (#9), rejecting unknown keys.
+    fn preset(
+        &mut self,
+        identity: &str,
+        label: &str,
+        labels: &BTreeSet<&str>,
+        item: &Item,
+        at: Option<Location>,
+    ) -> Option<Preset> {
         let table = item.as_table_like()?;
+        let path = format!("identity.{identity}.preset.{label}");
         let (mut provider, mut model, mut effort) = (None, None, None);
+        let mut fallback = Vec::new();
         let mut refused = false;
         for (key, item) in table.iter() {
             let key_at = self.key_at(table, key, item);
@@ -1556,11 +1565,15 @@ impl Reader<'_> {
                     effort = self.effort(item, &what);
                     refused |= effort.is_none();
                 }
+                "fallback" => {
+                    fallback = self.preset_fallback(item, key_at, &what, identity, label, labels);
+                }
                 other => {
                     self.problem(
                         key_at,
                         format!(
-                            "unknown key `{path}.{other}`; a preset has `provider`, `model`, `effort`"
+                            "unknown key `{path}.{other}`; a preset has `provider`, `model`, \
+                             `effort`, `fallback`"
                         ),
                     );
                     refused = true;
@@ -1579,7 +1592,54 @@ impl Reader<'_> {
             provider: provider?,
             model: model?,
             effort,
+            fallback,
         })
+    }
+
+    fn preset_fallback(
+        &mut self,
+        item: &Item,
+        at: Option<Location>,
+        what: &str,
+        identity: &str,
+        label: &str,
+        labels: &BTreeSet<&str>,
+    ) -> Vec<String> {
+        let Some(entries) = item.as_array().and_then(|array| {
+            array
+                .iter()
+                .map(toml_edit::Value::as_str)
+                .collect::<Option<Vec<_>>>()
+        }) else {
+            self.problem(at, format!("`{what}` must be an array of strings"));
+            return Vec::new();
+        };
+        let mut seen = BTreeSet::new();
+        let mut fallback = Vec::new();
+        // Mutant (`mutant_config_fallback_unchecked`): an unknown preset is accepted.
+        let check_label = !bosun_mutant::mutant!("mutant_config_fallback_unchecked");
+        for entry in entries {
+            if entry == label {
+                self.problem(at, format!("`{what}` names its own preset `{label}`"));
+            } else if !seen.insert(entry) {
+                self.problem(at, format!("`{what}` names `{entry}` more than once"));
+            } else if check_label && !labels.contains(entry) {
+                let labels = labels
+                    .iter()
+                    .map(|label| format!("`{label}`"))
+                    .collect::<Vec<_>>();
+                self.problem(
+                    at,
+                    format!(
+                        "`{what}` names `{entry}`; identity `{identity}` has preset labels {}",
+                        labels.join(", ")
+                    ),
+                );
+            } else {
+                fallback.push(entry.to_owned());
+            }
+        }
+        fallback
     }
 
     /// Reads `[resource.<name>.artifact.<artifact>]` (#44 C). An unknown key (a `push` among

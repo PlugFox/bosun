@@ -2179,6 +2179,10 @@ fn a_preset_is_read_per_identity_and_checked() {
     let config = parse(&with_preset(bare), &Local).unwrap();
     assert_eq!(config.identities["personal"].presets["low"].effort, None);
     assert_eq!(config.identities["personal"].presets["low"].model, "sonnet");
+    assert_eq!(
+        config.identities["personal"].presets["low"].fallback,
+        [] as [String; 0]
+    );
 
     let none = parse(&with_repo(""), &Local).unwrap();
     assert!(none.identities["personal"].presets.is_empty());
@@ -2233,6 +2237,48 @@ fn a_preset_is_read_per_identity_and_checked() {
             .any(|p| p.contains("identity.personal.preset.two words")),
         "{spaced:?}"
     );
+}
+
+#[test]
+fn a_presets_fallback_names_other_presets_of_its_identity() {
+    let presets = with_preset(REPO_PRESETS);
+    let deep = "[identity.personal.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\n\
+                fallback = ['night']\n";
+    let config = parse(
+        &format!("{presets}fallback = ['medium', 'deep']\n{deep}"),
+        &Local,
+    )
+    .unwrap();
+    let read = &config.identities["personal"].presets;
+    assert_eq!(read["night"].fallback, ["medium", "deep"]);
+    assert_eq!(read["deep"].fallback, ["night"]);
+
+    let other = format!(
+        "[identity.work]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
+         [identity.work.preset.work]\nprovider = 'claude'\nmodel = 'opus'\n",
+        abs("work/.claude"),
+        abs("data/work.db"),
+    );
+    let line = presets.lines().count() + 1;
+    let unknown = "identity `personal` has preset labels `deep`, `medium`, `night`";
+    let invalid: [(&str, &str); 6] = [
+        ("['unknown']", &format!("names `unknown`; {unknown}")),
+        ("['work']", &format!("names `work`; {unknown}")),
+        ("['night']", "names its own preset `night`"),
+        ("['medium', 'medium']", "names `medium` more than once"),
+        ("'medium'", "must be an array of strings"),
+        ("['medium', 1]", "must be an array of strings"),
+    ];
+    for (value, message) in invalid {
+        let found = problems(&format!("{presets}  fallback = {value}\n{deep}{other}"));
+        assert_eq!(
+            found,
+            [format!(
+                "line {line}, column 3: `identity.personal.preset.night.fallback` {message}"
+            )],
+            "{value}"
+        );
+    }
 }
 
 #[test]
@@ -2335,6 +2381,12 @@ fn a_preset_edit_does_not_change_the_repository_hash() {
         high
     );
     assert_eq!(high, plain);
+    assert_eq!(
+        hash(&with_preset(&format!(
+            "{REPO_PRESETS}fallback = ['medium']\n"
+        ))),
+        plain
+    );
 
     let work = format!(
         "[identity.work]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\

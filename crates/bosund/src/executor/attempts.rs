@@ -153,13 +153,8 @@ impl Loop {
         let slot = child.clone();
         // The shim's deadman (E9): what is left of the item's wall-clock budget, the figure
         // the loop's own check compares ([`hold`]).
-        let budget = claimed
-            .snapshot
-            .contract
-            .budget
-            .wall
-            .or(config.budget.item_wall_clock);
-        let shim_cap = session::shim_cap(budget, self.active_time());
+        let settings = session::claimed_settings(&claimed, &shared.options.repo, &config);
+        let shim_cap = session::shim_cap(settings.budget_wall.value, self.active_time());
         let handle = tokio::spawn(async move {
             let run = session::Run {
                 item: item.clone(),

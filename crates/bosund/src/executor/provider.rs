@@ -1,13 +1,9 @@
 //! The provider of a claim and its runner (#299, #9, #10).
 //!
-//! A card's sessions run under one provider, resolved once before its claim ([`of_card`]) and
-//! kept with what its sessions ask for ([`super::session::Asked::provider`], stored in the
-//! snapshot row's `session_provider`): the provider of the card's preset, else the card's
-//! `runner`, else [`DEFAULT_PROVIDER`]. A card whose preset and `runner` name two different
-//! providers is refused at lint, naming both and the identity's presets of the card's
-//! `runner` ([`refusal`]): a card that names `runner = "codex"` and no preset label gets the
-//! fallback preset `medium`, a Claude one, so it is refused with the labels that would run it,
-//! never run under Claude.
+//! A card's sessions run under one provider, resolved at claim with the
+//! [card settings][bosun_config::settings] and kept in the snapshot row's `session_provider`.
+//! Lint refuses a card whose preset and `runner` name different providers. The refusal names
+//! both providers and lists the identity's presets for the card's `runner` ([`refusal`]).
 //!
 //! [`agent_of`] and [`reader_of`] are the one place that maps a provider to its runner and its
 //! program: `claude` to the Claude runner over [`super::Options::agent`], [`CODEX`] to
@@ -62,9 +58,7 @@ use bosun_runner::{
 use super::Options;
 use super::session::Asked;
 
-/// The provider of a card with no preset and no `runner`, and of a claim stored before the
-/// provider was (#299): the Claude runner's sessions in the store.
-pub(crate) const DEFAULT_PROVIDER: &str = "claude";
+pub(crate) use bosun_config::settings::DEFAULT_PROVIDER;
 
 /// The Codex provider (#299): [`CodexRunner`].
 pub(crate) const CODEX: &str = "codex";
@@ -171,17 +165,6 @@ fn codex_runner(program: &Path, codex_home: &Path) -> AgentRunner {
     AgentRunner {
         inner: Inner::Codex(CodexRunner::new(program, codex_home)),
     }
-}
-
-/// The provider of a card's sessions: its preset's provider (`preset`), else its `runner`,
-/// else [`DEFAULT_PROVIDER`]. When the preset and the `runner` differ, [`refusal`] refuses the
-/// card; the preset's is returned meanwhile.
-pub(crate) fn of_card(preset: Option<&bosun_config::Preset>, runner: Option<&str>) -> String {
-    preset
-        .map(|p| p.provider.as_str())
-        .or(runner)
-        .unwrap_or(DEFAULT_PROVIDER)
-        .to_owned()
 }
 
 /// Whether this daemon has a runner for `provider`: `claude`, [`CODEX`] when its program was

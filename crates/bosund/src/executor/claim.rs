@@ -15,11 +15,11 @@
 //! ends the claim as a killed base verdict does. A claim that ends any other way than confirmed
 //! after the worktree was opened closes it again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bosun_config::{Config, Identity, Preset, Repo};
+use bosun_config::{Config, Identity, Place, Repo};
 use bosun_core::ItemId;
 use bosun_git::{Base, Git, GitConfig};
 use bosun_queue::claim::other_claimants;
@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::checkout::UserCheckout;
+use super::session::{self, settings_place};
 use super::timing::Step;
 use super::workspace::{Unopened, Workspace};
 use super::{
@@ -65,16 +66,16 @@ pub(crate) fn hashes(config: &Config, repo: &str) -> Option<(String, String)> {
 /// ([`super::lint_resources`]); at most one label names one of the identity's `presets` (#9).
 pub(crate) fn static_lint(
     card: &Card,
-    repo: &Repo,
+    place: Place<'_>,
     on_board: &BTreeSet<u64>,
     resources: &BTreeSet<String>,
-    presets: &BTreeMap<String, Preset>,
 ) -> Lint {
+    let repo = place.repo;
     let shell =
         verdict_shell(repo.verdict.shell.as_deref().map(Path::new)).unwrap_or_else(|| "sh".into());
     let resolver = ShellResolver::new(shell, &repo.path);
     let exists = |id: bosun_queue::ItemId| on_board.contains(&id.0);
-    let names = presets.keys().cloned().collect();
+    let names = place.presets.keys().cloned().collect();
     let mut lint = bosun_queue::lint(
         card,
         &LintContext {
@@ -87,7 +88,7 @@ pub(crate) fn static_lint(
     if let Some(contract) = &lint.contract
         && contract.budget.eqv.is_some()
     {
-        let asked = super::session::session_asked(contract, &card.labels, presets, repo);
+        let asked = session::session_asked(contract, &card.labels, place);
         if !super::provider::reads_transcripts(&asked.provider) {
             lint.findings.push(Finding {
                 severity: Severity::Warning,
@@ -169,14 +170,18 @@ pub(crate) async fn claim(
     let (lint_card, lint_repo) = (card.clone(), repo.clone());
     let resources = super::lint_resources(repo, &shared.deps.leases.names());
     let presets = shared.presets_for(identity);
+    let place = settings_place(&shared.options.repo, repo, presets, &config.budget);
     let lint_presets = presets.clone();
+    let lint_budget = config.budget.clone();
+    let repo_name = shared.options.repo.clone();
     let lint_span = shared.deps.timings.span(item, attempt, Step::Lint);
     let lint = blocking(move || {
         // The re-read card's blockers were checked against the whole board before the claim;
         // here only the card itself is linted again.
         let mut card = lint_card;
         card.blocked_by.clear();
-        let mut lint = static_lint(&card, &lint_repo, &on_board, &resources, &lint_presets);
+        let place = settings_place(&repo_name, &lint_repo, &lint_presets, &lint_budget);
+        let mut lint = static_lint(&card, place, &on_board, &resources);
         lint.findings
             .retain(|f| !matches!(f.code, bosun_queue::Code::UnknownBlocker(_)));
         lint
@@ -188,7 +193,7 @@ pub(crate) async fn claim(
     }
     // What its sessions ask for (#9), from the card as the claim re-read it: lint has just
     // refused two preset labels, so at most one names a preset.
-    let asked = super::session::session_asked(&snapshot.contract, &card.labels, presets, repo);
+    let asked = session::session_asked(&snapshot.contract, &card.labels, place);
     // Its provider has a runner here, its preset and `runner` agree, and a Codex card's
     // repository and identity can run it (#299): refused where a lint refusal goes, never
     // spawned, so Codex never runs in the user's own checkout.
@@ -495,6 +500,7 @@ async fn confirm(
     };
     let claimed = Claimed {
         snapshot,
+        repo_at_claim: repo.clone(),
         workdir,
         worktree: opened,
         base,
@@ -566,15 +572,14 @@ async fn base_verdict(
         env.iter().map(|(k, v)| (k.into(), v.to_owned())).collect();
     // The shared build directory (E1), and the worktree's files made newer than its last build.
     super::workspace::shared_build(repo, workdir, &mut vars, true).await?;
+    let settings =
+        session::unlabelled_settings(&snapshot.contract, &shared.options.repo, repo, config);
     let spec = VerdictSpec {
         shell,
         command: snapshot.contract.verdict.clone(),
         env: vars,
         cwd: workdir.to_owned(),
-        timeout: snapshot
-            .contract
-            .verdict_timeout
-            .unwrap_or(repo.verdict.timeout),
+        timeout: settings.verdict_timeout.value,
         limits: Limits::default(),
         // D7: only "does it pass" matters on the base; a not-ready run is simply not a pass.
         unready_exit: None,

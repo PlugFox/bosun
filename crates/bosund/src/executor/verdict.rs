@@ -348,17 +348,14 @@ async fn run_in(
         shared.trouble(format!("the verdict of {}: {e}", run.item));
         return (fail(RunResult::Fail), Vec::new());
     }
+    let settings = super::session::claimed_settings(claimed, &shared.options.repo, config);
     let spec = VerdictSpec {
         shell,
         command: command.clone(),
         env: vars.clone(),
         // The checkout in stage 1; a checkout of the commit in worktree mode (#8).
         cwd: cwd.to_owned(),
-        timeout: claimed
-            .snapshot
-            .contract
-            .verdict_timeout
-            .unwrap_or(repo.verdict.timeout),
+        timeout: settings.verdict_timeout.value,
         limits: Limits::default(),
         // The repository's code for "a resource the verdict needs is not ready" (#204).
         unready_exit: repo.verdict.unready_exit,

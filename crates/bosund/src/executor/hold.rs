@@ -9,7 +9,7 @@
 //! - Every few ticks ([`Watch::due`]) the loop reads the store: the interactive sessions in the
 //!   repository's checkout (the automatic pause), the identity's eqv since local midnight (the
 //!   daily cap, less the reserve), and the item's own eqv and active wall-clock time against its
-//!   caps (the card's, else `[budget]`), and the account's window spend against its reserve
+//!   effective caps, and the account's window spend against its reserve
 //!   (`super::reserve`). An item over a cap is killed and goes to Needs you; the
 //!   figure is the `budget_exceeded` event, the daemon's log, and the item's note, which its
 //!   Needs-you comment and sticky report show (#111).
@@ -362,7 +362,7 @@ impl Loop {
         }
     }
 
-    /// The item's caps: the card's, else `[budget]`. Wall time applies to every provider.
+    /// The item's effective caps. Wall time applies to every provider.
     /// The eqv cap requires a transcript reader. Over a cap, the item goes to Needs you.
     async fn item_caps(&mut self, now: i64) {
         if bosun_mutant::mutant!("mutant_budget_ignore_item_cap") {
@@ -379,9 +379,10 @@ impl Loop {
         let (Some(claimed), Some(meter)) = (cur.claimed.as_ref(), self.watch.meter.as_ref()) else {
             return;
         };
-        let budget = claimed.snapshot.contract.budget;
-        let wall_cap = budget.wall.or(config.budget.item_wall_clock);
-        let eqv_cap = budget.eqv.or(config.budget.item_eqv);
+        let settings =
+            super::session::claimed_settings(claimed, &self.shared.options.repo, &config);
+        let wall_cap = settings.budget_wall.value;
+        let eqv_cap = settings.budget_eqv.value;
         let item = cur.item.id.clone();
         let mut over = None;
         if let Some(cap) = wall_cap {

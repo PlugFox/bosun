@@ -678,10 +678,14 @@ async fn a_card_that_needs_a_resource_is_refused_without_worktree_mode() {
         let resources = lint_resources(repo, &leases.names());
         claim::static_lint(
             &card,
-            repo,
+            crate::executor::session::settings_place(
+                "demo",
+                repo,
+                &config.identities["test"].presets,
+                &config.budget,
+            ),
             &on_board,
             &resources,
-            &config.identities["test"].presets,
         )
     };
     let refused = lint(&stage1);

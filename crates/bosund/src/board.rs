@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{call, failed};
 use crate::executor::board::Shared;
-use crate::executor::static_lint;
+use crate::executor::{settings_place, static_lint};
 use crate::overview::queue_kind;
 use crate::state::{Served, State};
 
@@ -108,9 +108,13 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 let on_board: BTreeSet<u64> = cards.iter().map(|c| c.id.0).collect();
                 let resources = crate::executor::lint_resources(&repo, &served.resources);
                 let presets = served.presets();
-                let lint =
-                    blocking(move || static_lint(&card, &repo, &on_board, &resources, &presets))
-                        .await;
+                let budget = served.budget();
+                let repo_name = name.clone();
+                let lint = blocking(move || {
+                    let place = settings_place(&repo_name, &repo, &presets, &budget);
+                    static_lint(&card, place, &on_board, &resources)
+                })
+                .await;
                 Ok(LintResult {
                     card: p.card,
                     item: item_id(&name, p.card),
@@ -191,17 +195,18 @@ async fn repo_queue(
         .cloned()
         .collect();
     let lint_repo = repo.clone();
+    let lint_repo_name = name.clone();
     let resources = crate::executor::lint_resources(repo, &served.resources);
     let presets = served.presets();
+    let budget = served.budget();
     let lints: BTreeMap<u64, Vec<LintFinding>> = blocking(move || {
+        let place = settings_place(&lint_repo_name, &lint_repo, &presets, &budget);
         ready
             .iter()
             .map(|card| {
                 (
                     card.id.0,
-                    findings(&static_lint(
-                        card, &lint_repo, &on_board, &resources, &presets,
-                    )),
+                    findings(&static_lint(card, place, &on_board, &resources)),
                 )
             })
             .collect()

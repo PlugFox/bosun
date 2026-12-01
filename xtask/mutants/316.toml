@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_settings_card_timeout_ignored"
+breaks = "the repository's verdict timeout wins over the card's"
+package = "bosun-config"
+test = "settings::tests::each_value_comes_from_the_highest_layer_that_sets_it"
+
+[[mutant]]
+name = "mutant_settings_card_budget_ignored"
+breaks = "the global budget wins over the card's caps"
+package = "bosun-config"
+test = "settings::tests::each_value_comes_from_the_highest_layer_that_sets_it"
+
+[[mutant]]
+name = "mutant_settings_source_of_preset_as_card"
+breaks = "a value taken from a preset names the card as its source"
+package = "bosun-config"
+test = "settings::tests::each_value_names_its_source"

@@ -209,6 +209,7 @@ mod workspace;
 
 pub(crate) use claim::static_lint;
 pub(crate) use provider::DEFAULT_PROVIDER;
+pub(crate) use session::settings_place;
 pub(crate) use workspace::Disk;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -534,6 +535,8 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + '
 pub(crate) struct Claimed {
     /// The snapshot the item runs from: its verdict, prose and inlined comments.
     pub(crate) snapshot: bosun_queue::Snapshot,
+    /// The repository used to open or recover the claim, available during repository removal.
+    repo_at_claim: Repo,
     /// Where the item's files are: its worktree in worktree mode, else the repository's
     /// checkout (`repo.path`). The session, the guards, the preconditions and the verdict run
     /// here; the identity checks look at `repo.path` (#2).

@@ -29,7 +29,7 @@ pub(crate) const DEFAULT_REINGEST_WINDOW: Duration = Duration::from_hours(30 * 2
 const WINDOW_UNITS: &[(char, u64)] = &[('h', 3600), ('d', 86_400), ('w', 604_800)];
 
 /// Units of every other duration: seconds to weeks.
-const DURATION_UNITS: &[(char, u64)] = &[
+pub(crate) const DURATION_UNITS: &[(char, u64)] = &[
     ('s', 1),
     ('m', 60),
     ('h', 3600),

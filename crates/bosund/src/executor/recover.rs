@@ -818,19 +818,20 @@ impl Loop {
             .ok_or("no snapshot is recorded")?;
         let contract = bosun_queue::Contract::parse(&row.body)
             .map_err(|_| "the snapshot's contract no longer parses".to_owned())?;
+        let config = self.config();
+        let repo_name = &self.shared.options.repo;
+        let (repo, _) = lookup(&config, repo_name).ok_or("the repository is gone")?;
         // What its sessions asked for (#9), as the claim stored it; a row written before the
-        // presets asks for what the live repository says, as it did.
+        // presets uses the live repository's settings without presets and runs under Claude.
         let asked = if let Some(asked) = super::claim::asked_from_json(&row.contract_json) {
             asked
         } else {
-            let config = self.config();
-            let (repo, _) =
-                lookup(&config, &self.shared.options.repo).ok_or("the repository is gone")?;
+            let settings = session::unlabelled_settings(&contract, repo_name, repo, &config);
             session::Asked {
                 provider: super::DEFAULT_PROVIDER.to_owned(),
                 preset: None,
-                model: session::session_model(&contract, repo),
-                effort: session::session_effort(&contract, repo),
+                model: settings.model.value,
+                effort: settings.effort.value,
             }
         };
         let comments: Vec<serde_json::Value> =
@@ -864,11 +865,12 @@ impl Loop {
             return Err("its hashes were not recorded".to_owned());
         };
         let (workdir, worktree) = self
-            .worktree_from_store(&item.id, base.branch.as_deref())
+            .worktree_from_store(&item.id, base.branch.as_deref(), repo)
             .await?;
         let git_config = self.git_config_from_store(item, &workdir).await?;
         Ok(Arc::new(Claimed {
             snapshot,
+            repo_at_claim: repo.clone(),
             workdir,
             worktree,
             base,
@@ -894,10 +896,8 @@ impl Loop {
         &self,
         item: &ItemId,
         branch: Option<&str>,
+        repo: &bosun_config::Repo,
     ) -> Result<(PathBuf, Option<super::ItemWorktree>), String> {
-        let config = self.config();
-        let (repo, _) =
-            lookup(&config, &self.shared.options.repo).ok_or("the repository is gone")?;
         let rows = self
             .shared
             .deps

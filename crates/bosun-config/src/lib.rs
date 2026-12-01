@@ -156,13 +156,12 @@
 //! - An unknown key of a `policy` is refused, so that a misspelt `protected` cannot leave paths
 //!   unprotected; so is an unknown key of a `resource`, a `worktree`, a
 //!   `worktree.shared_build`, a `landing.merge`, a `landing.pr` or a `sweep`.
-//! - `repo.<name>.model` (#133): the model a session asks for (`--model`) when its card names
-//!   none; required when the repository has a `queue`.
-//! - `repo.<name>.effort` (#7, #9): the effort level a session asks for (`--effort`) when its
-//!   card names none; one of `low`, `medium`, `high`, `xhigh`, `max`
-//!   ([`bosun_core::EFFORT_LEVELS`]), anything else is refused. Default: no `--effort` is passed.
-//! - `identity.<name>.preset.<label>` (#9): a preset, picked by a card whose label equals
-//!   `<label>` exactly (case-sensitive); a card without such a label gets `medium` (#277).
+//! - `repo.<name>.model` (#133) supplies the repository's model for `--model`. The key is
+//!   required when the repository has a `queue`. See [card settings][settings] for precedence.
+//! - `repo.<name>.effort` (#7, #9) supplies one of [`bosun_core::EFFORT_LEVELS`] for
+//!   `--effort`. See [card settings][settings] for precedence.
+//! - `identity.<name>.preset.<label>` (#9) defines a preset whose label is matched exactly
+//!   (case-sensitive). See [card settings][settings] for precedence.
 //!   `provider` (required) is one of [`PRESET_PROVIDERS`], the providers that have a runner:
 //!   `claude` (the identity's Claude account) or `codex` (its Codex account, which needs the
 //!   identity's `codex_home`, #299); `model` (required) is a non-empty word;
@@ -345,6 +344,7 @@ mod error;
 mod hash;
 mod policy;
 mod read;
+pub mod settings;
 pub mod tools;
 mod validate;
 
@@ -360,6 +360,7 @@ pub use bosun_core::Scope;
 pub use disk::{Disk, DiskProbe, SystemProbe};
 pub use error::{Error, Location, Notice, Problem};
 pub use policy::{ALWAYS_PROTECTED, Census, Policy};
+pub use settings::{CardKeys, Picked, Place, Setting, Settings, Source, resolve};
 
 /// The default of `identity.<name>.github_host`.
 pub const DEFAULT_GITHUB_HOST: &str = "github.com";
@@ -463,13 +464,11 @@ pub struct Repo {
     /// `queue`: the board the repository's items come from; `None` for a repository whose
     /// sessions are only ingested.
     pub queue: Option<Queue>,
-    /// `model`: the model a session of the repository asks for (`--model`) when its card names
-    /// none (#5, #133): a name or an alias the runner accepts, e.g. `opus`. Required when
-    /// `queue` is set, so no session runs on whatever the agent CLI defaults to.
+    /// The `model` name or alias the runner accepts, such as `opus`. Required when
+    /// `queue` is set. See [card settings][settings] for precedence.
     pub model: Option<String>,
-    /// `effort`: the effort level a session of the repository asks for (`--effort`) when its
-    /// card names none (#7, #9): one of [`bosun_core::EFFORT_LEVELS`]. Default `None`: no
-    /// `--effort` is passed, and the agent CLI uses its own.
+    /// The `effort` level from [`bosun_core::EFFORT_LEVELS`]. See [card settings][settings]
+    /// for precedence.
     pub effort: Option<String>,
     /// `verdict`: the defaults of the item contract's verdict.
     pub verdict: Verdict,
@@ -719,7 +718,8 @@ pub enum Queue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Verdict {
-    /// `timeout`: the verdict timeout when the card names none. Default 30 minutes.
+    /// The repository's `timeout` for verdicts. Defaults to 30 minutes.
+    /// See [card settings][settings] for precedence.
     pub timeout: Duration,
     /// `shell`: the program that runs a verdict as `<shell> -c <verdict>`. Default `None`:
     /// `sh`, on Windows resolved from the Git installation (#7, D4).

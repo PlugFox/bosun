@@ -41,6 +41,14 @@ export type PaceReference = {
  * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
  */
 export type Wide = string;
+/**
+ * Columns that admit guarded reordering.
+ */
+export type CardRankColumn = "Backlog" | "Ready";
+/**
+ * Placement relative to the anchor.
+ */
+export type CardRankPosition = "before" | "after";
 
 export interface BoardRpc {
   hello: {
@@ -99,6 +107,14 @@ export interface BoardRpc {
       column: "Backlog" | "Ready";
     };
     result: CardPlacement;
+  };
+  "card.rank": {
+    params: {
+      identity: string;
+      card: number;
+      guard: CardRankGuard;
+    };
+    result: CardChanged;
   };
 }
 /**
@@ -1007,4 +1023,18 @@ export interface CardEdited {
    * The card is in flight and the loop will use the edit at its next claim.
    */
   edit_pending: boolean;
+}
+/**
+ * Reorder relative to a live card in the expected administrative column.
+ */
+export interface CardRankGuard {
+  anchor: number;
+  column: CardRankColumn;
+  position: CardRankPosition;
+}
+/**
+ * Result of `card.rank`, `card.comment`, `card.close` and `card.archive`.
+ */
+export interface CardChanged {
+  card: number;
 }

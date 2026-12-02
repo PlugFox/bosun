@@ -442,6 +442,7 @@ fn rpc_reply(mut response: RpcResponse, report_lint: bool) -> Reply {
             code::INVALID_PARAMS => "Invalid params",
             code::UNKNOWN_IDENTITY => "Unknown identity",
             code::NOT_FOUND => "Not found",
+            code::CONFLICT => "The card or anchor is no longer in this column",
             code::FAILED if findings.is_some() => "The card failed Ready lint",
             _ => "Request failed",
         };

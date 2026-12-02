@@ -1,6 +1,6 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
-export type WriteMethod = "card.new" | "card.edit" | "card.move";
+export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank";
 export type UsageMethod = "tokens.by_model" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
@@ -125,7 +125,9 @@ export async function boardWrite<Method extends WriteMethod>(
   params: BoardRpc[Method]["params"],
   signal: AbortSignal,
 ): Promise<BoardRpc[Method]["result"]> {
-  const unknown = new WriteFailure(WRITE_UNKNOWN);
+  const unknown = new WriteFailure(method === "card.rank"
+    ? "The write outcome is unknown. Check the refreshed order before trying again."
+    : WRITE_UNKNOWN);
   const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw unknown; });
   if (response.status === 401) {
     if (response.headers.has("WWW-Authenticate")) {
@@ -139,6 +141,9 @@ export async function boardWrite<Method extends WriteMethod>(
   if (reply?.jsonrpc !== "2.0" || reply.id !== id) throw unknown;
   if (reply.error) {
     const data = reply.error.data;
+    if (method === "card.rank" && reply.error.code === -32007) {
+      throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
+    }
     if (method === "card.move" && reply.error.code === -32002 && Array.isArray(data)
         && data.every((finding) => (finding?.severity === "error" || finding?.severity === "warning")
           && typeof finding.message === "string")) {

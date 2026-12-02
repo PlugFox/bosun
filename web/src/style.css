@@ -362,6 +362,50 @@ a {
   overflow-wrap: anywhere;
 }
 
+.card[draggable="true"] {
+  cursor: grab;
+}
+
+.rank-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+}
+
+.rank-actions button, .order-hint {
+  font-size: 0.875rem;
+}
+
+.rank-actions button[aria-disabled="true"], .order-hint {
+  color: var(--muted);
+}
+
+.rank-actions button[aria-disabled="true"] {
+  border-color: var(--border);
+  cursor: default;
+}
+
+.column li {
+  position: relative;
+}
+
+.drop-before::before, .drop-after::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+.drop-before::before {
+  top: -0.25rem;
+}
+
+.drop-after::after {
+  bottom: -0.25rem;
+}
+
 .card-id, .card-meta, .identity {
   color: var(--muted);
 }

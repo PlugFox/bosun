@@ -12,7 +12,8 @@ use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     CardArchiveParams, CardChanged, CardDaemonComment, CardDetail, CardEditParams, CardEdited,
     CardHistoryEntry, CardJournalEntry, CardList, CardListParams, CardListRow, CardMoveParams,
-    CardNewParams, CardPlacement, CardRankParams, LintFinding, Method, method,
+    CardNewParams, CardPlacement, CardRankColumn, CardRankParams, CardRankPosition, LintFinding,
+    Method, method,
 };
 use bosun_queue::{Card, Column, Contract, marker};
 use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Write};
@@ -207,7 +208,13 @@ fn placement(card: u64, repo: &str, warnings: Vec<LintFinding>) -> CardPlacement
 }
 
 async fn change(served: &Served, card: u64, batch: Vec<Write>) -> Result<CardChanged, ErrorObject> {
-    served.store.writer().write(batch).await.map_err(failed)?;
+    served.store.writer().write(batch).await.map_err(|error| {
+        if matches!(error, bosun_store::Error::CardRankConflict) {
+            ErrorObject::new(code::CONFLICT, error.to_string())
+        } else {
+            failed(error)
+        }
+    })?;
     Ok(CardChanged { card })
 }
 
@@ -417,9 +424,16 @@ async fn rank(
     served: &Served,
     p: CardRankParams,
 ) -> Result<CardChanged, ErrorObject> {
-    get(state, served, p.card).await?;
-    if let Some(before) = p.before {
-        get(state, served, before).await?;
+    if p.guard.is_none() {
+        get(state, served, p.card).await?;
+        if let Some(before) = p.before {
+            get(state, served, before).await?;
+        }
+    } else if p.before.is_some() {
+        return Err(ErrorObject::new(
+            code::INVALID_PARAMS,
+            "choose before or guard",
+        ));
     }
     change(
         served,
@@ -427,6 +441,14 @@ async fn rank(
         vec![Write::CardRanked {
             card: p.card,
             before: p.before,
+            guard: p.guard.map(|guard| bosun_store::CardRankGuard {
+                column: match guard.column {
+                    CardRankColumn::Backlog => CardColumn::Backlog,
+                    CardRankColumn::Ready => CardColumn::Ready,
+                },
+                anchor: guard.anchor,
+                after: guard.position == CardRankPosition::After,
+            }),
             actor: CardActor::User,
             at_ms: now_ms(),
         }],

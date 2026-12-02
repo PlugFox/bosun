@@ -236,3 +236,169 @@ async fn web_http_write_persists_edits_and_reports_ready_lint() {
     })
     .await;
 }
+
+async fn rank_fixture(world: &World, identity: &str, repo: &str) -> u64 {
+    world
+        .ok(
+            "card.new",
+            json!({
+                "identity": identity, "repo": repo, "operator": TOKEN, "title": "Synthetic card",
+                "body": "An ordering fixture.\n\n```bosun\nverdict = 'true'\n```\n",
+            }),
+        )
+        .await["card"]
+        .as_u64()
+        .unwrap()
+}
+
+fn rank_params(card: u64, anchor: u64, column: &str, position: &str) -> Value {
+    json!({
+        "identity": "a", "card": card,
+        "guard": {"anchor": anchor, "column": column, "position": position},
+    })
+}
+
+async fn rank_board(addr: SocketAddr, headers: &str, identity: &str) -> Value {
+    browser_rpc(addr, headers, "card.list", json!({"identity": identity})).await["result"].clone()
+}
+
+#[tokio::test]
+async fn web_rank_requires_same_current_column() {
+    let world = World::with_queue("", true).await;
+    let source = rank_fixture(&world, "a", "alpha").await;
+    let anchor = rank_fixture(&world, "a", "alpha").await;
+    let archived = rank_fixture(&world, "a", "alpha").await;
+    world
+        .ok(
+            "card.archive",
+            json!({"identity": "a", "operator": TOKEN, "card": archived, "archived": true}),
+        )
+        .await;
+    let mut foreign = rank_fixture(&world, "b", "beta").await;
+    for _ in 0..3 {
+        foreign = rank_fixture(&world, "b", "beta").await;
+    }
+    assert!(foreign > archived);
+
+    with_server(world, async |addr, token| {
+        let browser = browser_headers(addr, token);
+        let cookie = sign_in(addr, token).await;
+        let headers = format!("{browser}Cookie: {cookie}\r\n");
+        let initial = rank_board(addr, &headers, "a").await;
+        assert_eq!(initial[1]["card"], anchor);
+        assert_eq!(initial[1]["column"], "Backlog");
+        let stale = rank_params(source, anchor, "Backlog", "after");
+        let moved = browser_rpc(
+            addr,
+            &headers,
+            "card.move",
+            json!({"identity": "a", "card": anchor, "column": "Ready"}),
+        )
+        .await;
+        assert_eq!(moved["result"]["card"], anchor);
+
+        let expected = rank_board(addr, &headers, "a").await;
+        let foreign_board = rank_board(addr, &headers, "b").await;
+        for params in [
+            stale,
+            rank_params(anchor, source, "Backlog", "before"),
+            rank_params(source, archived, "Backlog", "before"),
+            rank_params(source, foreign, "Backlog", "before"),
+            rank_params(source, u64::MAX, "Backlog", "before"),
+            rank_params(foreign, source, "Backlog", "before"),
+        ] {
+            let result = browser_rpc(addr, &headers, "card.rank", params.clone()).await;
+            assert_eq!(
+                result["error"]["code"],
+                code::CONFLICT,
+                "{params}: {result}"
+            );
+        }
+        assert_eq!(rank_board(addr, &headers, "a").await, expected);
+        assert_eq!(rank_board(addr, &headers, "b").await, foreign_board);
+
+        // A stale Backlog view must also fail when both cards are now in Ready.
+        let moved = browser_rpc(
+            addr,
+            &headers,
+            "card.move",
+            json!({"identity": "a", "card": source, "column": "Ready"}),
+        )
+        .await;
+        assert_eq!(moved["result"]["card"], source);
+        let expected = rank_board(addr, &headers, "a").await;
+        let result = browser_rpc(
+            addr,
+            &headers,
+            "card.rank",
+            rank_params(anchor, source, "Backlog", "before"),
+        )
+        .await;
+        assert_eq!(result["error"]["code"], code::CONFLICT);
+        assert_eq!(rank_board(addr, &headers, "a").await, expected);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_rank_reorders_only_the_authenticated_live_column() {
+    let world = World::with_queue("", true).await;
+    let first = rank_fixture(&world, "a", "alpha").await;
+    let first_ready = rank_fixture(&world, "a", "alpha").await;
+    let second = rank_fixture(&world, "a", "alpha").await;
+    let second_ready = rank_fixture(&world, "a", "alpha").await;
+    for card in [first_ready, second_ready] {
+        world
+            .ok(
+                "card.move",
+                json!({"identity": "a", "operator": TOKEN, "card": card, "column": "Ready"}),
+            )
+            .await;
+    }
+    with_server(world, async |addr, token| {
+        let browser = browser_headers(addr, token);
+        let cookie = sign_in(addr, token).await;
+        let headers = format!("{browser}Cookie: {cookie}\r\n");
+        let backlog = rank_params(second, first, "Backlog", "before");
+        let before = rank_board(addr, &headers, "a").await;
+        let body = call("card.rank", backlog.clone());
+        status(&post(addr, "/rpc", &browser, &body).await, 401);
+        let no_bearer = format!("Host: {addr}\r\nOrigin: http://{addr}\r\nCookie: {cookie}\r\n");
+        status(&post(addr, "/rpc", &no_bearer, &body).await, 401);
+        let no_origin = format!("{}Cookie: {cookie}\r\n", auth(addr, token));
+        status(&post(addr, "/rpc", &no_origin, &body).await, 403);
+        for params in [
+            json!({"identity": "a", "card": second, "before": first}),
+            rank_params(second, first, "In progress", "before"),
+        ] {
+            let denied = browser_rpc(addr, &headers, "card.rank", params).await;
+            assert_eq!(denied["error"]["code"], code::INVALID_PARAMS);
+        }
+        assert_eq!(rank_board(addr, &headers, "a").await, before);
+
+        let ranked = browser_rpc(addr, &headers, "card.rank", backlog).await;
+        assert_eq!(ranked["result"]["card"], second);
+        let after = rank_board(addr, &headers, "a").await;
+        assert_eq!(after[0]["card"], second);
+        assert_eq!(after[1]["card"], first);
+        assert_eq!(after[0]["column"], "Backlog");
+        assert_eq!(after[2], before[2]);
+        assert_eq!(after[3], before[3]);
+
+        let ranked = browser_rpc(
+            addr,
+            &headers,
+            "card.rank",
+            rank_params(first_ready, second_ready, "Ready", "after"),
+        )
+        .await;
+        assert_eq!(ranked["result"]["card"], first_ready);
+        let ready = rank_board(addr, &headers, "a").await;
+        assert_eq!(ready[0], after[0]);
+        assert_eq!(ready[1], after[1]);
+        assert_eq!(ready[2]["card"], second_ready);
+        assert_eq!(ready[3]["card"], first_ready);
+        assert_eq!(ready[3]["column"], "Ready");
+    })
+    .await;
+}

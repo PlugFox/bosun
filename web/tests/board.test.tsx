@@ -313,7 +313,7 @@ test("renders_the_six_kanban_columns", async () => {
   expect(columns.map((column) => column.querySelector("h2")?.textContent)).toEqual([
     "Backlog", "Ready", "In progress", "Verify", "Done", "Needs you",
   ]);
-  expect(columns.map((column) => Array.from(column.querySelectorAll("button"), (card) => card.textContent)))
+  expect(columns.map((column) => Array.from(column.querySelectorAll(".card"), (card) => card.textContent)))
     .toEqual([
       ["#29 First in the inbox", "#4 Second in the inbox", "#12 In the same rank"],
       [],
@@ -322,6 +322,141 @@ test("renders_the_six_kanban_columns", async () => {
       ["#17 Already reviewed"],
       [],
     ]);
+});
+
+function orderButton(card: number, label: "Move up" | "Move down") {
+  const position = label === "Move up" ? "first-child" : "last-child";
+  const control = find<HTMLButtonElement>(`[aria-label="Order C-${card}"] button:${position}`);
+  expect(control.textContent).toBe(label);
+  return control;
+}
+
+function columnCards(column: string) {
+  return Array.from(host.querySelectorAll(`[aria-labelledby="column-${column.toLowerCase()}"] .card`),
+    (card) => card.textContent);
+}
+
+test.each(["Backlog", "Ready"] as const)("reorders %s with keyboard controls and the nearest visible card", async (column) => {
+  const first = row(1, "Visible first", column, 1);
+  const hidden = row(2, "Hidden draft", column, 2);
+  const last = row(3, "Visible last", column, 3);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([first, hidden, last]);
+  await settle();
+  resizeBoard(false);
+  const status = find<HTMLSelectElement>(".status-picker select");
+  status.value = column;
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+  const search = find<HTMLInputElement>("input[type=search]");
+  search.value = "visible";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
+
+  const moveDown = orderButton(1, "Move down");
+  moveDown.focus();
+  expect(document.activeElement).toBe(moveDown);
+  // jsdom needs the native button's activation click delivered explicitly.
+  moveDown.click();
+  expect(sessions).toHaveLength(1);
+  sessions[0].respond();
+  await settle();
+  call(1, "card.rank", {
+    identity: "alpha", card: 1, guard: { column, anchor: 3, position: "after" },
+  }).respond({ card: 1 });
+  await settle();
+  expect(moveDown.getAttribute("aria-disabled")).toBe("true");
+  expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
+  call(2, "card.list", { identity: "alpha" }).respond([{ ...hidden, rank: 1 }, { ...last, rank: 2 }, { ...first, rank: 3 }]);
+  await settle();
+  expect(columnCards(column)).toEqual(["#3 Visible last", "#1 Visible first"]);
+  expect(document.activeElement).toBe(orderButton(1, "Move down"));
+  expect(find(".write-feedback").textContent).toBe(`Moved C-1 in ${column}.`);
+
+  orderButton(1, "Move up").click();
+  call(3, "card.rank", {
+    identity: "alpha", card: 1, guard: { column, anchor: 3, position: "before" },
+  }).respond({ card: 1 });
+  await settle();
+  call(4, "card.list", { identity: "alpha" }).respond([{ ...hidden, rank: 1 }, { ...first, rank: 2 }, last]);
+  await settle();
+  expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
+
+  search.value = "C-1";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(find(".order-hint").textContent).toContain("Show more cards");
+  const unavailable = orderButton(1, "Move down");
+  expect(unavailable.getAttribute("aria-disabled")).toBe("true");
+  unavailable.click();
+  expect(calls).toHaveLength(5);
+});
+
+test.each(["conflict", "lost response"] as const)("refreshes order after a %s without replay", async (failure) => {
+  vi.useFakeTimers();
+  const first = row(1, "First draft", "Backlog", 1);
+  const last = row(2, "Second draft", "Backlog", 2);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([first, last]);
+  await vi.advanceTimersByTimeAsync(0);
+  const moveDown = orderButton(1, "Move down");
+  moveDown.focus();
+  moveDown.click();
+  sessions[0].respond();
+  await vi.advanceTimersByTimeAsync(0);
+  const request = call(1, "card.rank", {
+    identity: "alpha", card: 1, guard: { column: "Backlog", anchor: 2, position: "after" },
+  });
+  if (failure === "conflict") request.refuse(-32007, []);
+  else request.lose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find(".write-feedback[role='alert']").textContent).toContain(
+    failure === "conflict" ? "The card or anchor changed columns" : "The write outcome is unknown.",
+  );
+  moveDown.click();
+  expect(calls).toHaveLength(3);
+  expect(columnCards("Backlog")).toEqual(["#1 First draft", "#2 Second draft"]);
+  call(2, "card.list", { identity: "alpha" }).respond(
+    failure === "conflict" ? [first, { ...last, column: "Ready" }] : [{ ...last, rank: 1 }, { ...first, rank: 2 }],
+  );
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(calls.filter(({ body }) => body.method === "card.rank")).toHaveLength(1);
+  expect(document.activeElement).toBe(moveDown);
+  expect(columnCards("Backlog")).toEqual(
+    failure === "conflict" ? ["#1 First draft"] : ["#2 Second draft", "#1 First draft"],
+  );
+});
+
+test.each(["Backlog", "Ready"] as const)("drops cards only within %s", async (column) => {
+  const otherColumn = column === "Backlog" ? "Ready" : "Backlog";
+  const first = row(1, "First draft", column, 1);
+  const last = row(2, "Second draft", column, 2);
+  const other = row(3, "Separate card", otherColumn, 3);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([first, last, other]);
+  await settle();
+  const start = () => button("#2 Second draft").dispatchEvent(new MouseEvent("dragstart", { bubbles: true }));
+  const drop = (target: HTMLButtonElement, clientY = -1) =>
+    target.dispatchEvent(new MouseEvent("drop", { bubbles: true, cancelable: true, clientY }));
+  start();
+  drop(button("#3 Separate card"));
+  expect(sessions).toHaveLength(0);
+  const target = button("#1 First draft");
+  start();
+  drop(target, 1);
+  expect(sessions).toHaveLength(0);
+  start();
+  target.dispatchEvent(new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: -1 }));
+  expect(target.closest("li")?.classList.contains("drop-before")).toBe(true);
+  drop(target);
+  sessions[0].respond();
+  await settle();
+  call(1, "card.rank", {
+    identity: "alpha", card: 2, guard: { column, anchor: 1, position: "before" },
+  }).respond({ card: 2 });
+  await settle();
+  call(2, "card.list", { identity: "alpha" }).respond([{ ...last, rank: 1 }, { ...first, rank: 2 }, other]);
+  await settle();
+  expect(columnCards(column)).toEqual(["#2 Second draft", "#1 First draft"]);
+  expect(columnCards(otherColumn)).toEqual(["#3 Separate card"]);
 });
 
 test("switches between six columns and one status list with counts", async () => {

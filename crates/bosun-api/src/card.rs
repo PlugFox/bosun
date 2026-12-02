@@ -166,6 +166,33 @@ pub struct CardRankParams {
     /// Place the card directly above this card, or at the bottom when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
+    /// Scope the reorder to the current column, using the guard's anchor instead of `before`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guard: Option<CardRankGuard>,
+}
+
+/// Reorder relative to a live card in the expected administrative column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardRankGuard {
+    pub column: CardRankColumn,
+    pub anchor: u64,
+    pub position: CardRankPosition,
+}
+
+/// Columns that admit guarded reordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum CardRankColumn {
+    Backlog,
+    Ready,
+}
+
+/// Placement relative to the anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CardRankPosition {
+    Before,
+    After,
 }
 
 /// Params of `card.comment`.

@@ -198,6 +198,7 @@ fn rank(card: u64, before: Option<u64>, at_ms: i64) -> Write {
     Write::CardRanked {
         card,
         before,
+        guard: None,
         actor: CardActor::User,
         at_ms,
     }

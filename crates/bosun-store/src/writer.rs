@@ -21,7 +21,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use crate::annotation;
 use crate::cards::links::{self, CachedIssue, CardLinkRole, CardLinkTarget, IssueRef};
 use crate::cards::{
-    self, CardActor, CardColumn, CardImage, CardRow, Change as CardChange, ImportedCard, NewCard,
+    self, CardActor, CardColumn, CardImage, CardRankGuard, CardRow, Change as CardChange,
+    ImportedCard, NewCard,
 };
 use crate::device::{self, DeviceSample};
 use crate::error::{Error, from_db, to_db};
@@ -386,10 +387,11 @@ pub enum Write {
         actor: CardActor,
         at_ms: i64,
     },
-    /// Put a card directly before another or at the bottom, renumbering across repositories.
+    /// Reorder across repositories, optionally within a single live column.
     CardRanked {
         card: u64,
         before: Option<u64>,
+        guard: Option<CardRankGuard>,
         actor: CardActor,
         at_ms: i64,
     },
@@ -931,9 +933,10 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::CardRanked {
             card,
             before,
+            guard,
             actor,
             at_ms,
-        } => cards::rank(conn, card, before, CardChange { actor, at_ms }).await,
+        } => cards::rank(conn, card, before, guard, CardChange { actor, at_ms }).await,
         Write::CardClosed {
             card,
             closed,

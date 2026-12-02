@@ -2,8 +2,8 @@ import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount,
 import { createBoardRead, type ReadScope } from "./board-read";
 import { boardWrite, openBoardSession, WriteFailure, type WriteMethod } from "./rpc";
 import type {
-  AccountLimit, BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, ReflectAttempt, ReflectGroup,
-  TokensByModel, TokenSums,
+  AccountLimit, BoardRpc, CardDetail, CardListRow, CardRankColumn, CardRankGuard, CardRankPosition,
+  LintFinding, Overview, Pace, ReflectAttempt, ReflectGroup, TokensByModel, TokenSums,
 } from "./wire";
 
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
@@ -146,7 +146,7 @@ function Board(props: {
   const mobileDetail = () => compact() && selected() !== undefined;
   const [creating, setCreating] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
-  const [feedback, setFeedback] = createSignal<{ error?: string; findings: LintFinding[] }>();
+  const [feedback, setFeedback] = createSignal<{ message?: string; error?: string; findings: LintFinding[] }>();
   const lifetime = new AbortController();
   let hasSession = false;
   let selectedButton: HTMLButtonElement | undefined;
@@ -227,7 +227,7 @@ function Board(props: {
       if (lifetime.signal.aborted) return;
       batch(() => {
         saved?.();
-        refresh();
+        if (method !== "card.rank") refresh();
         if ("warnings" in result && result.warnings.length) {
           setFeedback({ findings: result.warnings });
         }
@@ -247,6 +247,60 @@ function Board(props: {
 
   const params = createMemo(() => ({ identity, repo: repo() || undefined }));
   const list = createBoardRead(scope, "card.list", params);
+  const [rankRefresh, setRankRefresh] = createSignal<{
+    snapshot?: Date;
+    column: CardRankColumn;
+    trigger?: HTMLButtonElement;
+  }>();
+  const canRank = () => !busy() && !rankRefresh() && !list.error();
+  const [drag, setDrag] = createSignal<{ card: number; column: CardRankColumn }>();
+  const [dropTarget, setDropTarget] = createSignal<{ card: number; position: CardRankPosition }>();
+
+  createEffect(() => {
+    const pending = rankRefresh();
+    const snapshot = list.updatedAt();
+    if (!pending || !snapshot || pending.snapshot === snapshot) return;
+    setRankRefresh(undefined);
+    queueMicrotask(() => {
+      if (!pending.trigger || document.activeElement !== document.body || !props.active() || mobileDetail()) return;
+      if (pending.trigger.isConnected && !pending.trigger.closest("[hidden]")) {
+        pending.trigger.focus();
+      } else if (compact()) {
+        focusColumn();
+      } else {
+        columnHeadings.get(pending.column)?.focus();
+      }
+    });
+  });
+
+  async function reorder(card: number, guard: CardRankGuard, trigger?: HTMLButtonElement) {
+    if (!canRank() || card === guard.anchor) return;
+    await write("card.rank", { identity, card, guard }, () => {
+      setFeedback({ message: `Moved C-${card} in ${guard.column}.`, findings: [] });
+    });
+    if (lifetime.signal.aborted) return;
+    batch(() => {
+      setRankRefresh({ snapshot: list.updatedAt(), column: guard.column, trigger });
+      refresh();
+    });
+  }
+
+  function clearDrag() {
+    setDrag(undefined);
+    setDropTarget(undefined);
+  }
+
+  function dropGuard(event: DragEvent, row: HTMLElement, column: CardRankColumn | undefined, ids: number[], anchor: number) {
+    const source = drag();
+    if (!source || !column || source.column !== column || source.card === anchor || !canRank()) return;
+    const bounds = row.getBoundingClientRect();
+    const position = event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
+    const from = ids.indexOf(source.card);
+    const to = ids.indexOf(anchor);
+    if (from < 0 || to === from + (position === "before" ? 1 : -1)) return;
+    return { column, anchor, position } satisfies CardRankGuard;
+  }
+
   const rows = createMemo(() => {
     const result = list.data();
     return Array.isArray(result) ? result : result?.cards;
@@ -336,6 +390,7 @@ function Board(props: {
         {(notice) => (
           <div class="write-feedback" role={notice().error ? "alert" : "status"}>
             <Show when={notice().error}>{(message) => <p>{message()}</p>}</Show>
+            <Show when={notice().message}>{(message) => <p>{message()}</p>}</Show>
             <Show when={notice().findings.length}>
               <ul>
                 <For each={notice().findings}>{(finding) => (
@@ -388,15 +443,57 @@ function Board(props: {
             <div class="columns" role="region" aria-label="Board columns">
               <For each={columns}>{(column) => {
                 const heading = `column-${column.name.toLowerCase().replaceAll(" ", "-")}`;
+                const rankColumn = column.name === "Backlog" || column.name === "Ready" ? column.name : undefined;
                 return (
                   <section class="column" aria-labelledby={heading} hidden={compact() && status() !== column.name}>
                     <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
                       {column.name}
                     </h2>
+                    <Show when={rankColumn && (repo() || term()) && column.ids().length === 1}>
+                      <p class="order-hint">Show more cards in this column to reorder.</p>
+                    </Show>
                     <ul>
-                      <For each={column.ids()}>{(card) => (
-                        <li>
+                      <For each={column.ids()}>{(card, index) => (
+                        <li classList={{
+                          "drop-before": dropTarget()?.card === card && dropTarget()?.position === "before",
+                          "drop-after": dropTarget()?.card === card && dropTarget()?.position === "after",
+                        }}
+                          onDragOver={(event) => {
+                            const guard = dropGuard(event, event.currentTarget, rankColumn, column.ids(), card);
+                            if (!guard) {
+                              if (dropTarget()?.card === card) setDropTarget(undefined);
+                              return;
+                            }
+                            event.preventDefault();
+                            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+                            setDropTarget({ card, position: guard.position });
+                          }}
+                          onDragLeave={(event) => {
+                            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                            if (dropTarget()?.card === card) setDropTarget(undefined);
+                          }}
+                          onDrop={(event) => {
+                            const source = drag();
+                            const guard = dropGuard(event, event.currentTarget, rankColumn, column.ids(), card);
+                            clearDrag();
+                            if (!source || !guard) return;
+                            event.preventDefault();
+                            void reorder(source.card, guard);
+                          }}>
                           <button class="card" type="button" aria-pressed={selected() === card} disabled={busy()}
+                            draggable={!!rankColumn && column.ids().length > 1 && canRank()}
+                            onDragStart={(event) => {
+                              if (!rankColumn || !canRank() || column.ids().length < 2) {
+                                event.preventDefault();
+                                return;
+                              }
+                              setDrag({ card, column: rankColumn });
+                              if (event.dataTransfer) {
+                                event.dataTransfer.effectAllowed = "move";
+                                event.dataTransfer.setData("text/plain", "card");
+                              }
+                            }}
+                            onDragEnd={clearDrag}
                             onClick={(event) => batch(() => {
                               if (selected() !== card) setFeedback(undefined);
                               selectedButton = event.currentTarget;
@@ -405,6 +502,26 @@ function Board(props: {
                             })}>
                             <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
                           </button>
+                          {rankColumn && (
+                            <div class="rank-actions" role="group" aria-label={`Order C-${card}`}>
+                              <For each={["before", "after"] as const}>{(position) => {
+                                const up = position === "before";
+                                const anchor = () => column.ids()[index() + (up ? -1 : 1)];
+                                return (
+                                  <button type="button" aria-disabled={!canRank() || anchor() === undefined}
+                                    onClick={(event) => {
+                                      const neighbor = anchor();
+                                      if (neighbor === undefined) return;
+                                      const trigger = event.currentTarget;
+                                      void reorder(card, { column: rankColumn, anchor: neighbor, position },
+                                        document.activeElement === trigger ? trigger : undefined);
+                                    }}>
+                                    {up ? "Move up" : "Move down"}
+                                  </button>
+                                );
+                              }}</For>
+                            </div>
+                          )}
                         </li>
                       )}</For>
                     </ul>

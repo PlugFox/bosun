@@ -44,6 +44,8 @@ pub mod code {
     /// The daemon has just started and has not re-admitted every surviving session's
     /// credential yet; the call may be made again (#8, E10).
     pub const RECOVERING: i32 = -32006;
+    /// The card or anchor is no longer in the expected live column.
+    pub const CONFLICT: i32 = -32007;
 }
 
 /// A request or notification.

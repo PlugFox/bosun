@@ -821,6 +821,7 @@ async fn rank(global: &Global, args: &RankArgs) -> Result<String, Failure> {
             operator,
             card: args.card.0,
             before,
+            guard: None,
         })
         .await?;
     Ok(format!("{}\n", CardId(result.card)))

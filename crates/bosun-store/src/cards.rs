@@ -781,33 +781,71 @@ pub(crate) async fn move_card(
     Ok(())
 }
 
+/// The requested placement of a card within one live column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardRankGuard {
+    pub column: CardColumn,
+    pub anchor: u64,
+    pub after: bool,
+}
+
 pub(crate) async fn rank(
     conn: &mut SqliteConnection,
     card: u64,
     before: Option<u64>,
+    guard: Option<CardRankGuard>,
     change: Change,
 ) -> Result<(), Error> {
-    let card = write_id(card)?;
-    let before = before.map(write_id).transpose()?;
-    let mut rows = sqlx::query!("SELECT id, rank FROM card ORDER BY rank, id")
-        .fetch_all(&mut *conn)
-        .await?;
+    // Mutant (`mutant_night_web_rank_ignores_column`): reorder against the whole identity.
+    let scope = guard.filter(|_| !bosun_mutant::mutant!("mutant_night_web_rank_ignores_column"));
+    if let Some(guard) = scope
+        && (!matches!(guard.column, CardColumn::Backlog | CardColumn::Ready)
+            || guard.anchor == card)
+    {
+        return Err(Error::CardRankConflict);
+    }
+    let conflict = |error| scope.map_or(error, |_| Error::CardRankConflict);
+    let card = write_id(card).map_err(conflict)?;
+    let anchor = guard.map(|guard| guard.anchor).or(before);
+    let anchor = anchor.map(write_id).transpose().map_err(conflict)?;
+    let column = scope.map(|guard| guard.column.as_str());
+    // The writer's connection belongs to the selected identity. Only this transaction's
+    // live rows in the expected column can supply the card and anchor for a guarded reorder.
+    let mut rows = sqlx::query!(
+        "SELECT id, rank FROM card
+         WHERE (? IS NULL OR (column_name = ? AND archived_ms IS NULL))
+         ORDER BY rank, id",
+        column,
+        column,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     let from = rows
         .iter()
         .position(|row| row.id == card)
-        .ok_or_else(|| missing_card(card))?;
-    if before != Some(card) {
+        .ok_or_else(|| conflict(missing_card(card)))?;
+    // Keep the column's existing rank slots when distinct. Imported ties need new slots for
+    // the requested order to survive the ID tie-break. Only these column rows get new ranks.
+    let slots = scope
+        .map(|_| rows.iter().map(|row| row.rank).collect::<Vec<_>>())
+        .filter(|slots| slots.windows(2).all(|pair| pair[0] != pair[1]));
+    let mut before = anchor;
+    if anchor != Some(card) {
         let row = rows.remove(from);
-        let to = match before {
+        let to = match anchor {
             None => rows.len(),
-            Some(id) => rows
-                .iter()
-                .position(|row| row.id == id)
-                .ok_or_else(|| missing_card(id))?,
+            Some(id) => {
+                let index = rows
+                    .iter()
+                    .position(|row| row.id == id)
+                    .ok_or_else(|| conflict(missing_card(id)))?;
+                index + usize::from(guard.is_some_and(|guard| guard.after))
+            }
         };
+        before = rows.get(to).map(|row| row.id);
         rows.insert(to, row);
     }
-    for (rank, row) in (1_i64..).zip(rows) {
+    for (rank, row) in slots.into_iter().flatten().chain(1_i64..).zip(rows) {
         if rank != row.rank {
             sqlx::query!("UPDATE card SET rank = ? WHERE id = ?", rank, row.id)
                 .execute(&mut *conn)

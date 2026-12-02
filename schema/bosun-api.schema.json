@@ -1484,6 +1484,37 @@
       ],
       "type": "object"
     },
+    "CardRankColumn": {
+      "description": "Columns that admit guarded reordering.",
+      "enum": [
+        "Backlog",
+        "Ready"
+      ],
+      "type": "string"
+    },
+    "CardRankGuard": {
+      "additionalProperties": false,
+      "description": "Reorder relative to a live card in the expected administrative column.",
+      "properties": {
+        "anchor": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "$ref": "#/$defs/CardRankColumn"
+        },
+        "position": {
+          "$ref": "#/$defs/CardRankPosition"
+        }
+      },
+      "required": [
+        "column",
+        "anchor",
+        "position"
+      ],
+      "type": "object"
+    },
     "CardRankParams": {
       "description": "Params of `card.rank`.",
       "properties": {
@@ -1501,6 +1532,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "guard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardRankGuard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Scope the reorder to the current column, using the guard's anchor instead of `before`."
+        },
         "identity": {
           "type": "string"
         },
@@ -1514,6 +1556,14 @@
         "card"
       ],
       "type": "object"
+    },
+    "CardRankPosition": {
+      "description": "Placement relative to the anchor.",
+      "enum": [
+        "before",
+        "after"
+      ],
+      "type": "string"
     },
     "CardRestore": {
       "description": "Result of `card.restore`. A dry run reports the cards it would restore.",

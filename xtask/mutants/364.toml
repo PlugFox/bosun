@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_night_web_rank_ignores_column"
+breaks = "A web reorder accepts cards outside the expected live column"
+package = "bosun-store"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::write::web_rank_requires_same_current_column", "--exact"]

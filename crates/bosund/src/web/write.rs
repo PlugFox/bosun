@@ -1,9 +1,12 @@
-//! Browser sessions and the board's three operator commands.
+//! Browser sessions and the board's operator commands.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use bosun_api::{CardEditParams, CardLinkRole, CardMoveParams, CardNewParams, Method as _, method};
+use bosun_api::{
+    CardEditParams, CardLinkRole, CardMoveParams, CardNewParams, CardRankGuard, CardRankParams,
+    Method as _, method,
+};
 use serde::Deserialize;
 use tokio::time::Instant;
 
@@ -129,10 +132,19 @@ struct Move {
     column: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rank {
+    identity: String,
+    card: u64,
+    guard: CardRankGuard,
+}
+
 pub(super) enum Write {
     New,
     Edit,
     Move,
+    Rank,
 }
 
 impl Write {
@@ -141,6 +153,7 @@ impl Write {
             method::CardNew::NAME => Some(Self::New),
             method::CardEdit::NAME => Some(Self::Edit),
             method::CardMove::NAME => Some(Self::Move),
+            method::CardRank::NAME => Some(Self::Rank),
             _ => None,
         }
     }
@@ -199,6 +212,19 @@ impl Write {
                         card: p.card,
                         column: p.column,
                         operator: operator.to_owned(),
+                    })?,
+                )
+            }
+            Self::Rank => {
+                let p: Rank = parse(params)?;
+                (
+                    method::CardRank::NAME,
+                    api::result(&CardRankParams {
+                        identity: p.identity,
+                        card: p.card,
+                        operator: operator.to_owned(),
+                        before: None,
+                        guard: Some(p.guard),
                     })?,
                 )
             }

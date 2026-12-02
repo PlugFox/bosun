@@ -128,8 +128,9 @@ pub use card::{
     CardDaemonComment, CardDetail, CardEditParams, CardEdited, CardExport, CardExportParams,
     CardHistoryEntry, CardIssueSync, CardJournalEntry, CardLinkDetail, CardLinkParams,
     CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams, CardMigration,
-    CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardRestore, CardRestoreParams,
-    CardShowParams, CardSync, CardSyncParams, CardSyncStatus, CardUnlinkParams, IssueLocator,
+    CardMoveParams, CardNewParams, CardPlacement, CardRankColumn, CardRankGuard, CardRankParams,
+    CardRankPosition, CardRestore, CardRestoreParams, CardShowParams, CardSync, CardSyncParams,
+    CardSyncStatus, CardUnlinkParams, IssueLocator,
 };
 pub use cleanup::{CleanupEntry, CleanupInventory, CleanupKind, CleanupParams, CleanupReason};
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};

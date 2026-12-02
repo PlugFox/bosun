@@ -10,6 +10,7 @@ const writeFields = {
   "card.new": ["identity", "repo", "title", "body"],
   "card.edit": ["identity", "card", "title", "body"],
   "card.move": ["identity", "card", "column"],
+  "card.rank": ["identity", "card", "guard"],
 };
 const methods = [
   "hello", "card.list", "card.show", "tokens.by_model", "tokens.pace", "status.overview", "reflect.get",
@@ -48,6 +49,10 @@ const properties = Object.fromEntries(
       };
       if (name === "card.move") {
         browserParams.properties.column = { enum: ["Backlog", "Ready"] };
+      }
+      if (name === "card.rank") {
+        browserParams.required.push("guard");
+        browserParams.properties.guard = { $ref: "#/$defs/CardRankGuard" };
       }
     }
     return [

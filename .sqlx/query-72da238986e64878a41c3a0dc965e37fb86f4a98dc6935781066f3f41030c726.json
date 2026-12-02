@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id, rank FROM card ORDER BY rank, id",
+  "query": "SELECT id, rank FROM card\n         WHERE (? IS NULL OR (column_name = ? AND archived_ms IS NULL))\n         ORDER BY rank, id",
   "describe": {
     "columns": [
       {
@@ -27,12 +27,12 @@
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 2
     },
     "nullable": [
       false,
       false
     ]
   },
-  "hash": "04f530672c47a4355a9d25879b6352a331071be4287b2b864fbbdbd7c221f5eb"
+  "hash": "72da238986e64878a41c3a0dc965e37fb86f4a98dc6935781066f3f41030c726"
 }

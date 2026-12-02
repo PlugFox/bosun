@@ -51,6 +51,8 @@ pub enum Error {
     Refused(String),
     /// A board write names a card absent from that repository's visible board.
     CardNotOnBoard(u64),
+    /// A guarded reorder no longer has two live cards in the expected column.
+    CardRankConflict,
     /// The writer task has stopped.
     Closed,
 }
@@ -87,6 +89,7 @@ impl fmt::Display for Error {
             Self::PriceChange(why) => write!(f, "price change refused: {why}"),
             Self::Refused(why) => f.write_str(why),
             Self::CardNotOnBoard(card) => write!(f, "card C-{card} is not on this board"),
+            Self::CardRankConflict => f.write_str("the card or anchor is no longer in this column"),
             Self::Closed => f.write_str("the store is closed"),
         }
     }

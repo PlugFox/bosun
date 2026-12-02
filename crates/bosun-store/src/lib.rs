@@ -73,7 +73,7 @@ pub use cards::links::{
 };
 pub use cards::{
     CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardImage, CardOrigin,
-    CardRow, ImportedCard, ImportedComment, NewCard,
+    CardRankGuard, CardRow, ImportedCard, ImportedComment, NewCard,
 };
 pub use device::{DeviceSample, DeviceState};
 pub use error::Error;

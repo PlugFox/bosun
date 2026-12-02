@@ -347,11 +347,15 @@ impl Reader<'_> {
         let mut channel = None;
         let mut chat_id = None;
         let mut sender_id = None;
+        let mut draft_enabled = false;
+        let mut draft_include_titles = false;
         for (key, item) in table.iter() {
             let what = format!("{path}.{key}");
             match key {
                 "identity" => identity = self.word(item, &what),
                 "channel" => channel = self.word(item, &what),
+                "draft_enabled" => set(&mut draft_enabled, self.bool(item, &what)),
+                "draft_include_titles" => set(&mut draft_include_titles, self.bool(item, &what)),
                 "chat_id" | "sender_id" => {
                     let id = item.as_integer().filter(|id| *id > 0);
                     if id.is_none() {
@@ -382,6 +386,8 @@ impl Reader<'_> {
             channel: channel?,
             chat_id: chat_id?,
             sender_id: sender_id?,
+            draft_enabled,
+            draft_include_titles,
         })
     }
 

@@ -1,5 +1,6 @@
 //! Opt-in Telegram commands for one identity. The worker has the bot's notification
-//! credential, a durable inbox, and typed read-only queries. It never enters RPC dispatch.
+//! credential, a durable inbox, typed queries, and an optional draft approval path.
+//! It never enters RPC dispatch.
 
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -18,6 +19,7 @@ use crate::repo_set::RepoSet;
 use crate::state::{Served, State};
 
 mod chart;
+mod draft;
 
 /// Telegram keeps queued updates for at most 24h and may reassign IDs after a week of idle.
 const CURSOR_LIFETIME_S: i64 = 48 * 60 * 60;
@@ -44,9 +46,14 @@ impl Running {
 }
 
 pub(crate) async fn start(state: &State, config: Option<&TelegramBot>) -> Option<Running> {
-    launch(state, config, &std::env::temp_dir(), |row, secret| {
-        Telegram::new(&row.params, Some(secret))
-    })
+    launch(
+        state,
+        config,
+        &std::env::temp_dir(),
+        |row, secret| Telegram::new(&row.params, Some(secret)),
+        // The agent runners do not offer a bounded tool-free planner call.
+        None,
+    )
     .await
 }
 
@@ -55,6 +62,7 @@ async fn launch(
     config: Option<&TelegramBot>,
     lock_dir: &Path,
     client: impl FnOnce(&ChannelRow, &str) -> Result<Telegram, String>,
+    planner: Option<Box<dyn draft::Planner>>,
 ) -> Option<Running> {
     let config = config?;
     let log = format!(
@@ -85,6 +93,14 @@ async fn launch(
             cursor,
             bootstrap: cursor.is_none(),
             writer: served.store.writer().clone(),
+            drafts: planner.filter(|_| config.draft_enabled).map(|planner| {
+                draft::Drafts::new(
+                    planner,
+                    reader.clone(),
+                    served.store.writer().clone(),
+                    config.draft_include_titles,
+                )
+            }),
             queries: Queries {
                 reader,
                 repos: served.repos.clone(),
@@ -175,6 +191,7 @@ struct Poller {
     cursor: Option<(i64, i64)>,
     bootstrap: bool,
     writer: Writer,
+    drafts: Option<draft::Drafts>,
     queries: Queries,
 }
 
@@ -273,10 +290,19 @@ impl Poller {
         false
     }
 
-    async fn respond(&self, command: Command, stop: &mut watch::Receiver<bool>) {
-        let reply = tokio::time::timeout(QUERY_TIMEOUT, self.queries.answer(command))
+    async fn respond(&mut self, command: Inbound<'_>, stop: &mut watch::Receiver<bool>) {
+        let reply = match command {
+            Inbound::Query(query) => tokio::time::timeout(
+                QUERY_TIMEOUT,
+                self.queries.answer(query, self.drafts.is_some()),
+            )
             .await
-            .unwrap_or_else(|_| Reply::Text(command.unavailable().to_owned()));
+            .unwrap_or_else(|_| Reply::Text(query.unavailable().to_owned())),
+            Inbound::Draft(request, sender) => Reply::Text(match &mut self.drafts {
+                Some(drafts) => drafts.answer(request, sender).await,
+                None => draft::UNAVAILABLE.to_owned(),
+            }),
+        };
         // Only an explicit 429 is safe to retry. A transport failure can hide a delivery.
         for attempt in 0..2 {
             if *stop.borrow() || !self.channel_is_current().await {
@@ -359,6 +385,11 @@ impl Command {
     }
 }
 
+enum Inbound<'a> {
+    Query(Command),
+    Draft(draft::Request<'a>, i64),
+}
+
 #[derive(Clone)]
 enum Reply {
     Text(String),
@@ -374,7 +405,7 @@ impl Reply {
     }
 }
 
-fn command(config: &TelegramBot, update: &Update, now: i64) -> Option<Command> {
+fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<Inbound<'a>> {
     let message = update.message.as_ref()?;
     // Mutant (`mutant_night_tg_accepts_foreign_sender`): the private chat is enough.
     let sender_allowed = bosun_mutant::mutant!("mutant_night_tg_accepts_foreign_sender")
@@ -386,17 +417,23 @@ fn command(config: &TelegramBot, update: &Update, now: i64) -> Option<Command> {
     {
         return None;
     }
-    let mut words = message.text.split_whitespace();
-    match (words.next()?, words.next(), words.next()) {
-        ("/help", None, None) => Some(Command::Help),
-        ("/queue", None, None) => Some(Command::Queue),
-        ("/status", None, None) => Some(Command::Status),
-        ("/tokens", None, None) => Some(Command::Tokens),
-        ("/chart", Some("1h"), None) => Some(Command::Chart(chart::Range::Hour)),
-        ("/chart", Some("24h"), None) => Some(Command::Chart(chart::Range::Day)),
-        ("/chart", _, _) => Some(Command::ChartHelp),
-        _ => None,
+    if config.draft_enabled
+        && let Some(request) = draft::Request::parse(&message.text)
+    {
+        return Some(Inbound::Draft(request, message.sender_id));
     }
+    let mut words = message.text.split_whitespace();
+    let query = match (words.next()?, words.next(), words.next()) {
+        ("/help", None, None) => Command::Help,
+        ("/queue", None, None) => Command::Queue,
+        ("/status", None, None) => Command::Status,
+        ("/tokens", None, None) => Command::Tokens,
+        ("/chart", Some("1h"), None) => Command::Chart(chart::Range::Hour),
+        ("/chart", Some("24h"), None) => Command::Chart(chart::Range::Day),
+        ("/chart", _, _) => Command::ChartHelp,
+        _ => return None,
+    };
+    Some(Inbound::Query(query))
 }
 
 struct Queries {
@@ -407,17 +444,23 @@ struct Queries {
 }
 
 impl Queries {
-    async fn answer(&self, command: Command) -> Reply {
+    async fn answer(&self, query: Command, drafts_available: bool) -> Reply {
         #[cfg(test)]
-        if !matches!(command, Command::Help | Command::ChartHelp) {
+        if !matches!(query, Command::Help | Command::ChartHelp) {
             self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        let text = match command {
+        let text = match query {
             Command::Queue => self.queue().await,
             Command::Status => self.status().await,
             Command::Tokens => self.tokens().await,
             Command::Chart(range) => return chart::answer(&self.reader, range).await,
-            Command::Help => "/help /queue /status /tokens\n/chart 1h or /chart 24h".to_owned(),
+            Command::Help => {
+                let mut help = "/help /queue /status /tokens\n/chart 1h or /chart 24h".to_owned();
+                if drafts_available {
+                    help.push_str("\n/draft <idea>\n/draft_confirm <code from preview>");
+                }
+                help
+            }
             Command::ChartHelp => "Usage: /chart 1h or /chart 24h.".to_owned(),
         };
         Reply::Text(text)

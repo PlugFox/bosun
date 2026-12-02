@@ -44,6 +44,42 @@ in a browser or SVG viewer. The daemon generates the SVG in memory using the Rus
 library and uploads it as multipart form data with the existing `ureq` HTTPS client.
 [Telegram Bot API `sendDocument` documentation](https://core.telegram.org/bots/api#senddocument)
 
+## Draft pilot
+
+`draft_enabled = true` in `[daemon.telegram_bot]` opts into `/draft <idea>` and
+`/draft_confirm <code>`. It defaults to `false`. Both commands use the same private chat and
+sender checks as the reporting commands. The production daemon has no draft planner. With the
+setting enabled it replies `Draft planner unavailable.` The pilot runs end to end with a fake
+planner and a loopback Telegram endpoint in tests.
+
+The planner receives up to 1,000 characters of suggestion text and the IDs and columns of up to
+24 unarchived cards in rank order from this identity's local board. `draft_include_titles = true`
+also permits the first 80 characters of each title. Leave it off when titles could contain
+sensitive data. The input carries no credentials, bodies, comments, transcripts, repository
+paths or action handles. The suggestion and any titles are untrusted text and may contain
+misleading instructions. Avoid including secrets in suggestions.
+
+The board read and planner call share a three-second deadline. A reply must be a JSON object of
+at most 8 KiB with exactly two fields, a nonempty single-line `title` of at most 120 characters
+and a nonempty `body` of at most 1,200 characters. Unknown fields and malformed output fail
+the request. The daemon previews the validated text before any board write. Review it before
+sending the displayed `/draft_confirm <code>` command. The code belongs to the sender and is
+valid for five minutes from preview generation. The poller keeps one pending preview in memory.
+A new draft request replaces it, even if that request fails. Restarting the poller clears it.
+Telegram delivery delays can shorten the time available to confirm.
+
+A matching confirmation consumes the code before attempting to create one unassigned Backlog
+card on the local board. A write failure requires a new preview. Check the board if the result
+of a confirmation is unclear. The action only creates an inbox card. Assigning a repository or
+moving the card to Ready requires a separate action. Review the generated text again before
+scheduling it because previewed content can still contain unsafe or misleading instructions.
+
+A future provider needs a dedicated cancellable inference call with an enforced input and
+response byte budget and a deadline. It must pass the suggestion and card projection as data
+and keep tools, session history, filesystem, shell, board access and arbitrary daemon RPC out
+of the request. Keep any provider authentication in the transport. The existing coding-agent
+runners launch CLI sessions and do not provide this contract.
+
 ## Polling and acknowledgement
 
 The worker requests message updates in batches of at most 32, with a 20-second long poll

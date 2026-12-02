@@ -1,8 +1,17 @@
-//! Durable Telegram update acknowledgements in one identity's database.
+//! Durable Telegram update acknowledgements and the draft planner's board projection.
 
 use sqlx::sqlite::SqliteConnection;
 
-use crate::{Error, Reader};
+use crate::error::from_db;
+use crate::{CardColumn, Error, Reader};
+
+/// The only board fields available to the Telegram draft planner.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TelegramDraftCard {
+    pub id: u64,
+    pub column: CardColumn,
+    pub title: Option<String>,
+}
 
 impl Reader {
     /// The last claimed update ID and the time (Unix seconds) it was recorded.
@@ -19,6 +28,33 @@ impl Reader {
         .fetch_optional(&self.pool)
         .await?
         .map(|cursor| (cursor.update_id, cursor.recorded_s)))
+    }
+
+    /// Up to 24 unarchived cards in rank order. Titles, when requested, are capped at 80 characters.
+    ///
+    /// # Errors
+    /// The query failed or a card's id or column was invalid.
+    pub async fn telegram_draft_cards(
+        &self,
+        include_titles: bool,
+    ) -> Result<Vec<TelegramDraftCard>, Error> {
+        let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, column_name, CASE WHEN ? THEN substr(title, 1, 80) END
+             FROM card WHERE archived_ms IS NULL ORDER BY rank, id LIMIT 24",
+        )
+        .bind(include_titles)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(id, column, title)| {
+                Ok(TelegramDraftCard {
+                    id: from_db(id, "the card id")?,
+                    column: CardColumn::parse(&column)
+                        .ok_or_else(|| Error::Corrupt(format!("card column: {column}")))?,
+                    title,
+                })
+            })
+            .collect()
     }
 }
 

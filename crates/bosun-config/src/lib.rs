@@ -967,7 +967,7 @@ pub struct Daemon {
     /// `web_port`: IPv4-loopback board HTTP port at startup. Default `None`: disabled.
     /// Zero selects an ephemeral port. Requires a daemon built with the `web` feature.
     pub web_port: Option<u16>,
-    /// `[daemon.telegram_bot]`: opt-in read-only Telegram commands at startup.
+    /// `[daemon.telegram_bot]`: opt-in Telegram commands at startup.
     pub telegram_bot: Option<TelegramBot>,
 }
 
@@ -978,6 +978,10 @@ pub struct TelegramBot {
     pub channel: String,
     pub chat_id: i64,
     pub sender_id: i64,
+    /// Permit draft requests if a tool-free planner is available. Defaults to false.
+    pub draft_enabled: bool,
+    /// Include truncated board titles in the planner's context. Defaults to false.
+    pub draft_include_titles: bool,
 }
 
 impl Default for Daemon {

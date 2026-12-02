@@ -12,6 +12,9 @@ use tokio::net::{TcpListener, TcpStream};
 use super::*;
 use crate::notify_tests::{TOKEN, World};
 
+#[path = "draft_tests.rs"]
+mod draft_tests;
+
 const BOT_ID: i64 = 812_345_671;
 const CHAT: i64 = 101;
 const SENDER: i64 = 102;
@@ -27,6 +30,8 @@ fn config() -> TelegramBot {
         channel: "private-chat".to_owned(),
         chat_id: CHAT,
         sender_id: SENDER,
+        draft_enabled: false,
+        draft_include_titles: false,
     }
 }
 
@@ -51,10 +56,23 @@ impl FakeApi {
     }
 
     async fn launch(&self, world: &World, config: Option<&TelegramBot>) -> Option<Running> {
+        self.launch_with_planner(world, config, None).await
+    }
+
+    async fn launch_with_planner(
+        &self,
+        world: &World,
+        config: Option<&TelegramBot>,
+        planner: Option<Box<dyn draft::Planner>>,
+    ) -> Option<Running> {
         let port = self.0.local_addr().unwrap().port();
-        launch(&world.state, config, world.dir.path(), |row, secret| {
-            Telegram::loopback_for_test(port, &row.params, Some(secret))
-        })
+        launch(
+            &world.state,
+            config,
+            world.dir.path(),
+            |row, secret| Telegram::loopback_for_test(port, &row.params, Some(secret)),
+            planner,
+        )
         .await
     }
 

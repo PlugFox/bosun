@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_night_tg_draft_skips_approval"
+breaks = "persists a Telegram draft before the user confirms"
+package = "bosund"
+test = "telegram_bot::tests::draft_tests::telegram_draft_preview_does_not_write"
+
+[[mutant]]
+name = "mutant_night_tg_draft_accepts_replay"
+breaks = "leaves a Telegram draft confirmation usable after the first write"
+package = "bosund"
+test = "telegram_bot::tests::draft_tests::telegram_draft_confirmation_is_single_use"

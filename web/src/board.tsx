@@ -1,8 +1,9 @@
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type ParentProps } from "solid-js";
+import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
-import { boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
+import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
-  AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow, CardRankColumn, CardRankGuard, CardRankPosition,
+  AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
   DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery, ReflectGroup, TokensByModel, TokenSums,
 } from "./wire";
 
@@ -26,8 +27,8 @@ function columnLabel(column: string) {
 }
 
 type SubmitWrite = <Method extends WriteMethod>(
-  method: Method, params: BoardRpc[Method]["params"], saved?: () => void,
-) => Promise<void>;
+  method: Method, params: BoardRpc[Method]["params"], saved?: () => void, intent?: AbortSignal,
+) => Promise<BoardRpc[Method]["result"] | undefined>;
 
 interface Connection {
   identity: string;
@@ -487,28 +488,37 @@ function Board(props: ConnectionActions & {
   onCleanup(() => viewport.removeEventListener("change", updateViewport));
 
   const writeSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
-  const write: SubmitWrite = async (method, params, saved) => {
+  const write: SubmitWrite = async (method, params, saved, intent) => {
     if (busy()) return;
     setBusy(true);
     setFeedback(undefined);
+    let submitted = false;
     try {
       if (!hasSession) {
-        await openBoardSession(token, writeSignal());
+        const signal = writeSignal();
+        await openBoardSession(token, intent ? AbortSignal.any([signal, intent]) : signal);
+        if (intent?.aborted) return;
         hasSession = true;
       }
+      if (intent?.aborted) return;
+      submitted = true;
       const result = await boardWrite(token, method, params, writeSignal());
-      if (lifetime.signal.aborted) return;
+      if (lifetime.signal.aborted || intent?.aborted) return;
+      if (method === "card.place") return result;
       batch(() => {
         saved?.();
-        if (method !== "card.rank") refresh();
+        refresh();
         if ("warnings" in result && result.warnings.length) {
           setFeedback({ findings: result.warnings });
         }
       });
+      return result;
     } catch (failure) {
       if (lifetime.signal.aborted) return;
       if (failure instanceof RpcFailure && failure.unauthorized) {
         rejectToken(failure.message);
+      } else if (intent?.aborted) {
+        return;
       } else if (failure instanceof WriteFailure) {
         if (failure.sessionExpired) hasSession = false;
         if (method === "card.new" && failure.outcomeUnknown) setUncertainCreate(true);
@@ -518,7 +528,10 @@ function Board(props: ConnectionActions & {
         setFeedback({ error: "The write outcome is unknown. Refresh the board before submitting again.", findings: [] });
       }
     } finally {
-      if (!lifetime.signal.aborted) setBusy(false);
+      if (!lifetime.signal.aborted) batch(() => {
+        if (submitted && method === "card.place") refresh();
+        setBusy(false);
+      });
     }
   };
 
@@ -548,60 +561,6 @@ function Board(props: ConnectionActions & {
   const historyPage = () => history.page("history");
   const historyIds = createMemo(() => historyPage()?.rows.map((row) => row.card) ?? []);
   const historyCards = createMemo(() => new Map(historyPage()?.rows.map((row) => [row.card, row])));
-  const [rankRefresh, setRankRefresh] = createSignal<{
-    snapshot?: Date;
-    column: CardRankColumn;
-    trigger?: HTMLButtonElement;
-  }>();
-  const canRank = () => !busy() && !rankRefresh() && !list.error();
-  const [drag, setDrag] = createSignal<{ card: number; column: CardRankColumn }>();
-  const [dropTarget, setDropTarget] = createSignal<{ card: number; position: CardRankPosition }>();
-
-  createEffect(() => {
-    const pending = rankRefresh();
-    const snapshot = list.updatedAt();
-    if (!pending || !snapshot || pending.snapshot === snapshot) return;
-    setRankRefresh(undefined);
-    queueMicrotask(() => {
-      if (!pending.trigger || document.activeElement !== document.body || !props.active() || dialogOpen()) return;
-      if (pending.trigger.isConnected && !pending.trigger.closest("[hidden]")) {
-        pending.trigger.focus();
-      } else if (compact()) {
-        focusColumn();
-      } else {
-        columnHeadings.get(pending.column)?.focus();
-      }
-    });
-  });
-
-  async function reorder(card: number, guard: CardRankGuard, trigger?: HTMLButtonElement) {
-    if (!canRank() || card === guard.anchor) return;
-    await write("card.rank", { identity, card, guard }, () => {
-      setFeedback({ message: `Moved C-${card} in ${guard.column}.`, findings: [] });
-    });
-    if (lifetime.signal.aborted) return;
-    batch(() => {
-      setRankRefresh({ snapshot: list.updatedAt(), column: guard.column, trigger });
-      refresh();
-    });
-  }
-
-  function clearDrag() {
-    setDrag(undefined);
-    setDropTarget(undefined);
-  }
-
-  function dropGuard(event: DragEvent, row: HTMLElement, column: CardRankColumn | undefined, ids: number[], anchor: number) {
-    const source = drag();
-    if (!source || !column || source.column !== column || source.card === anchor || !canRank()) return;
-    const bounds = row.getBoundingClientRect();
-    const position = event.clientY < bounds.top + bounds.height / 2 ? "before" : "after";
-    const from = ids.indexOf(source.card);
-    const to = ids.indexOf(anchor);
-    if (from < 0 || to === from + (position === "before" ? 1 : -1)) return;
-    return { column, anchor, position } satisfies CardRankGuard;
-  }
-
   const cards = createMemo(() => {
     const matching = list.page(MATCHING_DONE);
     const matchedIds = matching ? new Set(matching.rows.map((row) => row.card)) : undefined;
@@ -628,6 +587,82 @@ function Board(props: ConnectionActions & {
     compact() && column.name !== status() ? count : count + column.ids().length, 0));
   const available = createMemo(() => columns.reduce((count, column) =>
     compact() && column.name !== status() ? count : count + column.total(), 0));
+
+  const dragScope = () => props.active() && scope.visible() && !props.history() && !dialogOpen()
+    ? boardQueries() : undefined;
+  const [placementFocus, setPlacementFocus] = createSignal<{
+    scope: PageQuery[];
+    snapshot?: Date;
+    card: number;
+    column: string;
+    trigger: HTMLButtonElement;
+  }>();
+  let dragSurface!: HTMLDivElement;
+  let cancelPlacement!: HTMLButtonElement;
+
+  function focusPlacement(card: number, column: string, trigger: HTMLButtonElement) {
+    queueMicrotask(() => {
+      if (!dragScope()) return;
+      const focused = document.activeElement;
+      if (focused !== document.body && focused !== trigger && focused !== statusControl
+        && focused !== columnHeadings.get(column) && !focused?.closest(".drag-controls, .placement-confirmation")) return;
+      const button = dragSurface.querySelector<HTMLButtonElement>(
+        `[data-drop-column="${column}"]:not([hidden]) [data-drop-card="${card}"] > .card`,
+      );
+      (button ?? (compact() ? statusControl : columnHeadings.get(column)) ?? filter).focus();
+    });
+  }
+
+  createEffect(() => {
+    const pending = placementFocus();
+    if (!pending) return;
+    if (pending.scope !== dragScope()) setPlacementFocus(undefined);
+    else if (pending.snapshot !== list.updatedAt() || list.error()) {
+      setPlacementFocus(undefined);
+      focusPlacement(pending.card, pending.column, pending.trigger);
+    }
+  });
+
+  const drag = createBoardDrag({
+    scope: dragScope,
+    enabled: () => !!list.data() && !list.loading() && !list.error() && !busy(),
+    compact, setStatus, label: columnLabel,
+    row: (card) => cards().get(card),
+    rows: (name) => (columns.find((column) => column.name === name)?.ids() ?? []).map((card) => cards().get(card)!),
+    observe: async (row, intent) => {
+      const signal = AbortSignal.any([intent, writeSignal()]);
+      const detail = await boardRpc(token, "card.show", { identity, card: row.card }, signal);
+      signal.throwIfAborted();
+      if (!samePlacementRow(row, detail) || !detail.placement_guard || detail.archived_ms != null
+        || detail.closed_ms != null || detail.link?.state === "closed"
+        || (detail.state && !["ready", "cancelled", "needs_you"].includes(detail.state))) {
+        throw new Error(`C-${row.card} changed or is unavailable for placement. The board is refreshing.`);
+      }
+      return detail.placement_guard;
+    },
+    readFailed: (failure) => {
+      if (failure instanceof RpcFailure && failure.unauthorized) rejectToken(failure.message);
+      else {
+        setFeedback({ error: failure instanceof Error && failure.name === "Error"
+          ? failure.message : "Could not read the card for placement. The board is refreshing.", findings: [] });
+        refresh();
+      }
+    },
+    save: async (request, intent, trigger) => {
+      const scope = dragScope();
+      if (!scope) return false;
+      const result = await write("card.place", { identity, ...request }, undefined, intent);
+      if (intent.aborted) return false;
+      const column = result ? request.column : request.source;
+      setPlacementFocus({ scope, snapshot: list.updatedAt(), card: request.card, column, trigger });
+      if (!result) return false;
+      if (compact()) setStatus(column);
+      focusPlacement(request.card, column, trigger);
+      setFeedback({ message: `Placed C-${request.card} in ${request.column}.`, findings: result.warnings });
+      return true;
+    },
+    focus: focusPlacement,
+  });
 
   createEffect(() => {
     const names = (props.history() ? historyPage() : list.page("Done"))?.repositories;
@@ -727,8 +762,14 @@ function Board(props: ConnectionActions & {
 
       <Show when={!dialogOpen()}><WriteFeedback notice={feedback()} /></Show>
 
-      <div class="board-layout" classList={{ compact: compact() }} hidden={props.history()}>
+      <div class="board-layout" classList={{ compact: compact(), dragging: !!drag.active() }} hidden={props.history()}
+        ref={(element) => { dragSurface = element; drag.surface(element); }}
+        on:lostpointercapture={drag.lostCapture}>
         <div class="board-list">
+          <span id="placement-instructions" class="sr-only">
+            Space picks up the card. Use Up and Down to position it, Left and Right to change columns,
+            Enter or Space to drop, and Escape to cancel.
+          </span>
           <label class="status-picker" hidden={!compact()}>
             Status
             <select ref={statusControl} value={status()} onChange={(event) => setStatus(event.currentTarget.value)}>
@@ -737,6 +778,27 @@ function Board(props: ConnectionActions & {
               )}</For>
             </select>
           </label>
+          <Show when={drag.active() && (compact() || drag.active()?.keyboard)}>
+            <div class="drag-controls" tabindex="-1" ref={drag.controls} aria-label="Card placement">
+              <p>
+                <strong>Moving #{drag.active()?.source.card}</strong>
+                <Show when={drag.active()?.keyboard}>
+                  {" · "}Arrow keys to move, Enter to drop, Esc to cancel
+                </Show>
+              </p>
+              <Show when={compact()}>
+                <div class="drag-tabs" role="group" aria-label="Drop destinations">
+                  <For each={columns}>{(column) => (
+                    <span data-drag-tab={column.name} aria-disabled={!drag.permits(column.name)}
+                      classList={{ "drop-allowed": drag.permits(column.name), "drop-denied": !drag.permits(column.name),
+                        "drop-hover": drag.hovered() === column.name, "current-destination": status() === column.name }}>
+                      {columnLabel(column.name)}
+                    </span>
+                  )}</For>
+                </div>
+              </Show>
+            </div>
+          </Show>
           <div class="board-summary">
             <Show when={list.data()}>
               <p class="shown-count" role="status">Showing {shown()} of {available()} {available() === 1 ? "card" : "cards"}</p>
@@ -747,7 +809,7 @@ function Board(props: ConnectionActions & {
           <Show when={list.data()} fallback={
             <Show when={!list.error()}><p role="status">Loading board…</p></Show>
           }>
-            <Show when={shown() === 0}>
+            <Show when={shown() === 0 && !drag.active()}>
               <div class="empty-results">
                 <p>{term() ? "No matching cards." : "No cards to show."}</p>
                 <Show when={term() || repo() || (compact() && allCards().size)}>
@@ -762,96 +824,59 @@ function Board(props: ConnectionActions & {
               <For each={columns}>{(column) => {
                 const slug = column.name.toLowerCase().replaceAll(" ", "-");
                 const heading = `column-${slug}`;
-                const rankColumn = column.name === "Backlog" || column.name === "Ready" ? column.name : undefined;
+                const destination = () => drag.target();
                 return (
-                  <section class="column" aria-labelledby={heading} data-column={slug}
-                    classList={{ "selected-column": status() === column.name }} hidden={compact() && status() !== column.name}>
+                  <section class="column" aria-labelledby={heading} data-column={slug} data-drop-column={column.name}
+                    classList={{
+                      "selected-column": status() === column.name,
+                      "drop-allowed": drag.permits(column.name),
+                      "drop-denied": !!drag.active() && !drag.permits(column.name),
+                      "drop-hover": drag.hovered() === column.name,
+                    }} hidden={compact() && status() !== column.name}>
                     <div class="column-header">
                       <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
                         {columnLabel(column.name)}
                       </h2>
                       <span class="column-count">{column.ids().length} of {column.total()}</span>
                     </div>
-                    <Show when={rankColumn && (repo() || term()) && column.ids().length === 1}>
-                      <p class="order-hint">Show more cards in this column to reorder.</p>
-                    </Show>
-                    <Show when={!compact() && !column.ids().length}>
-                      <p class="column-empty">No cards</p>
+                    <Show when={(!compact() || drag.active()) && !column.ids().length}>
+                      <p class="column-empty" classList={{
+                        "drop-empty": destination()?.column === column.name && destination()?.type === "top",
+                      }}>No cards</p>
                     </Show>
                     <ul class="column-cards" hidden={!column.ids().length}>
-                      <For each={column.ids()}>{(card, index) => (
-                        <li class="card-item" classList={{
-                          "drop-before": dropTarget()?.card === card && dropTarget()?.position === "before",
-                          "drop-after": dropTarget()?.card === card && dropTarget()?.position === "after",
-                        }}
-                          onDragOver={(event) => {
-                            const guard = dropGuard(event, event.currentTarget, rankColumn, column.ids(), card);
-                            if (!guard) {
-                              if (dropTarget()?.card === card) setDropTarget(undefined);
-                              return;
-                            }
-                            event.preventDefault();
-                            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-                            setDropTarget({ card, position: guard.position });
-                          }}
-                          onDragLeave={(event) => {
-                            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-                            if (dropTarget()?.card === card) setDropTarget(undefined);
-                          }}
-                          onDrop={(event) => {
-                            const source = drag();
-                            const guard = dropGuard(event, event.currentTarget, rankColumn, column.ids(), card);
-                            clearDrag();
-                            if (!source || !guard) return;
-                            event.preventDefault();
-                            void reorder(source.card, guard);
+                      <For each={column.ids()}>{(card) => {
+                        const row = () => cards().get(card);
+                        const hasGrip = placementSource(column.name);
+                        const indicator = () => {
+                          const placement = destination();
+                          return placement && "anchor" in placement && placement.anchor.card === card && placement.type;
+                        };
+                        return (
+                          <li class="card-item" data-drop-card={card} classList={{
+                            "drag-source": drag.active()?.source.card === card,
+                            "drop-before": indicator() === "before", "drop-after": indicator() === "after",
                           }}>
-                          <button class="card" type="button" aria-haspopup="dialog" aria-pressed={selected() === card} disabled={busy()}
-                            aria-labelledby={`card-${card}-heading`} aria-describedby={`card-${card}-context`}
-                            draggable={!!rankColumn && column.ids().length > 1 && canRank()}
-                            onDragStart={(event) => {
-                              if (!rankColumn || !canRank() || column.ids().length < 2) {
-                                event.preventDefault();
-                                return;
-                              }
-                              setDrag({ card, column: rankColumn });
-                              if (event.dataTransfer) {
-                                event.dataTransfer.effectAllowed = "move";
-                                event.dataTransfer.setData("text/plain", "card");
-                              }
-                            }}
-                            onDragEnd={clearDrag}
-                            onClick={(event) => openCard(card, event.currentTarget, column.name)}>
-                            <span class="card-heading" id={`card-${card}-heading`}>
-                              <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
-                            </span>
-                            <span class="card-context" id={`card-${card}-context`}>
-                              {cards().get(card)?.repo ?? "Inbox"}
-                              <CardLabels labels={cards().get(card)?.labels ?? []} />
-                            </span>
-                          </button>
-                          {rankColumn && (
-                            <div class="rank-actions" role="group" aria-label={`Order C-${card}`}>
-                              <For each={["before", "after"] as const}>{(position) => {
-                                const up = position === "before";
-                                const anchor = () => column.ids()[index() + (up ? -1 : 1)];
-                                return (
-                                  <button type="button" aria-disabled={!canRank() || anchor() === undefined}
-                                    onClick={(event) => {
-                                      const neighbor = anchor();
-                                      if (neighbor === undefined) return;
-                                      const trigger = event.currentTarget;
-                                      void reorder(card, { column: rankColumn, anchor: neighbor, position },
-                                        document.activeElement === trigger ? trigger : undefined);
-                                    }}>
-                                    {up ? "Move up" : "Move down"}
-                                  </button>
-                                );
-                              }}</For>
-                            </div>
-                          )}
-                        </li>
-                      )}</For>
+                            <button class="card" classList={{ "can-drag": hasGrip }} type="button"
+                              aria-haspopup="dialog" aria-pressed={selected() === card} disabled={busy()}
+                              aria-labelledby={`card-${card}-heading`}
+                              aria-describedby={`card-${card}-context${hasGrip ? " placement-instructions" : ""}`}
+                              aria-keyshortcuts={hasGrip ? "Space" : undefined}
+                              onPointerDown={(event) => drag.pointerDown(event, row())}
+                              onKeyDown={(event) => drag.pickUpKey(event, row())}
+                              onClick={(event) => openCard(card, event.currentTarget, column.name)}>
+                              <span class="card-heading" id={`card-${card}-heading`}>
+                                <span class="card-id">#{card}</span>{" "}{row()?.title}
+                              </span>
+                              <span class="card-context" id={`card-${card}-context`}>
+                                {row()?.repo ?? "Inbox"}
+                                <CardLabels labels={row()?.labels ?? []} />
+                              </span>
+                              <Show when={hasGrip}><span class="drag-grip" aria-hidden="true" title="Drag to place">⠿</span></Show>
+                            </button>
+                          </li>
+                        );
+                      }}</For>
                     </ul>
                     {column.name === "Done" ? (
                       <a class="history-link" href="#history" onClick={props.followRoute}>View Done history</a>
@@ -864,6 +889,7 @@ function Board(props: ConnectionActions & {
             </div>
           </Show>
         </div>
+        <div class="sr-only drag-announcement" role="status" aria-atomic="true">{drag.announcement()}</div>
       </div>
       <Show when={props.history()}>
         <section class="done-history" aria-label="History results">
@@ -918,11 +944,26 @@ function Board(props: ConnectionActions & {
           </Show>
         </section>
       </Show>
+      <Show when={drag.confirmation()}>
+        <CardDialog label="placement-heading" description="placement-description" dismiss={drag.cancel}
+          initialFocus={() => cancelPlacement.focus()}>
+          <div class="placement-confirmation">
+            <h2 id="placement-heading">Move to Ready?</h2>
+            <p id="placement-description">Moving this card to Ready makes it eligible to run.</p>
+            <div class="card-actions">
+              <button ref={cancelPlacement} type="button" onClick={drag.cancel}>Cancel</button>
+              <button class="primary-action" type="button" onClick={drag.confirm}>Confirm move to Ready</button>
+            </div>
+          </div>
+        </CardDialog>
+      </Show>
+
       <Show when={dialogOpen()}>
         <CardDialog element={(value) => dialog = value} dismiss={dismissDialog} focused={(target) => {
           if (!pending()) lastDialogFocus = target;
         }}
-          confirming={!!pending()} initialFocus={focusDialog}>
+          label={pending() ? "discard-heading" : "card-dialog-heading"}
+          description={pending() ? "discard-description" : undefined} initialFocus={focusDialog}>
           <div hidden={!!pending()}>
             <Show when={creating() && draft()}>
               {(creation) => (
@@ -948,6 +989,7 @@ function Board(props: ConnectionActions & {
                 <CardPreview
                   scope={{ ...scope, visible: () => scope.visible() && active() }}
                   identity={identity} card={visit.card} href={detailHash(visit.card)} active={active()} busy={busy()}
+                  placeFromBoard={!props.history() && cards().has(visit.card)}
                   draft={active() ? draft() : undefined} feedback={active() ? feedback() : undefined}
                   saveBlocked={!!rejectedAccess()} write={write}
                   startEdit={(detail) => {
@@ -1594,22 +1636,23 @@ function WriteFeedback(props: { notice?: WriteNotice }) {
 }
 
 function CardDialog(props: ParentProps<{
-  element: (dialog?: HTMLDialogElement) => void;
-  confirming: boolean;
+  element?: (dialog?: HTMLDialogElement) => void;
+  label: string;
+  description?: string;
   initialFocus: () => void;
-  focused: (target: HTMLElement) => void;
+  focused?: (target: HTMLElement) => void;
   dismiss: () => void;
 }>) {
   let dialog!: HTMLDialogElement;
   let pointerOnBackdrop = false;
   onMount(() => {
-    props.element(dialog);
+    props.element?.(dialog);
     dialog.showModal();
     props.initialFocus();
   });
   onCleanup(() => {
     dialog.close();
-    props.element();
+    props.element?.();
   });
 
   function keyDown(event: KeyboardEvent) {
@@ -1633,11 +1676,10 @@ function CardDialog(props: ParentProps<{
 
   return (
     <dialog ref={dialog} class="card-dialog" aria-modal="true"
-      aria-labelledby={props.confirming ? "discard-heading" : "card-dialog-heading"}
-      aria-describedby={props.confirming ? "discard-description" : undefined}
+      aria-labelledby={props.label} aria-describedby={props.description}
       on:keydown={keyDown} on:cancel={(event) => { event.preventDefault(); props.dismiss(); }}
       on:focusin={(event) => {
-        if (event.target !== dialog && event.target instanceof HTMLElement) props.focused(event.target);
+        if (event.target !== dialog && event.target instanceof HTMLElement) props.focused?.(event.target);
       }}
       onPointerDown={(event) => pointerOnBackdrop = event.target === dialog}
       onClick={(event) => {
@@ -1656,6 +1698,7 @@ function CardPreview(props: {
   href: string;
   active: boolean;
   busy: boolean;
+  placeFromBoard: boolean;
   draft?: CardDraft;
   feedback?: WriteNotice;
   saveBlocked: boolean;
@@ -1675,7 +1718,9 @@ function CardPreview(props: {
   onMount(() => heading.focus());
   createEffect(() => {
     const detail = preview.data();
-    if (!detail?.repo || detail.column === "Ready") setConfirmReady(false);
+    if (!detail?.repo || detail.column === "Ready" || (props.placeFromBoard && placementSource(detail.column))) {
+      setConfirmReady(false);
+    }
   });
 
   function move(column: "Backlog" | "Ready") {
@@ -1724,7 +1769,8 @@ function CardPreview(props: {
                 <button class="edit-card" type="button" disabled={props.busy || confirmReady()} onClick={() => props.startEdit(detail())}>
                   Edit card
                 </button>
-                <Show when={detail().column !== "Ready" && detail().repo}>
+                <Show when={detail().column !== "Ready" && detail().repo
+                  && !(props.placeFromBoard && placementSource(detail().column))}>
                   <Show when={confirmReady()} fallback={
                     <button type="button" disabled={props.busy} onClick={() => setConfirmReady(true)}>
                       Move to Ready
@@ -1741,7 +1787,7 @@ function CardPreview(props: {
                     </div>
                   </Show>
                 </Show>
-                <Show when={detail().column !== "Backlog"}>
+                <Show when={detail().column !== "Backlog" && !(props.placeFromBoard && placementSource(detail().column))}>
                   <button type="button" disabled={props.busy || confirmReady()} onClick={() => move("Backlog")}>
                     Move to Backlog
                   </button>

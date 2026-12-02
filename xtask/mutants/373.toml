@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_drag_uses_column_end"
+breaks = "Dropping after the last loaded card skips the visible anchor and uses the full column end"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "drag_uses_the_last_visible_anchor"]
+
+[[mutant]]
+name = "mutant_run_drag_bypasses_ready_intent"
+breaks = "Dropping into Ready places a card without confirmation"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "drag_requires_ready_intent"]

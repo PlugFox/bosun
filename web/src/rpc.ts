@@ -164,8 +164,9 @@ export async function boardWrite<Method extends WriteMethod>(
     if (method === "card.rank" && reply.error.code === -32007) {
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }
-    if (method === "card.place" && reply.error.code === -32007 && typeof reply.error.message === "string") {
-      throw new WriteFailure(reply.error.message);
+    if (method === "card.place" && reply.error.code === -32007) {
+      throw new WriteFailure(typeof reply.error.message === "string" ? reply.error.message
+        : "The card or anchor changed or is no longer available. The board is refreshing.");
     }
     if ((method === "card.move" || method === "card.place") && reply.error.code === -32002 && Array.isArray(data)
         && data.every((finding) => (finding?.severity === "error" || finding?.severity === "warning")
@@ -175,7 +176,7 @@ export async function boardWrite<Method extends WriteMethod>(
     throw new WriteFailure("The daemon refused the board change.");
   }
   if (reply.result == null || typeof reply.result !== "object") throw unknown;
-  if (method === "card.new" && (!("card" in reply.result) || !Number.isSafeInteger(reply.result.card)
+  if ((method === "card.new" || method === "card.place") && (!("card" in reply.result) || !Number.isSafeInteger(reply.result.card)
     || reply.result.card < 1 || !("warnings" in reply.result) || !Array.isArray(reply.result.warnings))) throw unknown;
   return reply.result;
 }

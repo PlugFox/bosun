@@ -84,6 +84,26 @@ fn stale_continuations_are_ignored() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn drag_uses_the_last_visible_anchor() {
+    check(
+        "places after the last loaded card using its guard",
+        "mutant_run_drag_uses_column_end",
+        bosun_mutant::mutant!("mutant_run_drag_uses_column_end"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn drag_requires_ready_intent() {
+    check(
+        "confirms pointer entry into Ready and sends no mutation when declined",
+        "mutant_run_drag_bypasses_ready_intent",
+        bosun_mutant::mutant!("mutant_run_drag_bypasses_ready_intent"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"
@@ -97,6 +117,7 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "package-lock.json",
         "tsconfig.json",
         "vite.config.ts",
+        "src/board-drag.ts",
         "src/board-read.ts",
         "src/board.tsx",
         "src/rpc.ts",

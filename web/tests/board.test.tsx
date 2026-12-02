@@ -356,10 +356,10 @@ test("creates and edits a card then refreshes the board and dialog", async () =>
 
 test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", async () => {
   const original = row(12, "Draft card", "Backlog", 1, "sample");
+  window.history.replaceState(null, "", "#card-12");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
   connect("alpha");
-  call(0, "board", { identity: "alpha" }).respond([original]);
-  await settle();
-  find<HTMLButtonElement>(".card").click();
+  call(0, "board", { identity: "alpha" }).respond([]);
   call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Missing contract"));
   await settle();
 
@@ -379,7 +379,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   await settle();
   expect(find("[role=alert]").textContent).toContain("error Missing contract <example>");
   expect(host.querySelector("example")).toBeNull();
-  expect(columnCards("Backlog")).toEqual(["#12 Draft card"]);
+  expect(columnCards("Backlog")).toEqual([]);
   expect(columnCards("Ready")).toEqual([]);
   expect(calls).toHaveLength(3);
 
@@ -395,15 +395,6 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   await settle();
   expect(find(".write-feedback[role=status]").textContent).toContain("warning Review the reference");
   expect(columnCards("Ready")).toEqual(["#12 Draft card"]);
-
-  button("Move to Backlog").click();
-  call(6, "card.move", { identity: "alpha", card: 12, column: "Backlog" })
-    .respond({ card: 12, warnings: [] });
-  await settle();
-  call(7, "board", { identity: "alpha" }).respond([original]);
-  call(8, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Contract"));
-  await settle();
-  expect(columnCards("Backlog")).toEqual(["#12 Draft card"]);
 });
 
 test("reuses the same creation key after a lost response only on explicit retry", async () => {
@@ -552,13 +543,6 @@ test("renders_the_six_kanban_columns", async () => {
   ]);
   expect(columns[2].querySelector(".column-empty")?.textContent).toBe("No cards");
 });
-
-function orderButton(card: number, label: "Move up" | "Move down") {
-  const position = label === "Move up" ? "first-child" : "last-child";
-  const control = find<HTMLButtonElement>(`[aria-label="Order C-${card}"] button:${position}`);
-  expect(control.textContent).toBe(label);
-  return control;
-}
 
 function columnCards(column: string) {
   const slug = column.toLowerCase().replaceAll(" ", "-");
@@ -882,132 +866,467 @@ test("retries a failed extension and reloads when the daemon rejects its cursor"
   expect(host.querySelector(".page-actions [role=alert]")).toBeNull();
 });
 
-test.each(["Backlog", "Ready"] as const)("reorders %s with keyboard controls and the nearest visible card", async (column) => {
-  const first = row(1, "Visible first", column, 1);
-  const hidden = row(2, "Hidden draft", column, 2);
-  const last = row(3, "Visible last", column, 3);
+function placementCard(card: number) {
+  return find<HTMLButtonElement>(`[data-drop-card="${card}"] > button`);
+}
+
+function placementGuard(index: number, row: CardPageRow, state?: string) {
+  const request = call(index, "card.show", { identity: "alpha", card: row.card });
+  request.respond({ ...detail(row, "Synthetic body"), placement_guard: `guard-${row.card}`, state });
+  return request;
+}
+
+function selectStatus(column: string) {
+  const status = find<HTMLSelectElement>(".status-picker select");
+  status.value = column;
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function pointerGesture(pointerType = "mouse") {
+  let hit: Element | null = null;
+  // jsdom has no layout or hit testing. The fixture supplies the element under the pointer.
+  const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => hit });
+  const restore = () => {
+    if (previous) Object.defineProperty(document, "elementFromPoint", previous);
+    else Reflect.deleteProperty(document, "elementFromPoint");
+  };
+  const dispatch = (type: string, target: Element, y: number) => {
+    hit = target;
+    const event = new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 1, isPrimary: true, pointerType, clientX: 20, clientY: y,
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+  return {
+    down: (target: Element, y = 0) => dispatch("pointerdown", target, y),
+    move: (target: Element, y = 30) => dispatch("pointermove", target, y),
+    up: (target: Element, y = 30) => dispatch("pointerup", target, y),
+    cancel: (target: Element) => dispatch("pointercancel", target, 30),
+    loseCapture: (target: Element) => dispatch("lostpointercapture", target, 30),
+    restore,
+  };
+}
+
+test.each(["Backlog", "Ready"] as const)("reorders %s with the keyboard and the nearest visible card", async (column) => {
+  const first = row(1, "Visible first", column, 1, "sample");
+  const hidden = row(2, "Hidden draft", column, 2, "sample");
+  const last = row(3, "Visible last", column, 3, "sample");
   connect("alpha");
   call(0, "board", { identity: "alpha" }).respond([first, hidden, last]);
   await settle();
   resizeBoard(false);
-  const status = find<HTMLSelectElement>(".status-picker select");
-  status.value = column;
-  status.dispatchEvent(new Event("change", { bubbles: true }));
-  const search = find<HTMLInputElement>("input[type=search]");
-  search.value = "visible";
-  search.dispatchEvent(new Event("input", { bubbles: true }));
+  selectStatus(column);
+  input("input[type=search]", "visible");
   const filters = { identity: "alpha", search: "visible" };
   call(1, "board", filters).respond([first, hidden, last]);
   await settle();
-  expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
-
-  const moveDown = orderButton(1, "Move down");
-  moveDown.focus();
-  expect(document.activeElement).toBe(moveDown);
-  // jsdom needs the native button's activation click delivered explicitly.
-  moveDown.click();
-  expect(sessions).toHaveLength(1);
+  const trigger = placementCard(1);
+  trigger.focus();
+  press(" ");
+  expect(document.activeElement).toBe(find(".drag-controls"));
+  expect(find(".drag-announcement").textContent).toBe(`Picked up #1 from ${column}.`);
+  placementGuard(2, first);
+  press("ArrowDown");
+  expect(find(".drag-announcement").textContent).toBe(`${column}, after #3 Visible last.`);
+  expect(find(".drop-after").dataset.dropCard).toBe("3");
+  press("Enter");
+  expect(host.querySelector("dialog")).toBeNull();
+  placementGuard(3, last);
+  await settle();
   sessions[0].respond();
   await settle();
-  call(2, "card.rank", {
-    identity: "alpha", card: 1, guard: { column, anchor: 3, position: "after" },
-  }).respond({ card: 1 });
+  call(4, "card.place", {
+    identity: "alpha", card: 1, source: column, source_guard: "guard-1", column,
+    target: { type: "after", anchor: 3, guard: "guard-3" },
+  }).respond({ card: 1, warnings: [] });
   await settle();
-  expect(moveDown.getAttribute("aria-disabled")).toBe("true");
   expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
-  call(3, "board", filters).respond([{ ...hidden, rank: 1 }, { ...last, rank: 2 }, { ...first, rank: 3 }]);
+  call(5, "board", filters).respond([{ ...hidden, rank: 1 }, { ...last, rank: 2 }, { ...first, rank: 3 }]);
   await settle();
   expect(columnCards(column)).toEqual(["#3 Visible last", "#1 Visible first"]);
-  expect(document.activeElement).toBe(orderButton(1, "Move down"));
-  expect(find(".write-feedback").textContent).toBe(`Moved C-1 in ${column}.`);
+  expect(document.activeElement).toBe(trigger);
+  expect(find(".write-feedback").textContent).toBe(`Placed C-1 in ${column}.`);
+  expect(host.querySelector(".rank-actions")).toBeNull();
 
-  orderButton(1, "Move up").click();
-  call(4, "card.rank", {
-    identity: "alpha", card: 1, guard: { column, anchor: 3, position: "before" },
-  }).respond({ card: 1 });
+  press(" ");
+  press("ArrowUp");
+  expect(find(".drop-before").dataset.dropCard).toBe("3");
+  press("Escape");
+  expect(placementGuard(6, first).init.signal?.aborted).toBe(true);
   await settle();
-  call(5, "board", filters).respond([{ ...hidden, rank: 1 }, { ...first, rank: 2 }, last]);
-  await settle();
-  expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
-
-  search.value = "C-1";
-  search.dispatchEvent(new Event("input", { bubbles: true }));
-  call(6, "board", { identity: "alpha", search: "C-1" }).respond([first, hidden, last]);
-  await settle();
-  expect(find(".order-hint").textContent).toContain("Show more cards");
-  const unavailable = orderButton(1, "Move down");
-  expect(unavailable.getAttribute("aria-disabled")).toBe("true");
-  unavailable.click();
+  expect(host.querySelector(".drag-controls, .drop-before")).toBeNull();
+  expect(find(".drag-announcement").textContent).toBe("Move canceled.");
+  expect(document.activeElement).toBe(trigger);
   expect(calls).toHaveLength(7);
 });
 
-test.each(["conflict", "lost response"] as const)("refreshes order after a %s without replay", async (failure) => {
-  vi.useFakeTimers();
-  const first = row(1, "First draft", "Backlog", 1);
-  const last = row(2, "Second draft", "Backlog", 2);
-  connect("alpha");
-  call(0, "board", { identity: "alpha" }).respond([first, last]);
-  await vi.advanceTimersByTimeAsync(0);
-  const moveDown = orderButton(1, "Move down");
-  moveDown.focus();
-  moveDown.click();
-  sessions[0].respond();
-  await vi.advanceTimersByTimeAsync(0);
-  const request = call(1, "card.rank", {
-    identity: "alpha", card: 1, guard: { column: "Backlog", anchor: 2, position: "after" },
-  });
-  if (failure === "conflict") request.refuse(-32007, []);
-  else request.lose();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(find(".write-feedback[role='alert']").textContent).toContain(
-    failure === "conflict" ? "The card or anchor changed columns" : "The write outcome is unknown.",
-  );
-  moveDown.click();
-  expect(calls).toHaveLength(3);
-  expect(columnCards("Backlog")).toEqual(["#1 First draft", "#2 Second draft"]);
-  call(2, "board", { identity: "alpha" }).respond(
-    failure === "conflict" ? [first, { ...last, column: "Ready" }] : [{ ...last, rank: 1 }, { ...first, rank: 2 }],
-  );
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(calls.filter(({ body }) => body.method === "card.rank")).toHaveLength(1);
-  expect(document.activeElement).toBe(moveDown);
-  expect(columnCards("Backlog")).toEqual(
-    failure === "conflict" ? ["#1 First draft"] : ["#2 Second draft", "#1 First draft"],
-  );
+test("places after the last loaded card using its guard", async () => {
+  const backlog = Array.from({ length: 52 }, (_, index) =>
+    row(index + 1, `Draft ${index + 1}`, "Backlog", index + 1, "sample"));
+  const ready = row(90, "Ready draft", "Ready", 1, "sample");
+  const pointer = pointerGesture("pen");
+  try {
+    connect("alpha");
+    call(0, "board", { identity: "alpha" }).respond([...backlog, ready]);
+    await settle();
+    expect(columnCards("Backlog")).toHaveLength(50);
+    const section = find('[data-column="backlog"]');
+    expect(section.querySelector(".column-count")?.textContent).toBe("50 of 52");
+
+    pointer.down(placementCard(90));
+    pointer.move(section);
+    expect(find(".drop-after").dataset.dropCard).toBe("50");
+    pointer.up(section);
+    placementGuard(1, ready);
+    placementGuard(2, backlog[49]);
+    await settle();
+    sessions[0].respond();
+    await settle();
+    call(3, "card.place", {
+      identity: "alpha", card: 90, source: "Ready", source_guard: "guard-90", column: "Backlog",
+      target: { type: "after", anchor: 50, guard: "guard-50" },
+    }).respond({ card: 90, warnings: [] });
+    await settle();
+    expect(columnCards("Ready")).toEqual(["#90 Ready draft"]);
+    // Loading the next page will reveal the moved card ahead of the two unseen rows.
+    call(4, "board", { identity: "alpha" }).respond([
+      ...backlog.slice(0, 50), { ...ready, column: "Backlog", rank: 51 }, ...backlog.slice(50),
+    ]);
+    await settle();
+    expect(columnCards("Ready")).toEqual([]);
+  } finally {
+    pointer.restore();
+  }
 });
 
-test.each(["Backlog", "Ready"] as const)("drops cards only within %s", async (column) => {
-  const otherColumn = column === "Backlog" ? "Ready" : "Backlog";
-  const first = row(1, "First draft", column, 1);
-  const last = row(2, "Second draft", column, 2);
-  const other = row(3, "Separate card", otherColumn, 3);
+test("confirms pointer entry into Ready and sends no mutation when declined", async () => {
+  const source = row(1, "Draft card", "Backlog", 1, "sample");
+  const first = row(2, "Ready first", "Ready", 1, "sample");
+  const last = row(3, "Ready last", "Ready", 2, "sample");
+  const pointer = pointerGesture();
+  try {
+    connect("alpha");
+    call(0, "board", { identity: "alpha" }).respond([source, first, last]);
+    await settle();
+    const trigger = placementCard(1);
+    const anchor = placementCard(3);
+    vi.spyOn(anchor.parentElement!, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ y: 20, height: 40 }));
+    function drop() {
+      trigger.focus();
+      pointer.down(trigger);
+      pointer.move(anchor);
+      expect(find(".drop-before").dataset.dropCard).toBe("3");
+      pointer.up(anchor);
+      expect(dialog().textContent).toContain("eligible to run");
+      expect(document.activeElement).toBe(button("Cancel"));
+    }
+    drop();
+    placementGuard(1, source);
+    button("Cancel").click();
+    await settle();
+    expect(document.activeElement).toBe(trigger);
+    expect(host.querySelector("dialog, .drop-before")).toBeNull();
+    expect(sessions).toHaveLength(0);
+    expect(calls).toHaveLength(2);
+
+    drop();
+    placementGuard(2, source);
+    button("Confirm move to Ready").click();
+    placementGuard(3, last);
+    await settle();
+    sessions[0].respond();
+    await settle();
+    call(4, "card.place", {
+      identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", column: "Ready",
+      target: { type: "before", anchor: 3, guard: "guard-3" },
+    }).respond({ card: 1, warnings: [{ severity: "warning", message: "Review the reference" }] });
+    await settle();
+    call(5, "board", { identity: "alpha" }).respond([first, { ...source, column: "Ready", rank: 2 }, { ...last, rank: 3 }]);
+    await settle();
+    expect(columnCards("Ready")).toEqual(["#2 Ready first", "#1 Draft card", "#3 Ready last"]);
+    expect(find(".write-feedback").textContent).toContain("warning Review the reference");
+    expect(document.activeElement).toBe(placementCard(1));
+    placementCard(1).click();
+    call(6, "card.show", { identity: "alpha", card: 1 }).respond(detail({ ...source, column: "Ready" }, "Card body"));
+    await settle();
+    expect(dialog().textContent).toContain("Edit card");
+    expect(dialog().textContent).not.toContain("Move to Backlog");
+  } finally {
+    pointer.restore();
+  }
+});
+
+test("places into an empty column with the keyboard after confirming Ready intent", async () => {
+  const source = row(1, "Draft card", "Backlog", 1, "sample");
   connect("alpha");
-  call(0, "board", { identity: "alpha" }).respond([first, last, other]);
+  call(0, "board", { identity: "alpha" }).respond([source]);
   await settle();
-  const start = () => button("#2 Second draft").dispatchEvent(new MouseEvent("dragstart", { bubbles: true }));
-  const drop = (target: HTMLButtonElement, clientY = -1) =>
-    target.dispatchEvent(new MouseEvent("drop", { bubbles: true, cancelable: true, clientY }));
-  start();
-  drop(button("#3 Separate card"));
+  resizeBoard(false);
+  placementCard(1).focus();
+  press(" ");
+  press("ArrowRight");
+  expect(find(".column.selected-column h2").textContent).toBe("Ready");
+  expect(find(".drop-empty").textContent).toBe("No cards");
+  expect(find(".drag-announcement").textContent).toBe("Ready, at the top.");
+  press(" ");
+  expect(dialog().textContent).toContain("Move to Ready?");
+  const declined = placementGuard(1, source);
+  press("Escape");
+  await settle();
+  expect(declined.init.signal?.aborted).toBe(true);
+  expect(document.activeElement).toBe(placementCard(1));
   expect(sessions).toHaveLength(0);
-  const target = button("#1 First draft");
-  start();
-  drop(target, 1);
-  expect(sessions).toHaveLength(0);
-  start();
-  target.dispatchEvent(new MouseEvent("dragover", { bubbles: true, cancelable: true, clientY: -1 }));
-  expect(target.closest("li")?.classList.contains("drop-before")).toBe(true);
-  drop(target);
+
+  press(" ");
+  press("ArrowRight");
+  press("Enter");
+  placementGuard(2, source);
+  button("Confirm move to Ready").click();
+  await settle();
   sessions[0].respond();
   await settle();
-  call(1, "card.rank", {
-    identity: "alpha", card: 2, guard: { column, anchor: 1, position: "before" },
-  }).respond({ card: 2 });
+  call(3, "card.place", {
+    identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", column: "Ready", target: { type: "top" },
+  }).respond({ card: 1, warnings: [] });
   await settle();
-  call(2, "board", { identity: "alpha" }).respond([{ ...last, rank: 1 }, { ...first, rank: 2 }, other]);
+  call(4, "board", { identity: "alpha" }).respond([{ ...source, column: "Ready" }]);
   await settle();
-  expect(columnCards(column)).toEqual(["#2 Second draft", "#1 First draft"]);
-  expect(columnCards(otherColumn)).toEqual(["#3 Separate card"]);
+  expect(find(".column.selected-column h2").textContent).toBe("Ready");
+  expect(document.activeElement).toBe(placementCard(1));
+});
+
+test("preserves touch taps and scrolling and moves an Attention card through compact drop tabs", async () => {
+  const inbox = row(1, "Inbox draft", "Backlog", 1);
+  const attention = row(2, "Review this draft", "Needs you", 1, "sample");
+  const pointer = pointerGesture("touch");
+  let frame: FrameRequestCallback | undefined;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { frame = callback; return 1; });
+  const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+  try {
+    connect("alpha");
+    call(0, "board", { identity: "alpha" }).respond([inbox, attention]);
+    await settle();
+    resizeBoard(false);
+    const card = placementCard(1);
+    pointer.down(card);
+    expect(pointer.move(card).defaultPrevented).toBe(false);
+    pointer.cancel(card);
+    expect(calls).toHaveLength(1);
+    const grip = find('[data-drop-card="1"] .drag-grip');
+    pointer.down(grip, 20);
+    pointer.move(grip, 21);
+    pointer.up(grip, 21);
+    grip.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    call(1, "card.show", { identity: "alpha", card: 1 }).respond(detail(inbox, "Inbox body"));
+    await settle();
+    expect(dialog().querySelector(".card-text")?.textContent).toBe("Inbox body");
+    button("Close").click();
+    await settle();
+
+    pointer.down(grip);
+    pointer.move(card);
+    pointer.loseCapture(grip);
+    for (const column of ["Ready", "In progress", "Verify", "Done"]) {
+      const tab = find(`[data-drag-tab="${column}"]`);
+      expect(tab.getAttribute("aria-disabled")).toBe("true");
+      pointer.move(tab);
+      expect(tab.classList.contains("drop-hover")).toBe(true);
+    }
+    pointer.cancel(card);
+    expect(placementGuard(2, inbox).init.signal?.aborted).toBe(true);
+    await settle();
+    expect(host.querySelector(".drag-controls")).toBeNull();
+    expect(sessions).toHaveLength(0);
+
+    pointer.down(grip);
+    pointer.move(card);
+    const denied = find('[data-drag-tab="Done"]');
+    pointer.move(denied);
+    pointer.up(denied);
+    expect(placementGuard(3, inbox).init.signal?.aborted).toBe(true);
+    await settle();
+    expect(host.querySelector(".drag-controls, dialog")).toBeNull();
+    expect(sessions).toHaveLength(0);
+
+    selectStatus("Needs you");
+    pointer.down(find('[data-drop-card="2"] .drag-grip'));
+    pointer.move(placementCard(2));
+    placementGuard(4, attention, "needs_you");
+    const backlog = find('[data-drag-tab="Backlog"]');
+    expect(backlog.getAttribute("aria-disabled")).toBe("false");
+    pointer.move(backlog);
+    expect(find(".column.selected-column h2").textContent).toBe("Backlog");
+    const end = window.innerHeight - 2;
+    pointer.move(card, end);
+    frame?.(0);
+    expect(scrollBy).toHaveBeenCalledWith(0, expect.any(Number));
+    pointer.up(card, end);
+    card.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, cancelable: true }));
+    expect(host.querySelector("dialog")).toBeNull();
+    placementGuard(5, inbox);
+    await settle();
+    sessions[0].respond();
+    await settle();
+    call(6, "card.place", {
+      identity: "alpha", card: 2, source: "Needs you", source_guard: "guard-2", column: "Backlog",
+      target: { type: "after", anchor: 1, guard: "guard-1" },
+    }).respond({ card: 2, warnings: [] });
+    await settle();
+    call(7, "board", { identity: "alpha" }).respond([inbox, { ...attention, column: "Backlog", rank: 2 }]);
+    await settle();
+    expect(columnCards("Backlog")).toEqual(["#1 Inbox draft", "#2 Review this draft"]);
+  } finally {
+    pointer.restore();
+  }
+});
+
+test.each(["conflict", "lost response"] as const)("refreshes after a placement %s without replay", async (failure) => {
+  const first = row(1, "First draft", "Backlog", 1, "sample");
+  const last = row(2, "Second draft", "Backlog", 2, "sample");
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([first, last]);
+  await settle();
+  placementCard(1).focus();
+  press(" ");
+  placementGuard(1, first);
+  press("ArrowDown");
+  press("Enter");
+  placementGuard(2, last);
+  await settle();
+  sessions[0].respond();
+  await settle();
+  const request = call(3, "card.place", {
+    identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", column: "Backlog",
+    target: { type: "after", anchor: 2, guard: "guard-2" },
+  });
+  if (failure === "conflict") request.refuse(-32007);
+  else request.lose();
+  await settle();
+  expect(find(".write-feedback[role=alert]").textContent).toContain(
+    failure === "conflict" ? "The card or anchor changed" : "The write outcome is unknown.",
+  );
+  expect(host.querySelector(".drag-controls, .drop-after")).toBeNull();
+  expect(columnCards("Backlog")).toEqual(["#1 First draft", "#2 Second draft"]);
+  call(4, "board", { identity: "alpha" }).respond(failure === "conflict"
+    ? [first, { ...last, column: "Ready" }]
+    : [{ ...last, rank: 1 }, { ...first, rank: 2 }]);
+  await settle();
+  expect(calls).toHaveLength(5);
+  expect(document.activeElement).toBe(placementCard(1));
+  expect(columnCards("Backlog")).toEqual(failure === "conflict"
+    ? ["#1 First draft"] : ["#2 Second draft", "#1 First draft"]);
+});
+
+test("discards late placement reads after switching repositories", async () => {
+  const source = row(1, "Ready draft", "Ready", 1, "sample");
+  const anchor = row(2, "Backlog draft", "Backlog", 1, "sample");
+  const other = row(3, "Other draft", "Backlog", 2, "other");
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([source, anchor, other]);
+  await settle();
+  placementCard(1).focus();
+  press(" ");
+  press("ArrowLeft");
+  press("Enter");
+  const filter = find<HTMLSelectElement>(".board-filters select");
+  filter.focus();
+  filter.value = "other";
+  filter.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(placementGuard(1, source).init.signal?.aborted).toBe(true);
+  expect(placementGuard(2, anchor).init.signal?.aborted).toBe(true);
+  call(3, "board", { identity: "alpha", repo: "other" }).respond([other]);
+  await settle();
+  expect(columnCards("Backlog")).toEqual(["#3 Other draft"]);
+  expect(host.querySelector(".drag-controls, .drop-before, dialog")).toBeNull();
+  expect(sessions).toHaveLength(0);
+  expect(calls).toHaveLength(4);
+  expect(document.activeElement).toBe(filter);
+});
+
+test("does not send a confirmed Ready drop after its context changes during session setup", async () => {
+  const source = row(1, "Draft card", "Backlog", 1, "sample");
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([source]);
+  await settle();
+  placementCard(1).focus();
+  press(" ");
+  press("ArrowRight");
+  press("Enter");
+  placementGuard(1, source);
+  button("Confirm move to Ready").click();
+  await settle();
+  expect(sessions).toHaveLength(1);
+  const search = input("input[type=search]", "other");
+  search.focus();
+  call(2, "board", { identity: "alpha", search: "other" }).respond([]);
+  expect(sessions[0].init.signal?.aborted).toBe(true);
+  sessions[0].respond();
+  await settle();
+  expect(calls).toHaveLength(3);
+  expect(host.querySelector(".drag-controls, .drop-empty, dialog, .write-feedback")).toBeNull();
+  expect(document.activeElement).toBe(search);
+});
+
+test("skips unavailable Ready when moving an inbox Attention card by keyboard", async () => {
+  const attention = row(1, "Inbox draft", "Needs you", 1);
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([attention]);
+  await settle();
+  placementCard(1).focus();
+  press(" ");
+  placementGuard(1, attention);
+  expect(find('[data-column="ready"]').classList.contains("drop-denied")).toBe(true);
+  press("ArrowLeft");
+  expect(find(".drop-empty").closest("section")?.dataset.column).toBe("backlog");
+  press("Enter");
+  await settle();
+  expect(host.querySelector("dialog")).toBeNull();
+  sessions[0].respond();
+  await settle();
+  call(2, "card.place", {
+    identity: "alpha", card: 1, source: "Needs you", source_guard: "guard-1", column: "Backlog", target: { type: "top" },
+  }).respond({ card: 1, warnings: [] });
+  await settle();
+  call(3, "board", { identity: "alpha" }).respond([{ ...attention, column: "Backlog" }]);
+  await settle();
+  expect(columnCards("Backlog")).toEqual(["#1 Inbox draft"]);
+  expect(document.activeElement).toBe(placementCard(1));
+});
+
+test("refreshes the current view after a placement reply from an earlier search", async () => {
+  const source = row(1, "Original draft", "Ready", 1, "sample");
+  const other = row(2, "Other draft", "Backlog", 1, "sample");
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([source, other]);
+  await settle();
+  placementCard(1).focus();
+  press(" ");
+  placementGuard(1, source);
+  press("ArrowLeft");
+  press("Enter");
+  placementGuard(2, other);
+  await settle();
+  sessions[0].respond();
+  await settle();
+  const write = call(3, "card.place", {
+    identity: "alpha", card: 1, source: "Ready", source_guard: "guard-1", column: "Backlog",
+    target: { type: "before", anchor: 2, guard: "guard-2" },
+  });
+
+  const search = input("input[type=search]", "other");
+  search.focus();
+  const filters = { identity: "alpha", search: "other" };
+  call(4, "board", filters).respond([other]);
+  await settle();
+  write.respond({ card: 1, warnings: [] });
+  await settle();
+  call(5, "board", filters).respond([other]);
+  await settle();
+  expect(columnCards("Backlog")).toEqual(["#2 Other draft"]);
+  expect(host.querySelector(".write-feedback, .drag-controls, .drop-before")).toBeNull();
+  expect(document.activeElement).toBe(search);
 });
 
 test("shows the dashboard column order on desktop and in the status picker", async () => {

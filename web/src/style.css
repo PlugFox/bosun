@@ -20,6 +20,15 @@
   display: none !important;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 body {
   margin: 0;
   background: var(--background);
@@ -684,41 +693,99 @@ a {
   overflow-wrap: anywhere;
 }
 
-.card[draggable="true"] {
+.card.can-drag {
+  grid-template-columns: minmax(0, 1fr) auto;
   cursor: grab;
 }
 
-.rank-actions {
+.card.can-drag > :is(.card-heading, .card-context) {
+  grid-column: 1;
+}
+
+.drag-grip {
+  display: grid;
+  grid-area: 1 / 2 / span 2;
+  place-items: center;
+  align-self: start;
+  width: 1.5rem;
+  min-height: 2rem;
+  color: var(--muted);
+  font-size: 1.2rem;
+  touch-action: none;
+  user-select: none;
+}
+
+@media (any-pointer: coarse) {
+  .drag-grip {
+    width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+.dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.dragging .card {
+  cursor: inherit;
+}
+
+.drag-source > .card {
+  opacity: 0.55;
+}
+
+.drag-controls {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  gap: 0.375rem;
+  margin-bottom: 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--surface);
+  font-size: 0.85rem;
+}
+
+.drag-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
-  padding: 0 0.5rem 0.5rem;
 }
 
-.rank-actions button, .order-hint {
-  font-size: 0.75rem;
+.drag-tabs > span {
+  border: 1px dashed var(--border);
+  border-radius: 0.375rem;
+  padding: 0.45rem 0.6rem;
 }
 
-.rank-actions button {
-  min-height: 2.25rem;
-  padding: 0.25rem 0.4rem;
+.drop-allowed {
+  border-color: var(--accent);
 }
 
-.compact .rank-actions button {
-  min-height: 2.75rem;
+.drag-tabs .current-destination, .drop-empty, .drag-tabs .drop-hover.drop-allowed {
+  border-color: var(--accent);
+  background: var(--selected);
+  color: var(--ink);
 }
 
-.order-hint {
-  margin-top: 0.5rem;
-}
-
-.rank-actions button[aria-disabled="true"], .order-hint {
-  color: var(--muted);
-}
-
-.rank-actions button[aria-disabled="true"] {
+.drop-denied {
   border-color: var(--border);
-  cursor: default;
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.drop-denied.drop-hover {
+  border-color: var(--danger);
+  background: var(--danger-surface);
+  color: var(--danger);
+}
+
+.placement-confirmation {
+  display: grid;
+  gap: 0.65rem;
 }
 
 .drop-before::before, .drop-after::after {

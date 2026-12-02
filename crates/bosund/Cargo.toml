@@ -49,6 +49,8 @@ tokio = { workspace = true, features = [
   "time",
 ] }
 toml_edit = { workspace = true, features = ["display"] }
+image-webp = { version = "0.2.4", default-features = false }
+font8x8 = { version = "0.3.1", default-features = false }
 
 [dev-dependencies]
 bosun-notify = { path = "../bosun-notify", features = ["test-endpoint"] }

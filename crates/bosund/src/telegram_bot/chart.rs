@@ -1,12 +1,21 @@
-//! An SVG of raw token counts from the report's typed usage rows. Empty intervals are gaps.
-
-use std::fmt::Write as _;
+//! An opaque WebP of raw token counts from the report. Empty intervals are gaps.
 
 use bosun_store::Reader;
+use font8x8::legacy::BASIC_LEGACY;
+use image_webp::{ColorType, EncodingError, WebPEncoder};
 
 use super::{Command, Reply};
+use crate::executor::blocking;
 
 const MAX_POINTS: u16 = 24;
+const WIDTH: u32 = 720;
+const HEIGHT: u32 = 300;
+const LEFT: usize = 24;
+const PLOT_WIDTH: usize = 672;
+const BASELINE: usize = 246;
+const PLOT_HEIGHT: u128 = 152;
+const INK: [u8; 3] = [23, 43, 66];
+const BAR: [u8; 3] = [26, 99, 150];
 
 #[derive(Clone, Copy)]
 pub(super) enum Range {
@@ -75,41 +84,69 @@ pub(super) async fn answer(reader: &Reader, range: Range) -> Reply {
     let caption = format!(
         "Recorded usage ({label}): {messages} {unit}, {total} tokens. Local coverage may be incomplete."
     );
-    Reply::Chart {
-        caption,
-        svg: render(label, &points),
+    match blocking(move || render(label, &points)).await {
+        Ok(webp) => Reply::Chart {
+            caption,
+            webp: webp.into(),
+        },
+        Err(_) => Reply::Text(caption),
     }
 }
 
-fn render(label: &'static str, points: &[Option<u128>]) -> String {
-    const LEFT: usize = 24;
-    const WIDTH: usize = 672;
-    const BASELINE: u128 = 236;
-    const HEIGHT: u128 = 156;
-
-    let mut svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="288" viewBox="0 0 720 288">
-<path d="M0 0H720V288H0Z" fill="white"/>
-<g font-family="sans-serif" fill="#172b42">
-<text x="24" y="34" font-size="21">Recorded usage ({label})</text>
-<text x="24" y="60" font-size="14">Tokens per interval. Gaps have no recorded samples.</text>
-<text x="24" y="262" font-size="13">Oldest</text>
-<text x="696" y="262" font-size="13" text-anchor="end">Newest</text>
-</g><path d="M24 {BASELINE}H696" stroke="#a1afbf"/><g fill="#1a6396">"##
+fn render(label: &str, points: &[Option<u128>]) -> Result<Vec<u8>, EncodingError> {
+    let mut pixels = vec![255; WIDTH as usize * HEIGHT as usize * 3];
+    text(&mut pixels, LEFT, 20, &format!("Recorded usage ({label})"));
+    text(
+        &mut pixels,
+        LEFT,
+        50,
+        "Tokens per interval. Gaps have no data.",
     );
+    text(&mut pixels, LEFT, 264, "Oldest");
+    text(&mut pixels, LEFT + PLOT_WIDTH - 6 * 16, 264, "Newest");
+    rectangle(&mut pixels, LEFT, BASELINE, PLOT_WIDTH, 2, [161, 175, 191]);
     let peak = points.iter().flatten().copied().max().unwrap_or(0).max(1);
     for (index, &point) in points.iter().enumerate() {
         let Some(value) = point else { continue };
-        let x = LEFT + index * WIDTH / points.len();
-        let end = LEFT + (index + 1) * WIDTH / points.len();
+        let x = LEFT + index * PLOT_WIDTH / points.len();
+        let end = LEFT + (index + 1) * PLOT_WIDTH / points.len();
         let width = (end - x).saturating_sub(2).max(1);
-        let height = (value * HEIGHT / peak).max(2);
-        let y = BASELINE - height;
-        let _ = write!(
-            svg,
-            r#"<rect x="{x}" y="{y}" width="{width}" height="{height}"><title>{value}</title></rect>"#
-        );
+        let height = usize::try_from((value * PLOT_HEIGHT / peak).max(2))
+            .expect("bar height fits inside the chart");
+        rectangle(&mut pixels, x, BASELINE - height, width, height, BAR);
     }
-    svg.push_str("</g></svg>");
-    svg
+    let mut webp = Vec::new();
+    WebPEncoder::new(&mut webp).encode(&pixels, WIDTH, HEIGHT, ColorType::Rgb8)?;
+    Ok(webp)
+}
+
+fn rectangle(pixels: &mut [u8], x: usize, y: usize, width: usize, height: usize, color: [u8; 3]) {
+    for row in y..y + height {
+        let start = (row * WIDTH as usize + x) * 3;
+        pixels[start..start + width * 3]
+            .as_chunks_mut::<3>()
+            .0
+            .fill(color);
+    }
+}
+
+fn text(pixels: &mut [u8], x: usize, y: usize, label: &str) {
+    const SCALE: usize = 2;
+    for (index, byte) in label.bytes().enumerate() {
+        let glyph = BASIC_LEGACY[usize::from(byte)];
+        for (row, bits) in glyph.into_iter().enumerate() {
+            for column in 0..8 {
+                if bits & (1 << column) != 0 {
+                    rectangle(
+                        pixels,
+                        x + (index * 8 + column) * SCALE,
+                        y + row * SCALE,
+                        SCALE,
+                        SCALE,
+                        INK,
+                    );
+                }
+            }
+        }
+    }
 }

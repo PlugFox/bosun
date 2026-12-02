@@ -401,14 +401,14 @@ enum Inbound<'a> {
 #[derive(Clone)]
 enum Reply {
     Text(String),
-    Chart { caption: String, svg: String },
+    Chart { caption: String, webp: Arc<[u8]> },
 }
 
 impl Reply {
     fn send(&self, bot: &Telegram, chat_id: i64) -> Result<(), BotError> {
         match self {
             Self::Text(text) => bot.reply(chat_id, text),
-            Self::Chart { caption, svg } => bot.reply_chart(chat_id, caption, svg),
+            Self::Chart { caption, webp } => bot.reply_chart(chat_id, caption, webp),
         }
     }
 }

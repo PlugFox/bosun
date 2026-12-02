@@ -83,58 +83,52 @@ impl FakeApi {
         assert_eq!(content_type, "application/json");
         Request {
             stream: raw.stream,
-            body: serde_json::from_str(&raw.body).unwrap(),
+            body: serde_json::from_slice(&raw.body).unwrap(),
         }
     }
 
-    async fn document(&self) -> Request<ChartDocument> {
-        self.document_to(CHAT).await
+    async fn photo(&self) -> Request<ChartPhoto> {
+        self.photo_to(CHAT).await
     }
 
-    async fn document_to(&self, chat_id: i64) -> Request<ChartDocument> {
-        let (raw, content_type) = self.raw_request("sendDocument").await;
+    async fn photo_to(&self, chat_id: i64) -> Request<ChartPhoto> {
+        let (raw, content_type) = self.raw_request("sendPhoto").await;
         let boundary = content_type
             .strip_prefix("multipart/form-data; boundary=")
             .unwrap();
-        let delimiter = format!("--{boundary}");
-        let mut parts = raw.body.split(&delimiter);
-        assert_eq!(parts.next(), Some(""));
-        let mut part = |header| {
-            parts
-                .next()
-                .unwrap()
-                .strip_prefix(header)
-                .unwrap()
-                .strip_suffix("\r\n")
-                .unwrap()
-        };
-        assert_eq!(
-            part("\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n"),
-            chat_id.to_string()
+        let prefix = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n"
         );
-        let caption = part("\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n");
-        assert_eq!(
-            part(
-                "\r\nContent-Disposition: form-data; name=\"disable_content_type_detection\"\r\n\r\n"
-            ),
-            "true"
+        let separator = format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"usage.webp\"\r\n\
+             Content-Type: image/webp\r\n\r\n"
         );
-        let svg = part(
-            "\r\nContent-Disposition: form-data; name=\"document\"; filename=\"usage.svg\"\r\n\
-             Content-Type: image/svg+xml\r\n\r\n",
-        );
-        assert_eq!(parts.next(), Some("--\r\n"));
-        assert_eq!(parts.next(), None);
+        let suffix = format!("\r\n--{boundary}--\r\n");
+        let payload = raw
+            .body
+            .strip_prefix(prefix.as_bytes())
+            .unwrap()
+            .strip_suffix(suffix.as_bytes())
+            .unwrap();
+        let offset = payload
+            .windows(separator.len())
+            .position(|bytes| bytes == separator.as_bytes())
+            .unwrap();
+        let caption = std::str::from_utf8(&payload[..offset]).unwrap();
+        let webp = &payload[offset + separator.len()..];
+        assert_eq!(&webp[..4], b"RIFF");
+        assert_eq!(&webp[8..12], b"WEBP");
         Request {
             stream: raw.stream,
-            body: ChartDocument {
+            body: ChartPhoto {
                 caption: caption.to_owned(),
-                svg: svg.to_owned(),
+                webp: webp.to_vec(),
             },
         }
     }
 
-    async fn raw_request(&self, method: &str) -> (Request<String>, String) {
+    async fn raw_request(&self, method: &str) -> (Request<Vec<u8>>, String) {
         let (stream, body, line, content_type) = tokio::time::timeout(DEADLINE, async {
             let mut io = BufReader::new(self.0.accept().await.unwrap().0);
             let mut line = String::new();
@@ -159,12 +153,7 @@ impl FakeApi {
             }
             let mut body = vec![0; length.unwrap()];
             io.read_exact(&mut body).await.unwrap();
-            (
-                io.into_inner(),
-                String::from_utf8(body).unwrap(),
-                line,
-                content_type.unwrap(),
-            )
+            (io.into_inner(), body, line, content_type.unwrap())
         })
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {method}"));
@@ -239,17 +228,25 @@ impl Request {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct ChartDocument {
+struct ChartPhoto {
     caption: String,
-    svg: String,
+    webp: Vec<u8>,
 }
 
-impl ChartDocument {
-    fn samples(&self) -> Vec<u128> {
-        self.svg
-            .split("<title>")
-            .skip(1)
-            .map(|part| part.split_once("</title>").unwrap().0.parse().unwrap())
+impl ChartPhoto {
+    fn heights(&self) -> Vec<usize> {
+        let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(&self.webp)).unwrap();
+        assert_eq!(decoder.dimensions(), (720, 300));
+        assert!(!decoder.has_alpha());
+        let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+        decoder.read_image(&mut pixels).unwrap();
+        let is_bar = |x: usize, y: usize| {
+            let start = (y * 720 + x) * 3;
+            pixels[start..start + 3] == [26, 99, 150]
+        };
+        (24..696)
+            .filter(|&x| is_bar(x, 245) && !is_bar(x - 1, 245))
+            .map(|x| (0..=245).rev().take_while(|&y| is_bar(x, y)).count())
             .collect()
     }
 }
@@ -303,8 +300,9 @@ async fn telegram_bot_routes_allowlisted_private_users_to_their_own_chats() {
         assert_eq!(response.body["text"], text);
         response.send(200, json!({"ok": true})).await;
     }
-    let doc = api.document_to(202).await;
-    assert_eq!(doc.body.samples().iter().sum::<u128>(), 338);
+    let doc = api.photo_to(202).await;
+    assert_eq!(doc.body.heights(), [152]);
+    assert!(doc.body.caption.contains("338 tokens"));
     doc.send(200, json!({"ok": true})).await;
     api.poll(6).await.stop(bot).await;
     world.close().await;
@@ -590,21 +588,16 @@ async fn telegram_chart_bounds_the_attachment() {
          Cache write (5m): 0\nCache write (1h): 0",
     )
     .await;
-    let doc = api.document().await;
-    let samples = doc.body.samples();
-    assert_eq!(samples.len(), 24, "chart has one bar per bounded interval");
-    assert_eq!(samples.iter().sum::<u128>(), 19_260 + 1_020);
+    let doc = api.photo().await;
+    let heights = doc.body.heights();
+    assert_eq!(heights.len(), 24, "chart has one bar per bounded interval");
+    assert_eq!(heights.iter().copied().max(), Some(152));
     assert_eq!(
         doc.body.caption,
         "Recorded usage (last hour): 60 messages, 20280 tokens. Local coverage may be incomplete."
     );
-    let svg = &doc.body.svg;
-    assert!(svg.len() < 4 * 1024);
-    assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
-    assert!(svg.ends_with("</svg>"));
-    for forbidden in ["private-chart-session", "<script", "<a ", "href="] {
-        assert!(!svg.contains(forbidden));
-    }
+    assert!(doc.body.webp.len() < 16 * 1024);
+    assert!(!doc.body.caption.contains("private-chart-session"));
     doc.send(200, json!({"ok": true})).await;
     api.poll(3).await.stop(bot).await;
     world.close().await;
@@ -636,9 +629,8 @@ async fn telegram_chart_labels_missing_data() {
         .await;
     api.reply("Usage unavailable (last hour): no recorded samples.")
         .await;
-    let doc = api.document().await;
-    assert_eq!(doc.body.samples(), [0]);
-    assert!(doc.body.svg.contains("Gaps have no recorded samples."));
+    let doc = api.photo().await;
+    assert_eq!(doc.body.heights(), [2]);
     assert_eq!(
         doc.body.caption,
         "Recorded usage (last 24 hours): 1 message, 0 tokens. Local coverage may be incomplete."
@@ -698,14 +690,14 @@ async fn telegram_chart_retries_only_explicit_rate_limits() {
     let limited = json!({
         "ok": false, "description": token(), "parameters": {"retry_after": 1},
     });
-    let doc = api.document().await;
-    let body = ChartDocument {
+    let doc = api.photo().await;
+    let body = ChartPhoto {
         caption: doc.body.caption.clone(),
-        svg: doc.body.svg.clone(),
+        webp: doc.body.webp.clone(),
     };
     let at = Instant::now();
     doc.send(429, limited.clone()).await;
-    let retry = api.document().await;
+    let retry = api.photo().await;
     assert!(at.elapsed() >= Duration::from_secs(1));
     assert_eq!(retry.body, body);
     retry.send(429, limited).await;
@@ -713,7 +705,7 @@ async fn telegram_chart_retries_only_explicit_rate_limits() {
         .await
         .updates(vec![message(2, "/chart 1h")])
         .await;
-    drop(api.document().await);
+    drop(api.photo().await);
     assert_eq!(bot.query_count.load(Ordering::SeqCst), 2);
     api.poll(3).await.stop(bot).await;
     world.close().await;
@@ -728,9 +720,15 @@ async fn telegram_chart_api_errors_discard_remote_details() {
         Some(&token()),
     )
     .unwrap();
-    let send = blocking(move || bot.reply_chart(CHAT, "Recorded usage", "<svg/>"));
+    let send = blocking(move || {
+        let mut webp = Vec::new();
+        image_webp::WebPEncoder::new(&mut webp)
+            .encode(&[0; 3], 1, 1, image_webp::ColorType::Rgb8)
+            .unwrap();
+        bot.reply_chart(CHAT, "Recorded usage", &webp)
+    });
     let (result, ()) = tokio::join!(send, async {
-        api.document()
+        api.photo()
             .await
             .send(400, json!({"ok": false, "description": token()}))
             .await;

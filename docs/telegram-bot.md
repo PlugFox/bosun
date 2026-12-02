@@ -39,11 +39,10 @@ The chart sums the same five token categories as `/tokens` for the selected roll
 It has up to 24 bars over equal time intervals, oldest first. An interval without records
 leaves a gap. A range without records gets a plain-text usage-unavailable reply.
 
-Telegram receives a standalone SVG document named `usage.svg` (`image/svg+xml`) and a short
-plain-text caption with the number of messages and total tokens. Open the downloaded SVG
-in a browser or SVG viewer. The daemon generates the SVG in memory using the Rust standard
-library and uploads it as multipart form data with the existing `ureq` HTTPS client.
-[Telegram Bot API `sendDocument` documentation](https://core.telegram.org/bots/api#senddocument)
+The daemon renders an opaque 720 × 300 lossless WebP in memory and uploads it as a photo
+(`image/webp`) with a short caption showing message and token counts. The photo appears
+in the Telegram chat. Telegram can re-encode the photo for delivery.
+[Telegram Bot API `sendPhoto` documentation](https://core.telegram.org/bots/api#sendphoto)
 
 ## Draft pilot
 

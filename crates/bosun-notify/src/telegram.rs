@@ -60,8 +60,11 @@ const BASE: &str = "https://api.telegram.org";
 /// The longest text a message carries, in characters (Telegram's cap is 4,096).
 pub const TEXT_CAP: usize = 4_000;
 
-/// The Bot API allows up to 1,024 characters in a document caption.
+/// The Bot API allows up to 1,024 characters in a photo caption.
 const CAPTION_CAP: usize = 1_000;
+
+/// A small chart stays well below Telegram's photo upload limit.
+const CHART_BYTES_CAP: usize = 256 * 1024;
 
 const JSON: &str = "application/json";
 
@@ -301,7 +304,7 @@ impl Telegram {
         &self,
         method: &str,
         content_type: &str,
-        body: &str,
+        body: &[u8],
         cap: u64,
     ) -> Result<(u16, String), SendError> {
         let url = format!("{}/bot{}/{method}", self.base, self.token);
@@ -363,7 +366,7 @@ impl Telegram {
         if let Some(offset) = offset {
             body["offset"] = json!(offset);
         }
-        let data = self.bot_request("getUpdates", JSON, &body.to_string(), UPDATES_CAP)?;
+        let data = self.bot_request("getUpdates", JSON, body.to_string(), UPDATES_CAP)?;
         let updates = data["result"].as_array().ok_or(BotError::Unavailable)?;
         if updates.len() > usize::from(UPDATE_BATCH) {
             return Err(BotError::Unavailable);
@@ -392,32 +395,39 @@ impl Telegram {
         self.bot_request(
             "sendMessage",
             JSON,
-            &Self::message_body(&Chat::Id(chat_id), text).to_string(),
+            Self::message_body(&Chat::Id(chat_id), text).to_string(),
             ANSWER_CAP,
         )?;
         Ok(())
     }
 
-    /// Uploads a generated SVG chart as a document to the validated requester's chat.
+    /// Uploads a generated WebP chart as a photo to the validated requester's chat.
     ///
     /// # Errors
     ///
     /// The upload could not be prepared or sent, or Telegram rejected it.
-    pub fn reply_chart(&self, chat_id: i64, caption: &str, svg: &str) -> Result<(), BotError> {
+    pub fn reply_chart(&self, chat_id: i64, caption: &str, webp: &[u8]) -> Result<(), BotError> {
         const BOUNDARY: &str = "bosun-usage-chart-boundary";
         let caption = message(caption, CAPTION_CAP);
-        if caption.contains(BOUNDARY) || svg.contains(BOUNDARY) {
+        if webp.is_empty()
+            || webp.len() > CHART_BYTES_CAP
+            || caption.contains(BOUNDARY)
+            || webp
+                .windows(BOUNDARY.len())
+                .any(|window| window == BOUNDARY.as_bytes())
+        {
             return Err(BotError::Unavailable);
         }
-        let body = format!(
+        let mut body = format!(
             "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n\
              --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n\
-             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"disable_content_type_detection\"\r\n\r\ntrue\r\n\
-             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"usage.svg\"\r\n\
-             Content-Type: image/svg+xml\r\n\r\n{svg}\r\n--{BOUNDARY}--\r\n"
-        );
+             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"usage.webp\"\r\n\
+             Content-Type: image/webp\r\n\r\n"
+        ).into_bytes();
+        body.extend_from_slice(webp);
+        body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
         let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
-        self.bot_request("sendDocument", &content_type, &body, ANSWER_CAP)?;
+        self.bot_request("sendPhoto", &content_type, body, ANSWER_CAP)?;
         Ok(())
     }
 
@@ -425,11 +435,11 @@ impl Telegram {
         &self,
         method: &str,
         content_type: &str,
-        body: &str,
+        body: impl AsRef<[u8]>,
         cap: u64,
     ) -> Result<Value, BotError> {
         let (status, body) = self
-            .post(method, content_type, body, cap)
+            .post(method, content_type, body.as_ref(), cap)
             .map_err(|_| BotError::Unavailable)?;
         let answer = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
         match status {
@@ -503,7 +513,7 @@ impl Notifier for Telegram {
         let (status, answer) = self.post(
             "sendMessage",
             JSON,
-            &Self::message_body(&self.chat, text).to_string(),
+            Self::message_body(&self.chat, text).to_string().as_bytes(),
             ANSWER_CAP,
         )?;
         self.answer(status, &answer)

@@ -16,6 +16,9 @@ pub struct CleanupParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CleanupInventory {
     pub identity: String,
+    /// Whether this daemon supports applying eligible cleanup candidates.
+    #[serde(default)]
+    pub apply_supported: bool,
     pub entries: Vec<CleanupEntry>,
 }
 
@@ -38,6 +41,7 @@ pub struct CleanupEntry {
 
 /// Params of `cleanup.apply`. A missing confirmation defaults to refusal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CleanupApplyParams {
     pub identity: String,
     pub repo: String,

@@ -42,3 +42,17 @@ only if it is empty. The ledger records the removal and the quarantine marker is
 retained. A consumed or replaced candidate ID is refused. Git admin entries and clean
 worktrees remain visible in inventory. This command applies only to empty quarantine
 directories. On other platforms, inventory remains available and apply is refused.
+
+In the dashboard, open **Workspace cleanup** from the selected repository, or use
+**Cleanup** and choose a repository. The view counts protected entries and shows
+recorded candidate sizes separately from the size of candidates that can be removed
+in this release. Both summaries count unknown sizes separately. Recorded sizes are
+ledger observations and can predate quarantine. Removing an empty directory frees
+only its filesystem allocation.
+
+On a Windows daemon, **Preview removal** shows the path, age and recorded size of a
+verified empty quarantine directory. **Confirm removal** submits that observation's
+opaque ID for the selected repository through an authenticated browser session. The
+daemon repeats the same checks as the local command. If the observation changed, close
+the preview and refresh the inventory. After removal, the dashboard refreshes that
+repository's inventory.

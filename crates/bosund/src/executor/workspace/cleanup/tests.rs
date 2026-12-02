@@ -17,17 +17,17 @@ use crate::view_tests::World;
 
 const THEN: i64 = 1_700_000_000_000;
 
-struct Fixture {
-    world: World,
+pub(crate) struct Fixture {
+    pub(crate) world: World,
     _workspace: tempfile::TempDir,
     repo: bosun_config::Repo,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     clone: PathBuf,
     base: String,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let world = World::with_repos(
             "[resource.rig]\nkind = 'device'\n",
             false,
@@ -111,7 +111,7 @@ impl Fixture {
         }
     }
 
-    async fn add(
+    pub(crate) async fn add(
         &self,
         number: u32,
         kind: WorktreeKind,
@@ -178,7 +178,7 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn quarantine(&self, worktree: &worktree::Worktree) {
+    pub(crate) async fn quarantine(&self, worktree: &worktree::Worktree) {
         git(
             &self.clone,
             &["worktree", "remove", worktree.path.to_str().unwrap()],

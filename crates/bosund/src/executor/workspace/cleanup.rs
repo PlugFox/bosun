@@ -80,6 +80,7 @@ pub(crate) async fn inventory(
     entries.sort_by(|a, b| (&a.repo, &a.path).cmp(&(&b.repo, &b.path)));
     Ok(CleanupInventory {
         identity: served.name.clone(),
+        apply_supported: cfg!(windows),
         entries,
     })
 }
@@ -899,4 +900,4 @@ fn git_text(git: &Git, args: &[&str]) -> Result<String, Option<i32>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

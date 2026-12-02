@@ -2,11 +2,12 @@ import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount,
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
-import { Repositories, type RequestLeave } from "./repositories";
+import { cleanupHash, Repositories, type RequestLeave } from "./repositories";
 import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
-  DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery, ReflectGroup, TokensByModel, TokenSums,
+  CleanupEntry, CleanupReason, CleanupRefusal, DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery,
+  ReflectGroup, TokensByModel, TokenSums,
 } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
@@ -83,6 +84,15 @@ function cardFromHash(hash: string) {
   }
 }
 
+function cleanupRepoFromHash(hash: string) {
+  if (!hash.startsWith("#cleanup/")) return;
+  try {
+    return decodeURIComponent(hash.slice("#cleanup/".length));
+  } catch {
+    return "";
+  }
+}
+
 export function BoardApp() {
   const restored = storedConnection();
   const [connection, setConnection] = createSignal<Connection | undefined>(restored);
@@ -95,7 +105,7 @@ export function BoardApp() {
     if (hash() === "#history" || hash().startsWith("#history/card-")) return "history";
     if (hash() === "#usage") return "usage";
     if (hash() === "#run-analysis") return "run-analysis";
-    if (hash() === "#cleanup") return "cleanup";
+    if (hash() === "#cleanup" || hash().startsWith("#cleanup/")) return "cleanup";
     if (hash() === "#repositories") return "repositories";
     return "board";
   });
@@ -211,7 +221,8 @@ export function BoardApp() {
                   <RunAnalysis {...actions} visible={visible} />
                 </Show>
                 <Show when={route() === "cleanup"}>
-                  <Cleanup {...actions} visible={visible} />
+                  <Cleanup {...actions} visible={visible} requestedRepo={cleanupRepoFromHash(hash())}
+                    chooseRepo={(repo) => navigateHash(cleanupHash(repo))} />
                 </Show>
               </>
             );
@@ -1056,45 +1067,229 @@ function CardLabels(props: { labels: string[] }) {
   );
 }
 
-function Cleanup(props: ConnectionActions & { visible: ReadScope["visible"] }) {
+function Cleanup(props: ConnectionActions & {
+  visible: ReadScope["visible"];
+  requestedRepo?: string;
+  chooseRepo: (repo: string) => void;
+}) {
   const { identity, token } = props.connection;
+  const scope = {
+    token, visible: props.visible, revision: () => 0, poll: false,
+    acceptToken: props.acceptToken, rejectToken: props.rejectToken,
+  };
+  const overview = createBoardRead(scope, "status.overview", () => ({ identity }));
+  const repos = createMemo(() => overview.data()?.repos.map(({ repo }) => repo) ?? []);
+  const selected = () => props.requestedRepo ?? repos()[0];
+  const available = () => repos().find((repo) => repo === selected());
+
+  return (
+    <div class="cleanup">
+      <div class="toolbar">
+        <Show when={repos().length > 0}>
+          <label>
+            Repository
+            <select class="cleanup-repository" value={available() ?? ""} onChange={(event) => props.chooseRepo(event.currentTarget.value)}>
+              <Show when={!available()}><option value="" disabled>Repository unavailable</option></Show>
+              <For each={repos()}>{(repo) => <option value={repo}>{repo}</option>}</For>
+            </select>
+          </label>
+        </Show>
+        <span class="identity">Identity <strong>{identity}</strong></span>
+        <button type="button" onClick={props.disconnect}>Change connection</button>
+      </div>
+      <Show when={!overview.data()}>
+        <ReadStatus error={overview.error()} retry={overview.retry} />
+        <Show when={!overview.error()}><p role="status">Loading repositories…</p></Show>
+      </Show>
+      <Show when={overview.data() && !available()}>
+        <p>{props.requestedRepo !== undefined ? "This repository is unavailable in the connected identity."
+          : "No repositories are served for this identity."}</p>
+      </Show>
+      <Show when={available()} keyed>{(repo) => <CleanupRepository {...props} repo={repo} />}</Show>
+    </div>
+  );
+}
+
+const cleanupReasons: Record<CleanupReason, string> = {
+  clean_merged: "Clean and merged", stale_admin: "Stale Git admin entry", empty_quarantine: "Empty quarantine directory",
+  active: "Active work", retained: "Retained work", leased: "Active lease", dirty: "Local changes or extra files",
+  unmerged: "Unmerged changes", outside_root: "Outside the workspace boundary", unresolved: "Ownership or state could not be verified",
+};
+
+function cleanupRefusal(reason: CleanupRefusal) {
+  switch (reason.type) {
+    case "confirmation_required": return "Removal requires explicit confirmation.";
+    case "candidate_changed": return "This candidate changed or is no longer available. Close the preview and refresh the inventory.";
+    case "protected": return `The candidate is protected. ${cleanupReasons[reason.reason]}.`;
+    case "unsupported_platform": return "Removal is unavailable on the daemon's platform.";
+    default: return "The daemon could not remove this candidate.";
+  }
+}
+
+function cleanupSizes(entries: CleanupEntry[]) {
+  const known = entries.flatMap((entry) => entry.bytes == null ? [] : [entry.bytes]);
+  return {
+    size: known.length > 0 ? formatBytes(known.reduce((total, bytes) => total + bytes, 0)) : "None recorded",
+    unknown: entries.length - known.length,
+  };
+}
+
+function cleanupAge(age?: number | null) {
+  if (age == null) return "Unknown";
+  const unit = ([[86_400_000, "d"], [3_600_000, "h"], [60_000, "min"]] as const)
+    .find(([duration]) => age >= duration);
+  return unit ? `${Math.floor(age / unit[0])} ${unit[1]}` : `${Math.floor(age / 1000)} s`;
+}
+
+function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visible"]; repo: string }) {
+  const { identity, token } = props.connection;
+  const repo = props.repo;
   const inventory = createBoardRead({
     token, visible: props.visible, revision: () => 0, poll: false,
     acceptToken: props.acceptToken, rejectToken: props.rejectToken,
-  }, "cleanup.inventory", () => ({ identity }));
+  }, "cleanup.inventory", () => ({ identity, repo }));
+  const [sort, setSort] = createSignal("path");
+  const [preview, setPreview] = createSignal<{ entry: CleanupEntry; id: string; trigger: HTMLButtonElement }>();
+  const [busy, setBusy] = createSignal(false);
+  const [failure, setFailure] = createSignal<{ message: string; refresh: boolean }>();
+  const [notice, setNotice] = createSignal("");
+  let operation: AbortController | undefined;
+  let hasSession = false;
+  let cancelButton!: HTMLButtonElement;
+  let status!: HTMLParagraphElement;
+  onCleanup(() => operation?.abort());
+
+  const supported = () => inventory.data()?.apply_supported === true;
   const entries = () => inventory.data()?.entries ?? [];
-  const eligible = () => entries().filter((entry) => !entry.protected);
-  const knownBytes = () => eligible().reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
-  const unknownSize = () => eligible().filter((entry) => entry.bytes == null).length;
+  const sorted = createMemo(() => {
+    const order = sort();
+    if (order === "path") return entries();
+    const value = (entry: CleanupEntry) => (order === "age" ? entry.age_ms : entry.bytes) ?? -1;
+    return [...entries()].sort((a, b) => value(b) - value(a));
+  });
+  const candidateId = (entry: CleanupEntry) => supported() && !entry.protected
+    && entry.kind === "quarantined_directory" && entry.reason === "empty_quarantine" ? entry.candidate_id : undefined;
+  const candidates = createMemo(() => entries().filter((entry) => !entry.protected));
+  const removable = createMemo(() => candidates().filter(candidateId));
+  const candidateSizes = createMemo(() => cleanupSizes(candidates()));
+  const removableSizes = createMemo(() => cleanupSizes(removable()));
+  const currentPreview = () => removable().some((entry) => candidateId(entry) === preview()?.id);
+  const canConfirm = () => currentPreview() && !inventory.loading() && !inventory.error() && !busy() && !failure()?.refresh;
+
+  function dismiss() {
+    if (busy()) return;
+    const trigger = preview()?.trigger;
+    setPreview(undefined);
+    queueMicrotask(() => trigger?.focus());
+  }
+
+  async function confirm() {
+    const selected = preview();
+    if (!selected || !canConfirm()) return;
+    const controller = new AbortController();
+    operation = controller;
+    const requestSignal = () => AbortSignal.any([controller.signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
+    setBusy(true);
+    setFailure(undefined);
+    try {
+      if (!hasSession) {
+        await openBoardSession(token, requestSignal());
+        if (controller.signal.aborted) return;
+        hasSession = true;
+      }
+      const result = await boardWrite(token, "cleanup.apply", {
+        identity, repo, candidate_id: selected.id, confirm: true,
+      }, requestSignal());
+      if (controller.signal.aborted) return;
+      if (result.type === "refused") {
+        setFailure({ message: cleanupRefusal(result.reason), refresh: result.reason.type !== "unavailable" });
+        return;
+      }
+      batch(() => {
+        setPreview(undefined);
+        setNotice(result.recorded ? `Removed ${selected.entry.path}.`
+          : `Removed ${selected.entry.path}. The daemon could not update the cleanup ledger.`);
+        inventory.updateData((data) => ({
+          ...data,
+          entries: data.entries.filter((entry) => entry.path !== selected.entry.path || entry.candidate_id !== selected.id),
+        }));
+        inventory.retry();
+      });
+      status.focus();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof RpcFailure && error.unauthorized) {
+        props.rejectToken(error.message);
+        return;
+      }
+      if (error instanceof WriteFailure && error.sessionExpired) hasSession = false;
+      setFailure({
+        message: error instanceof WriteFailure ? error.message : "Could not remove this candidate.",
+        refresh: error instanceof WriteFailure && error.outcomeUnknown,
+      });
+    } finally {
+      if (!controller.signal.aborted) {
+        operation = undefined;
+        setBusy(false);
+        if (preview()) cancelButton.focus();
+      }
+    }
+  }
 
   return (
     <>
       <div class="toolbar">
-        <button type="button" onClick={inventory.retry}>Refresh inventory</button>
-        <span class="identity">Identity <strong>{identity}</strong></span>
-        <button type="button" onClick={props.disconnect}>Change connection</button>
+        <button type="button" disabled={inventory.loading() || busy()} onClick={inventory.retry}>Refresh inventory</button>
+        <label>
+          Sort by
+          <select class="cleanup-sort" value={sort()} onChange={(event) => setSort(event.currentTarget.value)}>
+            <option value="path">Path</option>
+            <option value="age">Oldest first</option>
+            <option value="size">Largest recorded size first</option>
+          </select>
+        </label>
       </div>
+      <p ref={status} role="status" tabindex="-1" hidden={!notice()}>{notice()}</p>
       <ReadStatus updatedAt={inventory.updatedAt()} error={inventory.error()} retry={inventory.retry} />
       <Show when={inventory.data()} fallback={
-        <Show when={!inventory.error()}><p role="status">Loading inventory…</p></Show>
+        <Show when={!inventory.error()}><p role="status">Loading inventory for {repo}…</p></Show>
       }>
+        <p>{supported() ? "This release can remove verified empty quarantine directories only. Worktrees and Git admin entries are read-only."
+          : "Inventory is read-only here. Removal of verified empty quarantine directories requires a Windows daemon with cleanup apply support."}</p>
         <Show when={entries().length > 0} fallback={<p>No workspace leftovers found.</p>}>
-          <section class="usage-panel">
-            <p>Known reclaimable size: {formatBytes(knownBytes())}.
-              <Show when={unknownSize() > 0}> Unknown size: {unknownSize()}.</Show>
-            </p>
+          <section class="usage-panel" aria-label={`Cleanup inventory for ${repo}`}>
+            <p>{candidates().length} candidates · {entries().length - candidates().length} protected</p>
+            <dl class="repo-policy">
+              <div><dt>Recorded candidate size</dt><dd>{candidateSizes().size}</dd></div>
+              <div><dt>Candidates with unknown size</dt><dd>{candidateSizes().unknown}</dd></div>
+              <div><dt>Recorded size of removable candidates</dt><dd>{removableSizes().size}</dd></div>
+              <div><dt>Removable candidates with unknown size</dt><dd>{removableSizes().unknown}</dd></div>
+              <div><dt>Reclaimable disk space</dt><dd>{removable().length ? "Unknown" : "0 B"}</dd></div>
+            </dl>
+            <p>Sizes come from the ledger. Removing an empty directory frees only its filesystem allocation.</p>
             <div class="usage-scroll">
               <table>
-                <caption>Workspace leftovers</caption>
+                <caption>Workspace leftovers in {repo}</caption>
                 <thead><tr>
-                  <th scope="col">Repository</th><th scope="col">Path</th>
+                  <th scope="col">Path</th>
                   <th scope="col">Assessment</th><th scope="col">Recorded size</th>
+                  <th scope="col">Age</th><th scope="col">Removal</th>
                 </tr></thead>
-                <tbody><For each={entries()}>{(entry) => (
+                <tbody><For each={sorted()}>{(entry) => (
                   <tr>
-                    <th scope="row">{entry.repo}</th><td>{entry.path}</td>
-                    <td>{entry.protected ? "Protected" : "Candidate"} · {entry.reason.replaceAll("_", " ")}</td>
+                    <th scope="row">{entry.path}</th>
+                    <td>{entry.protected ? "Protected" : "Candidate"} · {cleanupReasons[entry.reason]}</td>
                     <td>{entry.bytes == null ? "Unknown" : formatBytes(entry.bytes)}</td>
+                    <td>{cleanupAge(entry.age_ms)}</td>
+                    <td>
+                      <Show when={candidateId(entry)} fallback={entry.protected ? "—" : "Read-only"}>
+                        {(id) => <button type="button" disabled={inventory.loading() || !!inventory.error() || busy()}
+                          aria-label={`Preview removal of ${entry.path}`} onClick={(event) => {
+                            setFailure(undefined);
+                            setPreview({ entry, id: id(), trigger: event.currentTarget });
+                          }}>Preview removal</button>}
+                      </Show>
+                    </td>
                   </tr>
                 )}</For></tbody>
               </table>
@@ -1102,6 +1297,26 @@ function Cleanup(props: ConnectionActions & { visible: ReadScope["visible"] }) {
           </section>
         </Show>
       </Show>
+      <Show when={preview()} keyed>{({ entry }) => (
+        <CardDialog label="cleanup-preview-heading" description="cleanup-preview-description"
+          dismiss={dismiss} initialFocus={() => cancelButton.focus()}>
+          <h2 id="cleanup-preview-heading">Remove this empty quarantine directory?</h2>
+          <p id="cleanup-preview-description">Confirm permanent removal of this directory from {repo}.</p>
+          <dl class="repo-policy">
+            <div class="cleanup-preview-path"><dt>Path</dt><dd>{entry.path}</dd></div>
+            <div><dt>Age</dt><dd>{cleanupAge(entry.age_ms)}</dd></div>
+            <div><dt>Recorded size</dt><dd>{entry.bytes == null ? "Unknown" : formatBytes(entry.bytes)}</dd></div>
+          </dl>
+          <Show when={failure()}>{(error) => <p role="alert">{error().message}</p>}</Show>
+          <Show when={!failure() && !currentPreview()}><p role="alert">This preview is no longer current.</p></Show>
+          <div class="card-actions">
+            <button ref={cancelButton} type="button" disabled={busy()} onClick={dismiss}>Cancel</button>
+            <button type="button" disabled={!canConfirm()} onClick={() => void confirm()}>
+              {busy() ? "Removing…" : "Confirm removal"}
+            </button>
+          </div>
+        </CardDialog>
+      )}</Show>
     </>
   );
 }

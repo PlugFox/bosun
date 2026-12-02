@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use bosun_api::{
     CardEditParams, CardLinkRole, CardMoveParams, CardNewParams, CardPlaceParams, CardRankGuard,
-    CardRankParams, Method as _, method,
+    CardRankParams, CleanupApplyOutcome, CleanupRefusal, Method as _, method,
 };
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -148,6 +148,7 @@ pub(super) enum Write {
     Rank,
     Place,
     RepoSettings,
+    Cleanup,
 }
 
 impl Write {
@@ -159,6 +160,7 @@ impl Write {
             method::CardRank::NAME => Some(Self::Rank),
             method::CardPlace::NAME => Some(Self::Place),
             method::RepoSettingsApply::NAME => Some(Self::RepoSettings),
+            method::CleanupApply::NAME => Some(Self::Cleanup),
             _ => None,
         }
     }
@@ -174,6 +176,7 @@ impl Write {
             Self::RepoSettings => {
                 return super::repo_settings::apply(state, settings, params).await;
             }
+            Self::Cleanup => return cleanup(state, params).await,
             Self::New => {
                 let p: New = parse(params)?;
                 let request_key = match p.request_key {
@@ -268,6 +271,32 @@ impl Write {
         };
         crate::cards::dispatch(state, method, params).await
     }
+}
+
+async fn cleanup(state: &State, params: Value) -> Result<Value, ErrorObject> {
+    api::call::<method::CleanupApply, _, _>(params, |mut params| async move {
+        let hex = |part: &str| {
+            part.len() == 32
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        };
+        if !params
+            .candidate_id
+            .split_once('.')
+            .is_some_and(|(record, proof)| hex(record) && hex(proof))
+        {
+            return Ok(CleanupApplyOutcome::Refused {
+                reason: CleanupRefusal::CandidateChanged,
+            });
+        }
+        // Mutant (`mutant_run_repo_cleanup_missing_confirm`): submitting an ID confirms removal.
+        if bosun_mutant::mutant!("mutant_run_repo_cleanup_missing_confirm") {
+            params.confirm = true;
+        }
+        crate::executor::workspace::cleanup::apply(state, &params).await
+    })
+    .await
 }
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ErrorObject> {

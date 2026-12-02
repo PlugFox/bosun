@@ -245,6 +245,11 @@ a {
   margin: 0;
 }
 
+.cleanup-preview-path {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
 .repo-source, .repo-configured {
   display: block;
   color: var(--muted);

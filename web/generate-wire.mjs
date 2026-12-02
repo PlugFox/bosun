@@ -15,7 +15,7 @@ const writeFields = {
 };
 const methods = [
   "hello", "card.list", "card.page", "card.show", "tokens.by_model", "tokens.pace", "status.overview", "reflect.get",
-  "cleanup.inventory",
+  "cleanup.inventory", "cleanup.apply",
   "repo.settings.get", "repo.settings.preview", "repo.settings.apply",
   ...Object.keys(writeFields),
 ];

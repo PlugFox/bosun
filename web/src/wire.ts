@@ -53,6 +53,38 @@ export type CleanupReason =
   | "unmerged"
   | "outside_root"
   | "unresolved";
+/**
+ * The outcome for the one selected artifact.
+ */
+export type CleanupApplyOutcome =
+  | {
+      /**
+       * Whether the ledger also recorded the completed removal.
+       */
+      recorded: boolean;
+      type: "removed";
+    }
+  | {
+      reason: CleanupRefusal;
+      type: "refused";
+    };
+export type CleanupRefusal =
+  | {
+      type: "confirmation_required";
+    }
+  | {
+      type: "candidate_changed";
+    }
+  | {
+      reason: CleanupReason;
+      type: "protected";
+    }
+  | {
+      type: "unsupported_platform";
+    }
+  | {
+      type: "unavailable";
+    };
 export type RepoSettingsLanding =
   | {
       type: "local";
@@ -185,6 +217,10 @@ export interface BoardRpc {
   "cleanup.inventory": {
     params: CleanupParams;
     result: CleanupInventory;
+  };
+  "cleanup.apply": {
+    params: CleanupApplyParams;
+    result: CleanupApplyOutcome;
   };
   "repo.settings.get": {
     params: RepoSettingsParams;
@@ -1266,6 +1302,10 @@ export interface CleanupParams {
  * Result of `cleanup.inventory`, ordered by repository and path.
  */
 export interface CleanupInventory {
+  /**
+   * Whether this daemon supports applying eligible cleanup candidates.
+   */
+  apply_supported?: boolean;
   entries: CleanupEntry[];
   identity: string;
 }
@@ -1289,6 +1329,15 @@ export interface CleanupEntry {
   path: string;
   protected: boolean;
   reason: CleanupReason;
+  repo: string;
+}
+/**
+ * Params of `cleanup.apply`. A missing confirmation defaults to refusal.
+ */
+export interface CleanupApplyParams {
+  candidate_id: string;
+  confirm?: boolean;
+  identity: string;
   repo: string;
 }
 export interface RepoSettingsParams {

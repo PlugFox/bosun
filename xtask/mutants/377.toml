@@ -1,0 +1,12 @@
+[[mutant]]
+name = "mutant_run_repo_cleanup_missing_confirm"
+breaks = "A cleanup ID is enough for the browser route to apply without explicit confirmation"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::cleanup::web_repo_cleanup_requires_explicit_confirmation"]
+
+[[mutant]]
+name = "mutant_run_repo_cleanup_accepts_stale_preview"
+breaks = "Confirming a stale inventory preview removes a replacement directory"
+package = "bosund"
+platform = "windows"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::cleanup::web_repo_cleanup_refuses_a_stale_preview"]

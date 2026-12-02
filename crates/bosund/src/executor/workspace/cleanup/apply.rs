@@ -141,7 +141,8 @@ fn prepare(
         return Err(Protected { reason: Unresolved });
     }
     let (pinned, observed) = Pinned::observe(scan, row, path, true, record)?;
-    if observed != id {
+    // Mutant (`mutant_run_repo_cleanup_accepts_stale_preview`): accept a new object at the old path.
+    if observed != id && !bosun_mutant::mutant!("mutant_run_repo_cleanup_accepts_stale_preview") {
         return Err(CandidateChanged);
     }
     quarantine_history(&git, row, target(&scan.repo).as_deref())

@@ -115,8 +115,11 @@ to Ready and displays any lint findings from the daemon.
 Open a card's **Card link** to find it directly in the connected identity. The preview shows
 the current attempt, latest verdict and Needs you reason when the daemon has them.
 
-**Cleanup** displays workspace leftovers and their protection status, with the sum of known
-sizes for candidates. Files with no recorded size are counted separately.
+**Cleanup** inventories the selected repository. Open it from **Repositories** or choose a
+repository on the Cleanup page. Sort by age or recorded size and review protection reasons,
+recorded sizes for removable candidates, and counts of candidates with unknown size. A Windows
+daemon can remove a verified empty quarantine directory after you preview and confirm it.
+Worktrees and stale Git admin entries remain read-only. See [Workspace cleanup](docs/cleanup.md).
 
 The browser opens a 30-minute session at `POST /session` before its first write. Each write
 uses the session cookie and the web bearer token, with the exact loopback origin and a JSON body.

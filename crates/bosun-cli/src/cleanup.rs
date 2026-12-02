@@ -191,6 +191,7 @@ mod tests {
         render(
             &CleanupInventory {
                 identity: "test".to_owned(),
+                apply_supported: false,
                 entries: vec![CleanupEntry {
                     repo: "demo".to_owned(),
                     path: "worktrees/demo-1".to_owned(),

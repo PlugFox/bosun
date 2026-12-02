@@ -1,6 +1,6 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
-export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply";
+export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply" | "cleanup.apply";
 export type UsageMethod = "tokens.by_model" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
@@ -147,6 +147,10 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
             && (!("repo" in result) || !("repo" in params) || result.repo !== params.repo)) {
           throw new RpcFailure("The daemon returned settings for a different repository.");
         }
+        if (method === "cleanup.inventory" && (!("entries" in result) || !Array.isArray(result.entries)
+          || ("repo" in params && result.entries.some((entry) => entry.repo !== params.repo)))) {
+          throw new RpcFailure("The daemon returned inventory outside the selected repository.");
+        }
         if (method === "repo.settings.preview" && (!("revision" in result) || !("revision" in params)
             || result.revision !== params.revision)) {
           throw new RpcFailure("The daemon returned a preview for a different revision.");
@@ -164,13 +168,16 @@ export async function boardWrite<Method extends WriteMethod>(
   params: BoardRpc[Method]["params"],
   signal: AbortSignal,
 ): Promise<BoardRpc[Method]["result"]> {
-  const refused = method === "repo.settings.apply" ? "The daemon refused the settings change." : "The daemon refused the board change.";
+  const refused = method === "repo.settings.apply" ? "The daemon refused the settings change."
+    : method === "cleanup.apply" ? "The daemon refused the removal." : "The daemon refused the board change.";
   const unknown = new WriteFailure(method === "card.rank"
     ? "The write outcome is unknown. Check the refreshed order before trying again."
     : method === "card.new"
       ? "The write outcome is unknown. Submit this draft again to finish creating the card."
       : method === "repo.settings.apply"
       ? "The write outcome is unknown. Read the settings before submitting again."
+      : method === "cleanup.apply"
+      ? "The removal outcome is unknown. Refresh the inventory before submitting again."
       : WRITE_UNKNOWN, [], false, true);
   const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw unknown; });
   if (response.status === 401) {
@@ -207,5 +214,8 @@ export async function boardWrite<Method extends WriteMethod>(
   if (method === "repo.settings.apply" && (!("identity" in reply.result) || !("identity" in params)
     || reply.result.identity !== params.identity || !("repo" in reply.result) || !("repo" in params)
     || reply.result.repo !== params.repo)) throw unknown;
+  if (method === "cleanup.apply" && (!("type" in reply.result) || (reply.result.type === "removed"
+    ? typeof reply.result.recorded !== "boolean"
+    : reply.result.type !== "refused" || !reply.result.reason || typeof reply.result.reason.type !== "string"))) throw unknown;
   return reply.result;
 }

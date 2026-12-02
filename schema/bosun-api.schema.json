@@ -2517,6 +2517,7 @@
       ]
     },
     "CleanupApplyParams": {
+      "additionalProperties": false,
       "description": "Params of `cleanup.apply`. A missing confirmation defaults to refusal.",
       "properties": {
         "candidate_id": {
@@ -2596,6 +2597,11 @@
     "CleanupInventory": {
       "description": "Result of `cleanup.inventory`, ordered by repository and path.",
       "properties": {
+        "apply_supported": {
+          "default": false,
+          "description": "Whether this daemon supports applying eligible cleanup candidates.",
+          "type": "boolean"
+        },
         "entries": {
           "items": {
             "$ref": "#/$defs/CleanupEntry"

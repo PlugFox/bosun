@@ -12,6 +12,10 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export type RequestLeave = (apply: () => void, defer?: () => void) => void;
 type FollowRoute = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
 
+export function cleanupHash(repo: string) {
+  return `#cleanup/${encodeURIComponent(repo)}`;
+}
+
 interface EditorState {
   dirty: Accessor<boolean>;
   saving: Accessor<boolean>;
@@ -127,7 +131,10 @@ export function Repositories(props: {
             </label>
             <Show when={repo()} keyed>{(name) => (
               <section class="repo-detail" aria-labelledby="repository-heading">
-                <h2 ref={(heading) => repoHeading = heading} id="repository-heading" tabindex="-1">{name}</h2>
+                <div class="repo-panel-heading">
+                  <h2 ref={(heading) => repoHeading = heading} id="repository-heading" tabindex="-1">{name}</h2>
+                  <a href={cleanupHash(name)} onClick={props.followRoute}>Workspace cleanup</a>
+                </div>
                 <Show when={settings.error()}>
                   <div class="read-error" role="alert"><p>{settings.error()}</p>
                     <Show when={!view()}><button type="button" onClick={settings.retry}>Retry settings</button></Show>
@@ -358,7 +365,7 @@ function RepoEditor(props: {
         <h3 id="repository-status">Repository status</h3>
         <dl class="repo-policy">
           <div><dt>Landing</dt><dd>{landingLabel(props.view().landing.type)} · <a href="#run-analysis" onClick={props.followRoute}>Run analysis</a></dd></div>
-          <div><dt>Worktrees</dt><dd>{props.view().worktree_enabled ? "Enabled" : "Disabled"} · <a href="#cleanup" onClick={props.followRoute}>Workspace cleanup</a></dd></div>
+          <div><dt>Worktrees</dt><dd>{props.view().worktree_enabled ? "Enabled" : "Disabled"}</dd></div>
           <div><dt>Identity notification channels</dt><dd>{props.view().notification_channels_configured ? "Configured" : "None configured"}
             {" · "}<a href="#board" onClick={props.followRoute}>Board activity</a></dd></div>
         </dl>

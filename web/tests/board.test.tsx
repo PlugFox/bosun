@@ -2,7 +2,10 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
-import type { BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, LintFinding, Overview, Pace, Reflect, RepoSettingsView, TokensByModel } from "../src/wire";
+import type {
+  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CleanupEntry, LintFinding, Overview, Pace, Reflect,
+  RepoSettingsView, TokensByModel,
+} from "../src/wire";
 
 type TestRpc = BoardRpc & {
   board: { params: Pick<CardPageParams, "identity" | "repo" | "search">; result: CardPageRow[] };
@@ -1832,22 +1835,169 @@ test("opens a direct card link and keeps its hash when declining navigation", as
   expect(document.activeElement).toBe(find("#column-backlog"));
 });
 
-test("cleanup_summary_excludes_protected_sizes_and_reports_unknown_sizes", async () => {
-  window.history.replaceState(null, "", "#cleanup");
+function cleanupCall<Name extends "cleanup.inventory" | "cleanup.apply">(method: Name, params: BoardRpc[Name]["params"]) {
+  return call(calls.map((request) => request.body.method).lastIndexOf(method), method, params);
+}
+
+function cleanupRequests() {
+  return calls.filter((request) => request.body.method.startsWith("cleanup."));
+}
+
+function answerRepositoryOverview() {
+  lastUsageCall("status.overview", { identity: "alpha" }).respond({
+    ...USAGE_STATUS,
+    repos: ["sample", "standby"].map((repo) => ({ repo, path: "/fixture/private-checkout", queue: "none", state: "idle", waiting: [] })),
+  });
+}
+
+const cleanupId = "0123456789abcdef0123456789abcdef.0123456789abcdef0123456789abcdef";
+const quarantine: CleanupEntry = {
+  repo: "sample", path: "sample/quarantine", kind: "quarantined_directory", age_ms: 172_800_000,
+  bytes: 512, protected: false, reason: "empty_quarantine", candidate_id: cleanupId,
+};
+
+async function openCleanup(hash = "#cleanup", entries: CleanupEntry[] = [quarantine], apply_supported = true) {
+  window.history.replaceState(null, "", hash);
   window.dispatchEvent(new HashChangeEvent("hashchange"));
   connect("alpha");
-  call(0, "cleanup.inventory", { identity: "alpha" }).respond({
-    identity: "alpha",
-    entries: [
-      { repo: "demo", path: "candidate", kind: "worktree", age_ms: 42, bytes: 1024, protected: false, reason: "clean_merged" },
-      { repo: "demo", path: "unknown", kind: "git_admin", age_ms: 42, bytes: null, protected: false, reason: "stale_admin" },
-      { repo: "demo", path: "active", kind: "worktree", age_ms: 2, bytes: 4096, protected: true, reason: "active" },
-    ],
+  answerRepositoryOverview();
+  await settle();
+  cleanupCall("cleanup.inventory", { identity: "alpha", repo: "sample" }).respond({ identity: "alpha", apply_supported, entries });
+  await settle();
+}
+
+test("cleanup counts candidates, excludes protected and unsupported sizes from reclaimable bytes, and sorts within the repository", async () => {
+  await openCleanup("#cleanup", [
+    { repo: "sample", path: "sample/active", kind: "worktree", age_ms: 2, bytes: 4096, protected: true, reason: "active", candidate_id: cleanupId },
+    { repo: "sample", path: "sample/clean", kind: "worktree", age_ms: 3_600_000, bytes: 1024, protected: false, reason: "clean_merged", candidate_id: cleanupId },
+    quarantine,
+    { repo: "sample", path: "sample/unknown", kind: "git_admin", age_ms: null, bytes: null, protected: false, reason: "stale_admin" },
+    { ...quarantine, path: "sample/unmeasured", bytes: null, age_ms: 60_000, candidate_id: `a${cleanupId.slice(1)}` },
+  ]);
+  const summary = Object.fromEntries([...host.querySelectorAll(".cleanup dl div")].map((item) => [
+    item.querySelector("dt")?.textContent, item.querySelector("dd")?.textContent,
+  ]));
+  expect(summary).toEqual({
+    "Recorded candidate size": "1.5 KiB", "Candidates with unknown size": "2",
+    "Recorded size of removable candidates": "512 B", "Removable candidates with unknown size": "1",
+    "Reclaimable disk space": "Unknown",
+  });
+  expect(find(".cleanup .usage-panel p").textContent).toBe("4 candidates · 1 protected");
+  expect(find(".cleanup tbody").textContent).toContain("Protected · Active work");
+  expect(find(".cleanup tbody").textContent).toContain("Stale Git admin entry");
+  expect(host.querySelectorAll(".cleanup tbody button")).toHaveLength(2);
+  const paths = () => [...host.querySelectorAll(".cleanup tbody th")].map((value) => value.textContent);
+  changeSelect(find(".cleanup-sort"), "age");
+  expect(paths()).toEqual(["sample/quarantine", "sample/clean", "sample/unmeasured", "sample/active", "sample/unknown"]);
+  changeSelect(find(".cleanup-sort"), "size");
+  expect(paths()).toEqual(["sample/active", "sample/clean", "sample/quarantine", "sample/unknown", "sample/unmeasured"]);
+  expect(cleanupRequests()).toHaveLength(1);
+});
+
+test("cleanup on an unsupported daemon gives the platform reason and has no removal action", async () => {
+  await openCleanup("#cleanup/sample", [{ ...quarantine, bytes: null }], false);
+  expect(find(".cleanup").textContent).toContain("requires a Windows daemon");
+  expect(find(".cleanup dl").textContent).toContain("Reclaimable disk space0 B");
+  expect(host.querySelector(".cleanup tbody button")).toBeNull();
+});
+
+test("repository cleanup links and the picker scope reads and ignore a superseded repository reply", async () => {
+  const sampleSettings = await openRepositories();
+  sampleSettings.respond(repoSettings("sample"));
+  await settle();
+  button("standby").click();
+  const link = find<HTMLAnchorElement>(".repositories a[href^='#cleanup/']");
+  expect(link.hash).toBe("#cleanup/standby");
+  link.click();
+  answerRepositoryOverview();
+  await settle();
+  expect(location.hash).toBe("#cleanup/standby");
+  const standby = cleanupCall("cleanup.inventory", { identity: "alpha", repo: "standby" });
+  const picker = find<HTMLSelectElement>(".cleanup-repository");
+  expect(picker.value).toBe("standby");
+  changeSelect(picker, "sample");
+  expect(location.hash).toBe("#cleanup/sample");
+  expect(standby.init.signal?.aborted).toBe(true);
+  cleanupCall("cleanup.inventory", { identity: "alpha", repo: "sample" }).respond({
+    identity: "alpha", apply_supported: true, entries: [quarantine],
+  });
+  standby.respond({ identity: "alpha", apply_supported: true, entries: [{ ...quarantine, repo: "standby", path: "standby/other" }] });
+  await settle();
+  expect(find(".cleanup tbody").textContent).toContain("sample/quarantine");
+  expect(find(".cleanup").textContent).not.toContain("standby/other");
+  expect(cleanupRequests()).toHaveLength(2);
+
+  button("Refresh inventory").click();
+  cleanupCall("cleanup.inventory", { identity: "alpha", repo: "sample" }).respond({
+    identity: "alpha", apply_supported: true, entries: [{ ...quarantine, repo: "standby", path: "standby/other" }],
   });
   await settle();
-  expect(find(".usage-panel p").textContent).toContain("1 KiB");
-  expect(find(".usage-panel p").textContent).toContain("Unknown size: 1");
-  expect(find("table tbody").textContent).toContain("Protected · active");
+  expect(find(".cleanup [role=alert]").textContent).toContain("outside the selected repository");
+  expect(find(".cleanup").textContent).not.toContain("standby/other");
+});
+
+test("cleanup previews one candidate, cancels before sending, and refreshes only its repository after removal", async () => {
+  await openCleanup("#cleanup/sample");
+  const trigger = button("Preview removal of sample/quarantine");
+  trigger.focus();
+  trigger.click();
+  expect(dialog().textContent).toContain("sample/quarantine");
+  expect(dialog().textContent).toContain("2 d");
+  expect(dialog().textContent).toContain("512 B");
+  expect(dialog().textContent).not.toContain(cleanupId);
+  expect(document.activeElement).toBe(button("Cancel"));
+  expect(sessions).toHaveLength(0);
+  expect(cleanupRequests()).toHaveLength(1);
+  press("Escape");
+  await settle();
+  expect(host.querySelector("dialog[open]")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  expect(sessions).toHaveLength(0);
+  expect(cleanupRequests()).toHaveLength(1);
+
+  trigger.click();
+  button("Confirm removal").click();
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0].init.credentials).toBe("same-origin");
+  expect(cleanupRequests()).toHaveLength(1);
+  sessions[0].respond();
+  await settle();
+  const apply = cleanupCall("cleanup.apply", { identity: "alpha", repo: "sample", candidate_id: cleanupId, confirm: true });
+  expect(apply.init).toMatchObject({ credentials: "same-origin", mode: "same-origin" });
+  expect(new Headers(apply.init.headers).get("Authorization")).toBe(`Bearer ${token}`);
+  const before = calls.length;
+  apply.respond({ type: "removed", recorded: true });
+  await settle();
+  expect(calls).toHaveLength(before + 1);
+  expect(host.querySelector("dialog[open]")).toBeNull();
+  expect(find(".cleanup [role=status]").textContent).toBe("Removed sample/quarantine.");
+  cleanupCall("cleanup.inventory", { identity: "alpha", repo: "sample" }).respond({
+    identity: "alpha", apply_supported: true, entries: [],
+  });
+  await settle();
+  expect(find(".cleanup").textContent).toContain("No workspace leftovers found.");
+});
+
+test("cleanup preserves the refused preview and repository without retrying a stale selection", async () => {
+  await openCleanup("#cleanup/sample");
+  const trigger = button("Preview removal of sample/quarantine");
+  trigger.click();
+  button("Confirm removal").click();
+  sessions[0].respond();
+  await settle();
+  cleanupCall("cleanup.apply", { identity: "alpha", repo: "sample", candidate_id: cleanupId, confirm: true }).respond({
+    type: "refused", reason: { type: "candidate_changed" },
+  });
+  await settle();
+  expect(dialog().textContent).toContain("sample/quarantine");
+  expect(find("dialog [role=alert]").textContent).toContain("candidate changed");
+  expect(button("Confirm removal").disabled).toBe(true);
+  expect(cleanupRequests()).toHaveLength(2);
+  expect(location.hash).toBe("#cleanup/sample");
+  button("Cancel").click();
+  await settle();
+  expect(document.activeElement).toBe(trigger);
+  expect(find(".cleanup tbody").textContent).toContain("sample/quarantine");
 });
 
 test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async () => {
@@ -2536,10 +2686,7 @@ async function openRepositories() {
   window.dispatchEvent(new HashChangeEvent("hashchange"));
   connect("alpha");
   await navigate("repositories");
-  lastUsageCall("status.overview", { identity: "alpha" }).respond({
-    ...USAGE_STATUS,
-    repos: ["sample", "standby"].map((repo) => ({ repo, path: "/fixture/private-checkout", queue: "none", state: "idle", waiting: [] })),
-  });
+  answerRepositoryOverview();
   await settle();
   return lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" });
 }

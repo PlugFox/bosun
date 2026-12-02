@@ -1,5 +1,6 @@
 //! HTTP requests to temporary loopback listeners backed by synthetic stores.
 
+mod cleanup;
 mod reflect;
 mod repo_settings;
 mod write;

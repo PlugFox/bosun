@@ -11,6 +11,7 @@ use tokio::runtime::Handle;
 use tokio::task::block_in_place;
 
 use super::super::*;
+use super::profile::{Phase, SceneProfile};
 use crate::executor::own_board::store_column;
 
 /// Where a scene lives: a temporary directory it owns, or one a parent test process owns (the
@@ -55,6 +56,8 @@ impl SceneStore {
 
 /// One scenario's world.
 pub(crate) struct Scene {
+    /// Reports before fixture cleanup starts.
+    profile: Option<SceneProfile>,
     pub(crate) dir: Root,
     pub(crate) repo: PathBuf,
     pub(crate) board: PathBuf,
@@ -273,6 +276,20 @@ impl Scene {
         Self::on(None).await
     }
 
+    /// A local-file scene with phase timings when `BOSUN_TEST_SCENE_PROFILE=1`.
+    pub(crate) async fn profiled() -> Self {
+        let Some(profile) = SceneProfile::enabled() else {
+            return Self::new().await;
+        };
+        let mut scene = {
+            let _timer = profile.times.start(Phase::FixtureInit);
+            Self::new().await
+        };
+        Arc::get_mut(&mut scene.spawner).unwrap().profile = Some(profile.times.clone());
+        scene.profile = Some(profile);
+        scene
+    }
+
     /// A scene whose board is in its own store. Use a multi-thread Tokio runtime.
     pub(crate) async fn on_own_board() -> Self {
         let mut scene = Self::new().await;
@@ -390,6 +407,7 @@ impl Scene {
         let mut store_handles = SceneStore::handles(&store);
         store_handles.owner = Some(store);
         Self {
+            profile: None,
             repo: d.join("repo"),
             board: d.join("board.toml"),
             config_path: d.join("config.toml"),

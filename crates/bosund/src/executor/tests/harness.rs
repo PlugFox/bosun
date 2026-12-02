@@ -15,12 +15,14 @@
 //!
 //! - [`build`]: the helper binaries, built once per run, and the scene's endpoint and paths.
 //! - [`fakes`]: the login, the spawner, the clock, the probe and the disk a scene plugs in.
+//! - [`profile`]: opt-in timing for selected scenes.
 //! - [`scene`]: the `Scene`, its root, its options and methods, and its cards.
 //! - [`waits`]: the waits and deadlines.
 //! - [`support`]: the bodies and checks the scenes of `tests.rs` share.
 
 pub(super) mod build;
 pub(super) mod fakes;
+mod profile;
 pub(super) mod scene;
 pub(super) mod support;
 pub(super) mod waits;

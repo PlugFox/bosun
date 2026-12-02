@@ -79,7 +79,7 @@ mod worktrees;
 /// effect with no restart. The checkout ends clean on the claim branch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seven_items_end_done_or_needs_you_and_board_edits_take_effect() {
-    seven_items(Scene::new().await).await;
+    seven_items(Scene::profiled().await).await;
 }
 
 /// #99: the same run on a fake Projects v2 board, connected at the loop's first poll: every
@@ -405,7 +405,7 @@ async fn agent_calls_are_bound_capped_recorded_and_a_blocking_question_ends_the_
 /// no window is written).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_parks_and_resumes_without_counting() {
-    let scene = Scene::new().await;
+    let scene = Scene::profiled().await;
     let started = scene.clock.wall_ms();
     let m = |name: &str| scene.path(name).display().to_string();
     scene.write_board(&[card(1, "Limited", "test -f one.txt", "Item one.")]);

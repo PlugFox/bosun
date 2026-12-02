@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_follow_scene_profile_counts_wrong_phase"
+breaks = "Verdict wait is counted as child spawn time in the scene profile"
+package = "bosund"
+test = "executor::tests::harness::profile::scene_fixture_reports_phase_timing"

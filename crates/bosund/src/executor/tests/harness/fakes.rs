@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicU64;
 use bosun_identity::{Bundle, ProbeError, TokenLogin};
 
 use super::super::*;
+use super::profile::{Phase, PhaseTimes};
 
 /// The token's login: [`LOGIN`], unless the file `login` of the scene says otherwise (a
 /// verdict can write it, so the login changes between two checks).
@@ -34,6 +35,7 @@ pub(crate) struct Counting {
     pub(crate) spawns: AtomicUsize,
     /// Of `spawns`, those through the shim.
     pub(crate) shimmed: AtomicUsize,
+    pub(super) profile: Option<Arc<PhaseTimes>>,
 }
 
 impl Counting {
@@ -51,7 +53,14 @@ impl Counting {
 impl Spawner for Counting {
     fn spawn(&self, spec: &ChildSpec) -> std::io::Result<Spawned> {
         self.count(spec);
-        NativeSpawner.spawn(spec)
+        let Some(profile) = &self.profile else {
+            return NativeSpawner.spawn(spec);
+        };
+        let spawned = {
+            let _timer = profile.start(Phase::ChildSpawn);
+            NativeSpawner.spawn(spec)?
+        };
+        Ok(profile.track_verdict_wait(spec, spawned))
     }
 }
 

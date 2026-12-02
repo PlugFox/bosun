@@ -684,7 +684,7 @@ test("caps Done at fifty and finds older and archived cards in paged history", a
   await settle();
   expect(dialog().textContent).toContain("Archived body");
   expect(dialog().textContent).toContain("Backlog · Archived");
-  expect(location.hash).toBe("#history/card-400");
+  expect(location.hash).toBe("#history/card-400?archived=1");
   expect(calls.filter(({ body }) => !["card.page", "card.show"].includes(body.method)).map(({ body }) => body.method))
     .toEqual(["card.move"]);
 });
@@ -1410,7 +1410,8 @@ test("shows the dashboard column order on desktop and in the status picker", asy
     (heading) => heading.textContent);
   const status = find<HTMLSelectElement>(".status-picker select");
   expect(visibleColumns()).toEqual(labels);
-  expect(status.closest("[hidden]")).not.toBeNull();
+  expect(status.closest("[hidden]")).toBeNull();
+  expect(status.selectedOptions[0].textContent).toBe("All columns");
 
   resizeBoard(false);
   expect(status.closest("[hidden]")).toBeNull();
@@ -1430,11 +1431,13 @@ test("shows the dashboard column order on desktop and in the status picker", asy
   status.dispatchEvent(new Event("change", { bubbles: true }));
   status.focus();
   resizeBoard(true);
-  expect(document.activeElement).toBe(find("#column-needs-you"));
+  expect(document.activeElement).toBe(status);
+  expect(visibleColumns()).toEqual(["Attention"]);
+  changeSelect(status, "");
   expect(visibleColumns()).toEqual(labels);
   resizeBoard(false);
-  expect(status.value).toBe("Needs you");
-  expect(visibleColumns()).toEqual(["Attention"]);
+  expect(status.value).toBe("Backlog");
+  expect(visibleColumns()).toEqual(["Backlog"]);
   expect(calls).toHaveLength(1);
 });
 
@@ -1543,7 +1546,6 @@ test("searches imported cards by title or exact ID in board order", async () => 
   const otherRepo = row(49, "Translate outline", "Verify", 1, "other");
   const imported = Array.from({ length: 480 }, (_, index) =>
     row(index + 200, `Imported card ${index + 1}`, "Verify", index + 6, "sample"));
-  const url = location.href;
   const fixture = [otherStatus, otherRepo, ...ranked, ...imported];
   const shownCards = () => Array.from(host.querySelectorAll(".column:not([hidden]) .card-heading"),
     (card) => card.textContent);
@@ -1609,7 +1611,216 @@ test("searches imported cards by title or exact ID in board order", async () => 
   expect(status.value).toBe("Backlog");
   expect(shownCards()).toEqual(["#48 Sketch outline"]);
   expect(document.activeElement).toBe(search);
-  expect(location.href).toBe(url);
+  expect(location.hash).toBe("#board");
+});
+
+test("keeps the board scope and loaded pages when opening a card", async () => {
+  const repo = "team/Plan + notes & review";
+  const ready = row(12, "Review plan", "Ready", 1, repo);
+  const fixture = [ready, row(13, "Next draft", "Backlog", 1, repo), row(14, "Other plan", "Ready", 1, "other")];
+  const scope = "repo=team%2FPlan+%2B+notes+%26+review&column=Ready";
+  const board = `#board?${scope}`;
+  const card = `#card-12?${scope}`;
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond(fixture);
+  await settle();
+  const picker = changeSelect(find(".board-filters select"), repo);
+  call(1, "board", { identity: "alpha", repo }).respond(fixture);
+  await settle();
+  const status = changeSelect(find(".status-picker select"), "Ready");
+  expect(location.hash).toBe(board);
+  expect(host.querySelectorAll(".column:not([hidden])")).toHaveLength(1);
+  const trigger = button("#12 Review plan");
+  trigger.click();
+  expect(location.hash).toBe(card);
+  call(2, "card.show", { identity: "alpha", card: 12 }).respond(detail(ready, "Review notes."));
+  await settle();
+  expect(find<HTMLAnchorElement>(".card-link").hash).toBe(card);
+  expect(picker.value).toBe(repo);
+  expect(status.value).toBe("Ready");
+
+  window.history.back();
+  await vi.waitFor(() => expect(host.querySelector("dialog")).toBeNull());
+  expect(location.hash).toBe(board);
+  expect(button("#12 Review plan")).toBe(trigger);
+  expect(document.activeElement).toBe(trigger);
+  window.history.forward();
+  await vi.waitFor(() => expect(dialog().open).toBe(true));
+  expect(location.hash).toBe(card);
+  expect(calls.filter(({ body }) => body.method === "board")).toHaveLength(2);
+  expect(button("#12 Review plan")).toBe(trigger);
+});
+
+test("restores an archived history bookmark across paging and browser navigation", async () => {
+  rawPages = true;
+  resizeBoard(false);
+  const repo = "sample + archive";
+  const historyHash = "#history?repo=sample+%2B+archive&archived=1";
+  window.history.replaceState(null, "", `${historyHash}&column=Done&range=7d`);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.hash).toBe(historyHash);
+  connect("alpha");
+  const archived = { ...row(11, "Archived card", "Backlog", 1, repo), archived_ms: 1 };
+  const other = { ...row(12, "Other archive", "Done", 1, "other"), archived_ms: 1 };
+  const params = { identity: "alpha", archived: true, limit: 50, include_repositories: true };
+  call(0, "card.page", params).respond({ rows: [archived, other], total: 2, repositories: [repo, "other"] });
+  await settle();
+  const scoped = { ...params, repo };
+  call(1, "card.page", scoped).respond({ rows: [archived], total: 2, next_cursor: "fixture-50", repositories: [repo, "other"] });
+  await settle();
+  expect(find<HTMLInputElement>(".archive-filter input").checked).toBe(true);
+  expect(find<HTMLSelectElement>(".board-filters select").value).toBe(repo);
+  button("Load more history").click();
+  call(2, "card.page", { ...scoped, cursor: "fixture-50" }).respond({ rows: [], total: 2 });
+  await settle();
+  expect(location.hash).toBe(historyHash);
+  button("#11 Archived card").click();
+  call(3, "card.show", { identity: "alpha", card: 11 }).respond(detail(archived, "Archived fixture"));
+  await settle();
+  expect(find<HTMLAnchorElement>(".card-link").hash).toBe("#history/card-11?repo=sample+%2B+archive&archived=1");
+  window.history.back();
+  await vi.waitFor(() => expect(location.hash).toBe(historyHash));
+  expect(calls).toHaveLength(4);
+  button("Reset history filters").click();
+  const cleared = { identity: "alpha", column: "Done", limit: 50, include_repositories: true };
+  const late = call(4, "card.page", cleared);
+  await vi.waitFor(() => expect(location.hash).toBe("#history"));
+  window.history.back();
+  await vi.waitFor(() => expect(location.hash).toBe(historyHash));
+  expect(late.init.signal?.aborted).toBe(true);
+  late.respond({ rows: [], total: 0, repositories: ["other"] });
+  call(5, "card.page", scoped).respond({ rows: [archived], total: 1, repositories: [repo, "other"] });
+  await settle();
+  expect(find<HTMLSelectElement>(".board-filters select").value).toBe(repo);
+  expect(location.hash).toBe(historyHash);
+});
+
+test("ignores invalid columns and drops removed repositories after reading the board catalog", async () => {
+  resizeBoard(false);
+  window.history.replaceState(null, "", "#board?repo=C%3A%5Cfixture%5Cprivate&column=Removed");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.hash).toBe("#board");
+  window.history.replaceState(null, "", "#board?repo=retired&column=Removed&range=7d");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.hash).toBe("#board?repo=retired");
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([row(4, "Current card", "Backlog", 1, "sample")]);
+  await settle();
+  expect(location.hash).toBe("#board");
+  expect(find<HTMLSelectElement>(".status-picker select").value).toBe("Backlog");
+  expect(find<HTMLSelectElement>(".board-filters select").value).toBe("");
+  expect(calls).toHaveLength(1);
+});
+
+test("preserves both directions of browser history when keeping a dirty new or edited card", async () => {
+  window.history.replaceState(null, "", "#board");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  connect("alpha");
+  const fixture = row(12, "Ready plan", "Ready", 1, "sample");
+  call(0, "board", { identity: "alpha" }).respond([fixture]);
+  await settle();
+  const status = find<HTMLSelectElement>(".status-picker select");
+  changeSelect(status, "Ready");
+  changeSelect(status, "Verify");
+  window.history.back();
+  await vi.waitFor(() => expect(location.hash).toBe("#board?column=Ready"));
+  button("New card").click();
+  const title = input(".editor input", "Local draft");
+  title.focus();
+  window.history.forward();
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading"));
+  expect(location.hash).toBe("#board?column=Ready");
+  button("Keep editing").click();
+  expect(document.activeElement).toBe(title);
+  expect(title.value).toBe("Local draft");
+  window.history.forward();
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading"));
+  button("Discard changes").click();
+  await vi.waitFor(() => expect(location.hash).toBe("#board?column=Verify"));
+  expect(status.value).toBe("Verify");
+  window.history.back();
+  await vi.waitFor(() => expect(location.hash).toBe("#board?column=Ready"));
+
+  button("#12 Ready plan").click();
+  call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(fixture, "Fixture text"));
+  await settle();
+  button("Edit card").click();
+  const body = input(".editor textarea", "Local edit");
+  body.focus();
+  window.history.back();
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading"));
+  expect(location.hash).toBe("#card-12?column=Ready");
+  button("Keep editing").click();
+  expect(body.value).toBe("Local edit");
+  expect(document.activeElement).toBe(body);
+  window.history.back();
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading"));
+  button("Discard changes").click();
+  await vi.waitFor(() => expect(host.querySelector("dialog")).toBeNull());
+  expect(location.hash).toBe("#board?column=Ready");
+  window.history.forward();
+  await vi.waitFor(() => expect(dialog().open).toBe(true));
+  expect(location.hash).toBe("#card-12?column=Ready");
+  expect(host.querySelector(".editor")).toBeNull();
+
+  call(2, "card.show", { identity: "alpha", card: 12 }).respond(detail(fixture, "Fixture text"));
+  await settle();
+  button("Edit card").click();
+  const edit = input(".editor textarea", "Keep this edit");
+  window.location.hash = "#history?repo=sample&search=fixture";
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading"));
+  expect(location.hash).toBe("#card-12?column=Ready");
+  button("Keep editing").click();
+  expect(edit.value).toBe("Keep this edit");
+  window.history.back();
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading"));
+  button("Discard changes").click();
+  await vi.waitFor(() => expect(location.hash).toBe("#board?column=Ready"));
+  window.history.forward();
+  await vi.waitFor(() => expect(location.hash).toBe("#card-12?column=Ready"));
+  window.history.forward();
+  await vi.waitFor(() => expect(location.hash).toBe("#history?repo=sample"));
+  expect(find("h1").textContent).toBe("Done history");
+});
+
+test("copies only shareable scope into the card URL", async () => {
+  resizeBoard(false);
+  const card = row(18, "Draft notes", "In progress", 1, "sample");
+  const localSearch = "Draft notes";
+  const scope = "repo=sample&column=In+progress";
+  const unknown = `chat_id=demo-chat&search=remote-text&cursor=fixture-50&identity=alpha&efforts=unused`;
+  window.history.replaceState(null, "", `/?token=${token}#board?${scope}&${unknown}`);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.search).toBe("");
+  expect(location.hash).toBe(`#board?${scope}`);
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([card]);
+  await settle();
+  call(1, "board", { identity: "alpha", repo: "sample" }).respond([card]);
+  await settle();
+  expect(find<HTMLInputElement>(".board-filters input").value).toBe("");
+  expect(find<HTMLSelectElement>(".status-picker select").value).toBe("In progress");
+  input(".board-filters input", localSearch);
+  call(2, "board", { identity: "alpha", repo: "sample", search: localSearch }).respond([card]);
+  await settle();
+  expect(location.hash).toBe(`#board?${scope}`);
+  button("#18 Draft notes").click();
+  call(3, "card.show", { identity: "alpha", card: 18 }).respond(detail(card, "Fixture content."));
+  await settle();
+  const copied = find<HTMLAnchorElement>(".card-link").href;
+  expect(copied).toBe(new URL(`/#card-18?${scope}`, location.origin).href);
+  expect(location.href).toBe(copied);
+  button("Close").click();
+  expect(location.hash).toBe(`#board?${scope}`);
+  expect(find<HTMLInputElement>(".board-filters input").value).toBe(localSearch);
+
+  unmount();
+  window.history.replaceState(null, "", copied);
+  unmount = render(() => <BoardApp />, host);
+  expect(find<HTMLInputElement>(".board-filters input").value).toBe("");
+  expect(dialog().open).toBe(true);
+  button("Close").click();
+  expect(location.hash).toBe(`#board?${scope}`);
 });
 
 test("opens a dependency outside the current filter", async () => {
@@ -1645,7 +1856,7 @@ test("opens a dependency outside the current filter", async () => {
   const body = input(".editor textarea", "Still editing the blocked card");
   body.focus();
   dependencyButton.click();
-  expect(location.hash).toBe("#card-12");
+  expect(location.hash).toBe("#card-12?repo=sample&column=Verify");
   expect(calls).toHaveLength(4);
   button("Keep editing").click();
   expect(document.activeElement).toBe(body);
@@ -1655,7 +1866,7 @@ test("opens a dependency outside the current filter", async () => {
   button("Discard changes").click();
   expect(document.activeElement).toBe(find("#card-dialog-heading"));
   expect(find("#card-dialog-heading").textContent?.trim()).toBe("#123");
-  expect(location.hash).toBe("#card-123");
+  expect(location.hash).toBe("#card-123?repo=sample&column=Verify");
   call(4, "card.show", { identity: "alpha", card: 123 }).respond(detail(dependency, "A prerequisite."));
   await settle();
   expect(find(".preview:not([hidden]) .card-meta").textContent).toBe("other · Ready");
@@ -1663,11 +1874,11 @@ test("opens a dependency outside the current filter", async () => {
   button("Edit card").click();
   input(".editor input", "Unsaved dependency title");
   button("Back to previous card").click();
-  expect(location.hash).toBe("#card-123");
+  expect(location.hash).toBe("#card-123?repo=sample&column=Verify");
   button("Discard changes").click();
   await settle();
   expect(find("#card-dialog-heading").textContent).toContain("#12 Blocked outline");
-  expect(location.hash).toBe("#card-12");
+  expect(location.hash).toBe("#card-12?repo=sample&column=Verify");
   expect(document.activeElement).toBe(dependencyButton);
   button("Close").click();
   await settle();
@@ -1677,7 +1888,7 @@ test("opens a dependency outside the current filter", async () => {
   expect(search.value).toBe("blocked");
   expect(host.querySelectorAll(".column:not([hidden]) .card")).toHaveLength(1);
   expect(calls.filter(({ body }) => body.method === "board")).toHaveLength(3);
-  expect(location.hash).toBe("#board");
+  expect(location.hash).toBe("#board?repo=sample&column=Verify");
 });
 
 test("opens unlisted dependencies and reports missing and archived cards", async () => {
@@ -1863,7 +2074,7 @@ test("opens a direct card link and keeps its hash when declining navigation", as
   });
   await settle();
   expect(find(".preview h2").textContent).toBe("#82 A linked card");
-  expect(find<HTMLAnchorElement>(".preview a").getAttribute("href")).toBe("#card-82");
+  expect(find<HTMLAnchorElement>(".card-link").hash).toBe("#card-82");
   expect(find(".run-facts").textContent).toContain("fail (attempt 1)");
   expect(find(".run-facts").textContent).toContain("config changed");
   expect(dialog().textContent).toContain("sample#41");
@@ -1884,7 +2095,7 @@ test("opens a direct card link and keeps its hash when declining navigation", as
   await vi.waitFor(() => expect(find("#discard-heading")).toBeDefined());
   expect(location.hash).toBe("#card-82");
   button("Discard changes").click();
-  expect(location.hash).toBe("#card-91");
+  await vi.waitFor(() => expect(location.hash).toBe("#card-91"));
   const next = row(91, "Another linked card", "Done", 1);
   call(2, "card.show", { identity: "alpha", card: 91 }).respond(detail(next, "A second body"));
   await settle();
@@ -2455,7 +2666,7 @@ const USAGE_STATUS: Overview = {
 };
 
 async function navigate(route: "board" | "usage" | "run-analysis" | "repositories") {
-  const link = find<HTMLAnchorElement>(`nav a[href="#${route}"]`);
+  const link = find<HTMLAnchorElement>(`nav a[data-view="${route}"], nav a[href="#${route}"]`);
   link.focus();
   link.click();
   await vi.waitFor(() => expect(link.getAttribute("aria-current")).toBe("page"));
@@ -2670,6 +2881,45 @@ test("shares the date and repository scope and ignores superseded usage filters"
   expect(trend("Raw tokens over time").textContent).toContain("No local transcript messages in this range.");
 });
 
+test("restores a usage bookmark and ignores replies from the previous browser entry", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(USAGE_NOW);
+  resizeBoard(false);
+  const bookmark = "#usage?repo=standby&range=7d&provider=codex";
+  window.history.replaceState(null, "", `${bookmark}&column=Ready&search=fixture`);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.hash).toBe(bookmark);
+  connect("alpha");
+  const week = { identity: "alpha", from_ms: USAGE_NOW - 7 * DAY_MS, to_ms: USAGE_NOW };
+  const day = { ...week, from_ms: USAGE_NOW - DAY_MS };
+  const scoped = { ...week, repo: "standby", provider: "codex" };
+  const usage = { ...USAGE, summary: { ...USAGE.summary, from_ms: week.from_ms } };
+  lastUsageCall("tokens.usage", week).respond(usage);
+  await settle();
+  const previous = lastUsageCall("tokens.usage", scoped);
+  const fields = () => [...host.querySelectorAll<HTMLSelectElement>(".usage select")].map((select) => select.value);
+  expect(fields()).toEqual(["7d", "standby", "codex"]);
+  button("Reset report filters").click();
+  expect(location.hash).toBe("#usage");
+  lastUsageCall("tokens.usage", day).respond(USAGE);
+  expect(previous.init.signal?.aborted).toBe(true);
+  previous.fail(401);
+  await settle();
+  expect(find(".usage-chart").isConnected).toBe(true);
+
+  window.history.back();
+  await vi.waitFor(() => expect(location.hash).toBe(bookmark));
+  expect(fields()).toEqual(["7d", "standby", "codex"]);
+  const pending = lastUsageCall("tokens.usage", scoped);
+  window.history.forward();
+  await vi.waitFor(() => expect(location.hash).toBe("#usage"));
+  expect(pending.init.signal?.aborted).toBe(true);
+  pending.respond({ ...usage, repo: scoped.repo, provider: scoped.provider, provider_rows: [] });
+  expect(fields()).toEqual(["24h", "", ""]);
+  lastUsageCall("tokens.usage", day).respond(USAGE);
+  await settle();
+  expect(find(".usage-chart").isConnected).toBe(true);
+});
+
 const RUN_REPORT: Reflect = {
   identity: "alpha", from_ms: USAGE_NOW - DAY_MS, to_ms: USAGE_NOW, repo: null,
   repositories: ["sample", "standby"],
@@ -2716,6 +2966,33 @@ async function openRunAnalysis() {
   expect(find(".board-layout").closest("[hidden]")).not.toBeNull();
   return lastReflectCall(USAGE_NOW - DAY_MS);
 }
+
+test("restores a run analysis bookmark and recovers when its repository is removed", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(USAGE_NOW);
+  const repo = "team / review + notes";
+  const hash = "#run-analysis?repo=team+%2F+review+%2B+notes";
+  window.history.replaceState(null, "", `${hash}&range=removed&path=%2Ffixture%2Fprivate`);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.hash).toBe(hash);
+  connect("alpha");
+  const day = USAGE_NOW - DAY_MS;
+  lastReflectCall(day).respond({ ...RUN_REPORT, repositories: [repo, "sample"] });
+  await settle();
+  lastReflectCall(day, repo).respond({ ...RUN_REPORT, repo: { name: repo, path: "/fixture/private" }, repositories: [repo, "sample"] });
+  await settle();
+  const [range, picker] = host.querySelectorAll<HTMLSelectElement>(".run-analysis select");
+  expect(range.value).toBe("24h");
+  expect(picker.value).toBe(repo);
+  expect(location.hash).toBe(hash);
+  button("Refresh run analysis").click();
+  lastReflectCall(day, repo).refuse(-32602);
+  await settle();
+  expect(location.hash).toBe("#run-analysis");
+  expect(picker.value).toBe("");
+  lastReflectCall(day).respond({ ...RUN_REPORT, repositories: ["sample"] });
+  await settle();
+  expect(host.querySelector(".run-analysis [role=alert]")).toBeNull();
+});
 
 test("shows measured zero, missing phases and retry coverage for the same completion bin", async () => {
   const reflection = await openRunAnalysis();
@@ -3338,7 +3615,7 @@ test("keeps a dirty repository form across declined repository and browser navig
   window.history.back();
   await vi.waitFor(() => expect(host.querySelector("dialog[open]")).not.toBeNull());
   button("Discard changes").click();
-  expect(location.hash).toBe("#board");
+  await vi.waitFor(() => expect(location.hash).toBe("#board"));
   expect(find("h1").textContent).toBe("Board");
   expect(sessions).toHaveLength(0);
 });
@@ -3522,7 +3799,7 @@ test("follows idle, running, verifying and Done using observed progress", async 
   expect(progressFact("Hold").textContent).toBe("Pause");
   expect(progressFact("Latest Done card").querySelector("a")?.hash).toBe("#progress/sample/card-28");
   expect(find<HTMLSelectElement>(".progress-toolbar select").value).toBe("sample");
-  find<HTMLAnchorElement>('nav a[href="#board"]').click();
+  find<HTMLAnchorElement>('nav a[data-view="board"]').click();
   expect(find<HTMLSelectElement>(".board-filters select").value).toBe("sample");
   expect(find<HTMLInputElement>(".board-filters input").value).toBe("Run");
 });

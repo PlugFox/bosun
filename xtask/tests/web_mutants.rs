@@ -164,6 +164,26 @@ fn progress_ignores_superseded_snapshots() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn filter_scope_survives_opening_a_card() {
+    check(
+        "keeps the board scope and loaded pages when opening a card",
+        "mutant_follow_filter_drops_on_card_open",
+        bosun_mutant::mutant!("mutant_follow_filter_drops_on_card_open"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn card_urls_keep_sensitive_scope_in_the_tab() {
+    check(
+        "copies only shareable scope into the card URL",
+        "mutant_follow_filter_persists_sensitive_scope",
+        bosun_mutant::mutant!("mutant_follow_filter_persists_sensitive_scope"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"
@@ -188,6 +208,7 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "src/progress.tsx",
         "src/repo-policy.tsx",
         "src/repositories.tsx",
+        "src/routes.ts",
         "src/rpc.ts",
         "src/wire.ts",
         "tests/board.test.tsx",

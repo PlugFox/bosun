@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_filter_drops_on_card_open"
+breaks = "Opening a card loses the board or history filters"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "filter_scope_survives_opening_a_card"]
+
+[[mutant]]
+name = "mutant_follow_filter_persists_sensitive_scope"
+breaks = "A shared card URL includes local search text"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "card_urls_keep_sensitive_scope_in_the_tab"]

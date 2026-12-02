@@ -898,7 +898,7 @@ a {
   margin-block: 0.5rem 0.75rem;
 }
 
-.board-layout:not(.compact) .columns {
+.board-layout:not(.compact, .filtered) .columns {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 

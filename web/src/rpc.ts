@@ -26,6 +26,12 @@ export class PageChanged extends RpcFailure {
   }
 }
 
+export class ReportRepositoryUnavailable extends RpcFailure {
+  constructor(readonly repo: string) {
+    super("The repository is unavailable in this identity.");
+  }
+}
+
 export class RepoSettingsFailure extends RpcFailure {
   constructor(readonly kind: "changed" | "invalid" | "configuration", message: string) {
     super(message);
@@ -121,6 +127,10 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
     }
     if (reply.error?.code === -32001) {
       throw new RpcFailure("The daemon does not serve this identity.");
+    }
+    if ((method === "tokens.usage" || method === "reflect.get") && reply.error?.code === -32602
+      && "repo" in params && params.repo) {
+      throw new ReportRepositoryUnavailable(params.repo);
     }
     if (reply.error?.code === -32005) {
       throw new RpcFailure(subject === "repository settings" ? "The repository is unavailable in this identity."

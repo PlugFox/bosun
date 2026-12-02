@@ -1,5 +1,5 @@
 import { batch, createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js";
-import { boardRpc, PageChanged, readSubject, RpcFailure, type ReadMethod } from "./rpc";
+import { boardRpc, PageChanged, readSubject, ReportRepositoryUnavailable, RpcFailure, type ReadMethod } from "./rpc";
 import type { BoardRpc, CardPage, CardPageParams, CardPageRow } from "./wire";
 
 const REFRESH_MS = 30_000;
@@ -20,10 +20,16 @@ export function createBoardRead<Method extends ReadMethod>(
   scope: ReadScope,
   method: Method,
   params: Accessor<BoardRpc[Method]["params"] | (() => BoardRpc[Method]["params"])>,
+  onMissingRepo?: (repo: string) => void,
 ) {
-  return createRead(scope, params, (query, signal) => boardRpc(
-    scope.token, method, typeof query === "function" ? query() : query, signal,
-  ), readSubject(method));
+  return createRead(scope, params, async (query, signal) => {
+    try {
+      return await boardRpc(scope.token, method, typeof query === "function" ? query() : query, signal);
+    } catch (failure) {
+      if (!signal.aborted && failure instanceof ReportRepositoryUnavailable) onMissingRepo?.(failure.repo);
+      throw failure;
+    }
+  }, readSubject(method));
 }
 
 export function createRead<Query, Result>(

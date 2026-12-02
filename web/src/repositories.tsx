@@ -9,11 +9,12 @@ import {
   toDraft, toEdits, validateDraft, type EditorState, type Notice, type SettingsDraft,
 } from "./repo-policy";
 import { boardRpc, boardWrite, openBoardSession, RepoSettingsFailure, RpcFailure, WriteFailure } from "./rpc";
+import type { DeferRoute } from "./routes";
 import type { RepoSettingsEditParams, RepoSettingsPreview, RepoSettingsView } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
-export type RequestLeave = (apply: () => void, defer?: () => void) => void;
+export type RequestLeave = (apply: () => void, defer?: DeferRoute) => void;
 type FollowRoute = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
 export const modelDefaultsHash = "#repositories/model-defaults";
 
@@ -63,13 +64,14 @@ export function Repositories(props: {
     else props.rejectToken(message);
   }
 
-  function requestLeave(apply: () => void, defer?: () => void) {
+  function requestLeave(apply: () => void, defer?: DeferRoute) {
     if (editor()?.saving()) {
       defer?.();
     } else if (editor()?.dirty()) {
-      defer?.();
       const active = document.activeElement;
-      setPending({ apply, focus: pending()?.focus ?? editor()?.focus() ?? (active instanceof HTMLElement ? active : undefined) });
+      const prompt = () => setPending({ apply, focus: pending()?.focus ?? editor()?.focus() ?? (active instanceof HTMLElement ? active : undefined) });
+      if (defer) defer(prompt);
+      else prompt();
     } else apply();
   }
 

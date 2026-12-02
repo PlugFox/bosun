@@ -1,10 +1,13 @@
-import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js";
 import { DeliveryTrends, formatEqv, ModelChart, usageEqv, UsageTrends } from "./analytics-charts";
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { parseProgressHash, Progress, progressHash } from "./progress";
 import { cleanupHash, modelDefaultsHash, Repositories, type RequestLeave } from "./repositories";
+import {
+  dashboardHash, filterHash, parseFilterHash, scopeName, type AnalyticsRange, type DeferRoute, type FilterRoute, type FilterView, type ViewFilters,
+} from "./routes";
 import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
@@ -74,18 +77,48 @@ interface DetailVisit {
   trigger?: HTMLButtonElement;
 }
 
-type RequestRoute = (card: number | undefined, apply: () => void, defer?: () => void, trigger?: HTMLElement) => void;
+type ApplyRoute = (update?: () => void) => void;
+type RequestRoute = (card: number | undefined, apply: ApplyRoute, defer?: DeferRoute, trigger?: HTMLElement) => void;
+type UpdateFilters = (filters: ViewFilters, mode?: "push" | "replace") => void;
+
+interface RoutedFilters {
+  scopedRoute: Accessor<FilterRoute | undefined>;
+  updateFilters: UpdateFilters;
+}
+
+interface RoutePosition {
+  trail: string;
+  index: number;
+}
+
+type VisitedViews = Partial<Record<FilterView, ViewFilters>>;
+
+function rememberView(views: VisitedViews, route: FilterRoute | undefined): VisitedViews {
+  if (!route) return views;
+  const { view, repo, column, archived, range, provider } = route;
+  const updated = { ...views, [view]: { repo, column, archived, range, provider } };
+  // The two reports share their repository and date scope.
+  if (view === "usage") updated["run-analysis"] = { repo, range };
+  if (view === "run-analysis") updated.usage = { repo, range, provider: views.usage?.provider };
+  return updated;
+}
+
+function routePosition(): RoutePosition | undefined {
+  return window.history.state?.bosunRoute;
+}
+
+function routeUrl(hash: string) {
+  return `${window.location.origin}${window.location.pathname}${hash}`;
+}
+
+function writeRouteEntry(hash: string, position: RoutePosition, mode: "push" | "replace") {
+  window.history[mode === "push" ? "pushState" : "replaceState"]({ bosunRoute: position }, "", routeUrl(hash));
+}
 
 function cardFromHash(hash: string) {
   // Mutant (`mutant_run_dialog_loses_card_hash`): treat a direct card link as a plain board route.
   if (TEST_MUTANT === "mutant_run_dialog_loses_card_hash") return;
-  const progress = parseProgressHash(hash);
-  if (progress) return progress.card;
-  const match = /^#(?:history\/)?card-([1-9][0-9]*)$/.exec(hash);
-  if (match) {
-    const card = Number(match[1]);
-    if (Number.isSafeInteger(card)) return card;
-  }
+  return parseProgressHash(hash)?.card ?? parseFilterHash(hash, COLUMNS)?.card;
 }
 
 function cleanupRepoFromHash(hash: string) {
@@ -101,8 +134,15 @@ export function BoardApp() {
   const restored = storedConnection();
   const [connection, setConnection] = createSignal<Connection | undefined>(restored);
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
-  const [hash, setHash] = createSignal(window.location.hash);
+  const initialHash = dashboardHash(window.location.hash, COLUMNS);
+  let position = routePosition() ?? { trail: crypto.randomUUID(), index: 0 };
+  writeRouteEntry(initialHash, position, "replace");
+  const [hash, setHash] = createSignal(initialHash);
+  const scopedRoute = createMemo(() => parseFilterHash(hash(), COLUMNS));
+  const [visitedViews, setVisitedViews] = createSignal(rememberView({}, scopedRoute()));
+  const viewHref = (view: FilterView) => filterHash({ ...visitedViews()[view], view });
   const [lastProgressRepo, setLastProgressRepo] = createSignal(parseProgressHash(hash())?.repo);
+  let traversal: { position: RoutePosition; hash: string; complete: () => void } | undefined;
   let requestRoute: RequestRoute | undefined;
   let leaveRepositories: RequestLeave | undefined;
   let pageHeading!: HTMLHeadingElement;
@@ -110,10 +150,9 @@ export function BoardApp() {
   const progressRepo = createMemo(() => progressRoute()?.repo);
   const showModelDefaults = () => hash() === modelDefaultsHash;
   const route = createMemo(() => {
+    const filtered = scopedRoute();
+    if (filtered) return filtered.view;
     if (progressRoute()) return "progress";
-    if (hash() === "#history" || hash().startsWith("#history/card-")) return "history";
-    if (hash() === "#usage") return "usage";
-    if (hash() === "#run-analysis") return "run-analysis";
     if (hash() === "#cleanup" || hash().startsWith("#cleanup/")) return "cleanup";
     if (hash() === "#repositories" || showModelDefaults()) return "repositories";
     return "board";
@@ -122,43 +161,92 @@ export function BoardApp() {
   const historyActive = () => route() === "history";
   const workspaceActive = () => boardActive() || historyActive();
   const progressCardActive = () => !!progressRoute() && cardFromHash(hash()) !== undefined;
-  function setRouteHash(next: string, mode: "push" | "replace") {
-    if (window.location.hash !== next) {
-      const url = next || `${window.location.pathname}${window.location.search}`;
-      if (mode === "push") window.history.pushState(window.history.state, "", url);
-      else window.history.replaceState(window.history.state, "", url);
-    }
+  function setRouteHash(next: string, mode: "push" | "replace", destination?: RoutePosition) {
+    if (mode === "push" && next === hash() && next === window.location.hash) return;
+    position = destination ?? (mode === "push" ? { ...position, index: position.index + 1 } : position);
+    writeRouteEntry(next, position, mode);
     setHash(next);
+    setVisitedViews((previous) => rememberView(previous, scopedRoute()));
     const repo = parseProgressHash(next)?.repo;
     if (repo) setLastProgressRepo(repo);
   }
-  function navigateHash(next: string, external = false, trigger?: HTMLElement) {
+  const updateFilters: UpdateFilters = (filters, mode = "push") => {
+    const current = scopedRoute();
+    if (current && window.location.hash === hash()) setRouteHash(filterHash({ ...current, ...filters }), mode);
+  };
+  function navigateHash(requested: string, external = false, trigger?: HTMLElement) {
+    const next = dashboardHash(requested, COLUMNS);
     const current = hash();
-    if (next === current && (external || route() === "repositories")) return;
-    const apply = () => {
-      const wasProgress = !!progressRoute();
-      setRouteHash(next, external ? "replace" : "push");
-      if (cardFromHash(next) === undefined && (wasProgress !== !!parseProgressHash(next)
-          || (current === modelDefaultsHash) !== (next === modelDefaultsHash))) {
-        queueMicrotask(() => { if (cardFromHash(hash()) === undefined) pageHeading.focus(); });
-      }
+    let destination = external ? routePosition() : undefined;
+    if (external && !destination) destination = { trail: crypto.randomUUID(), index: 0 };
+    if (next === current && (external || route() === "repositories")) {
+      if (external && (requested !== current || window.location.search || destination?.trail !== position.trail
+        || destination?.index !== position.index)) setRouteHash(next, "replace", destination);
+      return;
+    }
+    const delta = destination?.trail === position.trail ? destination.index - position.index : 0;
+    let deferred = false;
+    let reinstated = false;
+    const apply: ApplyRoute = (update) => {
+      const commit = () => {
+        const previousView = route();
+        const previousDefaults = showModelDefaults();
+        batch(() => {
+          setRouteHash(next, external && !reinstated ? "replace" : "push", reinstated ? undefined : destination);
+          update?.();
+        });
+        if (cardFromHash(next) === undefined && (previousView !== route() || previousDefaults !== showModelDefaults())) {
+          queueMicrotask(() => { if (hash() === next) pageHeading.focus(); });
+        }
+      };
+      if (deferred && destination) {
+        traversal = { position: destination, hash: requested, complete: commit };
+        window.history.go(delta);
+      } else commit();
     };
-    // A browser Back or hash edit has already moved the URL. Keep its destination in history.
-    const defer = external ? () => setRouteHash(current, "push") : undefined;
+    // A popstate has already moved the browser. Undo a guarded traversal before showing
+    // the prompt, then replay it on discard so both directions of history remain intact.
+    const defer: DeferRoute | undefined = external ? (prompt) => {
+      if (delta) {
+        deferred = true;
+        traversal = { position, hash: current, complete: () => prompt?.() };
+        window.history.go(-delta);
+      } else {
+        destination = { trail: crypto.randomUUID(), index: 0 };
+        writeRouteEntry(next, destination, "replace");
+        position = destination;
+        setRouteHash(current, "push");
+        reinstated = true;
+        prompt?.();
+      }
+    } : undefined;
     const proceed = () => requestRoute ? requestRoute(cardFromHash(next), apply, defer, trigger) : apply();
-    if (leaveRepositories) {
-      leaveRepositories(() => {
-        proceed();
-        if (route() !== "repositories" && cardFromHash(next) === undefined) pageHeading.focus();
-      }, defer);
-    } else proceed();
+    if (leaveRepositories) leaveRepositories(proceed, defer);
+    else proceed();
   }
   function followRoute(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     navigateHash(event.currentTarget.hash, false, progressRoute() ? event.currentTarget : undefined);
   }
-  const updateRoute = () => navigateHash(window.location.hash, true);
+  const updateRoute = (event: Event) => {
+    const next = window.location.hash;
+    const here = routePosition();
+    if (traversal) {
+      if (next !== traversal.hash || here?.trail !== traversal.position.trail || here.index !== traversal.position.index) return;
+      const { complete } = traversal;
+      traversal = undefined;
+      complete();
+      return;
+    }
+    // Native fragment navigation creates an entry outside pushState. Index it before
+    // guarding the transition so declining the edit leaves its destination on Forward.
+    if (event.isTrusted && next !== hash()
+      && (!here || (here.trail === position.trail && here.index === position.index))) {
+      writeRouteEntry(dashboardHash(next, COLUMNS), { ...position, index: position.index + 1 }, "replace");
+    }
+    navigateHash(window.location.hash, true);
+  };
   window.addEventListener("hashchange", updateRoute);
   window.addEventListener("popstate", updateRoute);
   onCleanup(() => {
@@ -173,12 +261,12 @@ export function BoardApp() {
           <span class="wordmark">Bosun</span>
           <Show when={connection()}>
             <nav class="dashboard-nav" aria-label="Dashboard">
-              <a href="#board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
+              <a href={viewHref("board")} data-view="board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
               <a href={progressHash(lastProgressRepo())} onClick={followRoute} aria-current={progressRoute() ? "page" : undefined}>Progress</a>
-              <a href="#history" onClick={followRoute} aria-current={historyActive() ? "page" : undefined}>History</a>
+              <a href={viewHref("history")} data-view="history" onClick={followRoute} aria-current={historyActive() ? "page" : undefined}>History</a>
               <a href="#repositories" onClick={followRoute} aria-current={route() === "repositories" ? "page" : undefined}>Repositories</a>
-              <a href="#usage" onClick={followRoute} aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
-              <a href="#run-analysis" onClick={followRoute} aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
+              <a href={viewHref("usage")} data-view="usage" onClick={followRoute} aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
+              <a href={viewHref("run-analysis")} data-view="run-analysis" onClick={followRoute} aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
               <a href="#cleanup" onClick={followRoute} aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
             </nav>
           </Show>
@@ -211,22 +299,22 @@ export function BoardApp() {
             };
             const disconnect = () => {
               rememberConnection();
-              setConnection(undefined);
+              batch(() => {
+                setVisitedViews(rememberView({}, scopedRoute()));
+                setConnection(undefined);
+              });
             };
             const rejectToken = (message: string) => batch(() => {
               setRejected({ identity: current.identity, message });
               disconnect();
             });
             const actions = { connection: current, disconnect, acceptToken, rejectToken };
-            const [range, setRange] = createSignal<AnalyticsRange>("24h");
-            const [repo, setRepo] = createSignal("");
-            const [repositories, setRepositories] = createSignal<string[]>([]);
-            const [provider, setProvider] = createSignal("");
-            const filters = { range, setRange, repo, setRepo, repositories, setRepositories };
+            const routeFilters = { scopedRoute, updateFilters };
+            const analytics = createAnalyticsFilters(routeFilters);
             return (
               <>
                 <div hidden={!workspaceActive() && !progressCardActive()}>
-                  <Board {...actions}
+                  <Board {...actions} {...routeFilters} viewHref={viewHref}
                     active={workspaceActive} visible={() => visible() && (workspaceActive() || progressCardActive())} history={historyActive}
                     progressReturnHash={progressRoute() ? progressHash(progressRepo()) : undefined}
                     initialCard={cardFromHash(hash())} setRouteHash={setRouteHash}
@@ -247,10 +335,10 @@ export function BoardApp() {
                     registerLeave={(handler) => leaveRepositories = handler} />
                 </Show>
                 <Show when={route() === "usage"}>
-                  <Usage {...actions} visible={visible} filters={filters} provider={provider()} setProvider={setProvider} />
+                  <Usage {...actions} filters={analytics} visible={visible} />
                 </Show>
                 <Show when={route() === "run-analysis"}>
-                  <RunAnalysis {...actions} visible={visible} filters={filters} />
+                  <RunAnalysis {...actions} filters={analytics} visible={visible} />
                 </Show>
                 <Show when={route() === "cleanup"}>
                   <Cleanup {...actions} visible={visible} requestedRepo={cleanupRepoFromHash(hash())}
@@ -296,13 +384,14 @@ function ConnectionForm(props: {
   );
 }
 
-function Board(props: ConnectionActions & {
+function Board(props: ConnectionActions & RoutedFilters & {
   active: () => boolean;
   visible: ReadScope["visible"];
   history: () => boolean;
   initialCard?: number;
   progressReturnHash?: string;
   setRouteHash: (hash: string, mode: "push" | "replace") => void;
+  viewHref: (view: FilterView) => string;
   followRoute: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
   registerRoute: (handler?: RequestRoute) => void;
   focusPage: () => void;
@@ -311,17 +400,33 @@ function Board(props: ConnectionActions & {
 
   const [revision, setRevision] = createSignal(0);
   const refresh = () => setRevision((value) => value + 1);
-  const [repo, setRepo] = createSignal("");
-  const [repositories, setRepositories] = createSignal<string[]>([]);
+  const [repositories, setRepositories] = createSignal<string[]>();
+  const repo = createMemo(() => {
+    const name = props.scopedRoute()?.repo;
+    return props.active() && name && repositories()?.includes(name) ? name : "";
+  });
   const [query, setQuery] = createSignal("");
   const [historyQuery, setHistoryQuery] = createSignal("");
-  const [archived, setArchived] = createSignal(false);
-  const returnHash = () => props.progressReturnHash ?? (props.history() ? "#history" : "#board");
-  const detailHash = (card: number) => props.progressReturnHash ? `${props.progressReturnHash}/card-${card}`
-    : props.history() ? `#history/card-${card}` : `#card-${card}`;
+  const archived = createMemo(() => !!props.scopedRoute()?.archived);
+  const columnChoice = createMemo(() => props.scopedRoute()?.column);
+  const returnHash = () => props.progressReturnHash ?? filterHash({ ...props.scopedRoute()!, card: undefined });
+  const detailHash = (card: number) => {
+    if (props.progressReturnHash) return `${props.progressReturnHash}/card-${card}`;
+    const view = props.history() ? "history" : "board";
+    // Mutant (`mutant_follow_filter_drops_on_card_open`): opening a card loses its view filters.
+    if (TEST_MUTANT === "mutant_follow_filter_drops_on_card_open") return filterHash({ view, card });
+    const hash = filterHash({ ...props.scopedRoute(), view, card, repo: repo() || undefined });
+    // Mutant (`mutant_follow_filter_persists_sensitive_scope`): serialize tab-local text in a card link.
+    if (TEST_MUTANT === "mutant_follow_filter_persists_sensitive_scope") {
+      const text = props.history() ? historyQuery() : query();
+      if (text) return `${hash}${hash.includes("?") ? "&" : "?"}search=${encodeURIComponent(text)}`;
+    }
+    return hash;
+  };
   const viewport = window.matchMedia(WIDE_BOARD);
   const [compact, setCompact] = createSignal(!viewport.matches);
-  const [status, setStatus] = createSignal(COLUMNS[0]);
+  const [dragColumn, setDragColumn] = createSignal<string>();
+  const status = () => dragColumn() ?? columnChoice() ?? (compact() ? COLUMNS[0] : "");
   const initialCard = props.initialCard;
   const [visits, setVisits] = createSignal<DetailVisit[]>(initialCard === undefined ? [] : [{ card: initialCard }]);
   const activeVisit = () => visits().at(-1);
@@ -351,21 +456,11 @@ function Board(props: ConnectionActions & {
   const columnHeadings = new Map<string, HTMLHeadingElement>();
   onMount(() => { if (props.active() && !dialogOpen()) filter.focus(); });
   props.registerRoute((card, apply, defer, trigger) => {
-    if (card !== undefined && card === selected()) {
-      apply();
-      return;
-    }
-    requestLeave(() => {
-      const wasOpen = dialogOpen();
-      const wasHistory = props.history();
-      batch(() => {
-        apply();
-        if (card === undefined) closeDialog();
-        else showCard(card, trigger);
-      });
-      if (((wasOpen && !props.active()) || (wasHistory !== props.history() && !dialogOpen()))
-        && !rejectedAccess()) props.focusPage();
-    }, defer);
+    requestLeave(() => apply(() => {
+      if (card === undefined) closeDialog();
+      else if (card !== selected()) showCard(card, trigger);
+      else if (draft()) endEdit();
+    }), defer);
   });
   onCleanup(() => {
     props.registerRoute();
@@ -385,7 +480,7 @@ function Board(props: ConnectionActions & {
       historySearch.focus();
       return;
     }
-    const control = compact() ? statusControl : columnHeadings.get(status());
+    const control = compact() ? statusControl : columnHeadings.get(status() || COLUMNS[0]);
     (control?.isConnected ? control : filter).focus();
   }
 
@@ -413,15 +508,16 @@ function Board(props: ConnectionActions & {
     else dialog.querySelector<HTMLElement>("[data-dialog-initial]:not([hidden] *)")?.focus();
   }
 
-  function requestLeave(apply: () => void, defer?: () => void) {
+  function requestLeave(apply: () => void, defer?: DeferRoute) {
     if (dialogOpen() && busy()) {
       defer?.();
       return;
     }
     // Mutant (`mutant_run_dialog_discards_dirty`): take the same path as a clean dialog.
     if (draft()?.dirty() && TEST_MUTANT !== "mutant_run_dialog_discards_dirty") {
-      defer?.();
-      setPending({ apply, focus: pending()?.focus ?? lastDialogFocus });
+      const prompt = () => setPending({ apply, focus: pending()?.focus ?? lastDialogFocus });
+      if (defer) defer(prompt);
+      else prompt();
     } else {
       apply();
     }
@@ -469,12 +565,18 @@ function Board(props: ConnectionActions & {
     });
   }
 
-  function changeRepo(value: string) {
+  function changeBoardFilters(filters: ViewFilters, resetSearch = false) {
     requestLeave(() => batch(() => {
       if (selected() !== undefined) props.setRouteHash(returnHash(), "replace");
       closeDialog();
       setFeedback(undefined);
-      setRepo(value);
+      setDragColumn(undefined);
+      if (resetSearch) {
+        const inHistory = props.history();
+        (inHistory ? setHistoryQuery : setQuery)("");
+        queueMicrotask(() => (inHistory ? historySearch : search).focus());
+      }
+      props.updateFilters(filters);
     }));
   }
 
@@ -491,11 +593,10 @@ function Board(props: ConnectionActions & {
     });
   }
 
-  function openCard(card: number, trigger: HTMLButtonElement, column?: string) {
+  function openCard(card: number, trigger: HTMLButtonElement) {
     if (selected() === card) return;
     requestLeave(() => batch(() => {
       props.setRouteHash(detailHash(card), dialogOpen() ? "replace" : "push");
-      if (column) setStatus(column);
       showCard(card, trigger);
     }));
   }
@@ -640,11 +741,6 @@ function Board(props: ConnectionActions & {
       .map((row) => row.card)),
     total: () => (name === "Done" ? list.page(MATCHING_DONE) : undefined)?.total ?? list.page(name)?.total ?? 0,
   }));
-  const shown = createMemo(() => columns.reduce((count, column) =>
-    compact() && column.name !== status() ? count : count + column.ids().length, 0));
-  const available = createMemo(() => columns.reduce((count, column) =>
-    compact() && column.name !== status() ? count : count + column.total(), 0));
-
   const dragScope = () => props.active() && scope.visible() && !props.history() && !dialogOpen()
     ? boardQueries() : undefined;
   const [placementFocus, setPlacementFocus] = createSignal<{
@@ -683,7 +779,7 @@ function Board(props: ConnectionActions & {
   const drag = createBoardDrag({
     scope: dragScope,
     enabled: () => !!list.data() && !list.loading() && !list.error() && !busy(),
-    compact, setStatus, label: columnLabel,
+    compact, setStatus: setDragColumn, label: columnLabel,
     row: (card) => cards().get(card),
     rows: (name) => (columns.find((column) => column.name === name)?.ids() ?? []).map((card) => cards().get(card)!),
     observe: async (row, intent) => {
@@ -713,17 +809,34 @@ function Board(props: ConnectionActions & {
       const column = result ? request.column : request.source;
       setPlacementFocus({ scope, snapshot: list.updatedAt(), card: request.card, column, trigger });
       if (!result) return false;
-      if (compact()) setStatus(column);
+      if (compact() || columnChoice()) props.updateFilters({ column }, "replace");
       focusPlacement(request.card, column, trigger);
       setFeedback({ message: `Placed C-${request.card} in ${request.column}.`, findings: result.warnings });
       return true;
     },
     focus: focusPlacement,
   });
+  const filteredColumn = () => compact() ? status() : drag.active() ? undefined : columnChoice();
+  const columnVisible = (name: string) => !filteredColumn() || name === filteredColumn();
+  const shown = createMemo(() => columns.reduce((count, column) =>
+    columnVisible(column.name) ? count + column.ids().length : count, 0));
+  const available = createMemo(() => columns.reduce((count, column) =>
+    columnVisible(column.name) ? count + column.total() : count, 0));
 
   createEffect(() => {
     const names = (props.history() ? historyPage() : list.page("Done"))?.repositories;
-    if (names) setRepositories(names);
+    if (names) setRepositories(names.filter(scopeName));
+  });
+  createEffect(() => {
+    const name = props.scopedRoute()?.repo;
+    const names = repositories();
+    if (props.active() && name && names && !names.includes(name)) props.updateFilters({ repo: undefined }, "replace");
+  });
+  createEffect(() => {
+    columnChoice();
+    repo();
+    props.active();
+    setDragColumn(undefined);
   });
   createEffect(() => {
     if (!repo() && !term() && list.data()) setAllCards(cards());
@@ -737,15 +850,8 @@ function Board(props: ConnectionActions & {
     return known?.repo === repo() ? undefined : known;
   }
 
-  function clearEmptyResults() {
-    if (term()) {
-      setQuery("");
-    } else {
-      batch(() => {
-        if (repo()) changeRepo("");
-        setStatus(allCards().values().next().value?.column ?? COLUMNS[0]);
-      });
-    }
+  function clearSearch() {
+    setQuery("");
     search.focus();
   }
 
@@ -758,10 +864,10 @@ function Board(props: ConnectionActions & {
             <select ref={filter} value={repo()} disabled={busy()} onChange={(event) => {
               const value = event.currentTarget.value;
               event.currentTarget.value = repo();
-              changeRepo(value);
+              changeBoardFilters({ repo: value || undefined });
             }}>
               <option value="">All repositories</option>
-              <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
+              <For each={repositories()}>{(name) => <option value={name} selected={name === repo()}>{name}</option>}</For>
             </select>
           </label>
           <label hidden={props.history()}>
@@ -776,12 +882,22 @@ function Board(props: ConnectionActions & {
                 onInput={(event) => setHistoryQuery(event.currentTarget.value)} />
             </label>
             <label class="archive-filter">
-              <input type="checkbox" checked={archived()} onChange={(event) => setArchived(event.currentTarget.checked)} />
+              <input type="checkbox" checked={archived()} disabled={busy()} onChange={(event) => {
+                const value = event.currentTarget.checked;
+                event.currentTarget.checked = archived();
+                changeBoardFilters({ archived: value });
+              }} />
               Archived
             </label>
           </Show>
         </div>
         <div class="board-actions">
+          <Show when={props.scopedRoute()?.repo || columnChoice() || (props.history() ? archived() || historyQuery() : query())}>
+            <button type="button" disabled={busy()}
+              onClick={() => changeBoardFilters({ repo: undefined, column: undefined, archived: undefined }, true)}>
+              {props.history() ? "Reset history filters" : "Reset filters"}
+            </button>
+          </Show>
           <button class="primary-action" type="button" aria-haspopup="dialog" hidden={props.history()} disabled={busy() || creating()}
             onClick={(event) => {
               const trigger = event.currentTarget;
@@ -819,7 +935,7 @@ function Board(props: ConnectionActions & {
 
       <Show when={props.active() && !dialogOpen()}><WriteFeedback notice={feedback()} /></Show>
 
-      <div class="board-layout" classList={{ compact: compact(), dragging: !!drag.active() }} hidden={!props.active() || props.history()}
+      <div class="board-layout" classList={{ compact: compact(), filtered: !!filteredColumn(), dragging: !!drag.active() }} hidden={!props.active() || props.history()}
         ref={(element) => { dragSurface = element; drag.surface(element); }}
         on:lostpointercapture={drag.lostCapture}>
         <div class="board-list">
@@ -827,11 +943,17 @@ function Board(props: ConnectionActions & {
             Space picks up the card. Use Up and Down to position it, Left and Right to change columns,
             Enter or Space to drop, and Escape to cancel.
           </span>
-          <label class="status-picker" hidden={!compact()}>
+          <label class="status-picker">
             Status
-            <select ref={statusControl} value={status()} onChange={(event) => setStatus(event.currentTarget.value)}>
+            <select ref={statusControl} value={status()} disabled={busy()} onChange={(event) => {
+              const value = event.currentTarget.value;
+              event.currentTarget.value = status();
+              if (drag.active()) drag.cancel();
+              changeBoardFilters({ column: value || undefined });
+            }}>
+              <Show when={!compact()}><option value="" selected={!status()}>All columns</option></Show>
               <For each={columns}>{(column) => (
-                <option value={column.name}>{columnLabel(column.name)}{list.data() ? ` (${column.total()})` : ""}</option>
+                <option value={column.name} selected={column.name === status()}>{columnLabel(column.name)}{list.data() ? ` (${column.total()})` : ""}</option>
               )}</For>
             </select>
           </label>
@@ -869,12 +991,8 @@ function Board(props: ConnectionActions & {
             <Show when={shown() === 0 && !drag.active()}>
               <div class="empty-results">
                 <p>{term() ? "No matching cards." : "No cards to show."}</p>
-                <Show when={term() || repo() || (compact() && allCards().size)}>
-                  <button type="button" disabled={busy() && !term()} onClick={clearEmptyResults}>
-                    {term() ? "Clear search" : "Reset filters"}
-                  </button>
-                </Show>
-                <a href="#history" onClick={props.followRoute}>Search history</a>
+                <Show when={term()}><button type="button" onClick={clearSearch}>Clear search</button></Show>
+                <a href={props.viewHref("history")} onClick={props.followRoute}>Search history</a>
               </div>
             </Show>
             <div class="columns" role="region" aria-label="Board columns">
@@ -889,7 +1007,7 @@ function Board(props: ConnectionActions & {
                       "drop-allowed": drag.permits(column.name),
                       "drop-denied": !!drag.active() && !drag.permits(column.name),
                       "drop-hover": drag.hovered() === column.name,
-                    }} hidden={compact() && status() !== column.name}>
+                    }} hidden={!columnVisible(column.name)}>
                     <div class="column-header">
                       <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
                         {columnLabel(column.name)}
@@ -921,7 +1039,7 @@ function Board(props: ConnectionActions & {
                               aria-keyshortcuts={hasGrip ? "Space" : undefined}
                               onPointerDown={(event) => drag.pointerDown(event, row())}
                               onKeyDown={(event) => drag.pickUpKey(event, row())}
-                              onClick={(event) => openCard(card, event.currentTarget, column.name)}>
+                              onClick={(event) => openCard(card, event.currentTarget)}>
                               <span class="card-heading" id={`card-${card}-heading`}>
                                 <span class="card-id">#{card}</span>{" "}{row()?.title}
                               </span>
@@ -936,7 +1054,7 @@ function Board(props: ConnectionActions & {
                       }}</For>
                     </ul>
                     {column.name === "Done" ? (
-                      <a class="history-link" href="#history" onClick={props.followRoute}>View Done history</a>
+                      <a class="history-link" href={props.viewHref("history")} onClick={props.followRoute}>View Done history</a>
                     ) : (
                       <PageActions label={columnLabel(column.name)} pages={list} pageKey={column.name} />
                     )}
@@ -963,17 +1081,7 @@ function Board(props: ConnectionActions & {
             <Show when={historyIds().length} fallback={
               <div class="empty-results">
                 <p>{historyTerm() ? "No matching cards." : archived() ? "No archived cards." : "No completed cards."}</p>
-                <Show when={historyTerm() || archived() || repo()}>
-                  <button type="button" onClick={() => {
-                    batch(() => {
-                      setHistoryQuery("");
-                      setArchived(false);
-                      changeRepo("");
-                    });
-                    historySearch.focus();
-                  }}>Reset history filters</button>
-                </Show>
-                <a href="#board" onClick={props.followRoute}>Back to board</a>
+                <a href={props.viewHref("board")} onClick={props.followRoute}>Back to board</a>
               </div>
             }>
               <ul class="column-cards">
@@ -1045,7 +1153,7 @@ function Board(props: ConnectionActions & {
               return (
                 <CardPreview
                   scope={{ ...scope, visible: () => scope.visible() && active() }}
-                  identity={identity} card={visit.card} href={detailHash(visit.card)} active={active()} busy={busy()}
+                  identity={identity} card={visit.card} href={routeUrl(detailHash(visit.card))} active={active()} busy={busy()}
                   placeFromBoard={props.active() && !props.history() && cards().has(visit.card)}
                   draft={active() ? draft() : undefined} feedback={active() ? feedback() : undefined}
                   saveBlocked={!!rejectedAccess()} write={write}
@@ -1379,41 +1487,69 @@ function ReadStatus(props: { updatedAt?: Date; error?: string; retry: () => void
   );
 }
 
-type AnalyticsRange = "24h" | "7d";
 const RANGE_MS: Record<AnalyticsRange, number> = { "24h": 86_400_000, "7d": 604_800_000 };
 const number = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const utc = new Intl.DateTimeFormat("en", {
   dateStyle: "medium", timeStyle: "medium", timeZone: "UTC", hourCycle: "h23",
 });
 
-interface AnalyticsFilters {
-  range: () => AnalyticsRange;
-  setRange: (range: AnalyticsRange) => void;
-  repo: () => string;
-  setRepo: (repo: string) => void;
-  repositories: () => string[];
-  setRepositories: (repositories: string[]) => void;
+function createAnalyticsFilters({ scopedRoute, updateFilters }: RoutedFilters) {
+  const [repositories, setRepositories] = createSignal<string[]>();
+  const [providers, setProviders] = createSignal<string[]>();
+  const route = createMemo(() => {
+    const current = scopedRoute();
+    if (current?.view === "usage" || current?.view === "run-analysis") return current;
+  });
+  const range = createMemo(() => route()?.range ?? "24h");
+  const repo = createMemo(() => {
+    const name = route()?.repo;
+    return name && repositories()?.includes(name) ? name : "";
+  });
+  const provider = createMemo(() => {
+    const name = route()?.provider;
+    return name && providers()?.includes(name) ? name : "";
+  });
+  createEffect(() => {
+    const current = route();
+    const names = repositories();
+    const transcriptProviders = providers();
+    if (!current) return;
+    const removeRepo = current.repo && names && !names.includes(current.repo);
+    const removeProvider = current.provider && transcriptProviders && !transcriptProviders.includes(current.provider);
+    if (removeRepo || removeProvider) updateFilters({
+      repo: removeRepo ? undefined : current.repo,
+      provider: removeProvider ? undefined : current.provider,
+    }, "replace");
+  });
+  return {
+    route, range, repo, provider, updateFilters, repositories, providers,
+    acceptRepositories: (names: string[]) => setRepositories(names.filter(scopeName)),
+    acceptProviders: (names: string[]) => setProviders((previous) => Array.from(new Set([
+      ...(previous ?? []), ...names.filter(scopeName),
+    ])).sort()),
+    removeRepository: (name: string) => setRepositories((previous) => previous?.filter((item) => item !== name)),
+  };
 }
+
+type AnalyticsFilters = ReturnType<typeof createAnalyticsFilters>;
 
 function Usage(props: ConnectionActions & {
   visible: ReadScope["visible"];
   filters: AnalyticsFilters;
-  provider: string;
-  setProvider: (provider: string) => void;
 }) {
   const { identity, token } = props.connection;
   const [revision, setRevision] = createSignal(0);
-  const [transcriptProviders, setTranscriptProviders] = createSignal<string[]>(props.provider ? [props.provider] : []);
+  const transcriptProviders = () => props.filters.providers() ?? [];
   const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const usage = createBoardRead(scope, "tokens.usage", () => {
     const duration = RANGE_MS[props.filters.range()];
     const repo = props.filters.repo() || undefined;
-    const provider = props.provider || undefined;
+    const provider = props.filters.provider() || undefined;
     return () => {
       const to_ms = Date.now();
       return { identity, from_ms: to_ms - duration, to_ms, repo, provider };
     };
-  });
+  }, props.filters.removeRepository);
   const pace = createBoardRead(scope, "tokens.pace", () => ({ identity }));
   const status = createBoardRead(scope, "status.overview", () => ({ identity }));
   const accounts = () => status.data()?.accounts ?? [];
@@ -1425,12 +1561,13 @@ function Usage(props: ConnectionActions & {
   createEffect(() => {
     const data = usage.data();
     if (!data) return;
-    props.filters.setRepositories(data.repositories);
-    setTranscriptProviders((previous) => Array.from(new Set([
-      ...previous, ...(data.transcript_providers ?? []),
-      ...(data.provider_rows ?? []).map((row) => row.provider),
-      ...(data.provider ? [data.provider] : []),
-    ])).sort());
+    batch(() => {
+      props.filters.acceptRepositories(data.repositories);
+      props.filters.acceptProviders([
+        ...(data.transcript_providers ?? []),
+        ...(data.provider_rows ?? []).map((row) => row.provider),
+      ]);
+    });
   });
 
   return (
@@ -1439,9 +1576,9 @@ function Usage(props: ConnectionActions & {
         <AnalyticsScope filters={props.filters} />
         <label>
           Provider
-          <select value={props.provider} onChange={(event) => props.setProvider(event.currentTarget.value)}>
+          <select value={props.filters.provider()} onChange={(event) => props.filters.updateFilters({ provider: event.currentTarget.value || undefined })}>
             <option value="">All providers</option>
-            <For each={transcriptProviders()}>{(provider) => <option value={provider}>{provider}</option>}</For>
+            <For each={transcriptProviders()}>{(provider) => <option value={provider} selected={provider === props.filters.provider()}>{provider}</option>}</For>
           </select>
         </label>
         <button type="button" onClick={() => setRevision((value) => value + 1)}>Refresh usage</button>
@@ -1476,29 +1613,28 @@ function Usage(props: ConnectionActions & {
   );
 }
 
-function AnalyticsScope(props: { filters: AnalyticsFilters; reset?: () => void }) {
+function AnalyticsScope(props: { filters: AnalyticsFilters }) {
   return (
     <>
       <label>
         Time range
-        <select value={props.filters.range()} onChange={(event) => batch(() => {
-          props.reset?.();
-          props.filters.setRange(event.currentTarget.value as AnalyticsRange);
-        })}>
+        <select value={props.filters.range()} onChange={(event) => props.filters.updateFilters({ range: event.currentTarget.value as AnalyticsRange })}>
           <option value="24h">Last 24 hours</option>
           <option value="7d">Last 7 days</option>
         </select>
       </label>
       <label>
         Repository
-        <select value={props.filters.repo()} onChange={(event) => batch(() => {
-          props.reset?.();
-          props.filters.setRepo(event.currentTarget.value);
-        })}>
+        <select value={props.filters.repo()} onChange={(event) => props.filters.updateFilters({ repo: event.currentTarget.value || undefined })}>
           <option value="">All repositories</option>
-          <For each={props.filters.repositories()}>{(name) => <option value={name}>{name}</option>}</For>
+          <For each={props.filters.repositories()}>{(name) => <option value={name} selected={name === props.filters.repo()}>{name}</option>}</For>
         </select>
       </label>
+      <Show when={props.filters.route()?.repo || props.filters.route()?.provider || props.filters.range() !== "24h"}>
+        <button type="button" onClick={() => props.filters.updateFilters({ repo: undefined, range: undefined, provider: undefined })}>
+          Reset report filters
+        </button>
+      </Show>
     </>
   );
 }
@@ -1519,14 +1655,14 @@ function RunAnalysis(props: ConnectionActions & {
       const to_ms = Date.now();
       return { identity, repo, from_ms: to_ms - duration, to_ms };
     };
-  });
+  }, props.filters.removeRepository);
   const groups = createMemo(() => report.data()?.groups ?? []);
   const group = createMemo(() => groups().find((value) => groupKey(value) === selectedGroup()) ?? groups()[0]);
   const wallMax = createMemo(() => groups().reduce((max, value) => Math.max(max, value.wall_ms), 1));
 
   createEffect(() => {
     const data = report.data();
-    if (data) props.filters.setRepositories(data.repositories);
+    if (data) props.filters.acceptRepositories(data.repositories);
   });
 
   function selectGroup(key?: string) {
@@ -1534,10 +1670,16 @@ function RunAnalysis(props: ConnectionActions & {
     setSelectedAttempt(undefined);
   }
 
+  createEffect(() => {
+    props.filters.repo();
+    props.filters.range();
+    selectGroup();
+  });
+
   return (
     <div class="usage run-analysis">
       <div class="toolbar">
-        <AnalyticsScope filters={props.filters} reset={selectGroup} />
+        <AnalyticsScope filters={props.filters} />
         <button type="button" onClick={() => setRevision((value) => value + 1)}>Refresh run analysis</button>
         <span class="identity">Identity <strong>{identity}</strong></span>
         <button type="button" onClick={props.disconnect}>Change connection</button>

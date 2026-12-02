@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_lfs_ignores_oid_mismatch"
+breaks = "Accepts a materialized file with the right size and the wrong SHA-256"
+package = "bosun-git"
+test = "lfs::checkout::tests::lfs_clean_checkout_rejects_same_size_corrupt_content"
+
+[[mutant]]
+name = "mutant_follow_lfs_executes_status_filter"
+breaks = "Lets status run a checkout-configured filter"
+package = "bosun-git"
+test = "lfs::checkout::tests::lfs_clean_checkout_never_executes_a_configured_filter"

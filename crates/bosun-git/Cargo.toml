@@ -13,6 +13,12 @@ bosun-mutant = { path = "../bosun-mutant" }
 regex.workspace = true
 sha2.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
 # Throwaway repositories for the tests, built with the system git.
 [dev-dependencies]
 tempfile.workspace = true

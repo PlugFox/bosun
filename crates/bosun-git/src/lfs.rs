@@ -27,6 +27,8 @@ use sha2::{Digest as _, Sha256};
 
 use crate::Git;
 
+pub(crate) mod checkout;
+
 /// The largest blob read as a possible pointer: Git LFS writes none larger.
 pub const MAX_POINTER: u64 = 1024;
 

@@ -324,8 +324,10 @@ version = "0.0.0"
 dependencies = [
  "bosun-mutant",
  "regex",
+ "rustix",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

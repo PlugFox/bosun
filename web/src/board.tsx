@@ -4,7 +4,7 @@ import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { parseProgressHash, Progress, progressHash } from "./progress";
-import { cleanupHash, Repositories, type RequestLeave } from "./repositories";
+import { cleanupHash, modelDefaultsHash, Repositories, type RequestLeave } from "./repositories";
 import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
@@ -108,13 +108,14 @@ export function BoardApp() {
   let pageHeading!: HTMLHeadingElement;
   const progressRoute = createMemo(() => parseProgressHash(hash()));
   const progressRepo = createMemo(() => progressRoute()?.repo);
+  const showModelDefaults = () => hash() === modelDefaultsHash;
   const route = createMemo(() => {
     if (progressRoute()) return "progress";
     if (hash() === "#history" || hash().startsWith("#history/card-")) return "history";
     if (hash() === "#usage") return "usage";
     if (hash() === "#run-analysis") return "run-analysis";
     if (hash() === "#cleanup" || hash().startsWith("#cleanup/")) return "cleanup";
-    if (hash() === "#repositories") return "repositories";
+    if (hash() === "#repositories" || showModelDefaults()) return "repositories";
     return "board";
   });
   const boardActive = () => route() === "board";
@@ -133,11 +134,12 @@ export function BoardApp() {
   }
   function navigateHash(next: string, external = false, trigger?: HTMLElement) {
     const current = hash();
-    if (next === current && (external || current === "#repositories")) return;
+    if (next === current && (external || route() === "repositories")) return;
     const apply = () => {
       const wasProgress = !!progressRoute();
       setRouteHash(next, external ? "replace" : "push");
-      if (cardFromHash(next) === undefined && wasProgress !== !!parseProgressHash(next)) {
+      if (cardFromHash(next) === undefined && (wasProgress !== !!parseProgressHash(next)
+          || (current === modelDefaultsHash) !== (next === modelDefaultsHash))) {
         queueMicrotask(() => { if (cardFromHash(hash()) === undefined) pageHeading.focus(); });
       }
     };
@@ -184,7 +186,7 @@ export function BoardApp() {
       </header>
       <main>
         <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : progressRoute() ? "Progress" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
-          : route() === "cleanup" ? "Workspace cleanup" : route() === "repositories" ? "Repositories" : "Run analysis"}</h1>
+          : route() === "cleanup" ? "Workspace cleanup" : showModelDefaults() ? "Model defaults" : route() === "repositories" ? "Repositories" : "Run analysis"}</h1>
         <Show when={connection()} keyed fallback={
           <ConnectionForm
             rejected={rejected()}
@@ -241,7 +243,7 @@ export function BoardApp() {
                     }} />
                 </Show>
                 <Show when={route() === "repositories"}>
-                  <Repositories {...actions} visible={visible} followRoute={followRoute}
+                  <Repositories {...actions} showModelDefaults={showModelDefaults()} visible={visible} followRoute={followRoute}
                     registerLeave={(handler) => leaveRepositories = handler} />
                 </Show>
                 <Show when={route() === "usage"}>

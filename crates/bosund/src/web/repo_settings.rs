@@ -118,6 +118,7 @@ impl SettingsFile {
             restart_pending: self.restart_pending(&scope, disk.as_ref().unwrap_or(&active)),
             configured,
             effective: effective(&scope.name, repo, identity, &active),
+            identity_default: identity_default::effective_default(identity, &repo.identity),
             presets: catalog(identity).collect(),
             landing,
             worktree_enabled: repo.worktree.is_some(),
@@ -474,12 +475,16 @@ fn catalog(identity: &Identity) -> impl Iterator<Item = RepoSettingsCandidate> {
     identity
         .presets
         .iter()
-        .map(|(label, preset)| RepoSettingsCandidate {
-            preset: label.clone(),
-            provider: preset.provider.clone(),
-            model: preset.model.clone(),
-            effort: preset.effort.clone(),
-        })
+        .map(|(label, preset)| candidate(label, preset))
+}
+
+fn candidate(label: &str, preset: &bosun_config::Preset) -> RepoSettingsCandidate {
+    RepoSettingsCandidate {
+        preset: label.to_owned(),
+        provider: preset.provider.clone(),
+        model: preset.model.clone(),
+        effort: preset.effort.clone(),
+    }
 }
 
 fn reload(observed: Option<Observation>, stamp: [u8; 32]) -> RepoSettingsReload {

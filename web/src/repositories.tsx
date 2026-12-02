@@ -2,29 +2,28 @@ import { batch, createEffect, createMemo, createSignal, createUniqueId, For, on,
 import { createBoardRead } from "./board-read";
 import { DashboardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { FallbackOrder } from "./fallback-order";
+import { ModelDefaults } from "./model-defaults";
 import { progressHash } from "./progress";
-import { draftChanged, EFFORT_LEVELS, Policy, rebaseDraft, toDraft, toEdits, validateDraft, type SettingsDraft } from "./repo-policy";
+import {
+  defaultPresetLabel, draftChanged, EFFORT_LEVELS, legacyPreset, Policy, rebaseDraft, reloadMessage, SETTINGS_TIMEOUT_MS,
+  toDraft, toEdits, validateDraft, type EditorState, type Notice, type SettingsDraft,
+} from "./repo-policy";
 import { boardRpc, boardWrite, openBoardSession, RepoSettingsFailure, RpcFailure, WriteFailure } from "./rpc";
-import type { RepoSettingsEditParams, RepoSettingsPreview, RepoSettingsReload, RepoSettingsView } from "./wire";
+import type { RepoSettingsEditParams, RepoSettingsPreview, RepoSettingsView } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
-const REQUEST_TIMEOUT_MS = 10_000;
 
 export type RequestLeave = (apply: () => void, defer?: () => void) => void;
 type FollowRoute = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
+export const modelDefaultsHash = "#repositories/model-defaults";
 
 export function cleanupHash(repo: string) {
   return `#cleanup/${encodeURIComponent(repo)}`;
 }
 
-interface EditorState {
-  dirty: Accessor<boolean>;
-  saving: Accessor<boolean>;
-  focus: () => HTMLElement | undefined;
-}
-
 export function Repositories(props: {
   connection: { identity: string; token: string };
+  showModelDefaults: boolean;
   visible: Accessor<boolean>;
   acceptToken: () => void;
   rejectToken: (message: string) => void;
@@ -45,10 +44,12 @@ export function Repositories(props: {
   };
   // Overview lists the served repositories, including those with no cards yet.
   const identityParams = { identity };
-  const overview = createBoardRead(scope, "status.overview", () => identityParams);
+  const overview = createBoardRead({ ...scope, visible: () => scope.visible() && !props.showModelDefaults },
+    "status.overview", () => identityParams);
   const repositories = createMemo(() => overview.data()?.repos.map(({ repo }) => repo) ?? []);
-  const query = createMemo(() => ({ identity, repo: repo() }));
-  const settings = createBoardRead({ ...scope, visible: () => scope.visible() && !!repo() }, "repo.settings.get", query);
+  const query = createMemo(() => ({ identity, repo: props.showModelDefaults ? "" : repo() }));
+  const settings = createBoardRead({ ...scope, visible: () => scope.visible() && !props.showModelDefaults && !!repo() },
+    "repo.settings.get", query);
 
   createEffect(() => {
     if (!repo() && repositories().length) setRepo(repositories()[0]);
@@ -84,7 +85,10 @@ export function Repositories(props: {
     setPending(undefined);
     queueMicrotask(() => {
       if (focus?.isConnected && !focus.matches(":disabled")) focus.focus();
-      if (document.activeElement !== focus) repoHeading?.focus();
+      if (document.activeElement !== focus) {
+        const heading = props.showModelDefaults ? document.getElementById("model-defaults-active") : repoHeading;
+        heading?.focus();
+      }
     });
   }
 
@@ -105,53 +109,61 @@ export function Repositories(props: {
     <div class="repositories">
       <div class="toolbar">
         <span class="identity">Identity <strong>{identity}</strong></span>
+        <Show when={props.showModelDefaults} fallback={<a href={modelDefaultsHash} onClick={props.followRoute}>Model defaults</a>}>
+          <a href="#repositories" onClick={props.followRoute}>Repository policies</a>
+        </Show>
         <button type="button" disabled={editor()?.saving()} onClick={() => requestLeave(props.disconnect)}>Change connection</button>
       </div>
       <Show when={denied()}><p role="alert" class="repo-error">{denied()}</p></Show>
-      <Show when={overview.error()}>
-        <div class="read-error" role="alert"><p>{overview.error()}</p><button type="button" onClick={overview.retry}>Retry repository list</button></div>
+      <Show when={props.showModelDefaults}>
+        <ModelDefaults scope={scope} identity={identity} denied={() => !!denied()} register={setEditor} />
       </Show>
-      <Show when={!overview.data() && !overview.error() && !denied()}><p role="status">Loading repositories…</p></Show>
-      <Show when={overview.data()}>
-        <Show when={repositories().length} fallback={<p>No repositories are served for this identity.</p>}>
-          <div class="repo-layout">
-            <nav class="repo-picker-wide" aria-label="Select repository">
-              <ul><For each={repositories()}>{(name) => (
-                <li><button type="button" aria-pressed={repo() === name} disabled={!!denied() || editor()?.saving()}
-                  onClick={(event) => selectRepo(name, event.currentTarget)}>{name}</button></li>
-              )}</For></ul>
-            </nav>
-            <label class="repo-picker-narrow repo-control">
-              Repository
-              <select value={repo()} disabled={!!denied() || editor()?.saving()} onChange={(event) => {
-                const select = event.currentTarget;
-                const name = select.value;
-                select.value = repo();
-                selectRepo(name, select);
-              }}><For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For></select>
-            </label>
-            <Show when={repo()} keyed>{(name) => (
-              <section class="repo-detail" aria-labelledby="repository-heading">
-                <div class="repo-panel-heading">
-                  <h2 ref={(heading) => repoHeading = heading} id="repository-heading" tabindex="-1">{name}</h2>
-                  <div class="card-actions">
-                    <a href={progressHash(name)} onClick={props.followRoute}>Progress</a>
-                    <a href={cleanupHash(name)} onClick={props.followRoute}>Workspace cleanup</a>
+      <Show when={!props.showModelDefaults}>
+        <Show when={overview.error()}>
+          <div class="read-error" role="alert"><p>{overview.error()}</p><button type="button" onClick={overview.retry}>Retry repository list</button></div>
+        </Show>
+        <Show when={!overview.data() && !overview.error() && !denied()}><p role="status">Loading repositories…</p></Show>
+        <Show when={overview.data()}>
+          <Show when={repositories().length} fallback={<p>No repositories are served for this identity.</p>}>
+            <div class="repo-layout">
+              <nav class="repo-picker-wide" aria-label="Select repository">
+                <ul><For each={repositories()}>{(name) => (
+                  <li><button type="button" aria-pressed={repo() === name} disabled={!!denied() || editor()?.saving()}
+                    onClick={(event) => selectRepo(name, event.currentTarget)}>{name}</button></li>
+                )}</For></ul>
+              </nav>
+              <label class="repo-picker-narrow repo-control">
+                Repository
+                <select value={repo()} disabled={!!denied() || editor()?.saving()} onChange={(event) => {
+                  const select = event.currentTarget;
+                  const name = select.value;
+                  select.value = repo();
+                  selectRepo(name, select);
+                }}><For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For></select>
+              </label>
+              <Show when={repo()} keyed>{(name) => (
+                <section class="repo-detail" aria-labelledby="repository-heading">
+                  <div class="repo-panel-heading">
+                    <h2 ref={(heading) => repoHeading = heading} id="repository-heading" tabindex="-1">{name}</h2>
+                    <div class="card-actions">
+                      <a href={progressHash(name)} onClick={props.followRoute}>Progress</a>
+                      <a href={cleanupHash(name)} onClick={props.followRoute}>Workspace cleanup</a>
+                    </div>
                   </div>
-                </div>
-                <Show when={settings.error()}>
-                  <div class="read-error" role="alert"><p>{settings.error()}</p>
-                    <Show when={!view()}><button type="button" onClick={settings.retry}>Retry settings</button></Show>
-                  </div>
-                </Show>
-                <Show when={view()} fallback={<Show when={!settings.error() && !denied()}><p role="status">Loading settings…</p></Show>}>
-                  {(current) => <RepoEditor view={current} token={token} denied={() => !!denied()} loading={settings.loading}
-                    register={(state) => setEditor(state)} rejectToken={rejectToken} refresh={settings.retry}
-                    update={settings.updateData} followRoute={props.followRoute} />}
-                </Show>
-              </section>
-            )}</Show>
-          </div>
+                  <Show when={settings.error()}>
+                    <div class="read-error" role="alert"><p>{settings.error()}</p>
+                      <Show when={!view()}><button type="button" onClick={settings.retry}>Retry settings</button></Show>
+                    </div>
+                  </Show>
+                  <Show when={view()} fallback={<Show when={!settings.error() && !denied()}><p role="status">Loading settings…</p></Show>}>
+                    {(current) => <RepoEditor view={current} token={token} denied={() => !!denied()} loading={settings.loading}
+                      register={setEditor} rejectToken={rejectToken} refresh={settings.retry}
+                      update={settings.updateData} followRoute={props.followRoute} />}
+                  </Show>
+                </section>
+              )}</Show>
+            </div>
+          </Show>
         </Show>
       </Show>
       <Show when={pending()}>
@@ -165,12 +177,6 @@ export function Repositories(props: {
       </Show>
     </div>
   );
-}
-
-interface Notice {
-  message: string;
-  error?: boolean;
-  needsRefresh?: boolean;
 }
 
 function RepoEditor(props: {
@@ -198,7 +204,11 @@ function RepoEditor(props: {
   let feedback!: HTMLDivElement;
   const dirty = createMemo(() => draftChanged(base(), draft()));
   const presets = createMemo(() => props.view().presets.map(({ preset }) => preset));
-  const primary = () => draft().preset ?? (presets().includes("medium") ? "medium" : undefined);
+  const inheritedPreset = () => {
+    const setting = props.view().identity_default;
+    return draft().model === null || legacyPreset(setting) ? setting.value ?? undefined : undefined;
+  };
+  const primary = () => draft().preset ?? inheritedPreset();
   const errors = createMemo(() => validateDraft(base(), draft(), presets(), primary()));
   const locked = () => saving() || props.denied() || !props.view().configured;
   const cannotSubmit = () => locked() || props.loading() || preparing() || notice()?.needsRefresh || !dirty();
@@ -257,7 +267,7 @@ function RepoEditor(props: {
   }
 
   function requestSignal(controller: AbortController) {
-    return AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+    return AbortSignal.any([controller.signal, AbortSignal.timeout(SETTINGS_TIMEOUT_MS)]);
   }
 
   async function prepare() {
@@ -363,6 +373,7 @@ function RepoEditor(props: {
         <Show when={!props.view().configured}>
           <p class="repo-error" role="alert">The configuration file failed validation. The daemon is showing the last active policy.</p>
         </Show>
+        <p>Preset labels and contract overrides apply per claim. <a href={modelDefaultsHash} onClick={props.followRoute}>Shared model defaults</a></p>
         <Policy configured={props.view().configured} effective={props.view().effective} />
       </section>
       <section class="usage-panel" aria-labelledby="repository-status">
@@ -385,7 +396,8 @@ function RepoEditor(props: {
               Primary preset
               <select value={draft().preset ?? ""} aria-invalid={!!error("preset")} aria-describedby={error("preset") ? "preset-error" : undefined}
                 onChange={(event) => change("preset", event.currentTarget.value || null)}>
-                <option value="" selected={draft().preset === null}>Inherit{presets().includes("medium") ? " (medium)" : ""}</option>
+                <option value="" selected={draft().preset === null}>Inherit · {draft().model !== null && !inheritedPreset()
+                  ? "Repository model" : defaultPresetLabel(props.view().identity_default)}</option>
                 <For each={props.view().presets}>{({ preset, provider, model }) => (
                   <option value={preset} selected={draft().preset === preset}>{preset} · {provider} / {model}</option>
                 )}</For>
@@ -495,15 +507,6 @@ function OverrideInput(props: {
 
 function FieldError(props: { id: string; message?: string }) {
   return <Show when={props.message}><span id={props.id} class="repo-error">{props.message}</span></Show>;
-}
-
-function reloadMessage(reload: RepoSettingsReload) {
-  switch (reload.type) {
-    case "effective": return "Active in the daemon.";
-    case "pending": return "Daemon reload pending.";
-    case "refused": return "The daemon kept its previous policy after rejecting the reload.";
-    case "superseded": return "A newer configuration replaced this revision.";
-  }
 }
 
 function landingLabel(mode: RepoSettingsView["landing"]["type"]) {

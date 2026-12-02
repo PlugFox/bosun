@@ -123,7 +123,8 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
       throw new RpcFailure("The daemon does not serve this identity.");
     }
     if (reply.error?.code === -32005) {
-      throw new RpcFailure(subject === "repository settings" ? "The repository is unavailable in this identity." : "The requested card could not be found.");
+      throw new RpcFailure(subject === "repository settings" ? "The repository is unavailable in this identity."
+        : subject === "model defaults" ? "Model defaults are unavailable for this identity." : "The requested card could not be found.");
     }
     if (method === "repo.settings.preview") checkRepoSettingsError(reply.error?.code);
     if (!reply.error && reply.result != null) {

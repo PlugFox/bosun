@@ -120,6 +120,8 @@ pub struct RepoSettingsView {
     /// Absent while the file fails validation.
     pub configured: Option<RepoSettingsConfigured>,
     pub effective: RepoSettingsEffective,
+    /// The active identity preset that a repository without local model policy would use.
+    pub identity_default: RepoSetting<Option<String>>,
     pub presets: Vec<RepoSettingsCandidate>,
     pub landing: RepoSettingsLanding,
     pub worktree_enabled: bool,

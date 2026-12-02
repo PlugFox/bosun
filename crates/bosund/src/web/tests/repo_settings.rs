@@ -158,6 +158,7 @@ async fn repo_settings_returns_only_allowlisted_fields_and_presets() {
                 "configured",
                 "effective",
                 "identity",
+                "identity_default",
                 "landing",
                 "notification_channels_configured",
                 "presets",

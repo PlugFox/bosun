@@ -1456,6 +1456,7 @@ export interface RepoSettingsView {
   configured?: RepoSettingsConfigured | null;
   effective: RepoSettingsEffective;
   identity: string;
+  identity_default: RepoSetting1;
   landing: RepoSettingsLanding;
   notification_channels_configured: boolean;
   presets: RepoSettingsCandidate[];
@@ -1552,6 +1553,16 @@ export interface RepoSetting6 {
   source: string;
   value: Wide;
 }
+/**
+ * The active identity preset that a repository without local model policy would use.
+ */
+export interface RepoSetting1 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value?: string | null;
+}
 export interface RepoSettingsEditParams {
   edits: RepoSettingsEdits;
   identity: string;
@@ -1601,10 +1612,20 @@ export interface IdentityModelDefaultParams {
 }
 export interface IdentityModelDefaultView {
   /**
+   * Whether the file is valid and still contains this identity.
+   */
+  config_valid: boolean;
+  /**
    * The explicit selection on disk, when the file is valid and the key is set.
    */
   configured?: string | null;
-  effective: RepoSetting1;
+  effective: RepoSetting8;
+  /**
+   * The active catalog's directly configured fallback candidates, in order.
+   */
+  fallbacks: {
+    [k: string]: RepoSettingsCandidate[];
+  };
   identity: string;
   presets: RepoSettingsCandidate[];
   reload: RepoSettingsReload;
@@ -1614,7 +1635,7 @@ export interface IdentityModelDefaultView {
 /**
  * The baseline preset for an inheriting repository and where it came from.
  */
-export interface RepoSetting1 {
+export interface RepoSetting8 {
   /**
    * The key or default that supplied the value.
    */
@@ -1630,8 +1651,14 @@ export interface IdentityModelDefaultEditParams {
   revision: string;
 }
 export interface IdentityModelDefaultPreview {
+  /**
+   * Served repositories whose default claim values change relative to the file being edited.
+   */
+  affected_repositories: string[];
+  candidate?: RepoSettingsCandidate | null;
   configured?: string | null;
   effective: RepoSetting;
+  fallbacks: RepoSettingsCandidate[];
   identity: string;
   restart_pending: boolean;
   /**

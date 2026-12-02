@@ -9,8 +9,7 @@ interface Move {
 }
 
 export function CandidateDetails(props: { candidate: RepoSettingsCandidate }) {
-  return <span class="repo-source">{props.candidate.provider} / {props.candidate.model}
-    {props.candidate.effort ? ` / ${props.candidate.effort}` : ""}</span>;
+  return <span class="repo-source">{props.candidate.provider} / {props.candidate.model} / {props.candidate.effort ?? "provider default effort"}</span>;
 }
 
 export function FallbackOrder(props: {

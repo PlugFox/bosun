@@ -344,6 +344,16 @@ a {
   display: none;
 }
 
+.model-defaults {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-defaults select {
+  width: 100%;
+  max-width: 30rem;
+}
+
 .fallback-order {
   display: grid;
   gap: 0.45rem;

@@ -5050,6 +5050,23 @@
     },
     "IdentityModelDefaultPreview": {
       "properties": {
+        "affected_repositories": {
+          "description": "Served repositories whose default claim values change relative to the file being edited.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "candidate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingsCandidate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "configured": {
           "type": [
             "string",
@@ -5058,6 +5075,12 @@
         },
         "effective": {
           "$ref": "#/$defs/RepoSetting"
+        },
+        "fallbacks": {
+          "items": {
+            "$ref": "#/$defs/RepoSettingsCandidate"
+          },
+          "type": "array"
         },
         "identity": {
           "type": "string"
@@ -5074,12 +5097,18 @@
         "identity",
         "revision",
         "effective",
+        "fallbacks",
+        "affected_repositories",
         "restart_pending"
       ],
       "type": "object"
     },
     "IdentityModelDefaultView": {
       "properties": {
+        "config_valid": {
+          "description": "Whether the file is valid and still contains this identity.",
+          "type": "boolean"
+        },
         "configured": {
           "description": "The explicit selection on disk, when the file is valid and the key is set.",
           "type": [
@@ -5090,6 +5119,16 @@
         "effective": {
           "$ref": "#/$defs/RepoSetting",
           "description": "The baseline preset for an inheriting repository and where it came from."
+        },
+        "fallbacks": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/RepoSettingsCandidate"
+            },
+            "type": "array"
+          },
+          "description": "The active catalog's directly configured fallback candidates, in order.",
+          "type": "object"
         },
         "identity": {
           "type": "string"
@@ -5114,6 +5153,8 @@
         "identity",
         "revision",
         "presets",
+        "fallbacks",
+        "config_valid",
         "effective",
         "reload",
         "restart_pending"
@@ -8448,6 +8489,10 @@
         "identity": {
           "type": "string"
         },
+        "identity_default": {
+          "$ref": "#/$defs/RepoSetting",
+          "description": "The active identity preset that a repository without local model policy would use."
+        },
         "landing": {
           "$ref": "#/$defs/RepoSettingsLanding"
         },
@@ -8484,6 +8529,7 @@
         "reload",
         "restart_pending",
         "effective",
+        "identity_default",
         "presets",
         "landing",
         "worktree_enabled",

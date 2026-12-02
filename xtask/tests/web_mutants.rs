@@ -126,6 +126,26 @@ fn repo_settings_save_the_reviewed_order() {
 
 #[test]
 #[ignore = "requires the pinned web toolchain"]
+fn model_defaults_preserve_repository_provenance() {
+    check(
+        "shows explicit repository model and preset alongside inherited claim values",
+        "mutant_follow_defaults_displays_override_as_inherited",
+        bosun_mutant::mutant!("mutant_follow_defaults_displays_override_as_inherited"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn model_defaults_save_only_the_reviewed_selection() {
+    check(
+        "previews a scoped shared default before saving it",
+        "mutant_follow_defaults_saves_without_preview",
+        bosun_mutant::mutant!("mutant_follow_defaults_saves_without_preview"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
 fn progress_reports_only_observed_durations() {
     check(
         "follows idle, running, verifying and Done using observed progress",
@@ -164,6 +184,7 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "src/dialog.tsx",
         "src/drag.ts",
         "src/fallback-order.tsx",
+        "src/model-defaults.tsx",
         "src/progress.tsx",
         "src/repo-policy.tsx",
         "src/repositories.tsx",

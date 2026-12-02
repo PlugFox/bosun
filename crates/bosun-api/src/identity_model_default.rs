@@ -1,5 +1,7 @@
 //! The dashboard's identity preset catalog and guarded default selection.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +27,10 @@ pub struct IdentityModelDefaultView {
     pub identity: String,
     pub revision: String,
     pub presets: Vec<RepoSettingsCandidate>,
+    /// The active catalog's directly configured fallback candidates, in order.
+    pub fallbacks: BTreeMap<String, Vec<RepoSettingsCandidate>>,
+    /// Whether the file is valid and still contains this identity.
+    pub config_valid: bool,
     /// The explicit selection on disk, when the file is valid and the key is set.
     pub configured: Option<String>,
     /// The baseline preset for an inheriting repository and where it came from.
@@ -40,6 +46,10 @@ pub struct IdentityModelDefaultPreview {
     pub revision: String,
     pub configured: Option<String>,
     pub effective: RepoSetting<Option<String>>,
+    pub candidate: Option<RepoSettingsCandidate>,
+    pub fallbacks: Vec<RepoSettingsCandidate>,
+    /// Served repositories whose default claim values change relative to the file being edited.
+    pub affected_repositories: Vec<String>,
     pub restart_pending: bool,
 }
 

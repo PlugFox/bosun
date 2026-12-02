@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_defaults_displays_override_as_inherited"
+breaks = "An explicit repository model or preset is displayed as inherited"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "model_defaults_preserve_repository_provenance"]
+
+[[mutant]]
+name = "mutant_follow_defaults_saves_without_preview"
+breaks = "A shared default can be saved before reviewing a preview"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "model_defaults_save_only_the_reviewed_selection"]

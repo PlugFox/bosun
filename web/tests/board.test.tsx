@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
 import type {
-  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CleanupEntry, LintFinding, Overview, Pace, Reflect,
+  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CleanupEntry, IdentityModelDefaultEditParams,
+  IdentityModelDefaultPreview, IdentityModelDefaultView, LintFinding, Overview, Pace, Reflect,
   RepoOverview, RepoSettingsView, UsageReport,
 } from "../src/wire";
 
@@ -2850,6 +2851,7 @@ function repoSettings(repo: string): RepoSettingsView {
   return {
     identity: "alpha", repo, revision: `revision-${repo}`, reload: { type: "effective" }, restart_pending: false,
     configured: standby ? { fallback: [] } : {}, presets: [MEDIUM, QUICK, DEEP, RESERVE],
+    identity_default: { value: "medium", source: `${presetSource} (no preset label)` },
     effective: {
       preset: { source: presetSource, value: "medium" }, provider: { source: presetSource, value: MEDIUM.provider },
       model: { source: presetSource, value: standby ? "fixture-standby" : MEDIUM.model },
@@ -2891,6 +2893,289 @@ function repoField(label: string) {
   expect(field, label).toBeDefined();
   return field!;
 }
+
+const LEGACY_MEDIUM = { value: "medium", source: "`identity.alpha.preset.medium` (no preset label)" };
+
+function sharedPreset(value: string) {
+  return { value, source: "`identity.alpha.preset." + value + "` (`identity.alpha.default_preset`)" };
+}
+
+function modelDefaults(overrides: Partial<IdentityModelDefaultView> = {}): IdentityModelDefaultView {
+  return {
+    identity: "alpha", revision: "default-1", config_valid: true, effective: LEGACY_MEDIUM,
+    reload: { type: "effective" }, restart_pending: false,
+    presets: [MEDIUM, QUICK, DEEP, RESERVE], fallbacks: { medium: [QUICK, DEEP], deep: [RESERVE, QUICK] },
+    ...overrides,
+  };
+}
+
+function lastModelCall<Name extends "identity.model_default.get" | "identity.model_default.preview" | "identity.model_default.apply">(
+  method: Name, params: BoardRpc[Name]["params"],
+) {
+  return call(calls.map((request) => request.body.method).lastIndexOf(method), method, params);
+}
+
+function modelSelection(preset: string, revision = "default-1"): IdentityModelDefaultEditParams {
+  return { identity: "alpha", revision, default_preset: { type: "set", value: preset } };
+}
+
+function modelReview(candidate = DEEP, revision = "default-1"): IdentityModelDefaultPreview {
+  return {
+    identity: "alpha", revision, configured: candidate.preset, effective: sharedPreset(candidate.preset),
+    candidate, fallbacks: [RESERVE, QUICK], affected_repositories: ["sample"], restart_pending: false,
+  };
+}
+
+async function openModelDefaults(view = modelDefaults()) {
+  window.history.replaceState(null, "", "#repositories/model-defaults");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  connect(view.identity);
+  lastModelCall("identity.model_default.get", { identity: view.identity }).respond(view);
+  await settle();
+}
+
+function sharedPresetField() {
+  const field = find<HTMLSelectElement>('[aria-labelledby="edit-model-default"] select');
+  expect(field.labels?.[0].firstChild?.textContent?.trim()).toBe("Shared preset");
+  return field;
+}
+
+async function previewDefault(request: IdentityModelDefaultEditParams) {
+  const preview = button("Preview model default");
+  preview.focus();
+  preview.form!.requestSubmit(preview);
+  await settle();
+  if (sessions.length === 1 && !calls.some(({ body }) => body.method === "identity.model_default.preview")) {
+    expect(sessions[0].init.credentials).toBe("same-origin");
+    sessions[0].respond();
+    await settle();
+  }
+  return lastModelCall("identity.model_default.preview", request);
+}
+
+test("shows explicit repository model and preset alongside inherited claim values", async () => {
+  const pending = await openRepositories();
+  const inherited = repoSettings("sample");
+  const source = sharedPreset("quick").source;
+  pending.respond({
+    ...inherited, identity_default: sharedPreset("quick"),
+    effective: { ...inherited.effective, preset: sharedPreset("quick"),
+      provider: { value: QUICK.provider, source }, model: { value: QUICK.model, source }, effort: { value: QUICK.effort, source } },
+  });
+  await settle();
+  const policy = () => find('[aria-labelledby="current-repo-policy"]');
+  const fact = (term: string) => [...policy().querySelectorAll("dt")]
+    .find((element) => element.textContent === term)?.nextElementSibling?.textContent;
+  expect(fact("Model policy")).toContain("Configured · Inherited");
+  expect(fact("Model policy")).toContain("Shared preset (quick)");
+  expect(fact("Provider")).toContain("claude");
+  expect(fact("Model")).toContain("fixture-quick");
+  expect(fact("Model")).toContain("identity.alpha.default_preset");
+  expect(fact("Effort")).toContain("low");
+  expect(repoField("Primary preset").selectedOptions[0].textContent).toBe("Inherit · Shared preset (quick)");
+
+  const picker = find<HTMLSelectElement>(".repo-picker-narrow select");
+  picker.focus();
+  changeSelect(picker, "standby");
+  const raw = repoSettings("standby");
+  const fixtureWithPrivateData = {
+    ...raw, configured: { model: "fixture-local", effort: "high" }, identity_default: sharedPreset("quick"),
+    effective: {
+      ...raw.effective, preset: { source: "the default" },
+      model: { value: "fixture-local", source: "`repo.standby.model`" },
+      provider: { value: "claude", source: "the default" }, effort: { value: "high", source: "`repo.standby.effort`" },
+    },
+    path: "/fixture/private-checkout", credential: "synthetic-repo-credential",
+  };
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "standby" }).respond(fixtureWithPrivateData);
+  await settle();
+  expect(fact("Model policy")).toContain("Configured · Explicit repository model (fixture-local)");
+  expect(fact("Model")).toContain("repo.standby.model");
+  expect(fact("Effort")).toContain("repo.standby.effort");
+  expect(repoField("Primary preset").selectedOptions[0].textContent).toBe("Inherit · Repository model");
+  expect(document.activeElement).toBe(picker);
+  expect(policy().textContent).toContain("overrides apply per claim");
+  expect(find(".repositories").outerHTML).not.toMatch(/private-checkout|synthetic-repo-credential/);
+
+  changeSelect(picker, "sample");
+  const pinned = "`identity.alpha.preset.deep` (`repo.sample.preset`)";
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" }).respond({
+    ...inherited, configured: { preset: "deep" }, identity_default: sharedPreset("quick"),
+    effective: {
+      ...inherited.effective, preset: { value: "deep", source: pinned }, provider: { value: "codex", source: pinned },
+      model: { value: "fixture-deep", source: pinned }, effort: { value: "high", source: pinned },
+    },
+  });
+  await settle();
+  expect(fact("Model policy")).toContain("Configured · Explicit repository preset (deep)");
+  expect(fact("Provider")).toContain("codex");
+  expect(fact("Model")).toContain("fixture-deep");
+  expect(fact("Effort")).toContain("high");
+  expect(fact("Primary preset")).toContain("repo.sample.preset");
+  const link = find<HTMLAnchorElement>('[aria-labelledby="current-repo-policy"] a[href="#repositories/model-defaults"]');
+  expect(link.textContent).toBe("Shared model defaults");
+  link.focus();
+  link.click();
+  await settle();
+  expect(document.activeElement).toBe(find("h1"));
+  expect(find("h1").textContent).toBe("Model defaults");
+  lastModelCall("identity.model_default.get", { identity: "alpha" }).respond(modelDefaults());
+  await settle();
+  expect(find('[aria-labelledby="model-defaults-active"]').textContent).toContain("Legacy automatic preset (medium)");
+});
+
+test("previews a scoped shared default before saving it", async () => {
+  const projected = {
+    ...modelDefaults(),
+    presets: [{ ...DEEP, credential: "synthetic-provider-credential" }, MEDIUM, QUICK, RESERVE],
+    config_path: "/fixture/private-settings", github_login: "unrelated-fixture-account",
+  };
+  await openModelDefaults(projected);
+  const catalog = find('[aria-labelledby="model-preset-catalog"]');
+  expect([...catalog.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["deep", "medium", "quick", "reserve"]);
+  const deep = catalog.querySelector("dd")!;
+  expect(deep.textContent).toContain("codex / fixture-deep / high");
+  expect([...deep.querySelectorAll("ol li")].map((item) => item.textContent?.trim())).toEqual([
+    "reserve claude / fixture-reserve / provider default effort", "quick claude / fixture-quick / low",
+  ]);
+  const html = find(".repositories").outerHTML;
+  expect(html).not.toMatch(/synthetic-provider-credential|private-settings|unrelated-fixture-account/);
+  expect(html).not.toContain(token);
+  const field = sharedPresetField();
+  field.focus();
+  changeSelect(field, "deep");
+  expect(document.activeElement).toBe(field);
+  button("Save model default").click();
+  sessions[0]?.respond();
+  await settle();
+  expect(calls.some(({ body }) => body.method === "identity.model_default.apply")).toBe(false);
+  expect(sessions).toHaveLength(0);
+  expect(button("Save model default").disabled).toBe(true);
+  const request = modelSelection("deep");
+  const preview = await previewDefault(request);
+  expect(preview.init.credentials).toBe("same-origin");
+  expect(preview.init.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+  expect(button("Save model default").disabled).toBe(true);
+  preview.respond(modelReview());
+  await settle();
+  expect(document.activeElement).toBe(find("#model-default-preview"));
+  const review = find('[aria-labelledby="model-default-preview"]');
+  expect(review.textContent).toContain("Shared preset (deep)");
+  expect(review.textContent).toContain("codex / fixture-deep / high");
+  expect([...review.querySelectorAll("ul li")].map((item) => item.textContent)).toEqual(["sample"]);
+  expect(find('[aria-labelledby="model-defaults-active"]').textContent).toContain("Legacy automatic preset (medium)");
+
+  changeSelect(field, "quick");
+  expect(button("Save model default").disabled).toBe(true);
+  expect(host.querySelector("#model-default-preview")).toBeNull();
+  changeSelect(field, "deep");
+  (await previewDefault(request)).respond(modelReview());
+  await settle();
+  button("Save model default").focus();
+  button("Save model default").click();
+  await settle();
+  const save = lastModelCall("identity.model_default.apply", request);
+  expect(save.init.credentials).toBe("same-origin");
+  save.respond({ identity: "alpha", revision: "default-2", reload: { type: "effective" }, restart_pending: false });
+  await settle();
+  lastModelCall("identity.model_default.get", { identity: "alpha" }).respond(modelDefaults({
+    configured: "deep", effective: sharedPreset("deep"), revision: "default-2",
+  }));
+  await settle();
+  expect(find('[aria-labelledby="model-defaults-active"]').textContent).toContain("Shared preset (deep)");
+  expect(field.value).toBe("deep");
+  expect(find('[aria-labelledby="edit-model-default"]').textContent).not.toContain("Unsaved changes");
+});
+
+test("keeps a shared choice during validation, save conflicts and reload lag", async () => {
+  const noDefault = { value: null, source: "the default" };
+  await openModelDefaults(modelDefaults({ effective: noDefault, presets: [QUICK, DEEP, RESERVE] }));
+  const active = find('[aria-labelledby="model-defaults-active"]');
+  expect(active.textContent).toContain("No shared default configured");
+  expect(active.textContent).not.toContain("Legacy automatic");
+  const field = changeSelect(sharedPresetField(), "deep");
+  const request = modelSelection("deep");
+  (await previewDefault(request)).refuse(-32602);
+  await settle();
+  expect(find('.model-defaults [role="alert"]').textContent).toContain("rejected these settings");
+  expect(field.value).toBe("deep");
+  expect(button("Save model default").disabled).toBe(true);
+
+  (await previewDefault(request)).respond(modelReview());
+  await settle();
+  button("Save model default").click();
+  await settle();
+  lastModelCall("identity.model_default.apply", request).refuse(-32009);
+  await settle();
+  expect(find('.model-defaults [role="alert"]').textContent).toContain("configuration changed");
+  expect(active.textContent).toContain("No shared default configured");
+  expect(field.value).toBe("deep");
+  expect(button("Preview model default").disabled).toBe(true);
+  button("Refresh model defaults").click();
+  lastModelCall("identity.model_default.get", { identity: "alpha" }).respond(modelDefaults({
+    config_valid: false, revision: "default-2", effective: noDefault, reload: { type: "refused" },
+  }));
+  await settle();
+  expect(active.textContent).toContain("no valid settings");
+  expect(field.value).toBe("deep");
+  expect(button("Preview model default").disabled).toBe(true);
+
+  button("Refresh model defaults").click();
+  lastModelCall("identity.model_default.get", { identity: "alpha" }).respond(modelDefaults({
+    revision: "default-3", effective: noDefault,
+  }));
+  await settle();
+  const rebased = modelSelection("deep", "default-3");
+  (await previewDefault(rebased)).respond(modelReview(DEEP, "default-3"));
+  await settle();
+  button("Save model default").click();
+  await settle();
+  lastModelCall("identity.model_default.apply", rebased).respond({
+    identity: "alpha", revision: "default-4", reload: { type: "pending" }, restart_pending: false,
+  });
+  await settle();
+  const pending = modelDefaults({ revision: "default-4", configured: "deep", effective: noDefault, reload: { type: "pending" } });
+  lastModelCall("identity.model_default.get", { identity: "alpha" }).respond(pending);
+  await settle();
+  expect(active.textContent).toContain("Daemon reload pending.");
+  expect(active.textContent).toContain("No shared default configured");
+  expect(field.value).toBe("deep");
+  expect(button("Save model default").disabled).toBe(true);
+  button("Refresh model defaults").click();
+  lastModelCall("identity.model_default.get", { identity: "alpha" }).respond({ ...pending, reload: { type: "refused" } });
+  await settle();
+  expect(active.textContent).toContain("kept its previous policy");
+  expect(active.textContent).not.toContain("Shared preset (deep)");
+  expect(field.value).toBe("deep");
+});
+
+test("guards model defaults navigation and connection changes with an unreviewed choice", async () => {
+  await openModelDefaults();
+  const field = changeSelect(sharedPresetField(), "deep");
+  const preview = await previewDefault(modelSelection("deep"));
+  find<HTMLAnchorElement>('.toolbar a[href="#repositories"]').click();
+  expect(dialog().textContent).toContain("Discard");
+  expect(document.activeElement).toBe(button("Keep editing"));
+  button("Keep editing").click();
+  await settle();
+  expect(document.activeElement).toBe(field);
+  expect(window.location.hash).toBe("#repositories/model-defaults");
+  expect(field.value).toBe("deep");
+  expect(preview.init.signal?.aborted).toBe(false);
+  find<HTMLButtonElement>(".repositories .toolbar button").click();
+  button("Discard changes").click();
+  expect(preview.init.signal?.aborted).toBe(true);
+  connect("beta");
+  const fresh = modelDefaults({
+    identity: "beta", effective: { value: null, source: "the default" }, presets: [], fallbacks: {},
+  });
+  lastModelCall("identity.model_default.get", { identity: "beta" }).respond(fresh);
+  preview.respond(modelReview());
+  await settle();
+  expect(find('[aria-labelledby="model-preset-catalog"]').textContent).toContain("No presets are available");
+  expect(host.querySelector("#model-default-preview")).toBeNull();
+  expect(find(".repositories").textContent).not.toContain("fixture-deep");
+});
 
 test("keeps settings and preview scoped to the selected repository", async () => {
   const late = await openRepositories();

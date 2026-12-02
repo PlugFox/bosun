@@ -1,8 +1,41 @@
-import { For, Show } from "solid-js";
+import { For, Show, type Accessor } from "solid-js";
 import { CandidateDetails } from "./fallback-order";
-import type { RepoSettingsConfigured, RepoSettingsEdits, RepoSettingsEffective } from "./wire";
+import type { RepoSetting, RepoSettingsConfigured, RepoSettingsEdits, RepoSettingsEffective, RepoSettingsReload } from "./wire";
 
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+export const SETTINGS_TIMEOUT_MS = 10_000;
+
+export interface EditorState {
+  dirty: Accessor<boolean>;
+  saving: Accessor<boolean>;
+  focus: () => HTMLElement | undefined;
+}
+
+export interface Notice {
+  message: string;
+  error?: boolean;
+  needsRefresh?: boolean;
+}
+
+const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
+
+export function legacyPreset(setting: RepoSetting) {
+  return !!setting.value && setting.source.endsWith(" (no preset label)");
+}
+
+export function defaultPresetLabel(setting: RepoSetting) {
+  if (!setting.value) return "No shared default configured";
+  return legacyPreset(setting) ? `Legacy automatic preset (${setting.value})` : `Shared preset (${setting.value})`;
+}
+
+export function reloadMessage(reload: RepoSettingsReload) {
+  switch (reload.type) {
+    case "effective": return "Active in the daemon.";
+    case "pending": return "Daemon reload pending.";
+    case "refused": return "The daemon kept its previous policy after rejecting the reload.";
+    case "superseded": return "A newer configuration replaced this revision.";
+  }
+}
 
 export interface SettingsDraft {
   preset: string | null;
@@ -97,6 +130,22 @@ export function Policy(props: {
   configured?: RepoSettingsConfigured | null;
   effective: RepoSettingsEffective;
 }) {
+  const modelPolicy = () => {
+    const rule = props.configured;
+    if (!rule) return "Unavailable";
+    // Mutant (`mutant_follow_defaults_displays_override_as_inherited`): hide explicit repository choices.
+    if (TEST_MUTANT !== "mutant_follow_defaults_displays_override_as_inherited") {
+      if (rule.preset != null) return `Explicit repository preset (${rule.preset})`;
+      if (rule.model != null) return `Explicit repository model (${rule.model})`;
+    }
+    return "Inherited";
+  };
+  const activePolicy = () => {
+    const { preset, model } = props.effective;
+    if (preset.value && preset.source.includes(" (`repo.")) return `Repository preset (${preset.value})`;
+    if (!preset.value && model.value && model.source.startsWith("`repo.")) return `Repository model (${model.value})`;
+    return defaultPresetLabel(preset);
+  };
   // Keep configured absence distinct from an invalid or unreadable configuration.
   const configuredLabel = (value: string | number | boolean | null | undefined) => props.configured
     ? value == null ? "Inherited" : display(value)
@@ -110,9 +159,16 @@ export function Policy(props: {
 
   return (
     <dl class="repo-policy">
-      <PolicyValue label="Primary preset" configured={configuredLabel(props.configured?.preset)} effective={props.effective.preset} missing="None" />
+      <div>
+        <dt>Model policy</dt>
+        <dd>
+          <span class="repo-configured">Configured · {modelPolicy()}</span>
+          <p>{activePolicy()}</p>
+        </dd>
+      </div>
+      <PolicyValue label="Primary preset" effective={props.effective.preset} missing="None" />
       <PolicyValue label="Provider" effective={props.effective.provider} />
-      <PolicyValue label="Model" configured={configuredLabel(props.configured?.model)} effective={props.effective.model} />
+      <PolicyValue label="Model" effective={props.effective.model} />
       <PolicyValue label="Effort" configured={configuredLabel(props.configured?.effort)} effective={props.effective.effort} />
       <div>
         <dt>Fallback order</dt>

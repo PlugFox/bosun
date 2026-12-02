@@ -142,7 +142,17 @@ async fn identity_model_default_catalog_and_edits_are_scoped_and_authenticated()
         assert_eq!(b["presets"], json!([
             {"preset": "private-choice", "provider": "claude", "model": "private-model", "effort": null},
         ]));
-        assert_eq!(a.as_object().unwrap().len(), 7);
+        assert_eq!(a.as_object().unwrap().len(), 9);
+        assert_eq!(a["config_valid"], true);
+        assert_eq!(a["fallbacks"], json!({
+            "medium": [
+                {"preset": "small", "provider": "claude", "model": "haiku", "effort": null},
+                {"preset": "rapid", "provider": "claude", "model": "sonnet", "effort": null},
+            ],
+            "rapid": [],
+            "small": [],
+        }));
+        assert_eq!(b["fallbacks"], json!({"private-choice": []}));
         assert_eq!(a["effective"], json!({
             "value": "medium", "source": "`identity.a.preset.medium` (no preset label)"
         }));
@@ -150,6 +160,9 @@ async fn identity_model_default_catalog_and_edits_are_scoped_and_authenticated()
         assert!(a["configured"].is_null());
         assert!(b["configured"].is_null());
         let headers = browser(addr, token).await;
+        let preview = browser_rpc(addr, &headers, PROPOSE, selection(&a, "medium")).await;
+        // Explicitly choosing legacy medium changes the raw repository's resolved claim.
+        assert_eq!(preview["result"]["affected_repositories"], json!(["alpha"]));
         let foreign = format!("Host: {addr}\r\nOrigin: https://example.invalid\r\nAuthorization: Bearer {token}\r\n");
         let get = call(CATALOG, json!({"identity": "a"}));
         status(&post(addr, "/rpc", &auth(addr, "bad-token"), &get).await, 401);
@@ -214,9 +227,27 @@ async fn identity_model_default_refuses_a_stale_save_and_preview() {
 
 #[tokio::test]
 async fn identity_model_default_previews_saves_and_reports_watcher_state() {
-    let world = fixture().await;
+    let world = World::with_repos(
+        FIXTURE,
+        true,
+        &[
+            ("alpha", "a"),
+            ("beta", "b"),
+            ("follows", "a"),
+            ("pinned", "a"),
+        ],
+    )
+    .await;
     let path = world.config_path();
-    let initial = fs::read_to_string(&path).unwrap().replace(
+    let mut fixture: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+    fixture["repo"]["follows"]
+        .as_table_mut()
+        .unwrap()
+        .remove("model");
+    let pinned = fixture["repo"]["pinned"].as_table_mut().unwrap();
+    pinned.remove("model");
+    pinned["preset"] = toml_edit::value("rapid");
+    let initial = fixture.to_string().replace(
         "[identity.a]\n",
         "[identity.a]\ndefault_preset = 'medium'  # selection comment\n",
     );
@@ -229,6 +260,11 @@ async fn identity_model_default_previews_saves_and_reports_watcher_state() {
         let preview = browser_rpc(addr, &headers, PROPOSE, request.clone()).await;
         assert_eq!(preview["result"]["configured"], "small", "{preview}");
         assert_eq!(preview["result"]["revision"], read["revision"]);
+        assert_eq!(preview["result"]["affected_repositories"], json!(["follows"]));
+        assert_eq!(preview["result"]["candidate"], json!({
+            "preset": "small", "provider": "claude", "model": "haiku", "effort": null
+        }));
+        assert_eq!(preview["result"]["fallbacks"], json!([]));
         assert_eq!(preview["result"]["effective"], json!({
             "value": "small", "source": "`identity.a.preset.small` (`identity.a.default_preset`)"
         }));
@@ -245,8 +281,11 @@ async fn identity_model_default_previews_saves_and_reports_watcher_state() {
         assert_eq!(catalog(addr, token, "b").await["effective"]["value"], Value::Null);
 
         // An external binding change is pending, while the default still reloads live.
-        let changed = saved.replace("[identity.a]\n", "[identity.a]\ngithub_login = 'example'\n");
-        fs::write(&path, changed).unwrap();
+        let mut changed: toml_edit::DocumentMut = saved.parse().unwrap();
+        changed["identity"]["a"]["github_login"] = toml_edit::value("example");
+        // Once it has its own model, this queued repository can run under legacy policy too.
+        changed["repo"]["follows"]["model"] = toml_edit::value("opus");
+        fs::write(&path, changed.to_string()).unwrap();
         observed(&path, &reports).await;
         let read = catalog(addr, token, "a").await;
         assert_eq!(read["restart_pending"], true);
@@ -263,6 +302,7 @@ async fn identity_model_default_previews_saves_and_reports_watcher_state() {
         observed(&path, &reports).await;
         let read = catalog(addr, token, "a").await;
         assert_eq!(read["reload"]["type"], "refused");
+        assert_eq!(read["config_valid"], false);
         assert_eq!(read["effective"]["value"], "medium");
         let reply = browser_rpc(addr, &headers, CONFIRM, selection(&read, "small")).await;
         assert_eq!(reply["error"]["code"], code::REPO_SETTINGS_INVALID);

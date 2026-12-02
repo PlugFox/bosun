@@ -21,7 +21,7 @@
 //! `notify.channel.add`, `notify.channel.remove` and `notify.channel.test` take the operator
 //! token, as `control.pause` does ([`crate::control`]); without the current one a call is
 //! refused with [`crate::rpc::code::UNAUTHORIZED`] and changes nothing. `notify.channel.list`
-//! reads only and takes none.
+//! and `notify.channel.status` read only and take none.
 //!
 //! # Content
 //!
@@ -133,6 +133,32 @@ pub struct Channels {
     pub identity: String,
     /// Its live channels, by name.
     pub channels: Vec<ChannelView>,
+}
+
+/// Result of `notify.channel.status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotifyStatus {
+    pub identity: String,
+    /// Its live channels, by name. An empty list means no channel is configured.
+    pub channels: Vec<ChannelStatus>,
+}
+
+/// A live channel and its outbox summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChannelStatus {
+    pub name: String,
+    pub kind: String,
+    pub secret_present: bool,
+    pub pending: i64,
+    pub sent: i64,
+    pub dropped: i64,
+    /// Age in milliseconds of the oldest pending notice, if any.
+    pub oldest_pending_age_ms: Option<i64>,
+    /// Earliest stored retry deadline among pending notices, in Unix milliseconds.
+    pub next_retry_at_ms: Option<i64>,
+    /// Most recent recorded failure category: `rate_limited`, `transient`, `expired`,
+    /// or `terminal`. It can describe a retry on a notice that has since been sent.
+    pub last_failure: Option<String>,
 }
 
 /// Result of `notify.channel.add`.

@@ -31,6 +31,7 @@
 //! bosun notify add <name> --kind <kind> [--param key=value]... [--events <e>,...]
 //!                         [--min-gap <seconds>] --identity <name>   < secret
 //! bosun notify list [--identity <name>]
+//! bosun notify status --identity <name>
 //! bosun notify remove <name> --identity <name>
 //! bosun notify test <name> --identity <name>
 //! bosun hook claude --identity <name>   < hook payload

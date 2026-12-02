@@ -375,6 +375,7 @@ impl Drainer {
                 let failed = Write::NoticesFailed {
                     ids,
                     error,
+                    at_ms: at,
                     retry_at_ms,
                 };
                 self.mark(channel, memory, failed).await;

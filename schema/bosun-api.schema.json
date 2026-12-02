@@ -1873,6 +1873,64 @@
       ],
       "type": "object"
     },
+    "ChannelStatus": {
+      "description": "A live channel and its outbox summary.",
+      "properties": {
+        "dropped": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "last_failure": {
+          "description": "Most recent recorded failure category: `rate_limited`, `transient`, `expired`,\nor `terminal`. It can describe a retry on a notice that has since been sent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_retry_at_ms": {
+          "description": "Earliest stored retry deadline among pending notices, in Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "oldest_pending_age_ms": {
+          "description": "Age in milliseconds of the oldest pending notice, if any.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "secret_present": {
+          "type": "boolean"
+        },
+        "sent": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "secret_present",
+        "pending",
+        "sent",
+        "dropped"
+      ],
+      "type": "object"
+    },
     "ChannelTested": {
       "description": "Result of `notify.channel.test`. A send that failed is a result, not an API error.",
       "properties": {
@@ -5175,6 +5233,26 @@
         "credential",
         "item",
         "text"
+      ],
+      "type": "object"
+    },
+    "NotifyStatus": {
+      "description": "Result of `notify.channel.status`.",
+      "properties": {
+        "channels": {
+          "description": "Its live channels, by name. An empty list means no channel is configured.",
+          "items": {
+            "$ref": "#/$defs/ChannelStatus"
+          },
+          "type": "array"
+        },
+        "identity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "channels"
       ],
       "type": "object"
     },
@@ -9073,6 +9151,15 @@
       },
       "result": {
         "$ref": "#/$defs/ChannelRemoved"
+      }
+    },
+    "notify.channel.status": {
+      "description": "Summarizes the identity's live channels, credential presence and outbox delivery. Reads only and needs no operator token.",
+      "params": {
+        "$ref": "#/$defs/IdentityParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NotifyStatus"
       }
     },
     "notify.channel.test": {

@@ -88,6 +88,26 @@ pub struct ChannelRow {
     pub changed_ms: i64,
 }
 
+/// Stored outbox totals and timing for one live channel.
+#[derive(sqlx::FromRow)]
+#[allow(
+    missing_debug_implementations,
+    reason = "the stored diagnostic may be sensitive"
+)]
+pub struct ChannelOutbox {
+    pub name: String,
+    pub kind: String,
+    pub secret_entry: String,
+    pub pending: i64,
+    pub sent: i64,
+    pub dropped: i64,
+    pub oldest_pending_ms: Option<i64>,
+    pub next_retry_at_ms: Option<i64>,
+    /// Internal diagnostic text. Summaries must reduce it to a category before returning it.
+    pub last_error: Option<String>,
+    pub last_error_dropped_ms: Option<i64>,
+}
+
 /// Whether `name` is a channel name: `[a-z0-9-]{1,32}`.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
@@ -299,13 +319,15 @@ pub(crate) async fn failed(
     conn: &mut SqliteConnection,
     ids: &[i64],
     error: &str,
+    at_ms: i64,
     retry_at_ms: i64,
 ) -> Result<(), Error> {
     for id in ids {
         sqlx::query!(
-            "UPDATE notify_outbox SET tries = tries + 1, last_error = ?, retry_at_ms = ?
+            "UPDATE notify_outbox SET tries = tries + 1, last_error = ?, failed_ms = ?, retry_at_ms = ?
              WHERE id = ? AND sent_ms IS NULL AND dropped_ms IS NULL",
             error,
+            at_ms,
             retry_at_ms,
             id,
         )
@@ -337,6 +359,42 @@ pub(crate) async fn dropped(
 }
 
 impl Reader {
+    /// Outbox summaries for the identity's live channels, by name, in one SQLite snapshot.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn channel_outboxes(&self) -> Result<Vec<ChannelOutbox>, Error> {
+        let sql = "SELECT c.name, c.kind, c.secret_entry,
+                          count(o.id) FILTER (WHERE o.sent_ms IS NULL AND o.dropped_ms IS NULL)
+                              AS pending,
+                          count(o.sent_ms) AS sent, count(o.dropped_ms) AS dropped,
+                          min(o.created_ms) FILTER (WHERE o.sent_ms IS NULL AND o.dropped_ms IS NULL)
+                              AS oldest_pending_ms,
+                          min(o.retry_at_ms) FILTER (WHERE o.sent_ms IS NULL AND o.dropped_ms IS NULL)
+                              AS next_retry_at_ms,
+                          failure.last_error, failure.dropped_ms AS last_error_dropped_ms
+                   FROM notify_channel c
+                   LEFT JOIN notify_outbox o ON o.channel_id = c.id
+                   LEFT JOIN notify_outbox failure ON failure.id = (
+                       SELECT id FROM notify_outbox
+                        WHERE channel_id = c.id AND last_error IS NOT NULL
+                        ORDER BY coalesce(dropped_ms, failed_ms, created_ms) DESC, id DESC
+                        LIMIT 1
+                   )
+                   WHERE c.removed_ms IS NULL
+                   GROUP BY c.id, failure.id ORDER BY c.name";
+        // Mutant (`mutant_night_notify_cross_channel`): outbox totals span every channel.
+        let query = if bosun_mutant::mutant!("mutant_night_notify_cross_channel") {
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                sql.replace("o.channel_id = c.id", "TRUE"),
+            ))
+        } else {
+            sqlx::query_as(sql)
+        };
+        Ok(query.fetch_all(&self.pool).await?)
+    }
+
     /// The pending notices of the live channel `channel`, oldest first; none for a name no
     /// live channel has.
     ///

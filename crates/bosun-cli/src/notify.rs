@@ -5,6 +5,7 @@
 //! bosun notify add <name> --kind <kind> [--param key=value]... [--events <e>,<e>...]
 //!                         [--min-gap <seconds>] --identity <name>   < secret
 //! bosun notify list [--identity <name>]
+//! bosun notify status --identity <name>
 //! bosun notify remove <name> --identity <name>
 //! bosun notify test <name> --identity <name>
 //! ```
@@ -18,6 +19,8 @@
 //! - `list` shows each live channel, its kind, parameters, events, gap, credential-store entry
 //!   and whether the entry is present; never a secret. Without `--identity`, every identity of
 //!   the configuration, each in a section of its own.
+//! - `status` shows the live channels and their delivery counts for one identity. It reads
+//!   credential presence and outbox metadata without sending anything.
 //! - `remove` deletes the channel's credential-store entry and removes it.
 //! - `test` sends a test message on the channel now and says whether it was accepted.
 //!
@@ -40,13 +43,15 @@
 //! # JSON
 //!
 //! With `--format json` each command prints its method's result (`notify.channel.add`,
-//! `.list`, `.remove`, `.test`); `list` without `--identity` prints an object keyed by identity.
+//! `.list`, `.status`, `.remove`, `.test`); `list` without `--identity` prints an object keyed by identity.
 //! A test message that was not accepted exits 1, after the result is printed.
 
 use std::fmt::Write as _;
 use std::io::{BufRead, IsTerminal};
 
-use bosun_api::{ChannelAddParams, ChannelParams, ChannelView, Channels, IdentityParams, method};
+use bosun_api::{
+    ChannelAddParams, ChannelParams, ChannelView, Channels, IdentityParams, NotifyStatus, method,
+};
 use clap::{Args, Subcommand};
 
 use crate::control::connect_operator;
@@ -63,6 +68,9 @@ pub(crate) enum NotifyCommand {
     /// The identity's channels and whether each one's secret is present.
     #[command(after_help = crate::EXIT_CODES)]
     List,
+    /// Shows delivery status for one identity. Requires --identity.
+    #[command(after_help = crate::EXIT_CODES)]
+    Status,
     /// Removes a channel and deletes its secret from the credential store.
     #[command(after_help = crate::EXIT_CODES)]
     Remove(NameArgs),
@@ -169,6 +177,7 @@ pub(crate) async fn run(global: &Global, command: &NotifyCommand) -> Result<Stri
     match command {
         NotifyCommand::Add(args) => add(global, args).await,
         NotifyCommand::List => list(global).await,
+        NotifyCommand::Status => status(global).await,
         NotifyCommand::Remove(args) => {
             let identity = identity(global, "remove")?;
             let (mut client, operator) = connect_operator(global).await?;
@@ -273,6 +282,53 @@ async fn list(global: &Global) -> Result<String, Failure> {
     Ok(output(global, sections))
 }
 
+async fn status(global: &Global) -> Result<String, Failure> {
+    let identity = global
+        .identity
+        .clone()
+        .ok_or_else(|| Failure::new(exit::USAGE, "notify status requires --identity"))?;
+    let result = connect(global)
+        .await?
+        .call::<method::NotifyChannelStatus>(&IdentityParams { identity })
+        .await?;
+    Ok(match global.format {
+        Format::Json => json(&result),
+        _ => render_status(&result),
+    })
+}
+
+fn render_status(status: &NotifyStatus) -> String {
+    let mut out = crate::render::header(&status.identity);
+    if status.channels.is_empty() {
+        out.push_str("no channels configured\n");
+    }
+    for channel in &status.channels {
+        let secret = if channel.secret_present {
+            "present"
+        } else {
+            "missing"
+        };
+        let age = channel
+            .oldest_pending_age_ms
+            .map(|ms| crate::time::span(ms.unsigned_abs()));
+        let retry = channel.next_retry_at_ms.map(crate::time::format);
+        let _ = writeln!(
+            out,
+            "{} ({}) | secret {secret} | pending {}, sent {}, dropped {} | \
+             oldest pending {} | next retry {} | last failure {}",
+            channel.name,
+            channel.kind,
+            channel.pending,
+            channel.sent,
+            channel.dropped,
+            age.as_deref().unwrap_or("none"),
+            retry.as_deref().unwrap_or("none"),
+            channel.last_failure.as_deref().unwrap_or("none"),
+        );
+    }
+    out
+}
+
 /// One identity's channels as text.
 fn render(channels: &Channels, out: &mut String) {
     out.push_str(&crate::render::header(&channels.identity));
@@ -311,13 +367,120 @@ fn channel(view: &ChannelView, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
+    use bosun_client::framing;
     use clap::Parser;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
     use super::*;
     use crate::{Cli, Command};
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("bosun").chain(args.iter().copied()))
+    }
+
+    async fn serve_status(stream: impl AsyncRead + AsyncWrite + Unpin, result: &Value) {
+        let (read, mut write) = tokio::io::split(stream);
+        let mut read = BufReader::new(read);
+        let hello = json!({
+            "api_version": bosun_api::API_VERSION, "daemon_version": "test", "pid": 1,
+        });
+        for (method, result) in [("hello", &hello), ("notify.channel.status", result)] {
+            let line = framing::read_line(&mut read).await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], method);
+            if method == "notify.channel.status" {
+                assert_eq!(request["params"], json!({"identity": "work"}));
+            }
+            framing::write_message(
+                &mut write,
+                &json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(framing::read_line(&mut read).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn notify_status_reads_one_identity_and_formats_the_summary() {
+        let missing = parse(&["notify", "status"]).unwrap();
+        assert_eq!(
+            run(&missing.global, &NotifyCommand::Status)
+                .await
+                .unwrap_err()
+                .code,
+            exit::USAGE
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = if cfg!(windows) {
+            format!(
+                "bosun-cli-notify-status-{}-{}",
+                std::process::id(),
+                dir.path().file_name().unwrap().to_string_lossy()
+            )
+        } else {
+            dir.path().join("status.sock").display().to_string()
+        };
+        let result = json!({
+            "identity": "work",
+            "channels": [{
+                "name": "ops", "kind": "telegram", "secret_present": false,
+                "pending": 1, "sent": 2, "dropped": 3,
+                "oldest_pending_age_ms": 60_000, "next_retry_at_ms": 1_000,
+                "last_failure": "rate_limited"
+            }]
+        });
+        for format in ["text", "json"] {
+            let cli = parse(&[
+                "notify",
+                "status",
+                "--identity",
+                "work",
+                "--endpoint",
+                &endpoint,
+                "--format",
+                format,
+            ])
+            .unwrap();
+            let Command::Notify(command @ NotifyCommand::Status) = &cli.command else {
+                panic!("{cli:?}");
+            };
+            #[cfg(windows)]
+            let pipe = tokio::net::windows::named_pipe::ServerOptions::new()
+                .create(bosun_client::Endpoint::new(&endpoint).path())
+                .unwrap();
+            #[cfg(unix)]
+            let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+            let server = async {
+                #[cfg(windows)]
+                {
+                    pipe.connect().await.unwrap();
+                    serve_status(pipe, &result).await;
+                }
+                #[cfg(unix)]
+                {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    serve_status(stream, &result).await;
+                    std::fs::remove_file(&endpoint).unwrap();
+                }
+            };
+            let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(run(&cli.global, command), server)
+            })
+            .await
+            .unwrap();
+            let output = output.unwrap();
+            if format == "json" {
+                assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), result);
+            } else {
+                assert!(output.contains(
+                    "ops (telegram) | secret missing | pending 1, sent 2, dropped 3 | \
+                     oldest pending 0:01:00 | next retry 1970-01-01T00:00:01Z | last failure rate_limited"
+                ));
+            }
+        }
     }
 
     /// #9: the secret has no argument or option (`mutant_cli_notify_secret_argument` adds

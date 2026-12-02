@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE notify_outbox SET tries = tries + 1, last_error = ?, failed_ms = ?, retry_at_ms = ?\n             WHERE id = ? AND sent_ms IS NULL AND dropped_ms IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "87d516ec0c051f305178063df4d97b5191441d7073bf05065516b3b277f19190"
+}

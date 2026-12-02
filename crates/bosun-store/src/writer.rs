@@ -303,6 +303,7 @@ pub enum Write {
     NoticesFailed {
         ids: Vec<i64>,
         error: String,
+        at_ms: i64,
         retry_at_ms: i64,
     },
     /// `ids` are never to be sent: too old, refused for good, or their channel unbuildable.
@@ -799,8 +800,9 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::NoticesFailed {
             ids,
             error,
+            at_ms,
             retry_at_ms,
-        } => notify::failed(conn, &ids, &error, retry_at_ms).await,
+        } => notify::failed(conn, &ids, &error, at_ms, retry_at_ms).await,
         Write::NoticesDropped { ids, why, at_ms } => notify::dropped(conn, &ids, &why, at_ms).await,
         Write::ProposalOpened(new) => proposal::open(conn, &new).await,
         Write::ProposalSeen { key, at_ms } => proposal::seen(conn, &key, at_ms).await,

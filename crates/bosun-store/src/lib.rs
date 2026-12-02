@@ -79,7 +79,9 @@ pub use error::Error;
 pub use heat::{ERROR_CAP as HEAT_ERROR_CAP, HeatEvaluationRow};
 pub use limit::{KIND_CAP as LIMIT_KIND_CAP, LimitWindow, Spend, WindowSource};
 pub use link::{CommitLink, Link, LinkedSession};
-pub use notify::{ChannelRow, NewChannel, NewNotice, NoticeRow, valid_name as valid_channel_name};
+pub use notify::{
+    ChannelOutbox, ChannelRow, NewChannel, NewNotice, NoticeRow, valid_name as valid_channel_name,
+};
 pub use proposal::{Guard, NewProposal, ProposalRow, ProposalStep};
 pub use read::{Bill, By, Group, Reader, RepoRow};
 pub use report::{CheckRow, ToolRow, UsageRow, VersionHealth, WindowSums};

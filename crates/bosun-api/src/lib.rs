@@ -80,6 +80,7 @@
 //! | `doctor.probe` | [`IdentityParams`] | [`ProbeResult`] |
 //! | `notify.channel.add` | [`ChannelAddParams`] | [`ChannelAdded`] |
 //! | `notify.channel.list` | [`IdentityParams`] | [`Channels`] |
+//! | `notify.channel.status` | [`IdentityParams`] | [`NotifyStatus`] |
 //! | `notify.channel.remove` | [`ChannelParams`] | [`ChannelRemoved`] |
 //! | `notify.channel.test` | [`ChannelParams`] | [`ChannelTested`] |
 //! | `notify.hook` | [`HookParams`] | [`HookAnswer`] |
@@ -161,8 +162,8 @@ pub use lease::{
     WorktreeView,
 };
 pub use notify::{
-    ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelTested, ChannelView,
-    Channels, HookAnswer, HookParams,
+    ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelStatus, ChannelTested,
+    ChannelView, Channels, HookAnswer, HookParams, NotifyStatus,
 };
 pub use pace::{Pace, PaceParams, PaceReference};
 pub use queue::{
@@ -674,6 +675,14 @@ pub mod method {
          whether the entry is present, never the secret. Needs no operator token."
     );
     method!(
+        NotifyChannelStatus,
+        "notify.channel.status",
+        crate::IdentityParams,
+        crate::NotifyStatus,
+        "Summarizes the identity's live channels, credential presence and outbox delivery. \
+         Reads only and needs no operator token."
+    );
+    method!(
         NotifyChannelRemove,
         "notify.channel.remove",
         crate::ChannelParams,
@@ -757,6 +766,7 @@ pub const METHODS: &[&str] = &[
     method::DoctorProbe::NAME,
     method::NotifyChannelAdd::NAME,
     method::NotifyChannelList::NAME,
+    method::NotifyChannelStatus::NAME,
     method::NotifyChannelRemove::NAME,
     method::NotifyChannelTest::NAME,
     method::NotifyHook::NAME,
@@ -1128,6 +1138,7 @@ pub fn schema() -> Value {
     add_method::<method::DoctorProbe>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelAdd>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelList>(&mut generator, &mut methods);
+    add_method::<method::NotifyChannelStatus>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelRemove>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelTest>(&mut generator, &mut methods);
     add_method::<method::NotifyHook>(&mut generator, &mut methods);

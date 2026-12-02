@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use bosun_api::rpc::code;
 use bosun_config::SystemProbe;
+use bosun_store::{NewNotice, Write};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -218,6 +219,177 @@ fn names(list: &Value) -> Vec<&str> {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect()
+}
+
+fn status_notice(key: &str, event: &str, at_ms: i64) -> Write {
+    Write::NoticeQueued(NewNotice {
+        key: key.to_owned(),
+        event: event.to_owned(),
+        repo: "synthetic-repo".to_owned(),
+        item: Some(SECRET.to_owned()),
+        facts: [("reason".to_owned(), SECRET.to_owned())].into(),
+        at_ms,
+    })
+}
+
+fn delivery_counts(channel: &Value) -> [i64; 3] {
+    ["pending", "sent", "dropped"].map(|field| channel[field].as_i64().unwrap())
+}
+
+/// Both identities can have an `ops`. Each channel only sees its own configuration and rows
+/// (mutant `mutant_night_notify_cross_channel` counts the other channel's rows too).
+#[tokio::test]
+async fn notify_status_is_scoped_to_the_channel() {
+    const OPS: &str = "notify-status-a-ops";
+    const SPARE: &str = "notify-status-a-spare";
+    const OTHER: &str = "notify-status-b-ops";
+    const METHOD: &str = "notify.channel.status";
+    let world = World::new().await;
+    let a = &world.state.identities["a"];
+    let b = &world.state.identities["b"];
+    a.notify.stop().await;
+    b.notify.stop().await;
+    world.add("a", "ops", OPS, SECRET).await;
+    assert_eq!(
+        world.ok(METHOD, json!({"identity": "b"})).await,
+        json!({"identity": "b", "channels": []})
+    );
+    world.add("b", "ops", OTHER, SECRET).await;
+    b.notify
+        .secrets()
+        .delete(&world.entry("b", "ops").await)
+        .unwrap();
+    let mut spare = add_params("a", "spare", SPARE, SECRET);
+    spare["events"] = json!(["ready_drained"]);
+    world.ok("notify.channel.add", spare).await;
+
+    let now = crate::executor::now_ms();
+    let oldest = now - 60_000;
+    let retry = now + 60_000;
+    let writer = a.store.writer();
+    writer
+        .write(vec![
+            status_notice("retry", "needs_you", oldest),
+            status_notice("delivered", "needs_you", now - 3_000),
+            status_notice("dropped", "needs_you", now - 2_000),
+            status_notice("waiting", "ready_drained", now),
+        ])
+        .await
+        .unwrap();
+    let rows = a.store.reader().pending_notices("ops").await.unwrap();
+    writer
+        .write(vec![
+            Write::NoticesFailed {
+                ids: vec![rows[0].id],
+                error: "POST https://example.invalid/bot<redacted>/sendMessage: 429 wait".into(),
+                at_ms: now,
+                retry_at_ms: retry,
+            },
+            Write::NoticesSent {
+                ids: vec![rows[1].id],
+                at_ms: now,
+            },
+            Write::NoticesDropped {
+                ids: vec![rows[2].id],
+                why: "refused: synthetic terminal failure".into(),
+                at_ms: now - 1_000,
+            },
+        ])
+        .await
+        .unwrap();
+    let writer = b.store.writer();
+    writer
+        .write(vec![
+            status_notice("other-dropped", "needs_you", now - 2_000),
+            status_notice("other-pending", "needs_you", now),
+        ])
+        .await
+        .unwrap();
+    let rows = b.store.reader().pending_notices("ops").await.unwrap();
+    writer
+        .write(vec![Write::NoticesDropped {
+            ids: vec![rows[0].id],
+            why: "refused: synthetic terminal failure".into(),
+            at_ms: now,
+        }])
+        .await
+        .unwrap();
+
+    let summary = world.ok(METHOD, json!({"identity": "a"})).await;
+    assert_eq!(summary["identity"], "a");
+    assert_eq!(names(&summary), ["ops", "spare"]);
+    let ops = &summary["channels"][0];
+    assert_eq!(ops["kind"], "fake");
+    assert_eq!(ops["secret_present"], true);
+    assert_eq!(delivery_counts(ops), [1, 1, 1], "{summary}");
+    assert_eq!(ops["next_retry_at_ms"], retry);
+    assert_eq!(ops["last_failure"], "rate_limited");
+    let age = ops["oldest_pending_age_ms"].as_i64().unwrap();
+    assert!((60_000..=crate::executor::now_ms() - oldest).contains(&age));
+    let spare = &summary["channels"][1];
+    assert_eq!(delivery_counts(spare), [1, 0, 0]);
+    assert_eq!(spare["next_retry_at_ms"], Value::Null);
+    assert_eq!(spare["last_failure"], Value::Null);
+
+    let summary = world.ok(METHOD, json!({"identity": "b"})).await;
+    assert_eq!(summary["identity"], "b");
+    assert_eq!(names(&summary), ["ops"]);
+    let ops = &summary["channels"][0];
+    assert_eq!(ops["secret_present"], false);
+    assert_eq!(delivery_counts(ops), [1, 0, 1]);
+    assert_eq!(ops["next_retry_at_ms"], Value::Null);
+    assert_eq!(ops["last_failure"], "terminal");
+    for sink in [OPS, SPARE, OTHER] {
+        assert_eq!(bosun_notify::fake::sends(sink), 0);
+    }
+    world.close().await;
+}
+
+/// A failed fake send puts a synthetic secret in the stored diagnostic. Status leaves the
+/// outbox alone and only returns a category (mutant `mutant_night_notify_raw_error`).
+#[tokio::test]
+async fn notify_status_does_not_return_raw_failure() {
+    let world = World::new().await;
+    let a = &world.state.identities["a"];
+    let mut channel = add_params("a", "ops", SECRET, SECRET);
+    channel["params"]["fail"] = json!("1");
+    channel["params"]["retry_after_ms"] = json!("600000");
+    world.ok("notify.channel.add", channel).await;
+    a.store
+        .writer()
+        .write(vec![status_notice(
+            "leak-fixture",
+            "needs_you",
+            crate::executor::now_ms(),
+        )])
+        .await
+        .unwrap();
+
+    let pending = || a.store.reader().pending_notices("ops");
+    let before = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let rows = pending().await.unwrap();
+            if rows.iter().any(|row| row.last_error.is_some()) {
+                break rows;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(before[0].last_error.as_deref().unwrap().contains(SECRET));
+    assert_eq!(bosun_notify::fake::sends(SECRET), 1);
+
+    let status = world
+        .ok("notify.channel.status", json!({"identity": "a"}))
+        .await;
+    let text = status.to_string();
+    assert!(!text.contains(SECRET), "status leaked the synthetic secret");
+    assert!(!text.contains("notify/a/") && !text.contains("leak-fixture"));
+    assert_eq!(status["channels"][0]["last_failure"], "transient");
+    assert_eq!(bosun_notify::fake::sends(SECRET), 1);
+    assert_eq!(pending().await.unwrap(), before);
+    world.close().await;
 }
 
 /// Whether `haystack` contains `needle`, as bytes.

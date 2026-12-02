@@ -49,8 +49,8 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use bosun_api::notify::EVENTS;
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    ChannelAdded, ChannelRemoved, ChannelTested, ChannelView, Channels, HookAnswer, HookParams,
-    Method, method,
+    ChannelAdded, ChannelRemoved, ChannelStatus, ChannelTested, ChannelView, Channels, HookAnswer,
+    HookParams, Method, NotifyStatus, method,
 };
 use bosun_notify::interactive::{self, Hook, Outcome, Turn};
 use bosun_notify::secret::Secrets;
@@ -538,6 +538,70 @@ async fn list(served: &Served) -> Result<Vec<ChannelView>, ErrorObject> {
     Ok(views)
 }
 
+/// The category of a stored outbox failure. Senders format HTTP errors as `POST <url>: <status>`
+/// followed by an optional description. Only the status token is used here.
+fn failure_category(error: &str, dropped: bool) -> &'static str {
+    if dropped {
+        if error == "older than the maximum age of a notice" {
+            "expired"
+        } else {
+            "terminal"
+        }
+    } else if error
+        .strip_prefix("POST ")
+        .and_then(|request| request.split_once(": "))
+        .and_then(|(_, response)| response.split_ascii_whitespace().next())
+        == Some("429")
+    {
+        "rate_limited"
+    } else {
+        "transient"
+    }
+}
+
+async fn status(served: &Served) -> Result<NotifyStatus, ErrorObject> {
+    let rows = served
+        .store
+        .reader()
+        .channel_outboxes()
+        .await
+        .map_err(|_| failed("notification outbox status could not be read"))?;
+    let now = now_ms();
+    let mut channels = Vec::with_capacity(rows.len());
+    for row in rows {
+        let secret_present = served
+            .notify
+            .present(row.secret_entry)
+            .await
+            .map_err(|_| failed("notification credential presence could not be read"))?;
+        // Mutant (`mutant_night_notify_raw_error`): the stored diagnostic reaches the caller.
+        let last_failure = if bosun_mutant::mutant!("mutant_night_notify_raw_error") {
+            row.last_error
+        } else {
+            row.last_error.as_deref().map(|error| {
+                failure_category(error, row.last_error_dropped_ms.is_some()).to_owned()
+            })
+        };
+        channels.push(ChannelStatus {
+            name: row.name,
+            kind: row.kind,
+            secret_present,
+            pending: row.pending,
+            sent: row.sent,
+            dropped: row.dropped,
+            oldest_pending_age_ms: row
+                .oldest_pending_ms
+                .map(|oldest| now.saturating_sub(oldest).max(0)),
+            next_retry_at_ms: row.next_retry_at_ms,
+            last_failure,
+        });
+    }
+    Ok(NotifyStatus {
+        identity: served.name.clone(),
+        channels,
+    })
+}
+
 /// Checks the events of a new channel: at least one, each known, none twice.
 fn check_events(events: &[String]) -> Result<(), ErrorObject> {
     if events.is_empty() {
@@ -665,6 +729,12 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                     identity: served.name.clone(),
                     channels,
                 })
+            })
+            .await
+        }
+        method::NotifyChannelStatus::NAME => {
+            call::<method::NotifyChannelStatus, _, _>(p, |p| async move {
+                status(state.identity(&p.identity)?).await
             })
             .await
         }

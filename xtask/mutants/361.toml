@@ -1,0 +1,12 @@
+# #361, notification status isolation and redaction.
+[[mutant]]
+name = "mutant_night_notify_cross_channel"
+breaks = "notification status counts outbox rows from other channels"
+package = "bosund"
+test = "notify_tests::notify_status_is_scoped_to_the_channel"
+
+[[mutant]]
+name = "mutant_night_notify_raw_error"
+breaks = "notification status returns the stored provider error verbatim"
+package = "bosund"
+test = "notify_tests::notify_status_does_not_return_raw_failure"

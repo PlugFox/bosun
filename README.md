@@ -196,6 +196,40 @@ The runner starts a separate `bosun-mcp --item …` server for each agent sessio
 authenticates with `agent.hello` using its session credential and exposes the session's
 reporting tools and, when configured, `commit`.
 
+## Notification setup and delivery status
+
+Add a Telegram channel for one identity. Pass its bot token as one line on standard input.
+The daemon stores it in the OS credential store.
+
+```powershell
+Get-Content .\telegram-token.txt | bosun notify add ops --kind telegram --param chat=-1001234567890 --identity work
+```
+
+In a POSIX shell, use `bosun notify add ops --kind telegram --param chat=-1001234567890 --identity work < telegram-token.txt`.
+Use your channel's chat ID and your token source in place of the examples.
+
+```text
+bosun notify status --identity work
+bosun notify test ops --identity work
+```
+
+`status` reads the configured channels and their outbox, with no delivery attempt. It also
+supports `--format json`. Use `test` when you intend to send a test message immediately and
+check whether the provider accepts it. This test message is outside the outbox.
+
+- `no channels configured` means the identity has no live channel.
+- `secret missing` means the channel exists and its credential-store entry is absent. Remove
+  the channel with `bosun notify remove ops --identity work` and add it again via stdin.
+  Removing a channel drops its pending notices.
+- `pending` counts notices still in the queue. The oldest pending age shows how long the
+  oldest has been queued. `next retry` shows the earliest stored retry deadline in UTC when
+  pending notices have a retry scheduled. `rate_limited` records a provider rate limit.
+- `sent` counts notices delivered through the outbox. `dropped` counts notices whose delivery
+  ended. A `terminal` failure will receive no retry for that notice, and an `expired` notice
+  aged out of the queue. The last failure is historical and can remain after a retry succeeds.
+  Older retry records without a failure timestamp use the notice's queue time when comparing
+  failures.
+
 ## Stages
 
 | Stage | Delivers | Issue |

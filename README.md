@@ -158,20 +158,31 @@ exact-values table below the chart.
 
 #### Windows packaged smoke
 
-Build the Vite assets as above, then build the three executables and pass their paths explicitly.
+Build the Vite assets as above, then build the three release executables and pass their paths
+explicitly. The smoke uses Node's built-in SQLite module to seed synthetic history.
 
 ```powershell
-cargo build -p bosund --features web -p bosun-cli -p bosun-mcp
-pwsh -NoProfile -File scripts/board-smoke.ps1 -BosundPath target/debug/bosund.exe `
-  -BosunPath target/debug/bosun.exe -McpPath target/debug/bosun-mcp.exe
+cargo build --release -p bosund --features web -p bosun-cli -p bosun-mcp
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/board-smoke.ps1 `
+  -BosundPath target/release/bosund.exe -BosunPath target/release/bosun.exe `
+  -McpPath target/release/bosun-mcp.exe
 ```
 
 The smoke uses a disposable repository, two temporary identity databases, an isolated named pipe
-and an OS-selected loopback port. It requires the packaged HTML, JavaScript and CSS and exercises
-board reads and writes over HTTP, the named-pipe CLI and MCP stdio. It stops its own processes and
-deletes the fixture before exiting. Run `pwsh -NoProfile -File scripts/board-smoke.ps1 -SelfTest`
-for the shell and mismatched-card fixtures. `cargo xtask web` runs `web/tests/board.test.tsx` for the
-DOM behaviors.
+and an OS-selected loopback port. It compares the served HTML, JavaScript and CSS byte for byte
+with `target/web/dist` (or `-WebDist`). It checks guarded placement, 276 Done cards across page
+boundaries, report totals against the named-pipe CLI, settings preview and save, cleanup refusal,
+and MCP stdio. It stops its own processes and deletes the fixture before exiting. Run
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/board-smoke.ps1 -SelfTest`
+for the shell and mismatched-card fixtures. `cargo xtask web` runs the DOM tests.
+
+To automate Chromium at 1440×900 and 390×844, add `-BrowserPath <chrome.exe>` and
+`-EvidenceDirectory target/board-smoke-evidence`. The runner creates a fresh profile and plays
+mouse, touch and keyboard gestures through DevTools. If the Windows sandbox cannot pin an
+ancestor of the system temp directory, set both `TMP` and `TEMP` to a writable workspace directory
+before running the smoke to exercise refusal with an inventory-issued cleanup ID.
+In an already isolated CI environment that cannot start Chromium's nested sandbox, set
+`BOSUN_BOARD_SMOKE_CHROMIUM_NO_SANDBOX=1` for the synthetic browser run.
 
 For a manual viewport check, add `-ViewportSeconds 120` to the packaged smoke. Open the printed
 loopback URL and enter identity `primary` and the web token from the temporary file whose path the

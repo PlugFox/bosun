@@ -1,0 +1,6 @@
+[[mutant]]
+name = "mutant_run_board_smoke_skips_mcp_card"
+breaks = "The packaged board smoke omits the MCP card detail read and comparison"
+package = "xtask"
+test = "board_smoke::smoke_fixtures_reject_the_stub_and_mismatched_cards"
+platform = "windows"

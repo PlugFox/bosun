@@ -20,6 +20,8 @@ fn smoke_fixtures_reject_the_stub_and_mismatched_cards() {
         command.args(["-FixtureMutant", "AcceptEmptyShell"]);
     } else if bosun_mutant::mutant!("mutant_board_smoke_skips_board_comparison") {
         command.args(["-FixtureMutant", "SkipBoardComparison"]);
+    } else if bosun_mutant::mutant!("mutant_run_board_smoke_skips_mcp_card") {
+        command.args(["-FixtureMutant", "SkipMcpCard"]);
     }
     let output = command.output().expect("run the board smoke fixtures");
     assert!(

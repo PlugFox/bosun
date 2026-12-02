@@ -4,20 +4,24 @@ param(
     [Parameter(ParameterSetName = 'Packaged')][string]$BosundPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$BosunPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$McpPath,
+    [Parameter(ParameterSetName = 'Packaged')][string]$WebDist,
+    [Parameter(ParameterSetName = 'Packaged')][string]$BrowserPath,
+    [Parameter(ParameterSetName = 'Packaged')][string]$EvidenceDirectory,
     [Parameter(ParameterSetName = 'Packaged')][ValidateRange(0, 180)][int]$ViewportSeconds = 0,
     [Parameter(Mandatory, ParameterSetName = 'Fixtures')][switch]$SelfTest,
     [Parameter(ParameterSetName = 'Fixtures', DontShow)]
-    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison')][string]$FixtureMutant
+    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard')][string]$FixtureMutant
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if (-not $WebDist) { $WebDist = Join-Path $PSScriptRoot '../target/web/dist' }
 
 function Assert-Smoke($Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
 }
 
-function Assert-PackagedAssets([scriptblock]$GetAsset) {
+function Assert-PackagedAssets([scriptblock]$GetAsset, [string]$Dist) {
     $shell = & $GetAsset '/'
     Assert-Smoke ($shell.Status -eq 200 -and $shell.Type -ceq 'text/html') 'Board root did not serve HTML.'
     $references = [regex]::Matches($shell.Body, '<(?:script|link)\b[^>]*?\s(?:src|href)\s*=\s*["'']([^"'']+)["'']')
@@ -27,6 +31,7 @@ function Assert-PackagedAssets([scriptblock]$GetAsset) {
     if ($FixtureMutant -eq 'AcceptEmptyShell' -and $paths.Count -eq 0) { return }
     Assert-Smoke (($paths -cmatch '\.m?js$') -and ($paths -cmatch '\.css$')) `
         'Board HTML is a stub or incomplete bundle. Build the Vite assets and rebuild bosund with --features web.'
+    if ($Dist) { Assert-DistAsset $shell (Join-Path $Dist 'index.html') }
     foreach ($path in $paths) {
         Assert-Smoke ($path -cmatch '^/assets/[A-Za-z0-9_-]+-[A-Za-z0-9_-]+\.(?:m?js|css)$') `
             'Board HTML references a file outside the packaged Vite assets.'
@@ -34,7 +39,14 @@ function Assert-PackagedAssets([scriptblock]$GetAsset) {
         $mime = if ($path.EndsWith('.css')) { 'text/css' } else { 'text/javascript' }
         Assert-Smoke ($asset.Status -eq 200 -and $asset.Type -ceq $mime -and
             -not [string]::IsNullOrWhiteSpace($asset.Body)) "Packaged asset $path is missing, empty or has the wrong content type."
+        if ($Dist) { Assert-DistAsset $asset (Join-Path $Dist $path.TrimStart('/')) }
     }
+}
+
+function Assert-DistAsset($Asset, [string]$File) {
+    $hash = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash
+    Assert-Smoke ($Asset.Hash -ceq $hash) "Served bytes differ from the tested dist for $([IO.Path]::GetFileName($File))."
+    Write-Host "Packaged $([IO.Path]::GetFileName($File)) SHA256 $hash"
 }
 
 function Assert-BoardState([object[]]$Expected, [object[]]$Actual, [string]$Source, [switch]$Detail) {
@@ -49,6 +61,13 @@ function Assert-BoardState([object[]]$Expected, [object[]]$Actual, [string]$Sour
                 "$Source card $($Expected[$i].card) differs from the browser in $field."
         }
     }
+}
+
+function Assert-McpCard($Expected, [scriptblock]$ShowCard) {
+    # Mutant (mutant_run_board_smoke_skips_mcp_card): omit the MCP detail read and comparison.
+    if ($FixtureMutant -eq 'SkipMcpCard') { return }
+    $actual = & $ShowCard $Expected.card
+    Assert-BoardState @($Expected) @($actual) 'MCP show' -Detail
 }
 
 function Assert-FixtureFails([scriptblock]$Check, [string]$Message) {
@@ -86,11 +105,13 @@ function Test-Fixtures {
     Assert-FixtureFails { Assert-BoardState @($browser) @($mcp) 'MCP' } 'MCP card 7 differs from the browser in card'
     $mcp.card = 7
     $mcp.body = 'Old body.'
-    Assert-FixtureFails { Assert-BoardState @($browser) @($mcp) 'MCP' -Detail } 'MCP card 7 differs from the browser in body'
+    Assert-FixtureFails { Assert-McpCard $browser { $mcp } } 'MCP show card 7 differs from the browser in body'
+    $mcp.body = $browser.body
+    Assert-McpCard $browser { param($Card) Assert-Smoke ($Card -eq 7) 'MCP requested the wrong ID.'; $mcp }
     Write-Host 'Board smoke fixtures passed.'
 }
 
-function Start-SmokeProcess([string]$File, [string[]]$Arguments, $Fixture, [string]$Directory = $Fixture.Root) {
+function Start-SmokeProcess([string]$File, [string[]]$Arguments, $Fixture, [string]$Directory = $Fixture.Root, [switch]$Browser) {
     $start = [Diagnostics.ProcessStartInfo]::new($File)
     $start.WorkingDirectory = $Directory
     $start.UseShellExecute = $false
@@ -105,6 +126,13 @@ function Start-SmokeProcess([string]$File, [string[]]$Arguments, $Fixture, [stri
         $start.Arguments = ($Arguments | ForEach-Object { '"' + ($_ -replace '(\\*)("|$)', '$1$1$2' -replace '"', '\"') + '"' }) -join ' '
     }
     # Keep the child processes independent of the caller's accounts and tool configuration.
+    if ($Browser) {
+        # Chromium needs the Windows environment to launch its sandboxes. Its profile and
+        # cache are bound to the disposable --user-data-dir in the driver.
+        $start.EnvironmentVariables['TEMP'] = $Fixture.Root
+        $start.EnvironmentVariables['TMP'] = $Fixture.Root
+        return [Diagnostics.Process]::Start($start)
+    }
     $start.EnvironmentVariables.Clear()
     foreach ($name in @('SystemRoot', 'SystemDrive', 'WINDIR', 'ComSpec', 'PATHEXT', 'USERNAME')) {
         $value = [Environment]::GetEnvironmentVariable($name)
@@ -117,6 +145,7 @@ function Start-SmokeProcess([string]$File, [string[]]$Arguments, $Fixture, [stri
     $start.EnvironmentVariables['GIT_CONFIG_NOSYSTEM'] = '1'
     $start.EnvironmentVariables['GIT_CONFIG_GLOBAL'] = 'NUL'
     $start.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+    $start.EnvironmentVariables['BOSUN_ENDPOINT'] = $Fixture.Endpoint
     $start.EnvironmentVariables['BOSUN_OPERATOR_FILE'] = $Fixture.Operator
     [Diagnostics.Process]::Start($start)
 }
@@ -133,15 +162,15 @@ function Stop-SmokeProcess([Diagnostics.Process]$Process) {
     }
 }
 
-function Invoke-SmokeCommand($File, $Arguments, $Fixture, $Directory = $Fixture.Root) {
-    $process = Start-SmokeProcess $File $Arguments $Fixture $Directory
+function Invoke-SmokeCommand($File, $Arguments, $Fixture, $Directory = $Fixture.Root, [int]$Timeout = 10000, [switch]$Browser) {
+    $process = Start-SmokeProcess $File $Arguments $Fixture $Directory -Browser:$Browser
     try {
         $process.StandardInput.Close()
         $stdout = $process.StandardOutput.ReadToEndAsync()
-        $null = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $stderr = $process.StandardError.ReadToEndAsync()
         $name = [IO.Path]::GetFileName($File)
-        Assert-Smoke ($process.WaitForExit(10000) -and $stdout.Wait(1000)) "$name timed out."
-        Assert-Smoke ($process.ExitCode -eq 0) "$name failed with exit code $($process.ExitCode)."
+        Assert-Smoke ($process.WaitForExit($Timeout) -and $stdout.Wait(1000) -and $stderr.Wait(1000)) "$name timed out."
+        Assert-Smoke ($process.ExitCode -eq 0) "$name failed with exit code $($process.ExitCode). $($stderr.Result)"
         $stdout.Result
     } finally {
         Stop-SmokeProcess $process
@@ -176,22 +205,28 @@ function Get-RpcResult($Reply, [string]$Operation) {
     ,$Reply.result
 }
 
-function Invoke-BoardHttp($Web, [string]$Path, [string]$Json) {
+function Invoke-BoardHttp($Web, [string]$Path, [string]$Json, [string]$Origin = $Web.Origin, [switch]$NoCookie) {
     $method = if ($Json) { [Net.Http.HttpMethod]::Post } else { [Net.Http.HttpMethod]::Get }
     $request = [Net.Http.HttpRequestMessage]::new($method, "$($Web.Origin)$Path")
     try {
         if ($Json) {
             $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $Web.Token)
-            $request.Headers.Add('Origin', $Web.Origin)
+            $request.Headers.Add('Origin', $Origin)
+            if ($Path -eq '/rpc' -and $Web.Cookie -and -not $NoCookie) { $request.Headers.Add('Cookie', $Web.Cookie) }
             $request.Content = [Net.Http.StringContent]::new($Json, [Text.Encoding]::UTF8, 'application/json')
         }
         $response = $Web.Client.SendAsync($request).GetAwaiter().GetResult()
         try {
             $mime = $response.Content.Headers.ContentType
+            $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $hash = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
             [pscustomobject]@{
                 Status = [int]$response.StatusCode
                 Type = $(if ($mime) { $mime.MediaType })
-                Body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                Body = [Text.Encoding]::UTF8.GetString($bytes)
+                Hash = $hash
+                SetCookie = $(if ($response.Headers.Contains('Set-Cookie')) { $response.Headers.GetValues('Set-Cookie') -join "`n" })
             }
         } finally { $response.Dispose() }
     } catch {
@@ -208,6 +243,10 @@ function Invoke-BoardRpc($Web, [string]$Method, [hashtable]$Params) {
     $reply = ConvertFrom-SmokeJson $response.Body "Board HTTP $Method"
     Assert-RpcEnvelope $reply $id "Board HTTP $Method"
     $reply
+}
+
+function Read-BoardRpc($Web, [string]$Method, [hashtable]$Params) {
+    Get-RpcResult (Invoke-BoardRpc $Web $Method $Params) $Method
 }
 
 function Send-McpLine($Mcp, [hashtable]$Message) {
@@ -267,34 +306,187 @@ function Get-BrowserCard($Web, $Card) {
     Get-RpcResult (Invoke-BoardRpc $Web 'card.show' @{ identity = 'primary'; card = $Card }) 'Browser show'
 }
 
-function Read-CliBoard($Fixture, [string[]]$Arguments) {
-    $options = @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint, '--identity', 'primary', '--format', 'json', 'card')
+function Read-SmokeCli($Fixture, [string[]]$Arguments) {
+    $options = @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint, '--identity', 'primary', '--format', 'json')
     ConvertFrom-SmokeJson (Invoke-SmokeCommand $Fixture.Bosun ($options + $Arguments) $Fixture) 'Named-pipe CLI'
 }
 
 function Assert-BoardViews($Fixture, $Web, $Mcp, $BrowserCard, [int]$Count) {
     $browserList = Get-BrowserCards $Web
-    $cliList = Read-CliBoard $Fixture @('list')
+    $cliList = Read-SmokeCli $Fixture @('card', 'list')
     $mcpList = (Get-McpBoardResult $Mcp 'board_list_cards' @{}).cards
     Assert-Smoke ($browserList.Count -eq $Count) 'Browser list returned an unexpected number of cards.'
     Assert-BoardState $browserList $cliList 'CLI list'
     Assert-BoardState $browserList $mcpList 'MCP list'
 
-    $cliCard = Read-CliBoard $Fixture @('show', [string]$BrowserCard.card)
-    $mcpCard = (Get-McpBoardResult $Mcp 'board_show_card' @{ card = $BrowserCard.card }).card
+    $cliCard = Read-SmokeCli $Fixture @('card', 'show', [string]$BrowserCard.card)
     Assert-BoardState @($BrowserCard) @($cliCard) 'CLI show' -Detail
-    Assert-BoardState @($BrowserCard) @($mcpCard) 'MCP show' -Detail
+    Assert-McpCard $BrowserCard { param($Card) (Get-McpBoardResult $Mcp 'board_show_card' @{ card = $Card }).card }
 }
 
-function Test-PackagedBoard($Fixture, $Web, $Cookies) {
-    Assert-PackagedAssets { param($Path) Invoke-BoardHttp $Web $Path }
+function Get-BoardPage($Web, [string]$Column, [string]$Cursor) {
+    $query = @{ identity = 'primary'; repo = 'demo'; column = $Column; limit = 50 }
+    if ($Cursor) { $query.cursor = $Cursor }
+    Read-BoardRpc $Web 'card.page' $query
+}
+
+function Test-RejectedPlacement($Web, $Placement, $Card) {
+    $request = @{ jsonrpc = '2.0'; id = 1; method = 'card.place'; params = $Placement } | ConvertTo-Json -Depth 8 -Compress
+    # Exclude opaque cursors from the comparison and keep rows, ranks and card history.
+    $snapshot = {
+        $backlog = Get-BoardPage $Web 'Backlog'
+        $ready = Get-BoardPage $Web 'Ready'
+        @($backlog.total, $backlog.rows, $ready.total, $ready.rows, (Get-BrowserCard $Web $Card.card)) |
+            ConvertTo-Json -Depth 16 -Compress
+    }
+    $before = & $snapshot
+    $wrongOrigin = Invoke-BoardHttp $Web '/rpc' $request 'https://fixture.invalid'
+    Assert-Smoke ($wrongOrigin.Status -eq 403) 'Placement with a foreign origin was not refused with HTTP 403.'
+    Assert-Smoke ((& $snapshot) -ceq $before) 'Placement with a foreign origin changed fixture state.'
+    $noCookie = Invoke-BoardHttp $Web '/rpc' $request -NoCookie
+    Assert-Smoke ($noCookie.Status -eq 401) 'Placement without the browser cookie was not refused with HTTP 401.'
+    Assert-Smoke ((& $snapshot) -ceq $before) 'Placement without the browser cookie changed fixture state.'
+    Write-Host 'Placement admission: foreign origin 403, missing cookie 401, card history and both columns unchanged.'
+}
+
+function Test-BoardPlacement($Web, $Source, $Anchor) {
+    $backlog = Get-BoardPage $Web 'Backlog'
+    Assert-Smoke ($backlog.total -eq 52 -and $backlog.rows.Count -eq 50) 'Backlog did not start with a bounded page of 50/52.'
+    $last = Get-BoardPage $Web 'Backlog' $backlog.next_cursor
+    $ids = @($backlog.rows.card) + @($last.rows.card)
+    Assert-Smoke ($last.rows.Count -eq 2 -and $last.total -eq 52 -and
+        $null -eq $last.PSObject.Properties['next_cursor'] -and
+        @($ids | Sort-Object -Unique).Count -eq 52) 'Backlog continuation omitted or repeated cards.'
+
+    $placement = @{
+        identity = 'primary'; card = $Source.card; source = 'Backlog'; column = 'Ready'
+        source_guard = $Source.placement_guard
+        target = @{ type = 'before'; anchor = $Anchor.card; guard = $Anchor.placement_guard }
+    }
+    Test-RejectedPlacement $Web $placement $Source
+    $placed = Read-BoardRpc $Web 'card.place' $placement
+    Assert-Smoke ($placed.card -eq $Source.card) 'Placement returned the wrong card.'
+    $ready = Get-BoardPage $Web 'Ready'
+    Assert-Smoke (($ready.rows.card -join ',') -ceq "$($Source.card),$($Anchor.card)" -and
+        $ready.rows[0].rank -lt $ready.rows[1].rank) 'Atomic placement did not put the source ahead of the Ready anchor.'
+    $stale = Invoke-BoardRpc $Web 'card.place' $placement
+    Assert-Smoke ($stale.error.code -eq -32007) 'Repeating the stale placement did not return a conflict.'
+    $stalePage = Invoke-BoardRpc $Web 'card.page' @{
+        identity = 'primary'; repo = 'demo'; column = 'Backlog'; limit = 50; cursor = $backlog.next_cursor
+    }
+    Assert-Smoke ($stalePage.error.code -eq -32008) 'Placement did not invalidate the old Backlog cursor.'
+    $remaining = Get-BoardPage $Web 'Backlog'
+    $tail = Get-BoardPage $Web 'Backlog' $remaining.next_cursor
+    Assert-Smoke ($remaining.total -eq 51 -and $tail.rows.Count -eq 1 -and
+        $Source.card -notin (@($remaining.rows.card) + @($tail.rows.card))) 'Fresh Backlog pages retained the placed card.'
+    Assert-BoardState $ready.rows (Get-BoardPage $Web 'Ready').rows 'Ready after stale placement'
+    Write-Host 'Backlog pagination 50+2, then 50+1 after guarded placement; stale placement and cursor refused.'
+}
+
+function Test-DoneHistory($Web) {
+    $ids = [Collections.Generic.List[long]]::new()
+    $sizes = @()
+    $cursor = ''
+    do {
+        $page = Get-BoardPage $Web 'Done' $cursor
+        Assert-Smoke ($page.total -eq 276 -and $page.rows.Count -le 50) 'Done did not report 276 cards with a bounded page.'
+        $sizes += $page.rows.Count
+        foreach ($row in $page.rows) { $ids.Add($row.card) }
+        $cursor = $page.PSObject.Properties['next_cursor']
+        if ($cursor) { $cursor = $cursor.Value }
+    } while ($cursor -and $sizes.Count -lt 6)
+    $expected = @(275..1) + @(276)
+    Assert-Smoke (-not $cursor -and ($sizes -join ',') -ceq '50,50,50,50,50,26' -and
+        ($ids -join ',') -ceq ($expected -join ',')) 'Done continuation lost ordering, skipped cards or repeated tied rows.'
+    $old = Get-BrowserCard $Web 1
+    Assert-Smoke ($old.column -ceq 'Done' -and $old.body -ceq 'Synthetic delivery 1.') 'An old Done card was unavailable by ID.'
+    Write-Host 'Done history: 276 rows across 50+50+50+50+50+26; oldest timed card C-1 resolves by ID.'
+    $old
+}
+
+function Test-RepositorySettings($Fixture, $Web) {
+    $scope = @{ identity = 'primary'; repo = 'demo' }
+    $before = Read-BoardRpc $Web 'repo.settings.get' $scope
+    $hash = (Get-FileHash -LiteralPath $Fixture.Config).Hash
+    $edit = $scope + @{ revision = $before.revision; edits = @{ priority = @{ type = 'set'; value = 17 } } }
+    $preview = Read-BoardRpc $Web 'repo.settings.preview' $edit
+    $stillCurrent = Read-BoardRpc $Web 'repo.settings.get' $scope
+    Assert-Smoke ($preview.configured.priority -eq 17 -and $preview.effective.priority.value -eq 17 -and
+        $stillCurrent.revision -ceq $before.revision -and $stillCurrent.effective.priority.value -eq 0 -and
+        (Get-FileHash -LiteralPath $Fixture.Config).Hash -ceq $hash) 'Settings preview changed the fixture or returned the wrong priority.'
+    $applied = Read-BoardRpc $Web 'repo.settings.apply' $edit
+    $after = Read-BoardRpc $Web 'repo.settings.get' $scope
+    Assert-Smoke ($applied.reload.type -ceq 'effective' -and -not $applied.restart_pending -and
+        $after.revision -cne $before.revision -and $after.revision -ceq $applied.revision -and
+        $after.effective.priority.value -eq 17) 'Explicit settings save did not load priority 17.'
+    $stale = Invoke-BoardRpc $Web 'repo.settings.apply' $edit
+    Assert-Smoke ($stale.error.code -eq -32009) 'Settings accepted a stale revision.'
+    Write-Host 'Repository priority: preview 0 -> 17 without writing, explicit save effective, stale revision refused.'
+}
+
+function Test-CleanupRefusal($Fixture, $Web) {
+    $null = Invoke-SmokeCommand $Fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-seed.mjs'), 'cleanup', $Fixture.Root,
+        [string]$Fixture.Now, $Fixture.Base) $Fixture
+    $scope = @{ identity = 'primary'; repo = 'demo' }
+    $inventory = Read-BoardRpc $Web 'cleanup.inventory' $scope
+    $path = Join-Path $Fixture.Root 'worktrees/demo-1'
+    $candidate = @($inventory.entries | Where-Object { $_.path -eq $path })
+    $reasons = ($inventory.entries | ForEach-Object { "$([IO.Path]::GetFileName($_.path))/$($_.reason)" }) -join ', '
+    Assert-Smoke ($inventory.apply_supported -and $candidate.Count -eq 1 -and $candidate[0].repo -ceq 'demo' -and
+        $candidate[0].reason -ceq 'empty_quarantine') `
+        "Cleanup did not return the scoped empty quarantine candidate (matching paths: $($candidate.Count), inventory: $reasons)."
+    $id = $candidate[0].PSObject.Properties['candidate_id']
+    if ($id) {
+        $id = $id.Value
+    } else {
+        # Exercise the confirmation gate even on a filesystem that withholds an opaque preview ID.
+        Write-Host 'Cleanup inventory did not issue a pinned preview ID; using a synthetic ID for the confirmation refusal.'
+        $id = '0123456789abcdef0123456789abcdef.0123456789abcdef0123456789abcdef'
+    }
+    $refusal = Read-BoardRpc $Web 'cleanup.apply' ($scope + @{ candidate_id = $id; confirm = $false })
+    Assert-Smoke ($refusal.type -ceq 'refused' -and $refusal.reason.type -ceq 'confirmation_required' -and
+        (Test-Path -LiteralPath $path -PathType Container) -and
+        (Test-Path -LiteralPath "$path.quarantined" -PathType Leaf)) 'Unconfirmed cleanup failed to preserve the quarantine and marker.'
+    Write-Host 'Cleanup: the demo quarantine was visible and an unconfirmed removal preserved it and its marker.'
+}
+
+function Test-RunReport($Fixture, $Web) {
+    $now = [DateTimeOffset]::FromUnixTimeMilliseconds($Fixture.Now)
+    $from = $now.AddDays(-7)
+    $report = Read-BoardRpc $Web 'reflect.get' @{
+        identity = 'primary'; repo = 'demo'; from_ms = $from.ToUnixTimeMilliseconds(); to_ms = $Fixture.Now
+    }
+    $api = Read-SmokeCli $Fixture @('reflect', '--repo', 'demo', '--since', $from.ToString('o'), '--until', $now.ToString('o'))
+    Assert-Smoke ($report.groups.Count -eq 1 -and $api.groups.Count -eq 1) 'The synthetic report did not return a single attempt group.'
+    $groups = @($report.groups[0], $api.groups[0])
+    foreach ($group in $groups) {
+        Assert-Smoke ($group.items -eq 274 -and $group.attempts -eq 275 -and $group.timed_attempts -eq 275 -and
+            $group.wall_ms -eq 412500) 'Run analysis attempt counts or wall time differ from the seeded runs.'
+    }
+    $bins = @($report.delivery_buckets | ForEach-Object { $_.delivery })
+    $completed = ($bins | Measure-Object -Property completed -Sum).Sum
+    $retried = ($bins | Measure-Object -Property retried -Sum).Sum
+    $nonzero = @($bins | Where-Object { $_.completed -gt 0 } | ForEach-Object { $_.completed })
+    Assert-Smoke ($report.delivery.completed -eq $api.groups[0].items -and $completed -eq $report.delivery.completed -and
+        $report.delivery.retried -eq 1 -and $retried -eq $report.delivery.retried -and
+        ($nonzero -join ',') -ceq '137,137' -and $bins[1].completed -eq 137) 'Delivery chart totals lost older successful Done cards or included manual/imported cards.'
+    Write-Host 'Run analysis: 274 successful completions (137+137), 1 retried, 275 timed attempts, 412500 ms wall time; matches the named-pipe API.'
+}
+
+function Test-PackagedBoard($Fixture, $Web) {
+    Assert-PackagedAssets { param($Path) Invoke-BoardHttp $Web $Path } $WebDist
     $Web.Token = [IO.File]::ReadAllText("$($Fixture.Operator).web-token").Trim()
     Assert-Smoke ($Web.Token -ceq $Fixture.WebToken) 'The published web token differs from the configured one.'
-    $cliToken = (Invoke-SmokeCommand $Fixture.Bosun @('web-token') $Fixture).Trim()
+    $cliToken = (Invoke-SmokeCommand $Fixture.Bosun @('--endpoint', $Fixture.Endpoint, 'web-token') $Fixture).Trim()
     Assert-Smoke ($cliToken -ceq $Web.Token) 'The local CLI returned a different web token.'
     $session = Invoke-BoardHttp $Web '/session' '{}'
-    Assert-Smoke ($session.Status -eq 204 -and $Cookies.GetCookies([uri]"$($Web.Origin)/rpc").Count -eq 1) `
-        'The browser did not receive an RPC session cookie.'
+    # Windows PowerShell's CookieContainer rejects a cookie for /rpc set at /session.
+    # Carry the cookie explicitly over HTTP. Chromium checks the real browser exchange.
+    $port = ([uri]$Web.Origin).Port
+    Assert-Smoke ($session.Status -eq 204 -and $session.SetCookie -cmatch
+        "^(bosun-board-session-$port=bosun-session-[0-9a-f]+); Path=/rpc; Max-Age=1800; HttpOnly; SameSite=Strict$") `
+        "The browser did not receive an RPC session cookie (HTTP $($session.Status))."
+    $Web.Cookie = $Matches[1]
 
     $create = Invoke-BoardRpc $Web 'card.new' @{ identity = 'primary'; repo = 'demo'; title = 'Draft'; body = 'A draft.' }
     $created = Get-RpcResult $create 'Browser create'
@@ -330,7 +522,7 @@ verdict = 'true'
         $refused = Invoke-McpTool $readOnly 'board_create_backlog_card' $draft
         Assert-Smoke ($null -ne $refused.PSObject.Properties['error'] -and $refused.error.code -eq -32602) `
             'Read-only MCP did not refuse Backlog creation.'
-        Assert-BoardViews $Fixture $Web $readOnly $browserCard 1
+        Assert-BoardViews $Fixture $Web $readOnly $browserCard 328
     } finally { Stop-SmokeProcess $readOnly.Process }
 
     $writable = Open-Mcp $Fixture 'primary' -Drafts
@@ -343,15 +535,29 @@ verdict = 'true'
         Assert-Smoke ($draftCard.card -eq $created.card -and $draftCard.repo -ceq $draft.repo -and
             $draftCard.column -ceq 'Backlog' -and $draftCard.title -ceq $draft.title -and $draftCard.body -ceq $draft.body) `
             'The MCP-created draft did not appear in the browser in Backlog.'
-        Assert-BoardViews $Fixture $Web $writable $draftCard 2
+        Assert-BoardViews $Fixture $Web $writable $draftCard 329
         $null = Invoke-SmokeCommand $Fixture.Bosun @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint,
             '--identity', 'primary', 'pause', '--repo', 'demo') $Fixture
         $promotion = Invoke-BoardRpc $Web 'card.move' @{ identity = 'primary'; card = $created.card; column = 'Ready' }
         Assert-Smoke ((Get-RpcResult $promotion 'Promote MCP draft').card -eq $created.card) 'Web promotion targeted the wrong MCP draft.'
         $readyDraft = Get-BrowserCard $Web $created.card
         Assert-Smoke ($readyDraft.column -ceq 'Ready') 'The MCP draft did not enter Ready through the web panel.'
-        Assert-BoardViews $Fixture $Web $writable $readyDraft 2
+        Assert-BoardViews $Fixture $Web $writable $readyDraft 329
     } finally { Stop-SmokeProcess $writable.Process }
+
+    $null = Read-BoardRpc $Web 'card.edit' @{ identity = 'primary'; card = $card; body = $draftBody }
+    Test-BoardPlacement $Web (Get-BrowserCard $Web $card) $readyDraft
+    $old = Test-DoneHistory $Web
+    Test-RepositorySettings $Fixture $Web
+    Test-CleanupRefusal $Fixture $Web
+    Test-RunReport $Fixture $Web
+
+    $readOnly = Open-Mcp $Fixture 'primary'
+    try {
+        Assert-BoardViews $Fixture $Web $readOnly $old 329
+        Assert-McpCard (Get-BrowserCard $Web $card) { param($Card) (Get-McpBoardResult $readOnly 'board_show_card' @{ card = $Card }).card }
+    } finally { Stop-SmokeProcess $readOnly.Process }
+    Write-Host 'MCP read-only interoperates with the final board, including the placed Ready card and old Done detail.'
 
     $foreign = Open-Mcp $Fixture 'foreign'
     try {
@@ -365,7 +571,8 @@ verdict = 'true'
 
 function Initialize-Fixture($Fixture) {
     $repo = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root 'repo')).FullName
-    $null = Invoke-SmokeCommand $Fixture.Git @('init', '--quiet', '--template=') $Fixture $repo
+    $Fixture.Repo = $repo
+    $null = Invoke-SmokeCommand $Fixture.Git @('init', '--quiet', '--template=', '--initial-branch=main') $Fixture $repo
     $null = Invoke-SmokeCommand $Fixture.Git @('-c', 'user.name=Board Fixture', '-c', 'user.email=fixture@example.invalid',
         'commit', '--quiet', '--allow-empty', '-m', 'Board smoke fixture') $Fixture $repo
 
@@ -380,7 +587,12 @@ function Initialize-Fixture($Fixture) {
     $configLines += '[repo.demo]'
     $configLines += 'path = ' + (ConvertTo-Json -InputObject $repo -Compress)
     $configLines += @("identity = 'primary'", "queue = { kind = 'board' }", "model = 'opus'")
+    $worktrees = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root 'worktrees')).FullName
+    $worktreeRoot = ConvertTo-Json -InputObject $worktrees -Compress
+    $configLines += "worktree = { root = $worktreeRoot }"
     [IO.File]::WriteAllLines($Fixture.Config, $configLines)
+    $null = Invoke-SmokeCommand $Fixture.Git @('clone', '--quiet', '--bare', '--no-hardlinks', '--', $repo, (Join-Path $worktrees '.clone')) $Fixture
+    $Fixture.Base = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $repo).Trim()
 }
 
 function Protect-SmokeDirectory([string]$Root) {
@@ -401,6 +613,8 @@ function Resolve-SmokeBinary([string]$Path) {
 function Invoke-PackagedSmoke {
     Assert-Smoke ($env:OS -eq 'Windows_NT') 'The packaged smoke uses a Windows named pipe.'
     Assert-Smoke ($BosundPath -and $BosunPath -and $McpPath) 'Pass -BosundPath, -BosunPath and -McpPath for the packaged smoke.'
+    Assert-Smoke ($BrowserPath -and $EvidenceDirectory -or -not ($BrowserPath -or $EvidenceDirectory)) `
+        'Pass -BrowserPath and -EvidenceDirectory together for an automated viewport check.'
     $id = [guid]::NewGuid().ToString('N')
     $parent = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
     $root = Join-Path $parent "bosun-board-smoke-$id"
@@ -409,7 +623,9 @@ function Invoke-PackagedSmoke {
         Operator = (Join-Path $root 'operator.token'); Bosund = (Resolve-SmokeBinary $BosundPath)
         WebToken = [guid]::NewGuid().ToString('N')
         Bosun = (Resolve-SmokeBinary $BosunPath); Mcp = (Resolve-SmokeBinary $McpPath)
+        Node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
         Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+        Now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }
     $null = New-Item -ItemType Directory -Path $root
     $daemon = $null
@@ -417,8 +633,17 @@ function Invoke-PackagedSmoke {
     try {
         Protect-SmokeDirectory $root
         Initialize-Fixture $fixture
-        $daemon = Start-SmokeProcess $fixture.Bosund @('--config', $fixture.Config, '--endpoint', $fixture.Endpoint,
-            '--operator-file', $fixture.Operator, '--log-file', (Join-Path $root 'daemon.log')) $fixture
+        $daemonArgs = @('--config', $fixture.Config, '--endpoint', $fixture.Endpoint, '--operator-file', $fixture.Operator,
+            '--log-file', (Join-Path $root 'daemon.log'))
+        $daemon = Start-SmokeProcess $fixture.Bosund $daemonArgs $fixture $fixture.Repo
+        $null = $daemon.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $null = Wait-BoardOrigin $daemon
+        Stop-SmokeProcess $daemon
+        $daemon = $null
+        $null = Invoke-SmokeCommand $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-seed.mjs'), 'history', $root,
+            [string]$fixture.Now) $fixture
+
+        $daemon = Start-SmokeProcess $fixture.Bosund $daemonArgs $fixture $fixture.Repo
         $null = $daemon.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
         $origin = Wait-BoardOrigin $daemon
         $null = $daemon.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
@@ -426,11 +651,33 @@ function Invoke-PackagedSmoke {
         Add-Type -AssemblyName System.Net.Http
         $handler = [Net.Http.HttpClientHandler]::new()
         $handler.UseProxy = $false
+        $handler.UseCookies = $false
         $handler.AllowAutoRedirect = $false
         $client = [Net.Http.HttpClient]::new($handler)
         $client.Timeout = [TimeSpan]::FromSeconds(5)
-        $web = @{ Origin = $origin; Client = $client; Token = $null; NextId = 0 }
-        Test-PackagedBoard $fixture $web $handler.CookieContainer
+        $web = @{ Origin = $origin; Client = $client; Token = $null; Cookie = $null; NextId = 0 }
+        Test-PackagedBoard $fixture $web
+        if ($BrowserPath) {
+            $evidence = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceDirectory)
+            $browser = Resolve-SmokeBinary $BrowserPath
+            $browserOutput = Invoke-SmokeCommand $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-browser.mjs'),
+                $browser, $origin, "$($fixture.Operator).web-token", $evidence) $fixture -Timeout 60000 -Browser
+            Write-Host $browserOutput.Trim()
+            $edited = Get-BrowserCard $web 278
+            $created = Get-BrowserCard $web 330
+            $settings = Read-BoardRpc $web 'repo.settings.get' @{ identity = 'primary'; repo = 'demo' }
+            $quarantine = Join-Path $root 'worktrees/demo-1'
+            Assert-Smoke ($edited.body -ceq 'Edited in Chromium.' -and $edited.column -ceq 'Backlog' -and
+                $created.title -ceq 'Chromium-created draft' -and $created.body -ceq 'Created in Chromium.' -and
+                $created.column -ceq 'Backlog' -and $created.repo -ceq 'demo' -and
+                $settings.effective.priority.value -eq 19 -and (Test-Path -LiteralPath $quarantine -PathType Container) -and
+                (Test-Path -LiteralPath "$quarantine.quarantined" -PathType Leaf)) `
+                'The browser draft, edit, explicit settings save or cleanup cancellation did not persist as expected.'
+            $readOnly = Open-Mcp $fixture 'primary'
+            try { Assert-BoardViews $fixture $web $readOnly $created 330 } finally { Stop-SmokeProcess $readOnly.Process }
+        } elseif ($ViewportSeconds -eq 0) {
+            Write-Host 'Real browser coverage omitted. Pass -BrowserPath and -EvidenceDirectory to run isolated Chromium.'
+        }
         if ($ViewportSeconds -gt 0) {
             Write-Host "Viewport check available for $ViewportSeconds seconds at $origin/ (identity primary)."
             Write-Host "Open $($fixture.Operator).web-token locally to enter the web token."
@@ -444,7 +691,16 @@ function Invoke-PackagedSmoke {
             $owned = Get-Item -LiteralPath $root -Force
             Assert-Smoke ($owned.FullName -eq $root -and
                 -not ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Refusing to remove a directory outside the smoke fixture.'
-            Remove-Item -LiteralPath $owned.FullName -Recurse -Force
+            # Chromium may release its last profile handles just after the browser exits.
+            for ($attempt = 0; $attempt -lt 5; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $owned.FullName -Recurse -Force
+                    break
+                } catch [IO.IOException] {
+                    if ($attempt -eq 4) { throw }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
         }
     }
     Write-Host 'Packaged board smoke passed.'

@@ -1,0 +1,308 @@
+// Drive a fresh Chromium profile through DevTools with the same packaged UI users see.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const [chrome, origin, tokenFile, evidence] = process.argv.slice(2);
+assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+const profile = join(dirname(tokenFile), "browser");
+const nestedSandbox = process.env.BOSUN_BOARD_SMOKE_CHROMIUM_NO_SANDBOX === "1" ? ["--no-sandbox"] : [];
+const chromeProcess = spawn(chrome, [
+  ...nestedSandbox, "--headless", "--disable-gpu", "--in-process-gpu", "--disable-background-networking",
+  "--disable-breakpad", "--disable-crash-reporter",
+  "--disable-extensions", "--no-first-run",
+  "--no-default-browser-check", "--no-proxy-server", "--remote-debugging-port=0",
+  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", `--user-data-dir=${profile}`, "about:blank",
+], { cwd: dirname(chrome), stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+let chromeErrors = "";
+chromeProcess.stderr.setEncoding("utf8").on("data", (chunk) => { chromeErrors = (chromeErrors + chunk).slice(-2000); });
+const exited = new Promise((resolve) => {
+  chromeProcess.once("exit", resolve);
+  chromeProcess.once("error", resolve);
+});
+
+async function waitFor(label, read) {
+  const until = Date.now() + 7_000;
+  do {
+    const result = await read();
+    if (result) return result;
+    await delay(40);
+  } while (Date.now() < until);
+  throw new Error(`Timed out waiting for ${label}.`);
+}
+
+let socket;
+let id = 0;
+const pending = new Map();
+function send(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++id;
+    const timer = setTimeout(() => {
+      pending.delete(requestId);
+      reject(new Error(`${method} timed out.`));
+    }, 5_000);
+    pending.set(requestId, (reply) => {
+      clearTimeout(timer);
+      if (reply.error) reject(new Error(`${method} failed: ${reply.error.message}`));
+      else resolve(reply.result);
+    });
+    socket.send(JSON.stringify({ id: requestId, method, params }));
+  });
+}
+
+async function evaluate(fn, ...args) {
+  const expression = `(${fn})(${args.map((arg) => JSON.stringify(arg)).join(",")})`;
+  const { result, exceptionDetails } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (exceptionDetails) throw new Error(`Browser evaluation failed: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+  return result.value;
+}
+
+const visible = (selector) => evaluate((css) => !!document.querySelector(css)?.getClientRects().length, selector);
+const text = (selector) => evaluate((css) => document.querySelector(css)?.textContent?.trim(), selector);
+const click = (selector) => evaluate((css) => document.querySelector(css).click(), selector);
+const navigate = (hash) => send("Page.navigate", { url: origin + "/" + hash });
+const card = (id) => `[data-drop-card="${id}"]`;
+const fill = (selector, value) => evaluate((css, value) => {
+  const field = document.querySelector(css);
+  field.value = value;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}, selector, value);
+const button = (selector, label) => evaluate((css, label) => {
+  const match = Array.from(document.querySelectorAll(css)).find((element) => element.textContent.trim() === label);
+  if (!match || match.disabled) throw new Error(`${label} is unavailable.`);
+  match.click();
+}, selector, label);
+
+async function screenshot(name) {
+  await mkdir(evidence, { recursive: true });
+  const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+  await writeFile(join(evidence, name), Buffer.from(data, "base64"));
+}
+
+async function viewport(width, height, mobile) {
+  await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+  await send("Emulation.setTouchEmulationEnabled", mobile ? { enabled: true, maxTouchPoints: 1 } : { enabled: false });
+}
+
+const point = (selector, fraction = 0.5) => evaluate((css, y) => {
+  const element = document.querySelector(css);
+  const rect = element.getBoundingClientRect();
+  return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height * y) };
+}, selector, fraction);
+
+const mouse = (type, position, pressed) => send("Input.dispatchMouseEvent", {
+  type, ...position, button: type === "mouseMoved" ? "none" : "left", buttons: pressed ? 1 : 0, clickCount: 1,
+});
+const touch = (type, ...touchPoints) => send("Input.dispatchTouchEvent", { type, touchPoints });
+
+async function key(key, code, windowsVirtualKeyCode) {
+  for (const type of ["keyDown", "keyUp"]) {
+    await send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode });
+  }
+}
+
+async function desktop(token) {
+  await navigate("");
+  await waitFor("the connection form", () => visible(".connection"));
+  await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate((token) => {
+    document.querySelector(".connection input").value = "primary";
+    document.querySelector(".connection input[type=password]").value = token;
+    document.querySelector(".connection").requestSubmit();
+  }, token);
+  await waitFor("the desktop board", async () => (await text('[data-column="done"] .column-count')) === "50 of 276");
+  const columns = await evaluate(() => [...document.querySelectorAll(".column")]
+    .filter((column) => column.getClientRects().length).map((column) => column.getBoundingClientRect().right));
+  assert.equal(columns.length, 6);
+  assert(columns.every((right) => right <= 1440));
+  await screenshot("desktop-board.png");
+
+  const source = await point(`${card(277)} .card`);
+  const target = await point(`${card(328)} .card`, 0.2);
+  await mouse("mousePressed", source, true);
+  await mouse("mouseMoved", target, true);
+  await mouse("mouseReleased", target, false);
+  await waitFor("mouse Ready confirmation", () => visible("dialog .placement-confirmation"));
+  await screenshot("desktop-ready-confirmation.png");
+  await key("Escape", "Escape", 27);
+  await waitFor("the canceled mouse drop", async () => !(await visible("dialog")));
+  assert(await visible(`[data-column="backlog"] ${card(277)}`));
+  await click('button[aria-label="Load more Backlog"]');
+  await waitFor("the last Backlog row", async () => (await text('[data-column="backlog"] .column-count')) === "51 of 51");
+
+  await navigate("#history/card-1");
+  await waitFor("the old Done deep link", async () => (await text("dialog .card-text")) === "Synthetic delivery 1.");
+  assert.equal(await evaluate(() => location.hash), "#history/card-1");
+  await screenshot("desktop-old-done.png");
+  await key("Escape", "Escape", 27);
+  await waitFor("the closed detail", async () => !(await visible("dialog")));
+  await waitFor("the first history page", () => visible('button[aria-label="Load more history"]'));
+  await click('button[aria-label="Load more history"]');
+  await waitFor("the second history page", async () => (await text(".done-history .shown-count")) === "Showing 100 of 276 cards");
+}
+
+async function narrow() {
+  await viewport(390, 844, true);
+  await navigate("#board");
+  await waitFor("compact Backlog", () => visible(`.board-layout.compact ${card(277)} .drag-grip`));
+  assert.equal(await evaluate(() => innerWidth), 390);
+  assert.equal(await evaluate(() => document.querySelector(".status-picker select").options.length), 6);
+  assert.equal(await evaluate(() => [...document.querySelectorAll(".column")].filter((c) => c.getClientRects().length).length), 1);
+  await screenshot("narrow-board.png");
+
+  // A real touch drag reorders two Backlog rows and sends a write with Chromium's cookie.
+  await evaluate(() => window.scrollBy({ top: 250, behavior: "instant" }));
+  const grip = await point(`${card(277)} .drag-grip`);
+  const row = await point(`${card(278)} .card`, 0.8);
+  await touch("touchStart", grip);
+  await touch("touchMove", row);
+  await waitFor("active touch placement", () => visible(".drag-controls"));
+  // The compact destinations add height above the cards when drag begins.
+  await touch("touchMove", await point(`${card(278)} .card`, 0.8));
+  await waitFor("the touch insertion marker", () => visible(`${card(278)}.drop-after`));
+  await screenshot("narrow-touch-placement.png");
+  await touch("touchEnd");
+  await waitFor("the saved touch order", () => evaluate(() => {
+    const rows = document.querySelectorAll('[data-column="backlog"] [data-drop-card]');
+    return rows[0]?.dataset.dropCard === "278" && rows[1]?.dataset.dropCard === "277";
+  }));
+  assert(!(await visible("dialog")));
+
+  await evaluate((css) => document.querySelector(css).focus(), `${card(278)} .card`);
+  await key(" ", "Space", 32);
+  await key("ArrowRight", "ArrowRight", 39);
+  await key("Enter", "Enter", 13);
+  await waitFor("keyboard Ready confirmation", () => visible("dialog .placement-confirmation"));
+  await key("Escape", "Escape", 27);
+  await waitFor("the canceled keyboard drop", async () => !(await visible("dialog")));
+  assert(await visible(`[data-column="backlog"] ${card(278)}`));
+
+  // Use the browser editor and verify a dirty dismissal leaves the existing body intact.
+  await click(`${card(278)} .card`);
+  await waitFor("the edit action", () => visible("dialog .edit-card"));
+  await click("dialog .edit-card");
+  const body = "dialog .editor textarea";
+  await evaluate((css) => document.querySelector(css).focus(), body);
+  await fill(body, "Edited in Chromium.");
+  await key("Escape", "Escape", 27);
+  await waitFor("dirty dismissal confirmation", () => visible("dialog #discard-heading"));
+  await screenshot("narrow-dirty-dismissal.png");
+  await button("dialog button", "Keep editing");
+  assert(await evaluate((css) => document.activeElement === document.querySelector(css), body));
+  assert.equal(await evaluate((css) => document.querySelector(css).value, body), "Edited in Chromium.");
+  await click('dialog .editor button[type="submit"]');
+  await waitFor("the saved edit", async () => (await text("dialog .card-text")) === "Edited in Chromium.");
+  await key("Escape", "Escape", 27);
+  await waitFor("the closed edit detail", async () => !(await visible("dialog")));
+
+  await button("main button", "New card");
+  await fill("dialog .editor input[required]", "Chromium-created draft");
+  await fill("dialog .editor input:not([required])", "demo");
+  await fill(body, "Created in Chromium.");
+  await click('dialog .editor button[type="submit"]');
+  await waitFor("the saved new draft", async () => !(await visible("dialog")));
+}
+
+async function repositories() {
+  await viewport(1440, 900, false);
+  await click('nav a[href="#repositories"]');
+  await waitFor("repository settings", () => visible(".repo-form"));
+  const field = await evaluate(() => {
+    const checkbox = document.querySelector('[aria-label="Override Scheduling priority"]');
+    return checkbox.closest(".repo-control").querySelector('input[type="text"]').getAttribute("aria-labelledby");
+  });
+  await fill(`.repo-form input[aria-labelledby="${field}"]`, "19");
+  await button(".repo-form button", "Preview changes");
+  await waitFor("the priority preview", () => visible(".repo-preview"));
+  const shownPriority = (selector) => evaluate((css) => Array.from(document.querySelectorAll(`${css} dt`))
+    .find((term) => term.textContent === "Scheduling priority")?.nextElementSibling?.querySelector("p")?.textContent, selector);
+  assert.equal(await shownPriority('[aria-labelledby="current-repo-policy"]'), "17");
+  assert.equal(await shownPriority(".repo-preview"), "19");
+  await evaluate(() => document.querySelector(".repo-preview").scrollIntoView({ block: "center", behavior: "instant" }));
+  await screenshot("desktop-settings-preview.png");
+  await button(".repo-form button", "Save changes");
+  await waitFor("the explicit settings save", async () => (await shownPriority('[aria-labelledby="current-repo-policy"]')) === "19");
+
+  await navigate("#cleanup/demo");
+  await waitFor("the demo cleanup inventory", () => visible('[aria-label="Cleanup inventory for demo"] table'));
+  const preview = 'button[aria-label^="Preview removal of "]';
+  if (await visible(preview)) {
+    await click(preview);
+    await waitFor("the cleanup confirmation", () => visible("dialog #cleanup-preview-heading"));
+    await button("dialog button", "Cancel");
+    assert(await visible(preview));
+    console.log("Chromium opened and canceled the cleanup preview.");
+  }
+}
+
+async function report(token) {
+  await viewport(1440, 900, false);
+  await click('nav a[href="#run-analysis"]');
+  await waitFor("the report repository selector", () => evaluate(() => !!document.querySelector('.run-analysis select option[value="demo"]')));
+  const to = Date.now();
+  // Give the report UI and the independent API read the exact same range.
+  await evaluate((now) => { Date.now = () => now; }, to);
+  await evaluate(() => {
+    const [range, repository] = document.querySelectorAll(".run-analysis select");
+    range.value = "7d";
+    range.dispatchEvent(new Event("change", { bubbles: true }));
+    repository.value = "demo";
+    repository.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await waitFor("the seven-day completion count", async () =>
+    (await text('[aria-labelledby="delivery-metrics"] dd')) === "274");
+  const apiBins = await evaluate(async (token, to) => {
+    const response = await fetch("/rpc", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "reflect.get",
+        params: { identity: "primary", repo: "demo", from_ms: to - 7 * 86_400_000, to_ms: to } }),
+    });
+    const { result } = await response.json();
+    return result.delivery_buckets.map((bin) => bin.delivery.completed);
+  }, token, to);
+  const table = '[aria-label="Completed cards over time exact values"]';
+  await evaluate((selector) => { document.querySelector(selector).closest("details").open = true; }, table);
+  const bins = await evaluate((selector) => Array.from(document.querySelectorAll(`${selector} tbody td`),
+    (cell) => Number.parseInt(cell.textContent, 10)), table);
+  assert.deepEqual(bins, apiBins);
+  assert.equal(bins.reduce((sum, count) => sum + count, 0), 274);
+  await screenshot("desktop-run-analysis.png");
+}
+
+try {
+  const address = await waitFor("Chromium DevTools", async () => {
+    const active = await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "");
+    return Number(active.split("\n")[0]);
+  });
+  const pages = await (await fetch(`http://127.0.0.1:${address}/json/list`)).json();
+  socket = new WebSocket(pages.find((page) => page.type === "page").webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, { once: true });
+    socket.addEventListener("error", reject, { once: true });
+  });
+  socket.addEventListener("message", ({ data }) => {
+    const reply = JSON.parse(data);
+    const answer = pending.get(reply.id);
+    pending.delete(reply.id);
+    answer?.(reply);
+  });
+  const token = (await readFile(tokenFile, "utf8")).trim();
+  await desktop(token);
+  await narrow();
+  await repositories();
+  await report(token);
+  console.log("Chromium 1440×900 and 390×844: desktop and compact board, mouse and keyboard Ready cancellation, touch reorder, dirty dismissal, create and edit, old Done link, settings preview and explicit save, and chart bins matching the API.");
+} catch (error) {
+  if (chromeErrors) console.error(chromeErrors);
+  throw error;
+} finally {
+  if (socket?.readyState === WebSocket.OPEN) {
+    await send("Browser.close").catch(() => {});
+    socket.close();
+    await Promise.race([exited, delay(2_000, undefined, { ref: false })]);
+  }
+  if (chromeProcess.exitCode === null && chromeProcess.signalCode === null) chromeProcess.kill();
+  await exited;
+}

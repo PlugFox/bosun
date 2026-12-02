@@ -1222,6 +1222,67 @@ test.each(["conflict", "lost response"] as const)("refreshes after a placement %
     ? ["#1 First draft"] : ["#2 Second draft", "#1 First draft"]);
 });
 
+test.each([
+  { inputType: "mouse", status: 403, message: "The daemon refused the board change." },
+  { inputType: "touch", status: 401, message: "The browser session expired." },
+  { inputType: "keyboard", status: 401, message: "The browser session expired." },
+])("keeps Ready placement explicit after a $inputType admission refusal", async ({ inputType, status, message }) => {
+  const source = row(1, "Draft to review", "Backlog", 1, "sample");
+  const pointer = pointerGesture(inputType);
+  try {
+    connect("alpha");
+    call(0, "board", { identity: "alpha" }).respond([source]);
+    await settle();
+    resizeBoard(false);
+    const trigger = placementCard(1);
+    trigger.focus();
+    if (inputType === "keyboard") {
+      press(" ");
+      press("ArrowRight");
+      press("Enter");
+    } else {
+      pointer.down(inputType === "touch" ? find('[data-drop-card="1"] .drag-grip') : trigger);
+      pointer.move(trigger);
+      const ready = find('[data-drag-tab="Ready"]');
+      pointer.move(ready);
+      pointer.up(ready);
+    }
+    expect(dialog().textContent).toContain("Move to Ready?");
+    placementGuard(1, source);
+    expect(sessions).toHaveLength(0);
+    button("Confirm move to Ready").click();
+    await settle();
+    sessions[0].respond();
+    await settle();
+    call(2, "card.place", {
+      identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", column: "Ready", target: { type: "top" },
+    }).fail(status);
+    await settle();
+    call(3, "board", { identity: "alpha" }).respond([source]);
+    await settle();
+    expect(find(".write-feedback[role=alert]").textContent).toContain(message);
+    expect(host.querySelector("dialog, .drag-controls")).toBeNull();
+    selectStatus("Backlog");
+    expect(columnCards("Backlog")).toEqual(["#1 Draft to review"]);
+
+    placementCard(1).click();
+    call(4, "card.show", { identity: "alpha", card: 1 }).respond(detail(source, "Saved text"));
+    await settle();
+    button("Edit card").click();
+    const body = input(".editor textarea", "Unsaved draft after refusal");
+    body.focus();
+    press("Escape");
+    expect(dialog().textContent).toContain("Discard unsaved changes?");
+    button("Keep editing").click();
+    expect(body.value).toBe("Unsaved draft after refusal");
+    expect(document.activeElement).toBe(body);
+    expect(calls).toHaveLength(5);
+    expect(sessions).toHaveLength(1);
+  } finally {
+    pointer.restore();
+  }
+});
+
 test("discards late placement reads after switching repositories", async () => {
   const source = row(1, "Ready draft", "Ready", 1, "sample");
   const anchor = row(2, "Backlog draft", "Backlog", 1, "sample");

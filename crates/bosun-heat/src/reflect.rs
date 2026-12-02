@@ -550,6 +550,7 @@ fn reflection_with_session_tools(
         from_ms: scope.from_ms,
         to_ms: scope.to_ms,
         repo: scope.repo.map(&repo_ref),
+        delivery: None,
         groups: groups
             .into_iter()
             .map(|((repo, provider), group)| {

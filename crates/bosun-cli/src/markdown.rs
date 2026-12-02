@@ -971,6 +971,7 @@ mod tests {
             to_ms: 1_000_086_400_000,
             repo: None,
             groups: Vec::new(),
+            delivery: None,
         }
     }
 

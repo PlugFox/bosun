@@ -334,9 +334,10 @@ impl Access {
 
 async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorObject> {
     match name {
-        method::Hello::NAME | method::CardList::NAME | method::CardShow::NAME => {
-            api::dispatch(state, name, params).await
-        }
+        method::Hello::NAME
+        | method::CardList::NAME
+        | method::CardShow::NAME
+        | method::CleanupInventory::NAME => api::dispatch(state, name, params).await,
         method::ReflectGet::NAME => reflect::get(state, params).await,
         method::TokensByModel::NAME => {
             api::call::<method::TokensByModel, _, _>(params, |p| async move {

@@ -1,9 +1,9 @@
-import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
 import { boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardRankColumn, CardRankGuard, CardRankPosition,
-  LintFinding, Overview, Pace, ReflectAttempt, ReflectGroup, TokensByModel, TokenSums,
+  DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery, ReflectGroup, TokensByModel, TokenSums,
 } from "./wire";
 
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
@@ -60,20 +60,34 @@ export function BoardApp() {
   const restored = storedConnection();
   const [connection, setConnection] = createSignal<Connection | undefined>(restored);
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
-  const dashboardRoute = () => {
-    if (window.location.hash === "#usage") return "usage";
-    if (window.location.hash === "#run-analysis") return "run-analysis";
+  const [hash, setHash] = createSignal(window.location.hash);
+  const route = () => {
+    if (hash() === "#usage") return "usage";
+    if (hash() === "#run-analysis") return "run-analysis";
+    if (hash() === "#cleanup") return "cleanup";
     return "board";
   };
-  const [route, setRoute] = createSignal(dashboardRoute());
-  const updateRoute = () => setRoute(dashboardRoute());
+  const linkedCard = createMemo(() => {
+    const match = /^#card-([1-9][0-9]*)$/.exec(hash());
+    if (match) {
+      const card = Number(match[1]);
+      if (Number.isSafeInteger(card)) return card;
+    }
+  });
+  const clearCardLink = () => {
+    if (linkedCard() === undefined) return;
+    window.history.replaceState(window.history.state, "", "#board");
+    setHash("#board");
+  };
+  const updateRoute = () => setHash(window.location.hash);
   const boardActive = () => route() === "board";
   window.addEventListener("hashchange", updateRoute);
   onCleanup(() => window.removeEventListener("hashchange", updateRoute));
 
   return (
     <main>
-      <h1>{boardActive() ? "Bosun board" : route() === "usage" ? "Bosun usage" : "Run analysis"}</h1>
+      <h1>{boardActive() ? "Bosun board" : route() === "usage" ? "Bosun usage"
+        : route() === "cleanup" ? "Workspace cleanup" : "Run analysis"}</h1>
       <Show when={connection()} keyed fallback={
         <ConnectionForm
           rejected={rejected()}
@@ -112,10 +126,12 @@ export function BoardApp() {
                 <a href="#board" aria-current={boardActive() ? "page" : undefined}>Board</a>
                 <a href="#usage" aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
                 <a href="#run-analysis" aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
+                <a href="#cleanup" aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
               </nav>
               <div hidden={!boardActive()}>
                 <Board {...actions}
-                  active={boardActive} visible={() => visible() && boardActive()} />
+                  active={boardActive} visible={() => visible() && boardActive()}
+                  linkedCard={linkedCard} clearCardLink={clearCardLink} />
               </div>
               <Show when={route() === "usage"}>
                 <Usage {...actions}
@@ -123,6 +139,9 @@ export function BoardApp() {
               </Show>
               <Show when={route() === "run-analysis"}>
                 <RunAnalysis {...actions} visible={visible} />
+              </Show>
+              <Show when={route() === "cleanup"}>
+                <Cleanup {...actions} visible={visible} />
               </Show>
             </>
           );
@@ -166,6 +185,8 @@ function ConnectionForm(props: {
 function Board(props: ConnectionActions & {
   active: () => boolean;
   visible: ReadScope["visible"];
+  linkedCard: () => number | undefined;
+  clearCardLink: () => void;
 }) {
   const { identity, token } = props.connection;
 
@@ -196,6 +217,16 @@ function Board(props: ConnectionActions & {
   onMount(() => { if (props.active()) filter.focus(); });
   onCleanup(() => lifetime.abort());
 
+  createEffect(on(props.linkedCard, (card, previous) => {
+    if (card !== undefined) {
+      selectedButton = undefined;
+      setFeedback(undefined);
+      setVisits([{ card }]);
+    } else if (previous !== undefined && visits()[0]?.card === previous) {
+      setVisits([]);
+    }
+  }));
+
   function focusColumn() {
     const control = compact() ? statusControl : columnHeadings.get(status());
     (control?.isConnected ? control : filter).focus();
@@ -203,6 +234,7 @@ function Board(props: ConnectionActions & {
 
   function closeDetail() {
     setVisits([]);
+    props.clearCardLink();
     if (selectedButton?.isConnected && !selectedButton.closest("[hidden]")) {
       selectedButton.focus();
     } else {
@@ -214,6 +246,7 @@ function Board(props: ConnectionActions & {
   function changeRepo(value: string) {
     batch(() => {
       setVisits([]);
+      props.clearCardLink();
       selectedButton = undefined;
       setFeedback(undefined);
       setRepo(value);
@@ -539,7 +572,12 @@ function Board(props: ConnectionActions & {
                               if (selected() !== card) setFeedback(undefined);
                               selectedButton = event.currentTarget;
                               setStatus(column.name);
-                              if (selected() !== card || visits().length > 1) setVisits([{ card }]);
+                              if (selected() !== card || visits().length > 1) {
+                                batch(() => {
+                                  if (props.linkedCard() !== card) props.clearCardLink();
+                                  setVisits([{ card }]);
+                                });
+                              }
                             })}>
                             <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
                           </button>
@@ -593,6 +631,63 @@ function Board(props: ConnectionActions & {
       </div>
     </>
   );
+}
+
+function Cleanup(props: ConnectionActions & { visible: ReadScope["visible"] }) {
+  const { identity, token } = props.connection;
+  const inventory = createBoardRead({
+    token, visible: props.visible, revision: () => 0, poll: false,
+    acceptToken: props.acceptToken, rejectToken: props.rejectToken,
+  }, "cleanup.inventory", () => ({ identity }));
+  const entries = () => inventory.data()?.entries ?? [];
+  const eligible = () => entries().filter((entry) => !entry.protected);
+  const knownBytes = () => eligible().reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
+  const unknownSize = () => eligible().filter((entry) => entry.bytes == null).length;
+
+  return (
+    <>
+      <div class="toolbar">
+        <button type="button" onClick={inventory.retry}>Refresh inventory</button>
+        <span class="identity">Identity <strong>{identity}</strong></span>
+        <button type="button" onClick={props.disconnect}>Change connection</button>
+      </div>
+      <ReadStatus updatedAt={inventory.updatedAt()} error={inventory.error()} retry={inventory.retry} />
+      <Show when={inventory.data()} fallback={
+        <Show when={!inventory.error()}><p role="status">Loading inventory…</p></Show>
+      }>
+        <Show when={entries().length > 0} fallback={<p>No workspace leftovers found.</p>}>
+          <section class="usage-panel">
+            <p>Known reclaimable size: {formatBytes(knownBytes())}.
+              <Show when={unknownSize() > 0}> Unknown size: {unknownSize()}.</Show>
+            </p>
+            <div class="usage-scroll">
+              <table>
+                <caption>Workspace leftovers</caption>
+                <thead><tr>
+                  <th scope="col">Repository</th><th scope="col">Path</th>
+                  <th scope="col">Assessment</th><th scope="col">Recorded size</th>
+                </tr></thead>
+                <tbody><For each={entries()}>{(entry) => (
+                  <tr>
+                    <th scope="row">{entry.repo}</th><td>{entry.path}</td>
+                    <td>{entry.protected ? "Protected" : "Candidate"} · {entry.reason.replaceAll("_", " ")}</td>
+                    <td>{entry.bytes == null ? "Unknown" : formatBytes(entry.bytes)}</td>
+                  </tr>
+                )}</For></tbody>
+              </table>
+            </div>
+          </section>
+        </Show>
+      </Show>
+    </>
+  );
+}
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${number.format(bytes / 1024)} KiB`;
+  if (bytes < 1024 ** 3) return `${number.format(bytes / 1024 ** 2)} MiB`;
+  return `${number.format(bytes / 1024 ** 3)} GiB`;
 }
 
 function ReadStatus(props: { updatedAt?: Date; error?: string; retry: () => void }) {
@@ -737,7 +832,7 @@ function RunAnalysis(props: ConnectionActions & {
           </select>
         </label>
         <label>
-          Attempt start range
+          Time range
           <AnalyticsRangeSelect range={range()} setRange={(value) => batch(() => {
             selectGroup();
             setRange(value);
@@ -748,6 +843,9 @@ function RunAnalysis(props: ConnectionActions & {
         <button type="button" onClick={props.disconnect}>Change connection</button>
       </div>
 
+      <Show when={report.data()?.delivery}>
+        {(delivery) => <DeliveryMetrics data={delivery()} />}
+      </Show>
       <section class="usage-panel" aria-labelledby="run-attempts">
         <h2 id="run-attempts">Attempts by repository and provider</h2>
         <ReadStatus updatedAt={report.updatedAt()} error={report.error()} retry={report.retry} />
@@ -788,6 +886,33 @@ function RunAnalysis(props: ConnectionActions & {
         {(entry) => <RunGroup group={entry()} selectedAttempt={selectedAttempt()} selectAttempt={setSelectedAttempt} />}
       </Show>
     </div>
+  );
+}
+
+function DeliveryMetrics(props: { data: ReflectDelivery }) {
+  const showTime = (sample: DeliverySample) => sample.median == null ? "Unavailable" : wallTime(sample.median);
+  const showTokens = (sample: DeliverySample) => sample.median == null ? "Unavailable" : number.format(sample.median);
+  const retryShare = () => props.data.completed ? 100 * props.data.retried / props.data.completed : undefined;
+  return (
+    <section class="usage-panel" aria-labelledby="delivery-metrics">
+      <h2 id="delivery-metrics">Completed cards</h2>
+      <p>Cards with a successful Done transition in the selected range. Times and tokens are medians for the cards with recorded data.</p>
+      <dl class="usage-stats">
+        <div><dt>Completed</dt><dd>{number.format(props.data.completed)}</dd></div>
+        <div>
+          <dt>Cards with multiple attempts</dt>
+          <dd>{retryShare() == null ? "Unavailable" : `${number.format(retryShare()!)}%`}</dd>
+        </div>
+        <For each={[
+          { label: "Ready to first claim", value: showTime(props.data.queue_ms), coverage: props.data.queue_ms.samples },
+          { label: "Agent time", value: showTime(props.data.agent_ms), coverage: props.data.agent_ms.samples },
+          { label: "Checks time", value: showTime(props.data.checks_ms), coverage: props.data.checks_ms.samples },
+          { label: "Recorded tokens per card", value: showTokens(props.data.tokens), coverage: props.data.tokens.samples },
+        ]}>{(metric) => (
+          <div><dt>{metric.label}</dt><dd>{metric.value}</dd><small>{metric.coverage} / {props.data.completed} cards</small></div>
+        )}</For>
+      </dl>
+    </section>
   );
 }
 
@@ -1097,12 +1222,15 @@ function CardPreview(props: {
   return (
     <section class="preview" hidden={!props.active} aria-labelledby={props.active ? "preview-heading" : undefined}>
       <div class="preview-header">
-        <h2 id={props.active ? "preview-heading" : undefined} ref={(element) => {
-          heading = element;
-          props.headingRef(element);
-        }} tabindex="-1">
-          #{props.card}{" "}{preview.data()?.title}
-        </h2>
+        <div>
+          <h2 id={props.active ? "preview-heading" : undefined} ref={(element) => {
+            heading = element;
+            props.headingRef(element);
+          }} tabindex="-1">
+            #{props.card}{" "}{preview.data()?.title}
+          </h2>
+          <a class="card-link" href={`#card-${props.card}`}>Card link</a>
+        </div>
         <button type="button" disabled={props.busy} onClick={props.close}>{props.closeLabel}</button>
       </div>
       <ReadStatus updatedAt={preview.updatedAt()} error={preview.error()} retry={preview.retry} />
@@ -1111,6 +1239,19 @@ function CardPreview(props: {
       }>
         {(detail) => (
           <>
+            <Show when={detail().run}>
+              {(run) => (
+                <dl class="run-facts">
+                  <Show when={run().attempt > 0}><dt>Current attempt</dt><dd>{run().attempt}</dd></Show>
+                  <Show when={run().last_verdict}>
+                    {(verdict) => <><dt>Last verdict</dt><dd>{verdict().result} (attempt {verdict().attempt})</dd></>}
+                  </Show>
+                  <Show when={run().needs_you_reason}>
+                    {(reason) => <><dt>Needs you</dt><dd>{reason().replaceAll("_", " ")}</dd></>}
+                  </Show>
+                </dl>
+              )}
+            </Show>
             <Show when={editing()} fallback={
               <div class="card-actions">
                 <button type="button" disabled={props.busy || confirmReady()} onClick={() => setEditing(true)}>

@@ -1454,6 +1454,7 @@ mod tests {
             link: None,
             item: Some("demo#12".to_owned()),
             state: Some("waiting".to_owned()),
+            run: None,
             note: None,
             origin: "user".to_owned(),
             origin_key: None,

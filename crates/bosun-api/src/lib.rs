@@ -130,8 +130,8 @@ pub use card::{
     CardHistoryEntry, CardIssueSync, CardJournalEntry, CardLinkDetail, CardLinkParams,
     CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams, CardMigration,
     CardMoveParams, CardNewParams, CardPlacement, CardRankColumn, CardRankGuard, CardRankParams,
-    CardRankPosition, CardRestore, CardRestoreParams, CardShowParams, CardSync, CardSyncParams,
-    CardSyncStatus, CardUnlinkParams, IssueLocator,
+    CardRankPosition, CardRestore, CardRestoreParams, CardRunSummary, CardShowParams, CardSync,
+    CardSyncParams, CardSyncStatus, CardUnlinkParams, CardVerdictSummary, IssueLocator,
 };
 pub use cleanup::{
     CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind,
@@ -176,8 +176,8 @@ pub use queue::{
     QueueView, RepoQueue, SettingView,
 };
 pub use reflect::{
-    Reflect, ReflectAttempt, ReflectCategory, ReflectCommand, ReflectGroup, ReflectSession,
-    ReflectStep, ReflectTokens, ReflectToolGaps,
+    DeliverySample, Reflect, ReflectAttempt, ReflectCategory, ReflectCommand, ReflectDelivery,
+    ReflectGroup, ReflectSession, ReflectStep, ReflectTokens, ReflectToolGaps,
 };
 pub use report::{
     AbsentModel, Agreement, CategoryRow, CheckTokens, CommitPeriod, CommitRow, CommitScan,

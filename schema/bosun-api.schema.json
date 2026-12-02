@@ -817,6 +817,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardRunSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Current attempt and latest verdict, when an item has been recorded."
+        },
         "state": {
           "description": "The item's recorded state, if it has one.",
           "type": [
@@ -1618,6 +1629,36 @@
       ],
       "type": "object"
     },
+    "CardRunSummary": {
+      "description": "Compact execution status for a card.",
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardVerdictSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "needs_you_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "attempt"
+      ],
+      "type": "object"
+    },
     "CardShowParams": {
       "description": "Params of `card.show`.",
       "properties": {
@@ -1709,6 +1750,25 @@
       "required": [
         "identity",
         "card"
+      ],
+      "type": "object"
+    },
+    "CardVerdictSummary": {
+      "description": "The most recent verdict for an item across its attempts.",
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "description": "\"running\" until the verdict has a result.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "result"
       ],
       "type": "object"
     },
@@ -2725,6 +2785,28 @@
         "daemon_version",
         "pid",
         "started_ms"
+      ],
+      "type": "object"
+    },
+    "DeliverySample": {
+      "description": "The median over the completions with recorded values, with its sample count.",
+      "properties": {
+        "median": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "samples": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "samples"
       ],
       "type": "object"
     },
@@ -6238,6 +6320,17 @@
     "Reflect": {
       "description": "Result of `reflect.get` ([`crate::ReportParams`]). Attempts are selected by start time.",
       "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReflectDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The dashboard's completion cohort, selected by successful Done transition time."
+        },
         "from_ms": {
           "format": "int64",
           "type": "integer"
@@ -6403,6 +6496,42 @@
         "share_ppm",
         "p90_ms",
         "max_ms"
+      ],
+      "type": "object"
+    },
+    "ReflectDelivery": {
+      "description": "Per-card delivery metrics for successful completions in the selected range.",
+      "properties": {
+        "agent_ms": {
+          "$ref": "#/$defs/DeliverySample"
+        },
+        "checks_ms": {
+          "$ref": "#/$defs/DeliverySample"
+        },
+        "completed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queue_ms": {
+          "$ref": "#/$defs/DeliverySample"
+        },
+        "retried": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "$ref": "#/$defs/DeliverySample"
+        }
+      },
+      "required": [
+        "completed",
+        "retried",
+        "queue_ms",
+        "agent_ms",
+        "checks_ms",
+        "tokens"
       ],
       "type": "object"
     },

@@ -87,6 +87,88 @@ async fn count(store: &Store, table: &str) -> i64 {
 }
 
 #[tokio::test]
+async fn delivery_counts_successful_done_by_finish_time_and_uses_outer_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir).await;
+    let item_id = ItemId::new("demo#1");
+    let Write::Item(mut registered) = register() else {
+        unreachable!("fixture registers an item")
+    };
+    registered.item = item_id.clone();
+    let mut writes = vec![
+        Write::CardCreated(crate::NewCard {
+            key: "delivery-fixture".to_owned(),
+            id: Some(1),
+            repo: "demo".to_owned(),
+            title: "A completed card".to_owned(),
+            body: String::new(),
+            column: crate::CardColumn::Ready,
+            labels: Vec::new(),
+            origin: crate::CardOrigin::User,
+            origin_key: None,
+            actor: crate::CardActor::User,
+            at_ms: T0 - 799,
+        }),
+        Write::Item(registered),
+    ];
+    let mut item = Item::new(item_id.clone());
+    for event in happy_path() {
+        let next = go(&item, &event(&item));
+        writes.push(transition(&next));
+        item = next.item;
+    }
+    writes.push(Write::AttemptTiming(AttemptTiming {
+        item: item_id,
+        attempt: 1,
+        total_ms: 90,
+        steps: [
+            ("session", false, 62),
+            ("base verdict", false, 8),
+            ("verdict", false, 20),
+            ("verdict", true, 12),
+        ]
+        .map(|(step, nested, elapsed_ms)| StepSum {
+            step: step.to_owned(),
+            nested,
+            elapsed_ms,
+            spans: 1,
+            git: 0,
+        })
+        .into(),
+        at_ms: T0 + 7,
+    }));
+    store.writer().write(writes).await.unwrap();
+    let finish = T0 + 6;
+    let reader = store.reader();
+    assert!(
+        reader
+            .completion_samples(T0, finish, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        reader
+            .completion_samples(finish, finish + 1, Some("/elsewhere"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let rows = reader
+        .completion_samples(finish, finish + 1, Some(REPO))
+        .await
+        .unwrap();
+    let [row] = rows.as_slice() else {
+        panic!("expected one completion: {rows:?}")
+    };
+    assert_eq!(row.attempts, 1);
+    assert_eq!(row.queue_ms, Some(800));
+    assert_eq!(row.agent_ms, Some(62));
+    assert_eq!(row.checks_ms, Some(28));
+    assert_eq!(row.tokens, None);
+}
+
+#[tokio::test]
 async fn a_transition_written_twice_is_one_row() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir).await;

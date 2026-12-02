@@ -6,6 +6,7 @@ export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
 export function readSubject(method: ReadMethod | "hello") {
   if (method === "reflect.get") return "run analysis";
+  if (method === "cleanup.inventory") return "workspace cleanup";
   if (method === "tokens.by_model" || method === "tokens.pace" || method === "status.overview") return "usage";
   return "board";
 }

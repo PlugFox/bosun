@@ -509,6 +509,9 @@ pub struct CardDetail {
     /// The item's recorded state, if it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Current attempt and latest verdict, when an item has been recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<CardRunSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub origin: String,
@@ -532,6 +535,24 @@ pub struct CardDetail {
     pub history: Vec<CardHistoryEntry>,
     /// The card numbers named by the contract's `blocked-by`. Empty on a parse error.
     pub blocked_by: Vec<u64>,
+}
+
+/// Compact execution status for a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardRunSummary {
+    pub attempt: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_you_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verdict: Option<CardVerdictSummary>,
+}
+
+/// The most recent verdict for an item across its attempts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardVerdictSummary {
+    pub attempt: u32,
+    /// "running" until the verdict has a result.
+    pub result: String,
 }
 
 /// One entry in the card's journal.

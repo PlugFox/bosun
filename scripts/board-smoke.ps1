@@ -315,7 +315,14 @@ function Test-PackagedBoard($Fixture, $Web, $Cookies) {
         $browserCard.column -ceq 'Backlog' -and $browserCard.title -ceq $title -and $browserCard.body -ceq $body) `
         'Browser show did not return the edited card in Backlog after the refused move.'
 
-    $draft = @{ repo = 'demo'; title = 'MCP draft'; body = 'A distinct draft from MCP.' }
+    $draftBody = @'
+A distinct draft from MCP.
+
+```bosun
+verdict = 'true'
+```
+'@
+    $draft = @{ repo = 'demo'; title = 'MCP draft'; body = $draftBody }
     $readOnly = Open-Mcp $Fixture 'primary'
     try {
         $tools = Get-RpcResult (Invoke-McpRpc $readOnly 'tools/list' @{}) 'MCP tools/list'
@@ -337,6 +344,13 @@ function Test-PackagedBoard($Fixture, $Web, $Cookies) {
             $draftCard.column -ceq 'Backlog' -and $draftCard.title -ceq $draft.title -and $draftCard.body -ceq $draft.body) `
             'The MCP-created draft did not appear in the browser in Backlog.'
         Assert-BoardViews $Fixture $Web $writable $draftCard 2
+        $null = Invoke-SmokeCommand $Fixture.Bosun @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint,
+            '--identity', 'primary', 'pause', '--repo', 'demo') $Fixture
+        $promotion = Invoke-BoardRpc $Web 'card.move' @{ identity = 'primary'; card = $created.card; column = 'Ready' }
+        Assert-Smoke ((Get-RpcResult $promotion 'Promote MCP draft').card -eq $created.card) 'Web promotion targeted the wrong MCP draft.'
+        $readyDraft = Get-BrowserCard $Web $created.card
+        Assert-Smoke ($readyDraft.column -ceq 'Ready') 'The MCP draft did not enter Ready through the web panel.'
+        Assert-BoardViews $Fixture $Web $writable $readyDraft 2
     } finally { Stop-SmokeProcess $writable.Process }
 
     $foreign = Open-Mcp $Fixture 'foreign'

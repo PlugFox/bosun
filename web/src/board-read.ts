@@ -13,6 +13,7 @@ export interface ReadScope {
   revision: Accessor<number>;
   acceptToken: () => void;
   rejectToken: (message: string) => void;
+  poll?: boolean;
 }
 
 export function createBoardRead<Method extends ReadMethod>(
@@ -80,7 +81,7 @@ export function createBoardRead<Method extends ReadMethod>(
         if (!finish(controller)) return;
         scope.acceptToken();
         retryDelay = FIRST_RETRY_MS;
-        poll = window.setTimeout(read, REFRESH_MS);
+        if (scope.poll !== false) poll = window.setTimeout(read, REFRESH_MS);
         batch(() => {
           setSnapshot({ result, updatedAt: new Date() });
           setError(undefined);

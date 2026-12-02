@@ -93,6 +93,8 @@ token at each start. Restart the daemon to apply port or token changes.
 
 Run `bosun web-token` on the daemon's host under the same OS account. In PowerShell,
 `bosun web-token | Set-Clipboard` copies it without displaying it in the terminal.
+`bosun web open` opens the dashboard on its configured fixed port. Add `--print` to get
+the loopback URL for a script.
 
 Local clients can send JSON-RPC 2.0 to `POST /rpc` for `hello`, `card.list` and `card.show`.
 Use `Authorization: Bearer <web token>`. The owner-only file has the operator file's path
@@ -110,6 +112,11 @@ You can create a card in
 Backlog, edit its title and body, or move it to Backlog or Ready. Choose a configured repository
 when creating a card you plan to move to Ready. The board asks for confirmation before moving
 to Ready and displays any lint findings from the daemon.
+Open a card's **Card link** to find it directly in the connected identity. The preview shows
+the current attempt, latest verdict and Needs you reason when the daemon has them.
+
+**Cleanup** displays workspace leftovers and their protection status, with the sum of known
+sizes for candidates. Files with no recorded size are counted separately.
 
 The browser opens a 30-minute session at `POST /session` before its first write. Each write
 uses the session cookie and the web bearer token, with the exact loopback origin and a JSON body.
@@ -127,8 +134,12 @@ Each provider group counts distinct items within that group. Items can appear un
 one provider after a retry, so the dashboard keeps the groups separate. Step percentiles are
 computed from per-attempt sums of each outermost step, including its repeated spans. Wall time
 excludes parked time. Session tool figures follow the CLI's provider and parser coverage.
-Select a group and a slowest attempt to see its recorded item ID and figures. Done throughput
-needs a count of completion transitions in the period, which this report does not provide.
+Select a group and a slowest attempt to see its recorded item ID and figures. **Completed cards**
+counts each item once at its last successful Done transition in the range. It excludes manual
+closures and imported Done cards without a recorded successful transition. It includes attempts
+through the completion, outermost agent and verdict spans, and tokens in linked transcripts
+reported through completion. The queue median uses items with a recorded move into Ready
+or creation in Ready before the first claim. The dashboard reports the coverage of each median.
 The authenticated web response accepts explicit ranges up to seven days and projects timing,
 coverage, and eqv fields without tool command details.
 

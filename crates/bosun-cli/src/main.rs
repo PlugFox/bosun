@@ -403,6 +403,9 @@ enum Command {
     /// Print the running local daemon's web access token to stdout.
     #[command(after_help = EXIT_CODES)]
     WebToken,
+    /// Open the local dashboard.
+    #[command(subcommand, after_help = EXIT_CODES)]
+    Web(WebCommand),
     /// Pauses a repository, or every repository: the current attempt finishes, nothing new
     /// starts.
     #[command(after_help = EXIT_CODES)]
@@ -486,6 +489,16 @@ struct InstallArgs {
     daemon: Option<PathBuf>,
     #[command(flatten)]
     name: NameArgs,
+}
+
+#[derive(Debug, Subcommand)]
+enum WebCommand {
+    /// Open the dashboard in the default browser.
+    Open {
+        /// Print its URL instead of starting the browser.
+        #[arg(long)]
+        print: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -608,6 +621,20 @@ fn identities(global: &Global, repo: Option<&str>) -> Result<Vec<String>, Failur
     if let Some(name) = &global.identity {
         return Ok(vec![name.clone()]);
     }
+    let (path, config) = configuration(global)?;
+    if let Some(repo) = repo {
+        let owner = config.repos.get(repo).ok_or_else(|| {
+            Failure::new(
+                exit::USAGE,
+                format!("{}: no repository named {repo:?}", path.display()),
+            )
+        })?;
+        return Ok(vec![owner.identity.clone()]);
+    }
+    Ok(config.identities.into_keys().collect())
+}
+
+fn configuration(global: &Global) -> Result<(PathBuf, bosun_config::Config), Failure> {
     let path = global
         .config
         .clone()
@@ -620,16 +647,7 @@ fn identities(global: &Global, repo: Option<&str>) -> Result<Vec<String>, Failur
         })?;
     let config = bosun_config::load(&path, &SystemProbe::new())
         .map_err(|e| Failure::new(exit::CONFIG, format!("{}: {e}", path.display())))?;
-    if let Some(repo) = repo {
-        let owner = config.repos.get(repo).ok_or_else(|| {
-            Failure::new(
-                exit::USAGE,
-                format!("{}: no repository named {repo:?}", path.display()),
-            )
-        })?;
-        return Ok(vec![owner.identity.clone()]);
-    }
-    Ok(config.identities.into_keys().collect())
+    Ok((path, config))
 }
 
 async fn connect(global: &Global) -> Result<Client, Failure> {
@@ -646,6 +664,44 @@ async fn web_token(global: &Global) -> Result<String, Failure> {
     bosun_client::operator::read_web(&endpoint)
         .map(|token| format!("{token}\n"))
         .map_err(|e| Failure::new(exit::FAILED, e))
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the operator opens a browser outside the daemon's child environment"
+)]
+async fn web_open(global: &Global, print: bool) -> Result<String, Failure> {
+    let (_, config) = configuration(global)?;
+    let port = config
+        .daemon
+        .web_port
+        .filter(|&port| port != 0)
+        .ok_or_else(|| {
+            Failure::new(
+                exit::CONFIG,
+                "set daemon.web_port to a fixed port and restart bosund",
+            )
+        })?;
+    let _client = connect(global).await?;
+    let url = format!("http://127.0.0.1:{port}/");
+    if print {
+        return Ok(format!("{url}\n"));
+    }
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(&url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| Failure::new(exit::FAILED, format!("cannot open {url}: {e}")))?;
+    Ok(String::new())
 }
 
 /// The rows of one identity's `tokens` section.
@@ -899,6 +955,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Uninstall(args) => admin::uninstall(global, args).await,
         Command::Doctor(args) => admin::doctor(global, args).await,
         Command::WebToken => web_token(global).await,
+        Command::Web(WebCommand::Open { print }) => web_open(global, *print).await,
         Command::Cleanup(args) => cleanup::run(global, args).await,
         Command::Pause(args) => control::pause(global, args, true).await,
         Command::Resume(args) => control::pause(global, args, false).await,

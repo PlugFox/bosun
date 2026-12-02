@@ -429,6 +429,19 @@ a {
   font-size: 1rem;
 }
 
+.run-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  margin-inline: 0;
+}
+
+.run-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 650;
+}
+
 .preview > * + * {
   margin-top: 0.75rem;
 }

@@ -761,7 +761,7 @@ test("filters_and_opens_cards_without_showing_late_previews", async () => {
   expect(button("#51 Draft outline · Ready")).toBeDefined();
   expect(button("#53 Revise summary · Verify")).toBeDefined();
   expect(preview.textContent).toContain("Review examples");
-  expect(find<HTMLAnchorElement>(".preview a").href).toBe(issue);
+  expect(find<HTMLAnchorElement>(".preview a:not(.card-link)").href).toBe(issue);
   expect(preview.textContent).not.toContain("An obsolete preview");
   expect(document.activeElement).toBe(find("#preview-heading"));
   button("Close detail").click();
@@ -825,6 +825,45 @@ test("prefills_personal_and_focuses_the_token_on_first_connect", () => {
   call(0, "card.list", { identity: "personal" });
 });
 
+test("opens_a_card_link_after_connecting_and_clears_it_when_closed", async () => {
+  window.history.replaceState(null, "", "#card-82");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(calls).toHaveLength(0);
+  const linked = row(82, "A linked card", "Done", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(1, "card.show", { identity: "alpha", card: 82 }).respond({
+    ...detail(linked, "A card body."),
+    run: { attempt: 2, last_verdict: { attempt: 1, result: "fail" }, needs_you_reason: "config_changed" },
+  });
+  await settle();
+  expect(find(".preview h2").textContent).toBe("#82 A linked card");
+  expect(find<HTMLAnchorElement>(".preview a").getAttribute("href")).toBe("#card-82");
+  expect(find(".run-facts").textContent).toContain("fail (attempt 1)");
+  expect(find(".run-facts").textContent).toContain("config changed");
+  button("Close detail").click();
+  expect(host.querySelector(".preview")).toBeNull();
+  expect(location.hash).toBe("#board");
+});
+
+test("cleanup_summary_excludes_protected_sizes_and_reports_unknown_sizes", async () => {
+  window.history.replaceState(null, "", "#cleanup");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  connect("alpha");
+  call(0, "cleanup.inventory", { identity: "alpha" }).respond({
+    identity: "alpha",
+    entries: [
+      { repo: "demo", path: "candidate", kind: "worktree", age_ms: 42, bytes: 1024, protected: false, reason: "clean_merged" },
+      { repo: "demo", path: "unknown", kind: "git_admin", age_ms: 42, bytes: null, protected: false, reason: "stale_admin" },
+      { repo: "demo", path: "active", kind: "worktree", age_ms: 2, bytes: 4096, protected: true, reason: "active" },
+    ],
+  });
+  await settle();
+  expect(find(".usage-panel p").textContent).toContain("1 KiB");
+  expect(find(".usage-panel p").textContent).toContain("Unknown size: 1");
+  expect(find("table tbody").textContent).toContain("Protected · active");
+});
+
 test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async () => {
   const initialUrl = location.href;
   const replacement = crypto.randomUUID();
@@ -861,7 +900,7 @@ test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async
   expect(preview.textContent).toContain(body);
   expect(preview.textContent).toContain(title);
   expect(preview.textContent).toContain(issue);
-  expect(preview.querySelector("b, img, a")).toBeNull();
+  expect(preview.querySelector("b, img, a:not(.card-link)")).toBeNull();
 
   for (const [index, request] of calls.entries()) {
     const bearer = index === 0 ? token : replacement;

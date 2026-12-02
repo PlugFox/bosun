@@ -52,7 +52,95 @@ pub struct RunCommitRow {
     pub session_key: String,
 }
 
+/// The measured work and recorded usage of one successful completion.
+#[derive(Debug, sqlx::FromRow)]
+pub struct CompletionSample {
+    pub attempts: i64,
+    pub queue_ms: Option<i64>,
+    pub agent_ms: Option<i64>,
+    pub checks_ms: Option<i64>,
+    pub tokens: Option<i64>,
+}
+
 impl Reader {
+    /// Successful Done transitions in `[from_ms, to_ms)` for the selected repository.
+    /// An item contributes once, at its last successful transition in the window.
+    ///
+    /// # Errors
+    ///
+    /// The database could not return the samples.
+    pub async fn completion_samples(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        repo: Option<&str>,
+    ) -> Result<Vec<CompletionSample>, Error> {
+        Ok(sqlx::query_as(
+            "WITH latest AS (
+                SELECT t.item_id, MAX(t.seq) AS seq
+                FROM transition t JOIN item i ON i.id = t.item_id
+                JOIN repo r ON r.id = i.repo_id
+                WHERE t.to_state = 'done' AND t.from_state <> 'done'
+                  AND t.to_detail IN ('pass', 'flaky') AND t.ts_ms >= ? AND t.ts_ms < ?
+                  AND (? IS NULL OR r.path = ?)
+                GROUP BY t.item_id
+            ), cohort AS (
+                SELECT t.item_id, t.attempt, t.ts_ms,
+                    (SELECT MIN(c.seq) FROM transition c WHERE c.item_id = t.item_id
+                       AND c.to_state = 'claimed' AND c.seq <= t.seq) AS claim_seq
+                FROM latest l JOIN transition t ON t.item_id = l.item_id AND t.seq = l.seq
+            ), attempts AS (
+                SELECT a.id, a.item_id FROM attempt a JOIN cohort c ON c.item_id = a.item_id
+                WHERE a.number <= c.attempt AND a.started_ms <= c.ts_ms
+            ), timing AS (
+                SELECT a.item_id, COUNT(DISTINCT a.id) AS attempts,
+                    SUM(s.elapsed_ms) FILTER (WHERE s.step = 'session') AS agent_ms,
+                    SUM(s.elapsed_ms) FILTER (WHERE s.step IN ('base verdict', 'verdict')) AS checks_ms
+                FROM attempts a LEFT JOIN attempt_step s ON s.attempt_id = a.id AND s.nested = 0
+                GROUP BY a.item_id
+            ), transcripts AS (
+                SELECT DISTINCT a.item_id, r.provider, COALESCE(r.provider_session, r.session_key) AS key
+                FROM attempts a JOIN run r ON r.attempt_id = a.id
+            ), usage AS (
+                SELECT x.item_id, SUM(m.input_tokens + m.cache_write_5m_tokens +
+                    m.cache_write_1h_tokens + m.cache_read_tokens + m.output_tokens) AS tokens
+                FROM transcripts x JOIN cohort c ON c.item_id = x.item_id
+                JOIN session s ON s.provider = x.provider AND s.session_key = x.key
+                JOIN message m ON m.session_id = s.id AND m.ts_ms <= c.ts_ms
+                GROUP BY x.item_id
+            )
+            SELECT COALESCE(t.attempts, 0) AS attempts,
+                claim.ts_ms - (
+                    SELECT MAX(ready_ms) FROM (
+                        SELECT ready.ts_ms AS ready_ms FROM transition ready
+                        WHERE ready.item_id = c.item_id AND ready.to_state = 'ready'
+                          AND ready.seq < c.claim_seq AND ready.ts_ms <= claim.ts_ms
+                        UNION ALL
+                        SELECT ready.at_ms FROM card_event ready
+                        WHERE ready.card_id = card.id AND ready.actor <> 'import'
+                          AND ready.at_ms <= claim.ts_ms
+                          AND (
+                              (ready.kind = 'created' AND ready.detail_json ->> 'column' = 'ready')
+                              OR (ready.kind = 'moved' AND ready.detail_json ->> 'to' = 'ready')
+                          )
+                    )
+                ) AS queue_ms,
+                t.agent_ms, t.checks_ms, u.tokens
+            FROM cohort c JOIN item i ON i.id = c.item_id
+            LEFT JOIN card ON card.id = CAST(substr(i.item_key, instr(i.item_key, '#') + 1) AS INTEGER)
+                AND i.item_key = card.repo || '#' || card.id
+            LEFT JOIN transition claim ON claim.item_id = c.item_id AND claim.seq = c.claim_seq
+            LEFT JOIN timing t ON t.item_id = c.item_id
+            LEFT JOIN usage u ON u.item_id = c.item_id",
+        )
+        .bind(from_ms)
+        .bind(to_ms)
+        .bind(repo)
+        .bind(repo)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The history of every item with a transition at `from_ms <= ts < to_ms`, by item id.
     ///
     /// # Errors

@@ -12,8 +12,8 @@ use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     CardArchiveParams, CardChanged, CardDaemonComment, CardDetail, CardEditParams, CardEdited,
     CardHistoryEntry, CardJournalEntry, CardList, CardListParams, CardListRow, CardMoveParams,
-    CardNewParams, CardPlacement, CardRankColumn, CardRankParams, CardRankPosition, LintFinding,
-    Method, method,
+    CardNewParams, CardPlacement, CardRankColumn, CardRankParams, CardRankPosition, CardRunSummary,
+    CardVerdictSummary, LintFinding, Method, method,
 };
 use bosun_queue::{Card, Column, Contract, marker};
 use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Write};
@@ -498,13 +498,42 @@ fn list_row(row: &CardRow, issue: Option<String>) -> CardListRow {
 async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> {
     let reader = served.store.reader();
     let item = repo_of(&row.repo).map(|repo| item_id(repo, row.id));
-    let state = match &item {
+    let stored = match &item {
         Some(item) => reader
             .item(&bosun_core::ItemId::new(item))
             .await
-            .map_err(failed)?
-            .map(|stored| stored.item.state.as_str().to_owned()),
+            .map_err(failed)?,
         None => None,
+    };
+    let state = stored
+        .as_ref()
+        .map(|stored| stored.item.state.as_str().to_owned());
+    let run = if let Some(stored) = stored {
+        let attempt = stored
+            .item
+            .attempt
+            .as_ref()
+            .map_or(0, |attempt| attempt.number);
+        let last_verdict = reader
+            .latest_verdict_result(&stored.item.id)
+            .await
+            .map_err(failed)?
+            .map(|(attempt, result)| CardVerdictSummary {
+                attempt,
+                result: result
+                    .map_or("running", crate::events::run_result_name)
+                    .to_owned(),
+            });
+        Some(CardRunSummary {
+            attempt,
+            needs_you_reason: match stored.item.state {
+                state @ bosun_core::State::NeedsYou(_) => crate::events::reason_of(state),
+                _ => None,
+            },
+            last_verdict,
+        })
+    } else {
+        None
     };
     let events = reader.card_events(row.id).await.map_err(failed)?;
     let migrated_from = events
@@ -546,6 +575,7 @@ async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> 
         body: row.body,
         item,
         state,
+        run,
         note: row.note,
         origin: row.origin.as_str().to_owned(),
         origin_key: row.origin_key,

@@ -15,6 +15,27 @@ pub struct Reflect {
     pub repo: Option<RepoRef>,
     /// By repository path key, then provider.
     pub groups: Vec<ReflectGroup>,
+    /// The dashboard's completion cohort, selected by successful Done transition time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<ReflectDelivery>,
+}
+
+/// Per-card delivery metrics for successful completions in the selected range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectDelivery {
+    pub completed: usize,
+    pub retried: usize,
+    pub queue_ms: DeliverySample,
+    pub agent_ms: DeliverySample,
+    pub checks_ms: DeliverySample,
+    pub tokens: DeliverySample,
+}
+
+/// The median over the completions with recorded values, with its sample count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeliverySample {
+    pub median: Option<u64>,
+    pub samples: usize,
 }
 
 /// The attempts in one repository whose first session is of the same provider.

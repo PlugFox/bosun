@@ -582,6 +582,35 @@ impl Reader {
             .collect()
     }
 
+    /// The attempt number and result of the latest verdict run, without command output.
+    ///
+    /// # Errors
+    ///
+    /// The query failed or a stored field is invalid.
+    pub async fn latest_verdict_result(
+        &self,
+        item: &ItemId,
+    ) -> Result<Option<(u32, Option<RunResult>)>, Error> {
+        sqlx::query_as::<_, (i64, Option<String>)>(
+            "SELECT a.number, v.result
+             FROM verdict_run v
+             JOIN attempt a ON a.id = v.attempt_id
+             JOIN item i ON i.id = a.item_id
+             WHERE i.item_key = ?
+             ORDER BY a.number DESC, v.run DESC LIMIT 1",
+        )
+        .bind(&item.0)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|(attempt, result)| {
+            Ok((
+                number(attempt, "attempt number")?,
+                result.as_deref().map(codec::parse_run_result).transpose()?,
+            ))
+        })
+        .transpose()
+    }
+
     /// The verdict runs of `item`, in order.
     ///
     /// # Errors

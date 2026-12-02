@@ -1,7 +1,8 @@
 //! The bounded web projection of `reflect.get`; the local API also ranks tool command heads.
 
 use bosun_api::rpc::{ErrorObject, code};
-use bosun_api::{ReflectGroup, method};
+use bosun_api::{DeliverySample, ReflectDelivery, ReflectGroup, method};
+use bosun_store::CompletionSample;
 use serde_json::{Value, json};
 
 use crate::{api, state::State};
@@ -26,6 +27,19 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
     let served = state.identity(&p.identity)?;
     let snapshot = served.repos.snapshot();
     let report = api::reflect(served, &snapshot, &p).await?;
+    let repo_key = p.repo.as_ref().and_then(|wanted| {
+        snapshot
+            .list
+            .iter()
+            .find(|(name, _)| name == wanted)
+            .map(|(_, repo)| repo.key.as_str())
+    });
+    let completion_samples = served
+        .store
+        .reader()
+        .completion_samples(p.from_ms, p.to_ms, repo_key)
+        .await
+        .map_err(api::failed)?;
     let repositories: Vec<_> = snapshot.list.iter().map(|(name, _)| name).collect();
     let groups: Vec<_> = report.groups.iter().map(project_group).collect();
     Ok(json!({
@@ -35,7 +49,36 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
         "repo": report.repo,
         "repositories": repositories,
         "groups": groups,
+        "delivery": delivery(&completion_samples),
     }))
+}
+
+fn delivery(rows: &[CompletionSample]) -> ReflectDelivery {
+    ReflectDelivery {
+        completed: rows.len(),
+        retried: rows.iter().filter(|row| row.attempts > 1).count(),
+        queue_ms: median_sample(rows, |row| row.queue_ms),
+        agent_ms: median_sample(rows, |row| row.agent_ms),
+        checks_ms: median_sample(rows, |row| row.checks_ms),
+        tokens: median_sample(rows, |row| row.tokens),
+    }
+}
+
+fn median_sample(
+    rows: &[CompletionSample],
+    pick: impl Fn(&CompletionSample) -> Option<i64>,
+) -> DeliverySample {
+    let mut values: Vec<u64> = rows
+        .iter()
+        .filter_map(pick)
+        .filter_map(|value| u64::try_from(value).ok())
+        .collect();
+    values.sort_unstable();
+    let samples = values.len();
+    DeliverySample {
+        median: (samples > 0).then(|| values[(samples - 1) / 2].midpoint(values[samples / 2])),
+        samples,
+    }
 }
 
 fn project_group(group: &ReflectGroup) -> Value {

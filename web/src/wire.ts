@@ -41,6 +41,18 @@ export type PaceReference = {
  * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
  */
 export type Wide = string;
+export type CleanupKind = "worktree" | "verdict_checkout" | "quarantined_directory" | "git_admin" | "directory";
+export type CleanupReason =
+  | "clean_merged"
+  | "stale_admin"
+  | "empty_quarantine"
+  | "active"
+  | "retained"
+  | "leased"
+  | "dirty"
+  | "unmerged"
+  | "outside_root"
+  | "unresolved";
 /**
  * Columns that admit guarded reordering.
  */
@@ -78,6 +90,10 @@ export interface BoardRpc {
   "reflect.get": {
     params: ReportParams;
     result: Reflect;
+  };
+  "cleanup.inventory": {
+    params: CleanupParams;
+    result: CleanupInventory;
   };
   "card.new": {
     params: {
@@ -235,6 +251,10 @@ export interface CardDetail {
   repo?: string | null;
   revision: number;
   /**
+   * Current attempt and latest verdict, when an item has been recorded.
+   */
+  run?: CardRunSummary | null;
+  /**
    * The item's recorded state, if it has one.
    */
   state?: string | null;
@@ -281,6 +301,24 @@ export interface CardLinkDetail {
   state: string;
   title: string;
   updated_at: string;
+}
+/**
+ * Compact execution status for a card.
+ */
+export interface CardRunSummary {
+  attempt: number;
+  last_verdict?: CardVerdictSummary | null;
+  needs_you_reason?: string | null;
+}
+/**
+ * The most recent verdict for an item across its attempts.
+ */
+export interface CardVerdictSummary {
+  attempt: number;
+  /**
+   * "running" until the verdict has a result.
+   */
+  result: string;
 }
 /**
  * Params of `tokens.*`: an identity and a half-open time range of message timestamps.
@@ -870,6 +908,10 @@ export interface ReportParams {
  * Result of `reflect.get` ([`crate::ReportParams`]). Attempts are selected by start time.
  */
 export interface Reflect {
+  /**
+   * The dashboard's completion cohort, selected by successful Done transition time.
+   */
+  delivery?: ReflectDelivery | null;
   from_ms: number;
   /**
    * By repository path key, then provider.
@@ -882,6 +924,24 @@ export interface Reflect {
   repo?: RepoRef | null;
   to_ms: number;
   repositories: string[];
+}
+/**
+ * Per-card delivery metrics for successful completions in the selected range.
+ */
+export interface ReflectDelivery {
+  agent_ms: DeliverySample;
+  checks_ms: DeliverySample;
+  completed: number;
+  queue_ms: DeliverySample;
+  retried: number;
+  tokens: DeliverySample;
+}
+/**
+ * The median over the completions with recorded values, with its sample count.
+ */
+export interface DeliverySample {
+  median?: number | null;
+  samples: number;
 }
 export interface ReflectGroup {
   repo: RepoRef;
@@ -988,6 +1048,45 @@ export interface ReflectAttempt {
    * Its total time less outermost parked time.
    */
   wall_ms: number;
+}
+/**
+ * Params of `cleanup.inventory`.
+ */
+export interface CleanupParams {
+  identity: string;
+  /**
+   * A configured repository name. With no name, inspect this identity's repositories.
+   */
+  repo?: string | null;
+}
+/**
+ * Result of `cleanup.inventory`, ordered by repository and path.
+ */
+export interface CleanupInventory {
+  entries: CleanupEntry[];
+  identity: string;
+}
+/**
+ * One observed path and the inventory's assessment at the time of the read.
+ */
+export interface CleanupEntry {
+  /**
+   * Time since the recorded end or creation, or since the last modification when unrecorded.
+   */
+  age_ms?: number | null;
+  /**
+   * The last size recorded by Bosun, when known.
+   */
+  bytes?: number | null;
+  /**
+   * Selects this exact observation for `cleanup.apply`, when supported.
+   */
+  candidate_id?: string | null;
+  kind: CleanupKind;
+  path: string;
+  protected: boolean;
+  reason: CleanupReason;
+  repo: string;
 }
 /**
  * Result of `card.new` and `card.move`.

@@ -25,8 +25,10 @@ channel. Add the replacement before restarting. A reply already in flight can fi
 | Command | Reply |
 | --- | --- |
 | `/help` | The available commands |
-| `/queue` | Board column counts for up to 20 repositories of the configured identity |
-| `/status` | Counts by the recorded state of items in the identity database |
+| `/card C-ID [repo]` | One local card by its positive ID, for example `/card C-12` |
+| `/attention [repo]` | Local cards in Needs you |
+| `/queue [repo]` | Ready cards on the local board. With no argument, also shows the existing board column counts for up to 20 repositories |
+| `/status` | Item counts by recorded state and observed provider limits |
 | `/tokens` | Token counts for recorded messages in that database, or usage unavailable |
 | `/chart 1h` | Recorded token usage over the last hour |
 | `/chart 24h` | Recorded token usage over the last 24 hours |
@@ -34,6 +36,24 @@ channel. Add the replacement before restarting. A reply already in flight can fi
 Send one command per message. Text replies are capped. Usage covers local records, so it can
 be partial when ingestion or a provider's usage reporting is incomplete. The worker uses its
 typed read paths directly and has no daemon operator credential.
+
+An optional repository argument must match a configured name for this identity exactly,
+including case. The local lists count matching unarchived cards and show up to eight cards
+in board order. Truncated replies show how many cards were displayed. Legacy boards still
+contribute column counts to unfiltered `/queue`. Legacy reads share a three-second reply
+budget, after which unfinished reads are shown as unavailable.
+
+Card replies show the ID, column, and relevant recorded run state, attempt and a short
+blocker or next action. Set `report_include_titles = true` in `[daemon.telegram_bot]` to also
+show redacted titles. This defaults to `false` and is independent of the draft planner's
+`draft_include_titles`. The bot shows one title line of up to 80 characters plus a
+truncation marker when needed. It omits titles containing path or URL separators.
+
+`/status` displays stored Codex usage observations and Claude limit sightings whose
+reset times are within the last day or still ahead. Each observation shows its age and
+whether its window has expired. If Codex omitted the reset time, the bot uses the
+observation's age and window length to determine freshness. The bot reports unavailable
+when it has no relevant observations or the data cannot be read.
 
 The chart sums the same five token categories as `/tokens` for the selected rolling range.
 It has up to 24 bars over equal time intervals, oldest first. An interval without records

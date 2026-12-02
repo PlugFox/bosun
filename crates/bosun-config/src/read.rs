@@ -370,6 +370,7 @@ impl Reader<'_> {
         let mut chat_id = None;
         let mut sender_id = None;
         let mut allowed_user_ids = None;
+        let mut report_include_titles = false;
         let mut draft_enabled = false;
         let mut draft_include_titles = false;
         for (key, item) in table.iter() {
@@ -377,6 +378,7 @@ impl Reader<'_> {
             match key {
                 "identity" => identity = self.word(item, &what),
                 "channel" => channel = self.word(item, &what),
+                "report_include_titles" => set(&mut report_include_titles, self.bool(item, &what)),
                 "draft_enabled" => set(&mut draft_enabled, self.bool(item, &what)),
                 "draft_include_titles" => set(&mut draft_include_titles, self.bool(item, &what)),
                 "allowed_user_ids" => {
@@ -439,6 +441,7 @@ impl Reader<'_> {
             identity: identity?,
             channel: channel?,
             access,
+            report_include_titles,
             draft_enabled,
             draft_include_titles,
         })

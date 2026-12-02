@@ -1029,6 +1029,8 @@ pub struct TelegramBot {
     pub identity: String,
     pub channel: String,
     pub access: TelegramAccess,
+    /// Include redacted, truncated card titles in command replies. Defaults to false.
+    pub report_include_titles: bool,
     /// Permit draft requests if a tool-free planner is available. Defaults to false.
     pub draft_enabled: bool,
     /// Include truncated board titles in the planner's context. Defaults to false.

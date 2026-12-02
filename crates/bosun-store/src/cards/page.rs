@@ -145,6 +145,24 @@ fn matching(
 }
 
 impl Reader {
+    /// Counts the unarchived cards in each populated column for one repository.
+    ///
+    /// # Errors
+    ///
+    /// A database error or an invalid stored column.
+    pub async fn card_column_counts(&self, repo: &str) -> Result<Vec<(CardColumn, u64)>, Error> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT column_name, count(*) FROM card WHERE repo = ? AND archived_ms IS NULL
+             GROUP BY column_name",
+        )
+        .bind(repo)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(column, count)| Ok((read_column(&column)?, from_db(count, "card count")?)))
+            .collect()
+    }
+
     /// The repository names represented by cards, including archived cards.
     ///
     /// # Errors

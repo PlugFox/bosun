@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_tg_query_ignores_scope"
+breaks = "Telegram board queries read another identity's card data"
+package = "bosund"
+test = "telegram_bot::tests::query_tests::telegram_follow_query_uses_configured_identity"
+
+[[mutant]]
+name = "mutant_follow_tg_query_exposes_titles"
+breaks = "Telegram board queries include card titles without the reporting opt-in"
+package = "bosund"
+test = "telegram_bot::tests::query_tests::telegram_follow_query_titles_require_the_reporting_opt_in"

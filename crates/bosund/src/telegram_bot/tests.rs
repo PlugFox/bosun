@@ -14,11 +14,15 @@ use crate::notify_tests::{TOKEN, World};
 
 #[path = "draft_tests.rs"]
 mod draft_tests;
+#[path = "query_tests.rs"]
+mod query_tests;
 
 const BOT_ID: i64 = 812_345_671;
 const CHAT: i64 = 101;
 const SENDER: i64 = 102;
 const DEADLINE: Duration = Duration::from_secs(10);
+const NO_OBSERVATIONS: &str = "\nCodex observed limits unavailable (no observations).\n\
+    Claude observed limits unavailable (no recent observations).";
 
 fn token() -> String {
     format!("{BOT_ID}:{}", "a".repeat(35))
@@ -32,6 +36,7 @@ fn config() -> TelegramBot {
             chat_id: CHAT,
             sender_id: SENDER,
         },
+        report_include_titles: false,
         draft_enabled: false,
         draft_include_titles: false,
     }
@@ -291,10 +296,8 @@ async fn telegram_bot_routes_allowlisted_private_users_to_their_own_chats() {
             to(5, 202, 202, "/chart 1h"),
         ])
         .await;
-    for (id, text) in [
-        (201, "Status: 0 recorded items"),
-        (202, "/help /queue /status /tokens\n/chart 1h or /chart 24h"),
-    ] {
+    let status = format!("Status: 0 recorded items{NO_OBSERVATIONS}");
+    for (id, text) in [(201, status.as_str()), (202, HELP)] {
         let response = api.request("sendMessage").await;
         assert_eq!(response.body["chat_id"], id);
         assert_eq!(response.body["text"], text);
@@ -384,7 +387,8 @@ async fn telegram_bot_restart_deduplicates_updates() {
         .await
         .updates(vec![update.clone(), update.clone()])
         .await;
-    api.reply("Status: 0 recorded items").await;
+    api.reply(&format!("Status: 0 recorded items{NO_OBSERVATIONS}"))
+        .await;
     let pending = api.poll(41).await;
     assert_eq!(bot.query_count.load(Ordering::SeqCst), 1);
     pending.stop(bot).await;
@@ -406,8 +410,7 @@ async fn telegram_bot_restart_deduplicates_updates() {
     let offset = resumed.body["offset"].clone();
     // Replay despite the offset to check that the local copy rejects the update too.
     resumed.updates(vec![message(41, "/help"), update]).await;
-    api.reply("/help /queue /status /tokens\n/chart 1h or /chart 24h")
-        .await;
+    api.reply(HELP).await;
     assert_eq!(
         offset, 41,
         "the first request after restart must acknowledge update 40"
@@ -479,13 +482,15 @@ async fn telegram_bot_reports_only_one_identitys_read_only_numbers() {
             message(5, "/tokens"),
         ])
         .await;
-    api.reply("/help /queue /status /tokens\n/chart 1h or /chart 24h")
-        .await;
+    api.reply(HELP).await;
     api.reply(
         "Queue: 1 repositories\nalpha: Backlog 0 Ready 1 In progress 0 Verify 0 Done 0 Needs you 0",
     )
     .await;
-    api.reply("Status: 1 recorded items\nready: 1").await;
+    api.reply(&format!(
+        "Status: 1 recorded items\nready: 1{NO_OBSERVATIONS}"
+    ))
+    .await;
     api.reply("Recorded usage: 1 messages\nInput: 321\nOutput: 0\nCache read: 17\nCache write (5m): 0\nCache write (1h): 0").await;
     api.poll(6).await.stop(bot).await;
     assert_eq!(
@@ -516,7 +521,8 @@ async fn telegram_bot_honors_poll_and_reply_rate_limits_without_repeating_querie
     let reply = api.request("sendMessage").await;
     let at = Instant::now();
     reply.send(429, limited).await;
-    api.reply("Status: 0 recorded items").await;
+    api.reply(&format!("Status: 0 recorded items{NO_OBSERVATIONS}"))
+        .await;
     assert!(at.elapsed() >= Duration::from_secs(1));
     assert_eq!(bot.query_count.load(Ordering::SeqCst), 1);
     api.poll(6).await.stop(bot).await;

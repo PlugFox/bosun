@@ -410,7 +410,8 @@ async fn telegram_draft_failures_are_bounded_and_discard_an_older_preview() {
     api.reply(draft::UNAVAILABLE).await;
     api.reply(REJECTED).await;
     api.reply(draft::UNAVAILABLE).await;
-    api.reply("Status: 0 recorded items").await;
+    api.reply(&format!("Status: 0 recorded items{NO_OBSERVATIONS}"))
+        .await;
     api.poll(7).await.stop(bot).await;
     assert_eq!(cards(&world).await, []);
     world.close().await;

@@ -108,6 +108,7 @@ fn telegram_commands_require_an_explicit_identity_channel_chat_and_sender() {
                 chat_id: 5_000_000_001,
                 sender_id: 5_000_000_002,
             },
+            report_include_titles: false,
             draft_enabled: false,
             draft_include_titles: false,
         })
@@ -170,7 +171,7 @@ fn telegram_commands_accept_distinct_csv_user_ids_without_a_chat_pair() {
 }
 
 #[test]
-fn telegram_draft_settings_require_explicit_booleans() {
+fn telegram_reporting_and_draft_settings_require_explicit_booleans() {
     let text = with_repo(
         "[daemon.telegram_bot]\nidentity = 'personal'\nchannel = 'ops'\nchat_id = 1\nsender_id = 2\n",
     );
@@ -184,10 +185,19 @@ fn telegram_draft_settings_require_explicit_booleans() {
     let pilot = read("draft_enabled = true\n");
     assert!(pilot.draft_enabled);
     assert!(!pilot.draft_include_titles);
+    assert!(!pilot.report_include_titles);
     let titles = read("draft_enabled = false\ndraft_include_titles = true\n");
     assert!(!titles.draft_enabled);
     assert!(titles.draft_include_titles);
-    for key in ["draft_enabled", "draft_include_titles"] {
+    assert!(!titles.report_include_titles);
+    let reporting = read("report_include_titles = true\n");
+    assert!(reporting.report_include_titles);
+    assert!(!reporting.draft_include_titles);
+    for key in [
+        "draft_enabled",
+        "draft_include_titles",
+        "report_include_titles",
+    ] {
         assert!(
             problems(&format!("{text}{key} = 'true'\n"))
                 .iter()

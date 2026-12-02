@@ -15,11 +15,11 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::executor::blocking;
-use crate::repo_set::RepoSet;
 use crate::state::{Served, State};
 
 mod chart;
 mod draft;
+mod report;
 
 /// Telegram keeps queued updates for at most 24h and may reassign IDs after a week of idle.
 const CURSOR_LIFETIME_S: i64 = 48 * 60 * 60;
@@ -29,7 +29,8 @@ const POLL_GAP: Duration = Duration::from_millis(250);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_mins(1);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
-const REPORT_REPOS: usize = 20;
+const HELP: &str = "/help /status /tokens\n/chart 1h or /chart 24h\n\
+                    /card C-ID [repo]\n/attention [repo]\n/queue [repo]";
 
 pub(crate) struct Running {
     stop: watch::Sender<bool>,
@@ -80,6 +81,16 @@ async fn launch(
             .ok_or("the bot token needs a positive numeric bot ID")?;
         let lock = lock_bot(lock_dir, bot_id)?;
         let reader = served.store.reader().clone();
+        // Mutant (`mutant_follow_tg_query_ignores_scope`): board reports read another identity's store.
+        let board_reader = if bosun_mutant::mutant!("mutant_follow_tg_query_ignores_scope") {
+            state
+                .identities
+                .iter()
+                .find(|(name, _)| *name != &config.identity)
+                .map_or_else(|| reader.clone(), |(_, other)| other.store.reader().clone())
+        } else {
+            reader.clone()
+        };
         let cursor = reader
             .telegram_cursor(bot_id)
             .await
@@ -103,7 +114,11 @@ async fn launch(
             }),
             queries: Queries {
                 reader,
-                repos: served.repos.clone(),
+                board: report::BoardReports::new(
+                    board_reader,
+                    served.repos.clone(),
+                    config.report_include_titles,
+                ),
                 #[cfg(test)]
                 count: Arc::default(),
             },
@@ -373,20 +388,20 @@ async fn wait(delay: Duration, stop: &mut watch::Receiver<bool>) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum Command {
+enum Command<'a> {
     Help,
-    Queue,
+    Board(report::Command<'a>),
     Status,
     Tokens,
     Chart(chart::Range),
     ChartHelp,
 }
 
-impl Command {
+impl Command<'_> {
     fn unavailable(self) -> &'static str {
         match self {
             Self::Help | Self::ChartHelp => "Commands unavailable.",
-            Self::Queue => "Queue unavailable.",
+            Self::Board(query) => query.unavailable(),
             Self::Status => "Status unavailable.",
             Self::Tokens | Self::Chart(_) => "Usage unavailable.",
         }
@@ -394,7 +409,7 @@ impl Command {
 }
 
 enum Inbound<'a> {
-    Query(Command),
+    Query(Command<'a>),
     Draft(draft::Request<'a>, i64),
 }
 
@@ -440,37 +455,44 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
     let mut words = message.text.split_whitespace();
     let query = match (words.next()?, words.next(), words.next()) {
         ("/help", None, None) => Command::Help,
-        ("/queue", None, None) => Command::Queue,
         ("/status", None, None) => Command::Status,
         ("/tokens", None, None) => Command::Tokens,
         ("/chart", Some("1h"), None) => Command::Chart(chart::Range::Hour),
         ("/chart", Some("24h"), None) => Command::Chart(chart::Range::Day),
         ("/chart", _, _) => Command::ChartHelp,
-        _ => return None,
+        (name, first, second) => Command::Board(report::Command::parse(
+            name,
+            first,
+            second,
+            words.next().is_some(),
+        )?),
     };
     Some((message.chat_id, Inbound::Query(query)))
 }
 
 struct Queries {
     reader: Reader,
-    repos: RepoSet,
+    board: report::BoardReports,
     #[cfg(test)]
     count: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Queries {
-    async fn answer(&self, query: Command, drafts_available: bool) -> Reply {
+    async fn answer(&self, query: Command<'_>, drafts_available: bool) -> Reply {
         #[cfg(test)]
-        if !matches!(query, Command::Help | Command::ChartHelp) {
+        if !matches!(
+            query,
+            Command::Help | Command::ChartHelp | Command::Board(report::Command::Usage(_))
+        ) {
             self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         let text = match query {
-            Command::Queue => self.queue().await,
+            Command::Board(query) => self.board.answer(query).await,
             Command::Status => self.status().await,
             Command::Tokens => self.tokens().await,
             Command::Chart(range) => return chart::answer(&self.reader, range).await,
             Command::Help => {
-                let mut help = "/help /queue /status /tokens\n/chart 1h or /chart 24h".to_owned();
+                let mut help = HELP.to_owned();
                 if drafts_available {
                     help.push_str("\n/draft <idea>\n/draft_confirm <code from preview>");
                 }
@@ -479,45 +501,6 @@ impl Queries {
             Command::ChartHelp => "Usage: /chart 1h or /chart 24h.".to_owned(),
         };
         Reply::Text(text)
-    }
-
-    async fn queue(&self) -> String {
-        let snapshot = self.repos.snapshot();
-        let mut text = format!("Queue: {} repositories", snapshot.list.len());
-        for (name, _) in snapshot.list.iter().take(REPORT_REPOS) {
-            let board = snapshot
-                .boards
-                .get(name)
-                .and_then(|board| board.as_ref().ok());
-            let cards = match board {
-                Some(board) => {
-                    let queue = board.queue.clone();
-                    blocking(move || queue.poll(None)).await.ok()
-                }
-                None => None,
-            };
-            let Some(cards) = cards else {
-                let _ = write!(text, "\n{name}: unavailable");
-                continue;
-            };
-            let _ = write!(text, "\n{name}:");
-            for column in bosun_queue::Column::ALL {
-                let count = cards
-                    .cards
-                    .iter()
-                    .filter(|card| card.column == column)
-                    .count();
-                let _ = write!(text, " {column} {count}");
-            }
-        }
-        if snapshot.list.len() > REPORT_REPOS {
-            let _ = write!(
-                text,
-                "\n{} more repositories",
-                snapshot.list.len() - REPORT_REPOS
-            );
-        }
-        text
     }
 
     async fn status(&self) -> String {
@@ -529,6 +512,7 @@ impl Queries {
         for (state, count) in counts {
             let _ = write!(text, "\n{state}: {count}");
         }
+        report::append_limits(&mut text, &self.reader, crate::overview::now_ms()).await;
         text
     }
 

@@ -1,23 +1,17 @@
 //! The bounded web projection of `reflect.get`; the local API also ranks tool command heads.
 
 use bosun_api::rpc::{ErrorObject, code};
-use bosun_api::{DeliverySample, ReflectDelivery, ReflectGroup, method};
+use bosun_api::{DeliveryBucket, DeliverySample, ReflectDelivery, ReflectGroup, method};
 use bosun_store::CompletionSample;
 use serde_json::{Value, json};
 
 use crate::{api, state::State};
 
-const MAX_RANGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-
 pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObject> {
     let p = api::params::<method::ReflectGet>(params)?;
     // Mutant (`mutant_night_web_reflect_unbounded`): skip the dashboard's range cap.
-    if !bosun_mutant::mutant!("mutant_night_web_reflect_unbounded")
-        && !p
-            .to_ms
-            .checked_sub(p.from_ms)
-            .is_some_and(|ms| (1..=MAX_RANGE_MS).contains(&ms))
-    {
+    let bounded = api::valid_chart_range(p.from_ms, p.to_ms);
+    if !bosun_mutant::mutant!("mutant_night_web_reflect_unbounded") && !bounded {
         return Err(ErrorObject::new(
             code::INVALID_PARAMS,
             "Invalid reflection range",
@@ -34,10 +28,16 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
             .find(|(name, _)| name == wanted)
             .map(|(_, repo)| repo.key.as_str())
     });
+    // Mutant (`mutant_run_charts_mixes_repos`): chart completions include all repositories.
+    let completion_repo = if bosun_mutant::mutant!("mutant_run_charts_mixes_repos") {
+        None
+    } else {
+        repo_key
+    };
     let completion_samples = served
         .store
         .reader()
-        .completion_samples(p.from_ms, p.to_ms, repo_key)
+        .completion_samples(p.from_ms, p.to_ms, completion_repo)
         .await
         .map_err(api::failed)?;
     let repositories: Vec<_> = snapshot.list.iter().map(|(name, _)| name).collect();
@@ -50,7 +50,28 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
         "repositories": repositories,
         "groups": groups,
         "delivery": delivery(&completion_samples),
+        "delivery_buckets": bounded.then(|| delivery_buckets(&completion_samples, p.from_ms, p.to_ms)),
     }))
+}
+
+fn delivery_buckets(
+    mut rows: &[CompletionSample],
+    from_ms: i64,
+    to_ms: i64,
+) -> Vec<DeliveryBucket> {
+    api::chart_bins(from_ms, to_ms)
+        .into_iter()
+        .map(|bin| {
+            let end = rows.partition_point(|row| row.completed_ms < bin.end);
+            let (completions, rest) = rows.split_at(end);
+            rows = rest;
+            DeliveryBucket {
+                from_ms: bin.start,
+                to_ms: bin.end,
+                delivery: delivery(completions),
+            }
+        })
+        .collect()
 }
 
 fn delivery(rows: &[CompletionSample]) -> ReflectDelivery {
@@ -70,7 +91,15 @@ fn median_sample(
 ) -> DeliverySample {
     let mut values: Vec<u64> = rows
         .iter()
-        .filter_map(pick)
+        .filter_map(|row| {
+            // Mutant (`mutant_run_charts_missing_as_zero`): an unrecorded phase is measured as zero.
+            let value = pick(row);
+            if bosun_mutant::mutant!("mutant_run_charts_missing_as_zero") {
+                Some(value.unwrap_or(0))
+            } else {
+                value
+            }
+        })
         .filter_map(|value| u64::try_from(value).ok())
         .collect();
     values.sort_unstable();
@@ -150,4 +179,72 @@ fn project_group(group: &ReflectGroup) -> Value {
         "tokens": tokens,
         "slowest": slowest,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_bins_keep_missing_phase_samples_out_of_the_median() {
+        const DAY: i64 = 86_400_000;
+        let before = CompletionSample {
+            completed_ms: DAY - 1,
+            attempts: 2,
+            queue_ms: Some(0),
+            agent_ms: None,
+            checks_ms: Some(30),
+            tokens: None,
+        };
+        let after = CompletionSample {
+            completed_ms: DAY,
+            attempts: 1,
+            queue_ms: None,
+            agent_ms: Some(20),
+            checks_ms: None,
+            tokens: None,
+        };
+        let rows = [before, after];
+        let bins = delivery_buckets(&rows, DAY - 1, 2 * DAY + 1);
+        assert_eq!(bins.len(), 3);
+        assert_eq!((bins[0].from_ms, bins[0].to_ms), (DAY - 1, DAY));
+        assert_eq!((bins[1].from_ms, bins[1].to_ms), (DAY, 2 * DAY));
+        assert_eq!(bins[2].delivery.completed, 0);
+        assert_eq!(bins[0].delivery.retried, 1);
+        assert_eq!(bins[1].delivery.retried, 0);
+        assert_eq!(
+            bins[0].delivery.queue_ms,
+            DeliverySample {
+                median: Some(0),
+                samples: 1
+            }
+        );
+        assert_eq!(
+            bins[0].delivery.agent_ms,
+            DeliverySample {
+                median: None,
+                samples: 0
+            }
+        );
+        assert_eq!(
+            bins[1].delivery.agent_ms,
+            DeliverySample {
+                median: Some(20),
+                samples: 1
+            }
+        );
+        let totals = delivery(&rows);
+        assert_eq!(
+            totals.completed,
+            bins.iter().map(|bin| bin.delivery.completed).sum::<usize>()
+        );
+        assert_eq!(
+            totals.checks_ms,
+            DeliverySample {
+                median: Some(30),
+                samples: 1
+            }
+        );
+        assert_eq!(totals.queue_ms, bins[0].delivery.queue_ms);
+    }
 }

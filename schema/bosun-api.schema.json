@@ -3087,6 +3087,28 @@
       ],
       "type": "object"
     },
+    "DeliveryBucket": {
+      "description": "Delivery metrics of completions in one half-open interval.",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/ReflectDelivery"
+        },
+        "from_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "to_ms": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from_ms",
+        "to_ms",
+        "delivery"
+      ],
+      "type": "object"
+    },
     "DeliverySample": {
       "description": "The median over the completions with recorded values, with its sample count.",
       "properties": {
@@ -6630,6 +6652,16 @@
           ],
           "description": "The dashboard's completion cohort, selected by successful Done transition time."
         },
+        "delivery_buckets": {
+          "description": "The same completion cohort partitioned by UTC time, including empty bins.",
+          "items": {
+            "$ref": "#/$defs/DeliveryBucket"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "from_ms": {
           "format": "int64",
           "type": "integer"
@@ -9923,6 +9955,129 @@
       ],
       "type": "object"
     },
+    "UsageBucket": {
+      "description": "Token sums of the recorded messages in one half-open interval.",
+      "properties": {
+        "from_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "sums": {
+          "$ref": "#/$defs/TokenSums"
+        },
+        "to_ms": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from_ms",
+        "to_ms",
+        "sums"
+      ],
+      "type": "object"
+    },
+    "UsageParams": {
+      "description": "A bounded transcript range, optionally scoped to a configured repository and a provider.",
+      "properties": {
+        "from_ms": {
+          "description": "Messages at or after this time. The previous period of the per-commit trend is the\nrange of the same length that ends here.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo": {
+          "description": "A repository's name in the configuration: the sections of the range and repository\nscope count its messages and commits only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to_ms": {
+          "description": "Messages before this time. Must be after `from_ms`.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "identity",
+        "from_ms",
+        "to_ms"
+      ],
+      "type": "object"
+    },
+    "UsageReport": {
+      "description": "Transcript totals and trend bins from the same messages and price snapshot.",
+      "properties": {
+        "buckets": {
+          "description": "Ordered half-open UTC bins, including empty bins.",
+          "items": {
+            "$ref": "#/$defs/UsageBucket"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider_rows": {
+          "description": "A second breakdown of the same messages, sorted by provider, then model.\nAbsent on daemons that only provide the model totals.",
+          "items": {
+            "$ref": "#/$defs/ProviderModelRow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositories": {
+          "description": "All configured repositories of the served identity, including ones with no usage.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/ModelRow"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "$ref": "#/$defs/TokensSummary"
+        },
+        "transcript_providers": {
+          "description": "The identity's configured transcript ingests, including providers without a row in the range.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "summary",
+        "rows",
+        "repositories",
+        "buckets"
+      ],
+      "type": "object"
+    },
     "VerdictView": {
       "description": "One verdict run.",
       "properties": {
@@ -10812,6 +10967,15 @@
       },
       "result": {
         "$ref": "#/$defs/Pace"
+      }
+    },
+    "tokens.usage": {
+      "description": "Transcript usage by time and provider/model for a range up to seven days.",
+      "params": {
+        "$ref": "#/$defs/UsageParams"
+      },
+      "result": {
+        "$ref": "#/$defs/UsageReport"
       }
     }
   },

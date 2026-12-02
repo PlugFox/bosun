@@ -354,6 +354,130 @@ async fn web_usage_matches_the_cli_range_and_separates_providers_and_identities(
     .await;
 }
 
+async fn seed_usage_bins(world: &World, boundary: i64, from: i64, to: i64) {
+    let config = world.config();
+    for (n, repo, provider, time, input, cached) in [
+        (1, "sparse", "claude", boundary - 1, 100, 40),
+        (2, "sparse", "claude", boundary, 200, 30),
+        (3, "sparse", "codex", boundary, 300, 0),
+        (4, "alpha", "claude", boundary, 1_000, 0),
+        (5, "beta", "claude", boundary, 2_000, 0),
+        (6, "sparse", "claude", from - 1, 3_000, 0),
+        (7, "sparse", "claude", to, 4_000, 0),
+    ] {
+        let repo = &config.repos[repo];
+        let mut writes = crate::view_tests::message(n, "window", time, input, cached);
+        for write in &mut writes {
+            match write {
+                bosun_store::Write::SourceFile(file) => provider.clone_into(&mut file.provider),
+                bosun_store::Write::Message { message, .. } => {
+                    provider.clone_into(&mut message.provider);
+                    message.cwd = repo.path.to_string_lossy().into_owned();
+                    if n == 2 {
+                        message.usage.tokens.cache_write_5m = 10;
+                        message.usage.tokens.cache_write_1h = 20;
+                    }
+                }
+                _ => unreachable!("the fixture is one source file and one message"),
+            }
+        }
+        world.state.identities[&repo.identity]
+            .store
+            .writer()
+            .write(writes)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn web_usage_bins_match_the_repo_bill_across_utc_days() {
+    const DAY: i64 = 86_400_000;
+    const BOUNDARY: i64 = 20_000 * DAY;
+    let from = BOUNDARY - 1;
+    let to = BOUNDARY + DAY + 1;
+    let world =
+        World::with_repos("", true, &[("alpha", "a"), ("sparse", "a"), ("beta", "b")]).await;
+    seed_usage_bins(&world, BOUNDARY, from, to).await;
+    let range = json!({"identity": "a", "from_ms": from, "to_ms": to});
+    let cli = world.ok("tokens.by_repo", range.clone()).await;
+    with_server(world, async move |addr, token| {
+        let headers = auth(addr, token);
+        let mut params = range;
+        params["repo"] = json!("sparse");
+        let reply = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call("tokens.usage", params.clone()),
+        )
+        .await;
+        let result = rpc_response(&reply)["result"].clone();
+        let data: bosun_api::UsageReport = serde_json::from_value(result).unwrap();
+        let cli_repo = cli["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["repo"]["name"] == "sparse")
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&data.models.summary.total).unwrap(),
+            cli_repo["sums"]
+        );
+        assert_eq!(data.repositories, ["alpha", "sparse"]);
+        assert_eq!(data.models.summary.total.input, 600);
+        assert_eq!(data.buckets.len(), 3);
+        assert_eq!(
+            (data.buckets[0].from_ms, data.buckets[0].to_ms),
+            (from, BOUNDARY)
+        );
+        assert_eq!(
+            (data.buckets[1].from_ms, data.buckets[1].to_ms),
+            (BOUNDARY, BOUNDARY + DAY)
+        );
+        assert_eq!(data.buckets[0].sums.cache_read, 40);
+        assert_eq!(data.buckets[1].sums.cache_read, 30);
+        assert_eq!(data.buckets[1].sums.cache_write_5m, 10);
+        assert_eq!(data.buckets[1].sums.cache_write_1h, 20);
+        assert_eq!(data.buckets[2].sums.messages, 0);
+        assert_eq!(json!(data.buckets[0].sums.eqv), json!(102.0));
+        assert_eq!(json!(data.buckets[1].sums.eqv), json!(554.0));
+        assert_eq!(json!(data.models.summary.total.eqv), json!(656.0));
+
+        params["provider"] = json!("codex");
+        let reply = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call("tokens.usage", params.clone()),
+        )
+        .await;
+        let result = rpc_response(&reply)["result"].clone();
+        let filtered: bosun_api::UsageReport = serde_json::from_value(result).unwrap();
+        assert_eq!(filtered.provider.as_deref(), Some("codex"));
+        let [model]: [bosun_api::ProviderModelRow; 1] =
+            filtered.models.provider_rows.unwrap().try_into().unwrap();
+        assert_eq!(model.provider, "codex");
+        assert_eq!(filtered.models.summary.total.input, 300);
+        assert_eq!(filtered.buckets[0].sums.messages, 0);
+        assert_eq!(filtered.buckets[1].sums, filtered.models.summary.total);
+        params["repo"] = json!("beta");
+        let reply = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call("tokens.usage", params.clone()),
+        )
+        .await;
+        assert_eq!(rpc_response(&reply)["error"]["code"], code::INVALID_PARAMS);
+        params["repo"] = json!("sparse");
+        params["to_ms"] = json!(from + 7 * DAY + 1);
+        let reply = post(addr, "/rpc", &headers, &call("tokens.usage", params)).await;
+        assert_eq!(rpc_response(&reply)["error"]["code"], code::INVALID_PARAMS);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn web_http_rejects_oversized_body() {
     with_server(World::with_queue("", true).await, async |addr, token| {

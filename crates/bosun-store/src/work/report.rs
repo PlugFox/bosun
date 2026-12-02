@@ -55,6 +55,7 @@ pub struct RunCommitRow {
 /// The measured work and recorded usage of one successful completion.
 #[derive(Debug, sqlx::FromRow)]
 pub struct CompletionSample {
+    pub completed_ms: i64,
     pub attempts: i64,
     pub queue_ms: Option<i64>,
     pub agent_ms: Option<i64>,
@@ -65,6 +66,7 @@ pub struct CompletionSample {
 impl Reader {
     /// Successful Done transitions in `[from_ms, to_ms)` for the selected repository.
     /// An item contributes once, at its last successful transition in the window.
+    /// Samples are ordered by the transition timestamp.
     ///
     /// # Errors
     ///
@@ -109,7 +111,7 @@ impl Reader {
                 JOIN message m ON m.session_id = s.id AND m.ts_ms <= c.ts_ms
                 GROUP BY x.item_id
             )
-            SELECT COALESCE(t.attempts, 0) AS attempts,
+            SELECT c.ts_ms AS completed_ms, COALESCE(t.attempts, 0) AS attempts,
                 claim.ts_ms - (
                     SELECT MAX(ready_ms) FROM (
                         SELECT ready.ts_ms AS ready_ms FROM transition ready
@@ -131,7 +133,8 @@ impl Reader {
                 AND i.item_key = card.repo || '#' || card.id
             LEFT JOIN transition claim ON claim.item_id = c.item_id AND claim.seq = c.claim_seq
             LEFT JOIN timing t ON t.item_id = c.item_id
-            LEFT JOIN usage u ON u.item_id = c.item_id",
+            LEFT JOIN usage u ON u.item_id = c.item_id
+            ORDER BY c.ts_ms",
         )
         .bind(from_ms)
         .bind(to_ms)

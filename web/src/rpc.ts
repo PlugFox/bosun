@@ -1,14 +1,14 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
 export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply" | "cleanup.apply";
-export type UsageMethod = "tokens.by_model" | "tokens.pace" | "status.overview";
+export type UsageMethod = "tokens.usage" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
 export function readSubject(method: ReadMethod | "hello") {
   if (method === "reflect.get") return "run analysis";
   if (method === "cleanup.inventory") return "workspace cleanup";
   if (method === "repo.settings.get" || method === "repo.settings.preview") return "repository settings";
-  if (method === "tokens.by_model" || method === "tokens.pace" || method === "status.overview") return "usage";
+  if (method === "tokens.by_model" || method === "tokens.usage" || method === "tokens.pace" || method === "status.overview") return "usage";
   return "board";
 }
 
@@ -132,6 +132,18 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
         if ("summary" in result && "from_ms" in params && "to_ms" in params
             && (result.summary.from_ms !== params.from_ms || result.summary.to_ms !== params.to_ms)) {
           throw new RpcFailure("The daemon returned usage for a different time range.");
+        }
+        if (method === "tokens.usage") {
+          if (!("buckets" in result) || !("summary" in result) || !Array.isArray(result.buckets)) throw new RpcFailure(failed);
+          const repo = "repo" in params ? params.repo : undefined;
+          const provider = "provider" in params ? params.provider : undefined;
+          if ((result.repo ?? undefined) !== (repo ?? undefined)) {
+            throw new RpcFailure("The daemon returned usage for a different repository.");
+          }
+          if ((result.provider ?? undefined) !== (provider ?? undefined)
+              || (provider && result.provider_rows?.some((row) => row.provider !== provider))) {
+            throw new RpcFailure("The daemon returned usage for a different provider.");
+          }
         }
         if (method === "reflect.get") {
           if (!("groups" in result) || !("from_ms" in params) || !("to_ms" in params)) throw new RpcFailure(failed);

@@ -202,6 +202,10 @@ export interface BoardRpc {
     params: TokensParams;
     result: TokensByModel;
   };
+  "tokens.usage": {
+    params: UsageParams;
+    result: UsageReport;
+  };
   "tokens.pace": {
     params: PaceParams;
     result: Pace;
@@ -713,6 +717,61 @@ export interface UnpricedModel {
   model: string;
 }
 /**
+ * A bounded transcript range, optionally scoped to a configured repository and a provider.
+ */
+export interface UsageParams {
+  /**
+   * Messages at or after this time. The previous period of the per-commit trend is the
+   * range of the same length that ends here.
+   */
+  from_ms: number;
+  identity: string;
+  provider?: string | null;
+  /**
+   * A repository's name in the configuration: the sections of the range and repository
+   * scope count its messages and commits only.
+   */
+  repo?: string | null;
+  /**
+   * Messages before this time. Must be after `from_ms`.
+   */
+  to_ms: number;
+}
+/**
+ * Transcript totals and trend bins from the same messages and price snapshot.
+ */
+export interface UsageReport {
+  /**
+   * Ordered half-open UTC bins, including empty bins.
+   */
+  buckets: UsageBucket[];
+  provider?: string | null;
+  /**
+   * A second breakdown of the same messages, sorted by provider, then model.
+   * Absent on daemons that only provide the model totals.
+   */
+  provider_rows?: ProviderModelRow[] | null;
+  repo?: string | null;
+  /**
+   * All configured repositories of the served identity, including ones with no usage.
+   */
+  repositories: string[];
+  rows: ModelRow[];
+  summary: TokensSummary;
+  /**
+   * The identity's configured transcript ingests, including providers without a row in the range.
+   */
+  transcript_providers?: string[];
+}
+/**
+ * Token sums of the recorded messages in one half-open interval.
+ */
+export interface UsageBucket {
+  from_ms: number;
+  sums: TokenSums;
+  to_ms: number;
+}
+/**
  * Params of `tokens.pace`.
  */
 export interface PaceParams {
@@ -1151,6 +1210,10 @@ export interface Reflect {
    * The dashboard's completion cohort, selected by successful Done transition time.
    */
   delivery?: ReflectDelivery | null;
+  /**
+   * The same completion cohort partitioned by UTC time, including empty bins.
+   */
+  delivery_buckets?: DeliveryBucket[] | null;
   from_ms: number;
   /**
    * By repository path key, then provider.
@@ -1181,6 +1244,14 @@ export interface ReflectDelivery {
 export interface DeliverySample {
   median?: number | null;
   samples: number;
+}
+/**
+ * Delivery metrics of completions in one half-open interval.
+ */
+export interface DeliveryBucket {
+  delivery: ReflectDelivery;
+  from_ms: number;
+  to_ms: number;
 }
 export interface ReflectGroup {
   repo: RepoRef;

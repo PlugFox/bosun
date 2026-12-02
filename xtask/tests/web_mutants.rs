@@ -137,6 +137,7 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "package-lock.json",
         "tsconfig.json",
         "vite.config.ts",
+        "src/analytics-charts.tsx",
         "src/board-drag.ts",
         "src/board-read.ts",
         "src/board.tsx",

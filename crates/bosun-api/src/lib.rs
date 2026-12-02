@@ -30,6 +30,7 @@
 //! | `tokens.by_session` | [`TokensParams`] | [`TokensBySession`] |
 //! | `tokens.by_repo` | [`TokensParams`] | [`TokensByRepo`] |
 //! | `tokens.by_model` | [`TokensParams`] | [`TokensByModel`] |
+//! | `tokens.usage` | [`UsageParams`] | [`UsageReport`] |
 //! | `report.exact` | [`ReportParams`] | [`Report`] |
 //! | `report.estimates` | [`ReportParams`] | [`Estimates`] |
 //! | `heat.metrics` | [`ReportParams`] | [`HeatMetrics`] |
@@ -183,8 +184,8 @@ pub use queue::{
     QueueView, RepoQueue, SettingView,
 };
 pub use reflect::{
-    DeliverySample, Reflect, ReflectAttempt, ReflectCategory, ReflectCommand, ReflectDelivery,
-    ReflectGroup, ReflectSession, ReflectStep, ReflectTokens, ReflectToolGaps,
+    DeliveryBucket, DeliverySample, Reflect, ReflectAttempt, ReflectCategory, ReflectCommand,
+    ReflectDelivery, ReflectGroup, ReflectSession, ReflectStep, ReflectTokens, ReflectToolGaps,
 };
 pub use repo_settings::{
     RepoSetting, RepoSettingEdit, RepoSettingsApplied, RepoSettingsCandidate,
@@ -289,6 +290,13 @@ pub mod method {
         crate::TokensParams,
         crate::TokensByModel,
         "Token sums of the identity's messages in the range, per model."
+    );
+    method!(
+        TokensUsage,
+        "tokens.usage",
+        crate::UsageParams,
+        crate::UsageReport,
+        "Transcript usage by time and provider/model for a range up to seven days."
     );
     method!(
         ReportExact,
@@ -776,6 +784,7 @@ pub const METHODS: &[&str] = &[
     method::TokensBySession::NAME,
     method::TokensByRepo::NAME,
     method::TokensByModel::NAME,
+    method::TokensUsage::NAME,
     method::ReportExact::NAME,
     method::ReportEstimates::NAME,
     method::HeatMetrics::NAME,
@@ -1130,6 +1139,36 @@ pub struct TokensByModel {
     pub transcript_providers: Vec<String>,
 }
 
+/// A bounded transcript range, optionally scoped to a configured repository and a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageParams {
+    #[serde(flatten)]
+    pub range: ReportParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+/// Transcript totals and trend bins from the same messages and price snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageReport {
+    #[serde(flatten)]
+    pub models: TokensByModel,
+    pub repo: Option<String>,
+    pub provider: Option<String>,
+    /// All configured repositories of the served identity, including ones with no usage.
+    pub repositories: Vec<String>,
+    /// Ordered half-open UTC bins, including empty bins.
+    pub buckets: Vec<UsageBucket>,
+}
+
+/// Token sums of the recorded messages in one half-open interval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageBucket {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub sums: TokenSums,
+}
+
 fn add_method<M: Method>(generator: &mut SchemaGenerator, methods: &mut Map<String, Value>) {
     let params = generator.subschema_for::<M::Params>();
     let result = generator.subschema_for::<M::Result>();
@@ -1154,6 +1193,7 @@ pub fn schema() -> Value {
     add_method::<method::TokensBySession>(&mut generator, &mut methods);
     add_method::<method::TokensByRepo>(&mut generator, &mut methods);
     add_method::<method::TokensByModel>(&mut generator, &mut methods);
+    add_method::<method::TokensUsage>(&mut generator, &mut methods);
     add_method::<method::ReportExact>(&mut generator, &mut methods);
     add_method::<method::ReportEstimates>(&mut generator, &mut methods);
     add_method::<method::HeatMetrics>(&mut generator, &mut methods);

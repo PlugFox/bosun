@@ -149,6 +149,13 @@ or creation in Ready before the first claim. The dashboard reports the coverage 
 The authenticated web response accepts explicit ranges up to seven days and projects timing,
 coverage, and eqv fields without tool command details.
 
+**Usage** shares the date and repository filters with Run analysis and adds a transcript provider
+filter. Local transcript charts and the provider/model breakdown use the same message timestamps,
+raw token categories and prices as the token reports. Today's pace and provider limits describe
+the connected identity. Trend charts use UTC hours for the 24-hour range and UTC days for the
+7-day range. Hover, focus or tap a bar for its interval, value and sample count, or open the
+exact-values table below the chart.
+
 #### Windows packaged smoke
 
 Build the Vite assets as above, then build the three executables and pass their paths explicitly.

@@ -1,7 +1,12 @@
 //! The reflection projection over the same synthetic store as the local RPC.
 
-use bosun_core::{Ctx, Event, Item, ItemId, SpawnMode, ToolCall, step};
-use bosun_store::{AttemptTiming, NewItem, RunStart, StepSum, VerdictStart, Write};
+use bosun_core::{
+    Ctx, Event, Exit, Item, ItemId, RunResult, SpawnMode, ToolCall, UserCommand, step,
+};
+use bosun_store::{
+    AttemptTiming, CardActor, CardColumn, CardOrigin, NewCard, NewItem, RunStart, StepSum,
+    VerdictStart, Write,
+};
 
 use super::*;
 
@@ -301,4 +306,121 @@ fn assert_group(web: &Value, cli: &Value) {
         cli["tokens"]["eqv_per_attempt_median"]
     );
     assert!(web.get("done").is_none());
+}
+
+fn completion_fixture(
+    world: &World,
+    repo: &str,
+    card: u64,
+    at_ms: i64,
+    manual: bool,
+) -> Vec<Write> {
+    let id = ItemId::new(crate::board::item_id(repo, card));
+    let mut writes = vec![Write::Item(NewItem {
+        item: id.clone(),
+        name: repo.to_owned(),
+        repo: world.config().repos[repo].key.clone(),
+        card_key: Some(card.to_string()),
+        at_ms: at_ms - 1,
+    })];
+    let mut item = Item::new(id);
+    let mut apply = |event: Event, time| {
+        let stepped = step(&item, &event, &Ctx::at(time)).unwrap();
+        item = stepped.item.clone();
+        writes.push(Write::Transition {
+            stepped,
+            at_ms: time,
+        });
+    };
+    apply(Event::Claim, at_ms - 1);
+    apply(Event::ClaimConfirmed, at_ms - 1);
+    if manual {
+        apply(Event::User(UserCommand::ManualDone), at_ms);
+    } else {
+        apply(
+            Event::Exited {
+                attempt: 1,
+                spawn: 1,
+                exit: Exit::Ok,
+                text: String::new(),
+            },
+            at_ms,
+        );
+        apply(
+            Event::Preconditions {
+                attempt: 1,
+                passed: true,
+            },
+            at_ms,
+        );
+        apply(
+            Event::Verdict {
+                attempt: 1,
+                run: 1,
+                result: RunResult::Pass,
+            },
+            at_ms,
+        );
+        apply(Event::Landed, at_ms);
+    }
+    writes
+}
+
+#[tokio::test]
+async fn web_delivery_bins_stay_in_the_selected_repository() {
+    const DAY: i64 = 86_400_000;
+    const BOUNDARY: i64 = 20_000 * DAY;
+    let world =
+        World::with_repos("", true, &[("alpha", "a"), ("sparse", "a"), ("beta", "b")]).await;
+    let mut writes: Vec<_> = (1..=52)
+        .flat_map(|card| completion_fixture(&world, "alpha", card, BOUNDARY - 1, false))
+        .collect();
+    writes.extend(completion_fixture(&world, "sparse", 53, BOUNDARY, false));
+    writes.extend(completion_fixture(&world, "sparse", 54, BOUNDARY, true));
+    writes.push(Write::CardCreated(NewCard {
+        key: "imported-done".to_owned(),
+        id: Some(55),
+        repo: "sparse".to_owned(),
+        title: "Imported completion".to_owned(),
+        body: String::new(),
+        column: CardColumn::Done,
+        labels: vec![],
+        origin: CardOrigin::Import,
+        origin_key: Some("historical".to_owned()),
+        actor: CardActor::Import,
+        at_ms: BOUNDARY,
+    }));
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(writes)
+        .await
+        .unwrap();
+    world.state.identities["b"]
+        .store
+        .writer()
+        .write(completion_fixture(&world, "beta", 1, BOUNDARY, false))
+        .await
+        .unwrap();
+    with_server(world, async move |addr, token| {
+        let headers = auth(addr, token);
+        let request = json!({ "identity": "a", "from_ms": BOUNDARY - 1, "to_ms": BOUNDARY + DAY });
+        let all = reflect(addr, &headers, request.clone()).await;
+        assert_eq!(all["result"]["delivery"]["completed"], 53);
+        assert_eq!(
+            all["result"]["delivery_buckets"][0]["delivery"]["completed"],
+            52
+        );
+        let mut selected = request;
+        selected["repo"] = json!("sparse");
+        let sparse = reflect(addr, &headers, selected).await;
+        assert_eq!(sparse["result"]["repo"]["name"], "sparse");
+        assert_eq!(sparse["result"]["delivery"]["completed"], 1);
+        let bins = sparse["result"]["delivery_buckets"].as_array().unwrap();
+        assert_eq!(bins.len(), 2);
+        assert_eq!(bins[0]["delivery"]["completed"], 0);
+        assert_eq!(bins[1]["from_ms"], BOUNDARY);
+        assert_eq!(bins[1]["delivery"], sparse["result"]["delivery"]);
+    })
+    .await;
 }

@@ -972,6 +972,7 @@ mod tests {
             repo: None,
             groups: Vec::new(),
             delivery: None,
+            delivery_buckets: None,
         }
     }
 

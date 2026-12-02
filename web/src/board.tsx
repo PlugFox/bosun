@@ -1,4 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { DeliveryTrends, formatEqv, ModelChart, usageEqv, UsageTrends } from "./analytics-charts";
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
@@ -6,8 +7,8 @@ import { cleanupHash, Repositories, type RequestLeave } from "./repositories";
 import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
-  CleanupEntry, CleanupReason, CleanupRefusal, DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery,
-  ReflectGroup, TokensByModel, TokenSums,
+  CleanupEntry, CleanupReason, CleanupRefusal, DeliveryBucket, DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery,
+  ReflectGroup, TokenSums, UsageReport,
 } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
@@ -199,6 +200,10 @@ export function BoardApp() {
             });
             const actions = { connection: current, disconnect, acceptToken, rejectToken };
             const [range, setRange] = createSignal<AnalyticsRange>("24h");
+            const [repo, setRepo] = createSignal("");
+            const [repositories, setRepositories] = createSignal<string[]>([]);
+            const [provider, setProvider] = createSignal("");
+            const filters = { range, setRange, repo, setRepo, repositories, setRepositories };
             return (
               <>
                 <div hidden={!workspaceActive()}>
@@ -214,11 +219,10 @@ export function BoardApp() {
                     registerLeave={(handler) => leaveRepositories = handler} />
                 </Show>
                 <Show when={route() === "usage"}>
-                  <Usage {...actions}
-                    visible={visible} range={range()} setRange={setRange} />
+                  <Usage {...actions} visible={visible} filters={filters} provider={provider()} setProvider={setProvider} />
                 </Show>
                 <Show when={route() === "run-analysis"}>
-                  <RunAnalysis {...actions} visible={visible} />
+                  <RunAnalysis {...actions} visible={visible} filters={filters} />
                 </Show>
                 <Show when={route() === "cleanup"}>
                   <Cleanup {...actions} visible={visible} requestedRepo={cleanupRepoFromHash(hash())}
@@ -1351,36 +1355,63 @@ const utc = new Intl.DateTimeFormat("en", {
   dateStyle: "medium", timeStyle: "medium", timeZone: "UTC", hourCycle: "h23",
 });
 
+interface AnalyticsFilters {
+  range: () => AnalyticsRange;
+  setRange: (range: AnalyticsRange) => void;
+  repo: () => string;
+  setRepo: (repo: string) => void;
+  repositories: () => string[];
+  setRepositories: (repositories: string[]) => void;
+}
+
 function Usage(props: ConnectionActions & {
   visible: ReadScope["visible"];
-  range: AnalyticsRange;
-  setRange: (range: AnalyticsRange) => void;
+  filters: AnalyticsFilters;
+  provider: string;
+  setProvider: (provider: string) => void;
 }) {
   const { identity, token } = props.connection;
   const [revision, setRevision] = createSignal(0);
+  const [transcriptProviders, setTranscriptProviders] = createSignal<string[]>(props.provider ? [props.provider] : []);
   const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
-  const usage = createBoardRead(scope, "tokens.by_model", () => {
-    const duration = RANGE_MS[props.range];
+  const usage = createBoardRead(scope, "tokens.usage", () => {
+    const duration = RANGE_MS[props.filters.range()];
+    const repo = props.filters.repo() || undefined;
+    const provider = props.provider || undefined;
     return () => {
       const to_ms = Date.now();
-      return { identity, from_ms: to_ms - duration, to_ms };
+      return { identity, from_ms: to_ms - duration, to_ms, repo, provider };
     };
   });
   const pace = createBoardRead(scope, "tokens.pace", () => ({ identity }));
   const status = createBoardRead(scope, "status.overview", () => ({ identity }));
   const accounts = () => status.data()?.accounts ?? [];
   const providers = createMemo(() => Array.from(new Set([
-    ...(usage.data()?.transcript_providers ?? []),
-    ...(usage.data()?.provider_rows ?? []).map((row) => row.provider),
+    ...transcriptProviders(),
     ...accounts().map((account) => account.provider),
   ])).sort());
+
+  createEffect(() => {
+    const data = usage.data();
+    if (!data) return;
+    props.filters.setRepositories(data.repositories);
+    setTranscriptProviders((previous) => Array.from(new Set([
+      ...previous, ...(data.transcript_providers ?? []),
+      ...(data.provider_rows ?? []).map((row) => row.provider),
+      ...(data.provider ? [data.provider] : []),
+    ])).sort());
+  });
 
   return (
     <div class="usage">
       <div class="toolbar">
+        <AnalyticsScope filters={props.filters} />
         <label>
-          Transcript range
-          <AnalyticsRangeSelect range={props.range} setRange={props.setRange} />
+          Provider
+          <select value={props.provider} onChange={(event) => props.setProvider(event.currentTarget.value)}>
+            <option value="">All providers</option>
+            <For each={transcriptProviders()}>{(provider) => <option value={provider}>{provider}</option>}</For>
+          </select>
         </label>
         <button type="button" onClick={() => setRevision((value) => value + 1)}>Refresh usage</button>
         <span class="identity">Identity <strong>{identity}</strong></span>
@@ -1391,7 +1422,7 @@ function Usage(props: ConnectionActions & {
         <h2 id="usage-breakdown">Local transcript usage</h2>
         <ReadStatus updatedAt={usage.updatedAt()} error={usage.error()} retry={usage.retry} />
         <Show when={usage.data()} fallback={<Show when={!usage.error()}><p role="status">Loading transcript usage…</p></Show>}>
-          {(data) => <UsageBreakdown data={data()} providers={providers()} />}
+          {(data) => <UsageBreakdown data={data()} providers={transcriptProviders()} />}
         </Show>
       </section>
 
@@ -1414,32 +1445,48 @@ function Usage(props: ConnectionActions & {
   );
 }
 
-function AnalyticsRangeSelect(props: { range: AnalyticsRange; setRange: (range: AnalyticsRange) => void }) {
+function AnalyticsScope(props: { filters: AnalyticsFilters; reset?: () => void }) {
   return (
-    <select value={props.range} onChange={(event) => props.setRange(event.currentTarget.value as AnalyticsRange)}>
-      <option value="24h">Last 24 hours</option>
-      <option value="7d">Last 7 days</option>
-    </select>
+    <>
+      <label>
+        Time range
+        <select value={props.filters.range()} onChange={(event) => batch(() => {
+          props.reset?.();
+          props.filters.setRange(event.currentTarget.value as AnalyticsRange);
+        })}>
+          <option value="24h">Last 24 hours</option>
+          <option value="7d">Last 7 days</option>
+        </select>
+      </label>
+      <label>
+        Repository
+        <select value={props.filters.repo()} onChange={(event) => batch(() => {
+          props.reset?.();
+          props.filters.setRepo(event.currentTarget.value);
+        })}>
+          <option value="">All repositories</option>
+          <For each={props.filters.repositories()}>{(name) => <option value={name}>{name}</option>}</For>
+        </select>
+      </label>
+    </>
   );
 }
 
 function RunAnalysis(props: ConnectionActions & {
   visible: ReadScope["visible"];
+  filters: AnalyticsFilters;
 }) {
   const { identity, token } = props.connection;
   const [revision, setRevision] = createSignal(0);
-  const [range, setRange] = createSignal<AnalyticsRange>("24h");
-  const [repo, setRepo] = createSignal("");
-  const [repositories, setRepositories] = createSignal<string[]>([]);
   const [selectedGroup, setSelectedGroup] = createSignal<string>();
   const [selectedAttempt, setSelectedAttempt] = createSignal<string>();
   const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const report = createBoardRead(scope, "reflect.get", () => {
-    const duration = RANGE_MS[range()];
-    const repository = repo() || undefined;
+    const duration = RANGE_MS[props.filters.range()];
+    const repo = props.filters.repo() || undefined;
     return () => {
       const to_ms = Date.now();
-      return { identity, repo: repository, from_ms: to_ms - duration, to_ms };
+      return { identity, repo, from_ms: to_ms - duration, to_ms };
     };
   });
   const groups = createMemo(() => report.data()?.groups ?? []);
@@ -1448,7 +1495,7 @@ function RunAnalysis(props: ConnectionActions & {
 
   createEffect(() => {
     const data = report.data();
-    if (data) setRepositories(data.repositories);
+    if (data) props.filters.setRepositories(data.repositories);
   });
 
   function selectGroup(key?: string) {
@@ -1459,30 +1506,14 @@ function RunAnalysis(props: ConnectionActions & {
   return (
     <div class="usage run-analysis">
       <div class="toolbar">
-        <label>
-          Repository
-          <select value={repo()} onChange={(event) => batch(() => {
-            selectGroup();
-            setRepo(event.currentTarget.value);
-          })}>
-            <option value="">All repositories</option>
-            <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
-          </select>
-        </label>
-        <label>
-          Time range
-          <AnalyticsRangeSelect range={range()} setRange={(value) => batch(() => {
-            selectGroup();
-            setRange(value);
-          })} />
-        </label>
+        <AnalyticsScope filters={props.filters} reset={selectGroup} />
         <button type="button" onClick={() => setRevision((value) => value + 1)}>Refresh run analysis</button>
         <span class="identity">Identity <strong>{identity}</strong></span>
         <button type="button" onClick={props.disconnect}>Change connection</button>
       </div>
 
       <Show when={report.data()?.delivery}>
-        {(delivery) => <DeliveryMetrics data={delivery()} />}
+        {(delivery) => <DeliveryMetrics data={delivery()} bins={report.data()?.delivery_buckets} />}
       </Show>
       <section class="usage-panel" aria-labelledby="run-attempts">
         <h2 id="run-attempts">Attempts by repository and provider</h2>
@@ -1491,7 +1522,7 @@ function RunAnalysis(props: ConnectionActions & {
           {(data) => (
             <>
               <p>Attempt starts from <UtcTime ms={data().from_ms} precise /> to <UtcTime ms={data().to_ms} precise /> (end exclusive).</p>
-              <p>Items attempted are distinct within each group. The Done count for this period is unavailable.</p>
+              <p>Items attempted are distinct within each group.</p>
               <Show when={groups().length} fallback={<p>No attempts with a recorded run started in this range.</p>}>
                 <div class="usage-scroll" role="region" aria-label="Attempt groups table" tabIndex={0}>
                   <table class="run-table">
@@ -1527,7 +1558,7 @@ function RunAnalysis(props: ConnectionActions & {
   );
 }
 
-function DeliveryMetrics(props: { data: ReflectDelivery }) {
+function DeliveryMetrics(props: { data: ReflectDelivery; bins?: DeliveryBucket[] | null }) {
   const showTime = (sample: DeliverySample) => sample.median == null ? "Unavailable" : wallTime(sample.median);
   const showTokens = (sample: DeliverySample) => sample.median == null ? "Unavailable" : number.format(sample.median);
   const retryShare = () => props.data.completed ? 100 * props.data.retried / props.data.completed : undefined;
@@ -1550,6 +1581,7 @@ function DeliveryMetrics(props: { data: ReflectDelivery }) {
           <div><dt>{metric.label}</dt><dd>{metric.value}</dd><small>{metric.coverage} / {props.data.completed} cards</small></div>
         )}</For>
       </dl>
+      <Show when={props.bins}>{(bins) => <DeliveryTrends bins={bins()} />}</Show>
     </section>
   );
 }
@@ -1658,12 +1690,12 @@ function UtcTime(props: { ms: number; precise?: boolean }) {
   return <time datetime={iso()}>{props.precise ? iso() : `${utc.format(props.ms)} UTC`}</time>;
 }
 
-function UsageBreakdown(props: { data: TokensByModel; providers: string[] }) {
+function UsageBreakdown(props: { data: UsageReport; providers: string[] }) {
   const summary = () => props.data.summary;
   const rows = createMemo(() => props.data.provider_rows ?? props.data.rows.map((row) => ({ ...row, provider: "Provider unavailable" })));
   const missing = () => props.data.provider_rows == null ? [] :
-    props.providers.filter((provider) => !rows().some((row) => row.provider === provider));
-  const chartMax = () => rows().reduce((max, row) => Math.max(max, row.sums.eqv), 1);
+    (props.data.provider ? [props.data.provider] : props.providers)
+      .filter((provider) => !rows().some((row) => row.provider === provider));
 
   return (
     <>
@@ -1672,22 +1704,7 @@ function UsageBreakdown(props: { data: TokensByModel; providers: string[] }) {
       </p>
       <p>Raw counts cover recorded messages. Eqv measures priced usage in input-equivalent tokens of <strong>{summary().reference_model}</strong>.</p>
       <Show when={rows().length > 0} fallback={<p>No local transcript usage recorded in this range.</p>}>
-        <figure class="usage-chart">
-          <figcaption>Weighted usage by model · Total {number.format(summary().total.eqv)} eqv</figcaption>
-          <ul>
-            <For each={rows()}>{(row) => {
-              const label = `${row.provider} / ${row.model}`;
-              const value = `${number.format(row.sums.eqv)} eqv`;
-              return (
-                <li>
-                  <span>{label}</span>
-                  <meter min={0} max={chartMax()} value={row.sums.eqv} aria-label={`${label}, weighted usage`} aria-valuetext={value} />
-                  <span>{value}</span>
-                </li>
-              );
-            }}</For>
-          </ul>
-        </figure>
+        <ModelChart rows={rows()} eqv={usageEqv(summary().total)} time={{ from_ms: summary().from_ms!, to_ms: summary().to_ms! }} />
       </Show>
       <Show when={rows().length > 0 || missing().length > 0}>
         <div class="usage-scroll" role="region" aria-label="Transcript usage table" tabIndex={0}>
@@ -1713,6 +1730,7 @@ function UsageBreakdown(props: { data: TokensByModel; providers: string[] }) {
           </table>
         </div>
       </Show>
+      <UsageTrends bins={props.data.buckets} />
     </>
   );
 }
@@ -1727,7 +1745,7 @@ function TokenCells(props: { sums: TokenSums }) {
       <td>{number.format(sums().cache_read)}</td>
       <td>{number.format(sums().cache_write_5m)}</td>
       <td>{number.format(sums().cache_write_1h)}</td>
-      <td>{number.format(sums().eqv)}</td>
+      <td>{formatEqv(usageEqv(sums()))}</td>
       <td>{number.format(sums().unpriced_messages)}</td>
     </>
   );

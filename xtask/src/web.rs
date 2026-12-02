@@ -37,6 +37,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "index.html",
         "tsconfig.json",
         "vite.config.ts",
+        "src/analytics-charts.tsx",
         "src/board-drag.ts",
         "src/board-read.ts",
         "src/board.tsx",

@@ -161,6 +161,7 @@ async fn delivery_counts_successful_done_by_finish_time_and_uses_outer_steps() {
     let [row] = rows.as_slice() else {
         panic!("expected one completion: {rows:?}")
     };
+    assert_eq!(row.completed_ms, finish);
     assert_eq!(row.attempts, 1);
     assert_eq!(row.queue_ms, Some(800));
     assert_eq!(row.agent_ms, Some(62));

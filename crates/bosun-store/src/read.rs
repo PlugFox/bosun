@@ -2,6 +2,7 @@
 //! time, from raw token counts and the stored price rows (#3, "The bill").
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use bosun_core::{
     Cost, Eqv, Message, Origin, PriceRow, PriceTable, Rates, Tokens, ToolCall, Usage, WindowKey,
@@ -268,10 +269,39 @@ impl Reader {
         from_ms: i64,
         to_ms: i64,
     ) -> Result<(PriceTable, BTreeMap<Group, Bill>), Error> {
-        let (table, rows) = self.usage(from_ms, to_ms).await?;
+        let (table, bills, _) = self
+            .scoped_model_bills(from_ms..to_ms, None, None, &[])
+            .await?;
+        Ok((table, bills))
+    }
+
+    /// Model bills and time bins, using one message and price snapshot.
+    /// The bins are ordered, contiguous and cover the range, or empty for totals only.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn scoped_model_bills(
+        &self,
+        range: Range<i64>,
+        repo: Option<&str>,
+        provider: Option<&str>,
+        bins: &[Range<i64>],
+    ) -> Result<(PriceTable, BTreeMap<Group, Bill>, Vec<Bill>), Error> {
+        let (table, rows) = self.usage(range.start, range.end).await?;
         let mut groups = BTreeMap::<Group, Fold>::new();
+        let mut buckets: Vec<_> = bins.iter().map(|_| Fold::default()).collect();
         for row in rows {
+            if repo.is_some_and(|repo| row.repo.as_deref() != Some(repo))
+                || provider.is_some_and(|provider| row.provider != provider)
+            {
+                continue;
+            }
             let cost = table.cost(&row.model, row.ts_ms, &row.tokens);
+            let bin = bins.partition_point(|bin| bin.end <= row.ts_ms);
+            if let Some(bucket) = buckets.get_mut(bin) {
+                bucket.add_priced(row.tokens, &cost);
+            }
             groups
                 .entry(Group::Model(row.model.clone()))
                 .or_default()
@@ -285,7 +315,11 @@ impl Reader {
                 .add_priced(row.tokens, &cost);
         }
         let bills = finish_bills(groups, &table);
-        Ok((table, bills))
+        let buckets = buckets
+            .into_iter()
+            .map(|fold| fold.finish(&table))
+            .collect();
+        Ok((table, bills, buckets))
     }
 }
 

@@ -368,6 +368,7 @@ async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorOb
         | method::CardList::NAME
         | method::CardPage::NAME
         | method::CardShow::NAME
+        | method::TokensUsage::NAME
         | method::CleanupInventory::NAME => api::dispatch(state, name, params).await,
         method::ReflectGet::NAME => reflect::get(state, params).await,
         method::TokensByModel::NAME => {

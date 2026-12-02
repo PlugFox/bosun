@@ -18,6 +18,17 @@ pub struct Reflect {
     /// The dashboard's completion cohort, selected by successful Done transition time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<ReflectDelivery>,
+    /// The same completion cohort partitioned by UTC time, including empty bins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_buckets: Option<Vec<DeliveryBucket>>,
+}
+
+/// Delivery metrics of completions in one half-open interval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeliveryBucket {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub delivery: ReflectDelivery,
 }
 
 /// Per-card delivery metrics for successful completions in the selected range.

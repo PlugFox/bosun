@@ -4,7 +4,7 @@ import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
 import type {
   BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CleanupEntry, LintFinding, Overview, Pace, Reflect,
-  RepoSettingsView, TokensByModel,
+  RepoSettingsView, UsageReport,
 } from "../src/wire";
 
 type TestRpc = BoardRpc & {
@@ -2336,7 +2336,7 @@ test("keeps an open draft available when a background read rejects the connectio
 
 const USAGE_NOW = Date.UTC(2026, 0, 10, 12, 0, 0);
 const DAY_MS = 86_400_000;
-const USAGE: TokensByModel = {
+const USAGE: UsageReport = {
   summary: {
     identity: "alpha", from_ms: USAGE_NOW - DAY_MS, to_ms: USAGE_NOW,
     reference_model: "sample-ref", unpriced: [{ model: "sample-fast", messages: 1 }],
@@ -2357,6 +2357,8 @@ const USAGE: TokensByModel = {
     } },
   ],
   transcript_providers: ["claude", "codex", "agy"],
+  repositories: ["sample", "standby"],
+  buckets: [],
 };
 USAGE.rows = USAGE.provider_rows!.map(({ model, sums }) => ({ model, sums }))
   .sort((a, b) => a.model.localeCompare(b.model));
@@ -2411,7 +2413,7 @@ async function openUsage() {
   expect(board.init.signal?.aborted).toBe(true);
   expect(find(".board-layout").closest("[hidden]")).not.toBeNull();
   return {
-    usage: lastUsageCall("tokens.by_model", { identity: "alpha", from_ms: USAGE_NOW - DAY_MS, to_ms: USAGE_NOW }),
+    usage: lastUsageCall("tokens.usage", { identity: "alpha", from_ms: USAGE_NOW - DAY_MS, to_ms: USAGE_NOW }),
     pace: lastUsageCall("tokens.pace", { identity: "alpha" }),
     status: lastUsageCall("status.overview", { identity: "alpha" }),
   };
@@ -2446,8 +2448,8 @@ test("shows the typed usage totals in the chart and accessible tables", async ()
   expect(find(".usage-stats").textContent).toContain("220.25 eqv");
   expect(find(".usage-stats").textContent).toContain("3 eqv/min");
   expect(find(".usage-panel[aria-labelledby=usage-pace]").textContent).toContain("Configured daily budget 1,000 eqv");
-  const details = find<HTMLDetailsElement>(".usage details");
-  find(".usage details summary").click();
+  const details = find<HTMLDetailsElement>(".usage-panel[aria-labelledby=usage-pace] details");
+  details.querySelector("summary")!.click();
   expect(details.open).toBe(true);
   const recent = details.querySelector("tbody")!;
   expect(Array.from(recent.rows, (row) => row.cells[2].textContent)).toEqual(["50", "1", "2", "3", "4", "5"]);
@@ -2480,7 +2482,7 @@ test("cancels stale usage reads when range or route changes and retains the conn
   range.value = "7d";
   range.dispatchEvent(new Event("change", { bubbles: true }));
   const week = { identity: "alpha", from_ms: USAGE_NOW - 7 * DAY_MS, to_ms: USAGE_NOW };
-  const pending = lastUsageCall("tokens.by_model", week);
+  const pending = lastUsageCall("tokens.usage", week);
   expect(first.usage.init.signal?.aborted).toBe(true);
   expect(first.pace.init.signal?.aborted).toBe(false);
   expect(first.status.init.signal?.aborted).toBe(false);
@@ -2500,7 +2502,7 @@ test("cancels stale usage reads when range or route changes and retains the conn
 
   await navigate("usage");
   expect(find<HTMLSelectElement>(".usage select").value).toBe("7d");
-  const next = lastUsageCall("tokens.by_model", week);
+  const next = lastUsageCall("tokens.usage", week);
   expect(next.init.credentials).toBe("omit");
   expect(new Headers(next.init.headers).get("Authorization")).toBe(`Bearer ${token}`);
   expect(sessions).toHaveLength(0);
@@ -2509,7 +2511,7 @@ test("cancels stale usage reads when range or route changes and retains the conn
   expect(find(".usage [role=alert]").textContent).toContain("different time range");
   expect(host.querySelector(".usage-chart")).toBeNull();
   button("Retry").click();
-  lastUsageCall("tokens.by_model", week).respond({ ...USAGE, summary: { ...USAGE.summary, from_ms: week.from_ms } });
+  lastUsageCall("tokens.usage", week).respond({ ...USAGE, summary: { ...USAGE.summary, from_ms: week.from_ms } });
   await settle();
   expect(find(".usage-chart").textContent).toContain("273.75 eqv");
 });
@@ -2524,6 +2526,86 @@ test("refuses usage results for a different identity", async () => {
   expect(alerts).toHaveLength(3);
   expect(Array.from(alerts).every((alert) => alert.textContent?.includes("different identity"))).toBe(true);
   expect(host.querySelector(".usage-chart, .usage-stats, .provider-limits")).toBeNull();
+});
+
+function trend(title: string) {
+  return Array.from(host.querySelectorAll<HTMLElement>("figure.trend-chart"))
+    .find((figure) => figure.querySelector("figcaption")?.textContent?.startsWith(title))!;
+}
+
+test("exposes raw cache and weighted usage bins and their message coverage", async () => {
+  const { usage } = await openUsage();
+  const midnight = USAGE_NOW - DAY_MS / 2;
+  const claude = USAGE.provider_rows![0].sums;
+  const unpriced = { ...USAGE.provider_rows![1].sums, eqv: 0, unpriced_messages: 3 };
+  usage.respond({ ...USAGE, buckets: [
+    { from_ms: midnight - 3_600_000, to_ms: midnight, sums: claude },
+    { from_ms: midnight, to_ms: midnight + 3_600_000, sums: unpriced },
+  ] });
+  await settle();
+
+  const raw = trend("Raw tokens over time");
+  const [before, after] = raw.querySelectorAll("button");
+  before.dispatchEvent(new MouseEvent("mouseenter"));
+  const tooltip = () => raw.querySelector('[role="tooltip"]');
+  expect(tooltip()?.textContent).toContain("Cache read · 75 raw tokens · 2 messages");
+  expect(tooltip()?.textContent).toContain("Cache write (5m) · 11 raw tokens · 2 messages");
+  expect(tooltip()?.querySelector("time")?.dateTime).toBe(new Date(midnight - 3_600_000).toISOString());
+  raw.dispatchEvent(new MouseEvent("mouseleave"));
+  expect(tooltip()).toBeNull();
+
+  after.click();
+  expect(after.getAttribute("aria-pressed")).toBe("true");
+  expect(tooltip()?.textContent).toContain("Cache write (5m) · 0 raw tokens · 3 messages");
+  after.click();
+  expect(tooltip()).toBeNull();
+
+  const weighted = trend("Weighted usage over time");
+  const exact = weighted.querySelector("details")!;
+  exact.querySelector("summary")!.click();
+  expect(exact.open).toBe(true);
+  expect(exact.querySelector("tbody tr:first-child td")?.textContent).toBe("206.25 eqv · 2 of 2 messages");
+  expect(exact.querySelector("tbody tr:last-child td")?.textContent).toBe("Unavailable · 0 of 3 messages");
+  const model = find<HTMLButtonElement>('.usage-chart button[aria-label="claude / sample-ref, weighted usage"]');
+  model.focus();
+  expect(find('.usage-chart [role="tooltip"]').textContent).toContain("206.25 eqv · 2 of 2 messages");
+});
+
+test("shares the date and repository scope and ignores superseded usage filters", async () => {
+  (await openUsage()).usage.respond(USAGE);
+  await settle();
+  const [range, repo, provider] = host.querySelectorAll<HTMLSelectElement>(".usage select");
+  const change = (select: HTMLSelectElement, value: string) => {
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  change(range, "7d");
+  change(repo, "standby");
+  const scope = { identity: "alpha", repo: "standby", from_ms: USAGE_NOW - 7 * DAY_MS, to_ms: USAGE_NOW };
+  const previous = lastUsageCall("tokens.usage", scope);
+  change(provider, "codex");
+  const current = lastUsageCall("tokens.usage", { ...scope, provider: "codex" });
+  expect(previous.init.signal?.aborted).toBe(true);
+  const result = { ...USAGE, repo: "standby", summary: { ...USAGE.summary, from_ms: scope.from_ms } };
+  previous.respond(result);
+  await settle();
+  expect(host.querySelector(".usage-chart")).toBeNull();
+  current.respond({ ...result, provider: "codex" });
+  await settle();
+  expect(find(".usage [role=alert]").textContent).toContain("different provider");
+  await navigate("run-analysis");
+  lastReflectCall(scope.from_ms, scope.repo).respond({
+    ...RUN_REPORT, from_ms: scope.from_ms, repo: { name: "standby", path: "/fixture/standby" }, groups: [],
+  });
+  await settle();
+  await navigate("usage");
+  expect(Array.from(host.querySelectorAll<HTMLSelectElement>(".usage select"), (select) => select.value))
+    .toEqual(["7d", "standby", "codex"]);
+  lastUsageCall("tokens.usage", { ...scope, provider: "codex" }).respond({
+    ...result, provider: "codex", rows: [], provider_rows: [],
+  });
+  await settle();
+  expect(trend("Raw tokens over time").textContent).toContain("No local transcript messages in this range.");
 });
 
 const RUN_REPORT: Reflect = {
@@ -2552,6 +2634,11 @@ const RUN_REPORT: Reflect = {
   ],
 };
 
+const ABSENT_PHASE = { median: null, samples: 0 };
+const EMPTY_DELIVERY = {
+  completed: 0, retried: 0, queue_ms: ABSENT_PHASE, agent_ms: ABSENT_PHASE, checks_ms: ABSENT_PHASE, tokens: ABSENT_PHASE,
+};
+
 function lastReflectCall(from_ms: number, repo?: string) {
   const index = calls.map((request) => request.body.method).lastIndexOf("reflect.get");
   return call(index, "reflect.get", { identity: "alpha", from_ms, to_ms: USAGE_NOW, ...(repo ? { repo } : {}) });
@@ -2568,6 +2655,35 @@ async function openRunAnalysis() {
   return lastReflectCall(USAGE_NOW - DAY_MS);
 }
 
+test("shows measured zero, missing phases and retry coverage for the same completion bin", async () => {
+  const reflection = await openRunAnalysis();
+  const midnight = USAGE_NOW - DAY_MS / 2;
+  const delivery = {
+    ...EMPTY_DELIVERY,
+    completed: 53, retried: 1, queue_ms: { median: 0, samples: 1 }, checks_ms: { median: 12, samples: 2 },
+  };
+  reflection.respond({ ...RUN_REPORT, delivery, delivery_buckets: [
+    { from_ms: midnight - 3_600_000, to_ms: midnight, delivery },
+    { from_ms: midnight, to_ms: midnight + 3_600_000, delivery: EMPTY_DELIVERY },
+  ] });
+  await settle();
+  const phase = trend("Median phase duration");
+  const bin = phase.querySelector("button")!;
+  bin.focus();
+  const tooltip = phase.querySelector('[role="tooltip"]')!;
+  expect(bin.getAttribute("aria-describedby")).toBe(tooltip.id);
+  expect(tooltip.textContent).toContain("Queue · 0 ms · 1 of 53 completed cards");
+  expect(tooltip.textContent).toContain("Agent · Unavailable · 0 of 53 completed cards");
+  expect(tooltip.textContent).toContain("Checks · 12 ms · 2 of 53 completed cards");
+  expect(bin.querySelectorAll(".trend-zero")).toHaveLength(1);
+  bin.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(phase.querySelector('[role="tooltip"]')).toBeNull();
+  expect(trend("Completed cards over time").querySelector("tbody td")?.textContent).toBe("53 cards · 53 samples");
+  const retry = trend("Retry rate over time");
+  expect(retry.querySelector("tbody tr:first-child td")?.textContent).toContain("1 of 53 completed cards");
+  expect(retry.querySelector("tbody tr:last-child td")?.textContent).toBe("Unavailable · 0 of 0 completed cards");
+});
+
 test("shows reflected coverage, step percentiles and selectable attempt details", async () => {
   const reflection = await openRunAnalysis();
   expect(reflection.init).toMatchObject({ credentials: "omit", headers: { Authorization: `Bearer ${token}` } });
@@ -2581,7 +2697,7 @@ test("shows reflected coverage, step percentiles and selectable attempt details"
   expect(values(rows[0])).toEqual(["sample / claude", "2", "3", "2 / 3", "1", "2,350 ms"]);
   expect(values(rows[1])).toEqual(["sample / codex", "1", "1", "0 / 1", "1", "Unavailable"]);
   expect(rows[0].querySelector("meter")?.value).toBe(2350);
-  expect(find(".run-analysis").textContent).toContain("The Done count for this period is unavailable.");
+  expect(find(".run-analysis").textContent).toContain("Items attempted are distinct within each group.");
   const split = find('[aria-label="Attempt time split table"]');
   expect(split.tabIndex).toBe(0);
   expect(Array.from(split.querySelectorAll("tbody tr"), values)).toEqual([
@@ -2615,12 +2731,17 @@ test("shows reflected coverage, step percentiles and selectable attempt details"
 });
 
 test("clears run analysis and its selection on range or repository changes", async () => {
-  (await openRunAnalysis()).respond(RUN_REPORT);
+  const withDelivery = (from_ms: number) => ({
+    ...RUN_REPORT, from_ms, delivery: EMPTY_DELIVERY,
+    delivery_buckets: [{ from_ms, to_ms: USAGE_NOW, delivery: EMPTY_DELIVERY }],
+  });
+  (await openRunAnalysis()).respond(withDelivery(USAGE_NOW - DAY_MS));
   await settle();
+  expect(trend("Completed cards over time").textContent).toContain("No successful completions in this range.");
   find<HTMLButtonElement>('button[aria-label="sample#1, attempt 2"]').click();
   button("Refresh run analysis").click();
   const first = lastReflectCall(USAGE_NOW - DAY_MS);
-  const [repo, range] = host.querySelectorAll<HTMLSelectElement>(".run-analysis select");
+  const [range, repo] = host.querySelectorAll<HTMLSelectElement>(".run-analysis select");
   range.value = "7d";
   range.dispatchEvent(new Event("change", { bubbles: true }));
   expect(first.init.signal?.aborted).toBe(true);
@@ -2631,11 +2752,12 @@ test("clears run analysis and its selection on range or repository changes", asy
   repo.dispatchEvent(new Event("change", { bubbles: true }));
   expect(week.init.signal?.aborted).toBe(true);
   const current = lastReflectCall(USAGE_NOW - 7 * DAY_MS, "standby");
-  first.respond(RUN_REPORT);
-  week.respond({ ...RUN_REPORT, from_ms: USAGE_NOW - 7 * DAY_MS });
+  first.respond(withDelivery(USAGE_NOW - DAY_MS));
+  week.respond(withDelivery(USAGE_NOW - 7 * DAY_MS));
   await settle();
   expect(find('.run-analysis [role="status"]').textContent).toContain("Loading run analysis");
   expect(host.querySelector("#run-group-detail")).toBeNull();
+  expect(host.querySelector(".trend-chart")).toBeNull();
 
   current.respond({ ...RUN_REPORT, from_ms: USAGE_NOW - 7 * DAY_MS });
   await settle();

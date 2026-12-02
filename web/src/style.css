@@ -332,14 +332,14 @@ a {
   .repo-picker-narrow { display: grid; }
 }
 
-.usage-chart {
+.usage-chart, .trend-chart {
   margin: 0;
   padding: 0.75rem;
   border: 1px solid var(--border);
   border-radius: 0.45rem;
 }
 
-.usage-chart ul {
+.usage-chart > ul {
   display: grid;
   gap: 0.5rem;
   margin: 0.5rem 0 0;
@@ -347,11 +347,13 @@ a {
   list-style: none;
 }
 
-.usage-chart li {
+.usage-chart li > button {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(2rem, 3fr) minmax(0, 1fr);
   gap: 0.5rem;
   align-items: center;
+  width: 100%;
+  text-align: start;
 }
 
 .usage-chart meter {
@@ -359,9 +361,138 @@ a {
   height: 1.15rem;
 }
 
-.usage-chart li > :last-child {
+.usage-chart li > button > :last-child {
   text-align: end;
   font-variant-numeric: tabular-nums;
+}
+
+.analytics-trends {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.trend-chart figcaption {
+  font-weight: 650;
+}
+
+.trend-chart small, .trend-scale, .trend-tick {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.85rem;
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+}
+
+.trend-legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.trend-legend .trend-fill {
+  width: 1rem;
+  height: 0.8rem;
+}
+
+.trend-plot {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.35rem;
+  margin-block: 0.5rem;
+}
+
+.trend-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 8rem;
+  font-size: 0.75rem;
+  text-align: end;
+}
+
+.trend-scroller {
+  overflow-x: auto;
+  padding: 0.2rem;
+}
+
+.trend-bins {
+  display: grid;
+  grid-template-columns: repeat(var(--bins), minmax(2.85rem, 1fr));
+}
+
+.trend-bin {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.1rem;
+  border: 0;
+  border-radius: 0.2rem;
+  background: transparent;
+}
+
+.trend-bin:focus-visible, .trend-bin:hover, .trend-bin[aria-pressed="true"] {
+  background: var(--selected);
+}
+
+.trend-bars {
+  display: grid;
+  grid-template-columns: repeat(var(--series), minmax(0, 1fr));
+  align-items: end;
+  height: 8rem;
+  gap: 1px;
+  padding-inline: 0.2rem;
+  border-block: 1px solid var(--border);
+}
+
+.trend-fill {
+  background: var(--accent);
+}
+
+.trend-fill.series-1 {
+  background: repeating-linear-gradient(135deg, var(--attention) 0 2px, var(--surface) 2px 4px);
+}
+
+.trend-fill.series-2 {
+  background: repeating-linear-gradient(0deg, var(--danger) 0 2px, var(--surface) 2px 4px);
+}
+
+.trend-fill.series-3 {
+  background: repeating-linear-gradient(90deg, var(--accent) 0 2px, var(--surface) 2px 4px);
+}
+
+.trend-fill.series-4 {
+  background: radial-gradient(circle, var(--ink) 1px, var(--well) 1.5px) 0 0 / 4px 4px;
+}
+
+.trend-fill.trend-zero {
+  height: 2px !important;
+}
+
+.trend-tick {
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.chart-inspection > [role="tooltip"] {
+  background: var(--well);
+  border-radius: 0.35rem;
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-inspection ul {
+  margin: 0.2rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+
+.trend-chart table time {
+  white-space: nowrap;
 }
 
 .usage-scroll {
@@ -440,11 +571,11 @@ a {
 }
 
 @media (max-width: 36rem) {
-  .usage-chart li {
+  .usage-chart li > button {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .usage-chart li > :first-child {
+  .usage-chart li > button > :first-child {
     grid-column: 1 / -1;
   }
 }

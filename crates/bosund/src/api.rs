@@ -1,6 +1,7 @@
 //! The methods of `bosun-api` over the daemon's state, and the JSON-RPC handling of one line.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use bosun_api::rpc::{self, ErrorObject, Request, Response, code};
 use bosun_api::{
@@ -8,7 +9,8 @@ use bosun_api::{
     FailedFile, HelloResult, IngestDrift, IngestStatus, LastPass, Method, ModelRow, PassReport,
     Picodollars, ProviderModelRow, Reflect, ReingestResult, RepoRef, RepoRow, Report, ReportParams,
     Resources, SessionRow, TokenSums, TokensByModel, TokensByRepo, TokensBySession, TokensParams,
-    TokensSummary, UnpricedModel, Wide, WorktreeView, method,
+    TokensSummary, UnpricedModel, UsageBucket, UsageParams, UsageReport, Wide, WorktreeView,
+    method,
 };
 use bosun_core::{Cost, PriceTable};
 use bosun_store::{Bill, By, Group};
@@ -229,6 +231,10 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             )
             .await
         }
+        method::TokensUsage::NAME => {
+            call::<method::TokensUsage, _, _>(p, |p| async move { usage_report(state, &p).await })
+                .await
+        }
         method::ReportExact::NAME => {
             call::<method::ReportExact, _, _>(p, |p| async move {
                 report(state.identity(&p.identity)?, &p).await
@@ -285,10 +291,90 @@ pub(crate) async fn tokens_by_model(
         .model_bills(p.from_ms.unwrap_or(i64::MIN), p.to_ms.unwrap_or(i64::MAX))
         .await
         .map_err(failed)?;
+    Ok(model_report(served, p, &table, bills))
+}
+
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR_MS;
+
+pub(crate) fn valid_chart_range(from_ms: i64, to_ms: i64) -> bool {
+    to_ms
+        .checked_sub(from_ms)
+        .is_some_and(|ms| (1..=7 * DAY_MS).contains(&ms))
+}
+
+/// Split a validated range at UTC boundaries, clipping the first and last bin.
+pub(crate) fn chart_bins(from_ms: i64, to_ms: i64) -> Vec<Range<i64>> {
+    let width = if to_ms - from_ms > DAY_MS {
+        DAY_MS
+    } else {
+        HOUR_MS
+    };
+    let mut start = from_ms;
+    let mut bins = Vec::new();
+    while start < to_ms {
+        let end = to_ms.min(start.saturating_add(width - start.rem_euclid(width)));
+        bins.push(start..end);
+        start = end;
+    }
+    bins
+}
+
+async fn usage_report(state: &State, p: &UsageParams) -> Result<UsageReport, ErrorObject> {
+    let range = &p.range;
+    if !valid_chart_range(range.from_ms, range.to_ms) {
+        return Err(ErrorObject::new(
+            code::INVALID_PARAMS,
+            "Invalid usage range",
+        ));
+    }
+    let served = state.identity(&range.identity)?;
+    let snapshot = served.repos.snapshot();
+    let (_, scope) = report_scope(served, &snapshot, range)?;
+    let bins = chart_bins(range.from_ms, range.to_ms);
+    let (table, bills, bucket_bills) = served
+        .store
+        .reader()
+        .scoped_model_bills(
+            range.from_ms..range.to_ms,
+            scope.repo,
+            p.provider.as_deref(),
+            &bins,
+        )
+        .await
+        .map_err(failed)?;
+    let params = TokensParams {
+        identity: range.identity.clone(),
+        from_ms: Some(range.from_ms),
+        to_ms: Some(range.to_ms),
+    };
+    Ok(UsageReport {
+        models: model_report(served, &params, &table, bills),
+        repo: range.repo.clone(),
+        provider: p.provider.clone(),
+        repositories: snapshot.list.iter().map(|(name, _)| name.clone()).collect(),
+        buckets: bins
+            .into_iter()
+            .zip(bucket_bills)
+            .map(|(range, bill)| UsageBucket {
+                from_ms: range.start,
+                to_ms: range.end,
+                sums: sums(&bill),
+            })
+            .collect(),
+    })
+}
+
+fn model_report(
+    served: &Served,
+    p: &TokensParams,
+    table: &PriceTable,
+    bills: BTreeMap<Group, Bill>,
+) -> TokensByModel {
     let model_bills = bills
         .iter()
         .filter_map(|(group, bill)| matches!(group, Group::Model(_)).then_some(bill));
-    let summary = summary(served, p, &table, model_bills);
+    let summary = summary(served, p, table, model_bills);
     let mut rows = Vec::new();
     let mut provider_rows = Vec::new();
     for (group, bill) in bills {
@@ -305,7 +391,7 @@ pub(crate) async fn tokens_by_model(
             _ => (),
         }
     }
-    Ok(TokensByModel {
+    TokensByModel {
         summary,
         rows,
         provider_rows: Some(provider_rows),
@@ -313,7 +399,7 @@ pub(crate) async fn tokens_by_model(
             .ingests()
             .map(|(provider, _)| provider.to_owned())
             .collect(),
-    })
+    }
 }
 
 async fn tokens_by_repo(state: &State, p: &TokensParams) -> Result<TokensByRepo, ErrorObject> {

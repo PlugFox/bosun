@@ -98,6 +98,90 @@ fn now_ms() -> i64 {
     .unwrap()
 }
 
+/// The web settings write takes effect for the first claim through the already running loop.
+#[cfg(feature = "web")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repo_settings_apply_changes_the_next_claim_without_a_restart() {
+    use bosun_api::{Method as _, method};
+    use serde_json::json;
+
+    let scene = Scene::new().await;
+    scene.write_board(&[]);
+    let start = scene.config();
+    let state = state_of(&scene, &start, "settings-epoch").await;
+    let baseline = config_watch::Baseline::new(start.clone());
+    let (tx, rx) = watch::channel(Arc::new(start));
+    let probe = Arc::new(SystemProbe::new());
+    let reported = config_watch::Reported::default();
+    let settings = Arc::new(crate::web::SettingsFile::new(
+        scene.config_path.clone(),
+        rx.clone(),
+        reported.clone(),
+        baseline.clone(),
+        probe.clone(),
+        "synthetic-operator-token",
+    ));
+    let watcher = config_watch::spawn(
+        scene.config_path.clone(),
+        tx,
+        probe,
+        Duration::from_millis(50),
+        reported,
+        baseline,
+    );
+    let (options, deps) = scene.options_and_deps(None, scene.queue());
+    let task = tokio::spawn(Loop::new(options, deps, rx).run());
+    let settings = Some(&settings);
+    let read = crate::web::read_repo_settings(
+        &state,
+        settings,
+        method::RepoSettingsGet::NAME,
+        json!({"identity": "test", "repo": "demo"}),
+    )
+    .await
+    .unwrap();
+    let applied = crate::web::apply_repo_settings(
+        &state,
+        settings,
+        json!({"identity": "test", "repo": "demo", "revision": read["revision"], "edits": {
+            "model": {"type": "set", "value": "sonnet"},
+            "effort": {"type": "set", "value": "high"},
+        }}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied["reload"]["type"], "effective");
+
+    scene.script(
+        1,
+        &[
+            format!("argv {}", scene.path("argv1").display()),
+            "commit next.txt next".to_owned(),
+        ],
+    );
+    scene.write_board(&[card(
+        1,
+        "Next",
+        "test -f next.txt",
+        "A card claimed after apply.",
+    )]);
+    assert_eq!(ended(&scene, 1, LIMIT).await, State::Done(Outcome::Pass));
+    assert_eq!(
+        super::effort::flag_of(&scene, 1, "--model").as_deref(),
+        Some("sonnet")
+    );
+    assert_eq!(
+        super::effort::flag_of(&scene, 1, "--effort").as_deref(),
+        Some("high")
+    );
+    drained(&scene).await;
+    watcher.abort();
+    task.abort();
+    let _ = watcher.await;
+    let _ = task.await;
+    crate::state::shut_down(Arc::try_unwrap(state).unwrap().identities).await;
+}
+
 /// The daemon starts serving `demo`, cards 1 and 2 Ready. While card 1's session runs,
 /// `[repo.demo]` leaves the file: card 1 ends Needs you (`config_changed`), the loop stops and
 /// `demo` is no longer served (not listed, not evaluated by heat), and card 2 is never claimed.

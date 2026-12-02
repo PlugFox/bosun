@@ -53,6 +53,69 @@ export type CleanupReason =
   | "unmerged"
   | "outside_root"
   | "unresolved";
+export type RepoSettingsLanding =
+  | {
+      type: "local";
+    }
+  | {
+      type: "merge";
+    }
+  | {
+      type: "pr";
+    };
+export type RepoSettingsReload =
+  | {
+      type: "effective";
+    }
+  | {
+      type: "pending";
+    }
+  | {
+      type: "refused";
+    }
+  | {
+      type: "superseded";
+    };
+export type RepoSettingEdit5 =
+  | {
+      type: "set";
+      value: boolean;
+    }
+  | {
+      type: "inherit";
+    };
+export type RepoSettingEdit4 =
+  | {
+      type: "set";
+      value: Wide;
+    }
+  | {
+      type: "inherit";
+    };
+export type RepoSettingEdit =
+  | {
+      type: "set";
+      value: string;
+    }
+  | {
+      type: "inherit";
+    };
+export type RepoSettingEdit2 =
+  | {
+      type: "set";
+      value: string[];
+    }
+  | {
+      type: "inherit";
+    };
+export type RepoSettingEdit3 =
+  | {
+      type: "set";
+      value: number;
+    }
+  | {
+      type: "inherit";
+    };
 /**
  * Columns that admit guarded reordering.
  */
@@ -122,6 +185,18 @@ export interface BoardRpc {
   "cleanup.inventory": {
     params: CleanupParams;
     result: CleanupInventory;
+  };
+  "repo.settings.get": {
+    params: RepoSettingsParams;
+    result: RepoSettingsView;
+  };
+  "repo.settings.preview": {
+    params: RepoSettingsEditParams;
+    result: RepoSettingsPreview;
+  };
+  "repo.settings.apply": {
+    params: RepoSettingsEditParams;
+    result: RepoSettingsApplied;
   };
   "card.new": {
     params: {
@@ -1215,6 +1290,157 @@ export interface CleanupEntry {
   protected: boolean;
   reason: CleanupReason;
   repo: string;
+}
+export interface RepoSettingsParams {
+  identity: string;
+  repo: string;
+}
+export interface RepoSettingsView {
+  /**
+   * Absent while the file fails validation.
+   */
+  configured?: RepoSettingsConfigured | null;
+  effective: RepoSettingsEffective;
+  identity: string;
+  landing: RepoSettingsLanding;
+  notification_channels_configured: boolean;
+  presets: RepoSettingsCandidate[];
+  reload: RepoSettingsReload;
+  repo: string;
+  /**
+   * Restart-only changes in this repository's binding or identity.
+   */
+  restart_pending: boolean;
+  revision: string;
+  worktree_enabled: boolean;
+}
+/**
+ * Repository keys explicitly present in the file.
+ */
+export interface RepoSettingsConfigured {
+  auto_pause?: boolean | null;
+  budget_eqv?: Wide | null;
+  budget_wall_s?: Wide | null;
+  effort?: string | null;
+  fallback?: string[] | null;
+  model?: string | null;
+  preset?: string | null;
+  priority?: number | null;
+  verdict_timeout_s?: Wide | null;
+}
+/**
+ * The claim defaults for a card without preset labels or contract overrides.
+ */
+export interface RepoSettingsEffective {
+  auto_pause: RepoSetting7;
+  budget_eqv: RepoSetting5;
+  budget_wall_s: RepoSetting5;
+  effort: RepoSetting;
+  fallback: RepoSetting3;
+  model: RepoSetting;
+  preset: RepoSetting;
+  priority: RepoSetting4;
+  provider: RepoSetting2;
+  verdict_timeout_s: RepoSetting6;
+}
+export interface RepoSetting7 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value: boolean;
+}
+export interface RepoSetting5 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value?: Wide | null;
+}
+export interface RepoSetting {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value?: string | null;
+}
+export interface RepoSetting3 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value: RepoSettingsCandidate[];
+}
+export interface RepoSettingsCandidate {
+  effort?: string | null;
+  model: string;
+  preset: string;
+  provider: string;
+}
+export interface RepoSetting4 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value: number;
+}
+export interface RepoSetting2 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value: string;
+}
+export interface RepoSetting6 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value: Wide;
+}
+export interface RepoSettingsEditParams {
+  edits: RepoSettingsEdits;
+  identity: string;
+  repo: string;
+  /**
+   * Opaque revision from `repo.settings.get`, for this identity and repository.
+   */
+  revision: string;
+}
+/**
+ * Only supplied edits are applied. `inherit` removes the repository's key.
+ */
+export interface RepoSettingsEdits {
+  auto_pause?: RepoSettingEdit5 | null;
+  budget_eqv?: RepoSettingEdit4 | null;
+  budget_wall_s?: RepoSettingEdit4 | null;
+  effort?: RepoSettingEdit | null;
+  fallback?: RepoSettingEdit2 | null;
+  model?: RepoSettingEdit | null;
+  preset?: RepoSettingEdit | null;
+  priority?: RepoSettingEdit3 | null;
+  verdict_timeout_s?: RepoSettingEdit4 | null;
+}
+export interface RepoSettingsPreview {
+  configured: RepoSettingsConfigured;
+  effective: RepoSettingsEffective;
+  identity: string;
+  repo: string;
+  restart_pending: boolean;
+  /**
+   * Revision the preview was based on. Send it with the same edits to apply.
+   */
+  revision: string;
+}
+export interface RepoSettingsApplied {
+  identity: string;
+  reload: RepoSettingsReload;
+  repo: string;
+  restart_pending: boolean;
+  /**
+   * The revision saved by this call.
+   */
+  revision: string;
 }
 /**
  * Result of `card.new`, `card.move` and `card.place`.

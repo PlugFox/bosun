@@ -121,6 +121,9 @@ sizes for candidates. Files with no recorded size are counted separately.
 The browser opens a 30-minute session at `POST /session` before its first write. Each write
 uses the session cookie and the web bearer token, with the exact loopback origin and a JSON body.
 
+The [repository settings API](docs/repository-settings.md) reads the selected repository's
+defaults and supports previewing and applying typed edits with a revision check.
+
 **Run analysis** uses the same `reflect.get` rollup as `bosun reflect`, scoped to the connected
 identity and optionally one configured repository. The dashboard uses a rolling 24-hour or
 7-day period ending at the browser's request time. The CLI defaults to 14 days ending at its

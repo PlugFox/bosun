@@ -1,7 +1,7 @@
 //! Browser sessions and the board's operator commands.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use bosun_api::{
     CardEditParams, CardLinkRole, CardMoveParams, CardNewParams, CardPlaceParams, CardRankGuard,
@@ -147,6 +147,7 @@ pub(super) enum Write {
     Move,
     Rank,
     Place,
+    RepoSettings,
 }
 
 impl Write {
@@ -157,6 +158,7 @@ impl Write {
             method::CardMove::NAME => Some(Self::Move),
             method::CardRank::NAME => Some(Self::Rank),
             method::CardPlace::NAME => Some(Self::Place),
+            method::RepoSettingsApply::NAME => Some(Self::RepoSettings),
             _ => None,
         }
     }
@@ -165,9 +167,13 @@ impl Write {
         self,
         state: &State,
         operator: &str,
+        settings: Option<&Arc<super::SettingsFile>>,
         params: Value,
     ) -> Result<Value, ErrorObject> {
         let (method, params) = match self {
+            Self::RepoSettings => {
+                return super::repo_settings::apply(state, settings, params).await;
+            }
             Self::New => {
                 let p: New = parse(params)?;
                 let request_key = match p.request_key {

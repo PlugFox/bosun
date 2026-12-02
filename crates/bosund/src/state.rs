@@ -360,6 +360,44 @@ impl Listeners {
     }
 }
 
+/// Start the shared config watcher and give the dashboard its read and save interface.
+fn watch_config(
+    path: PathBuf,
+    config: &Config,
+    #[cfg(feature = "web")] web: Option<&mut crate::web::Server>,
+    #[cfg(feature = "web")] operator_token: &str,
+) -> (
+    watch::Receiver<Arc<Config>>,
+    config_watch::Baseline,
+    JoinHandle<()>,
+) {
+    let (tx, rx) = watch::channel(Arc::new(config.clone()));
+    // The registry adds each repository it serves to this restart baseline (#10).
+    let baseline = config_watch::Baseline::new(config.clone());
+    let probe = Arc::new(SystemProbe::new());
+    let reported = config_watch::Reported::default();
+    #[cfg(feature = "web")]
+    if let Some(web) = web {
+        web.attach_repo_settings(crate::web::SettingsFile::new(
+            path.clone(),
+            rx.clone(),
+            reported.clone(),
+            baseline.clone(),
+            probe.clone(),
+            operator_token,
+        ));
+    }
+    let task = config_watch::spawn(
+        path,
+        tx,
+        probe,
+        config_watch::INTERVAL,
+        reported,
+        baseline.clone(),
+    );
+    (rx, baseline, task)
+}
+
 /// Runs the daemon until `stop` completes, then shuts down: stops listening (removing a Unix
 /// socket), stops every ingest after its pass in progress, and closes every store, which
 /// checkpoints and truncates its WAL.
@@ -371,6 +409,8 @@ pub(crate) async fn run(
     stop: impl Future<Output = ()>,
 ) -> Result<(), Failure> {
     let listeners = Listeners::claim(&config, &endpoint, &operator_file).await?;
+    #[cfg(feature = "web")]
+    let mut listeners = listeners;
 
     // The operator token's directory: the session shims' (E16). Every daemon of the user may
     // share it, so the lease journal is named after the token file, not put in it (E25).
@@ -438,18 +478,13 @@ pub(crate) async fn run(
     });
 
     let progress = tokio::spawn(watch_ingest(state.clone()));
-    // The configuration in force, replaced by each valid edit of the file (#55, #62).
-    let (config_tx, config_rx) = watch::channel(Arc::new(config.clone()));
-    // The configuration as served: the watcher compares each edit with it, and the registry
-    // puts in each repository a reload serves (#10).
-    let baseline = config_watch::Baseline::new(config.clone());
-    let watcher = config_watch::spawn(
+    let (config_rx, baseline, watcher) = watch_config(
         config_path,
-        config_tx,
-        Arc::new(SystemProbe::new()),
-        config_watch::INTERVAL,
-        config_watch::Reported::default(),
-        baseline.clone(),
+        &config,
+        #[cfg(feature = "web")]
+        listeners.web.as_mut(),
+        #[cfg(feature = "web")]
+        &token,
     );
     let config_follower = spawn_config_follower(state.clone(), config_rx.clone());
     // The sampled devices (#11 B): each sampled while an item holds it.

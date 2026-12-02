@@ -90,6 +90,11 @@ impl World {
         bosun_config::load(&self.dir.path().join("config.toml"), &SystemProbe::new()).unwrap()
     }
 
+    #[cfg(feature = "web")]
+    pub(crate) fn config_path(&self) -> PathBuf {
+        self.dir.path().join("config.toml")
+    }
+
     pub(crate) async fn reload(&self, config: bosun_config::Config) {
         let (tx, mut rx) = tokio::sync::watch::channel(std::sync::Arc::new(config));
         rx.mark_changed();

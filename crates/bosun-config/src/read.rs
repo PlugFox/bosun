@@ -99,7 +99,7 @@ pub(crate) struct DraftRepo {
     pub(crate) auto_pause: Option<bool>,
     /// `publish_proposals`, with where it is written: for the notice without a `queue`.
     pub(crate) publish_proposals: Option<(bool, Option<Location>)>,
-    pub(crate) priority: u32,
+    pub(crate) priority: Option<u32>,
 }
 
 /// `repo.<name>.landing`, with where its mode and `merge.push` are written, for the checks
@@ -582,7 +582,7 @@ impl Reader<'_> {
             sweep: None,
             auto_pause: None,
             publish_proposals: None,
-            priority: 0,
+            priority: None,
         };
         let Some(table) = item.as_table_like() else {
             return repo;
@@ -646,7 +646,7 @@ impl Reader<'_> {
                 "publish_proposals" => {
                     repo.publish_proposals = self.bool(item, &what).map(|on| (on, key_at));
                 }
-                "priority" => set(&mut repo.priority, self.non_negative_count(item, &what)),
+                "priority" => repo.priority = self.non_negative_count(item, &what),
                 _ => self.ignored(key_at, &what),
             }
         }
@@ -806,7 +806,12 @@ impl Reader<'_> {
             let key_at = self.key_at(table, key, item);
             let path = format!("{what}.{key}");
             match key {
-                "timeout" => set(&mut verdict.timeout, self.duration(item, &path)),
+                "timeout" => {
+                    if let Some(timeout) = self.duration(item, &path) {
+                        verdict.timeout = timeout;
+                        verdict.timeout_configured = true;
+                    }
+                }
                 "shell" => {
                     verdict.shell = self
                         .string(item, &path)

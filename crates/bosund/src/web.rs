@@ -2,6 +2,7 @@
 
 mod assets;
 mod reflect;
+mod repo_settings;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -32,6 +33,9 @@ use tokio::task::JoinSet;
 use crate::{api, control, private_file, state::State};
 
 use self::assets::Bundle;
+pub(crate) use self::repo_settings::SettingsFile;
+#[cfg(test)]
+pub(crate) use self::repo_settings::{apply as apply_repo_settings, read as read_repo_settings};
 use self::write::{Sessions, Write};
 
 const BODY_LIMIT: usize = 64 << 10;
@@ -81,6 +85,7 @@ impl Server {
             digest: token.digest,
             assets: Bundle::built(),
             sessions: Sessions::new(addr.port()),
+            settings: None,
         });
         Ok(Some(Self {
             listener,
@@ -88,6 +93,12 @@ impl Server {
             access,
             token,
         }))
+    }
+
+    pub(crate) fn attach_repo_settings(&mut self, settings: SettingsFile) {
+        Arc::get_mut(&mut self.access)
+            .expect("access is owned until the server starts")
+            .settings = Some(Arc::new(settings));
     }
 
     /// Closes the listener and all HTTP connections before the token is withdrawn.
@@ -207,6 +218,7 @@ struct Access {
     digest: [u8; 32],
     assets: Bundle,
     sessions: Sessions,
+    settings: Option<Arc<SettingsFile>>,
 }
 
 impl Access {
@@ -311,9 +323,22 @@ impl Access {
             placement = matches!(write, Write::Place);
             report_lint =
                 matches!(write, Write::Move | Write::Place) && request.params["column"] == "Ready";
-            write.dispatch(state, operator, request.params).await
+            write
+                .dispatch(state, operator, self.settings.as_ref(), request.params)
+                .await
         } else if !read_origin {
             return refused(StatusCode::FORBIDDEN);
+        } else if matches!(
+            request.method.as_str(),
+            method::RepoSettingsGet::NAME | method::RepoSettingsPreview::NAME
+        ) {
+            repo_settings::read(
+                state,
+                self.settings.as_ref(),
+                &request.method,
+                request.params,
+            )
+            .await
         // Mutant (`mutant_board_web_no_method_allowlist`): the full dispatcher is reachable.
         // Mutant (`mutant_night_web_usage_allow_unknown`): reads outside the allowlist are reachable.
         } else if bosun_mutant::mutant!("mutant_board_web_no_method_allowlist")
@@ -461,6 +486,8 @@ fn rpc_reply(mut response: RpcResponse, report_lint: bool, placement: bool) -> R
             code::CONFLICT if placement => &error.message,
             code::CONFLICT => "The card or anchor is no longer in this column",
             code::BOARD_PAGE_CHANGED => "The board changed. Restart paging.",
+            code::REPO_SETTINGS_CHANGED => "The configuration changed. Read settings again.",
+            code::REPO_SETTINGS_INVALID => "The configuration file failed validation.",
             code::FAILED if findings.is_some() => "The card failed Ready lint",
             _ => "Request failed",
         };

@@ -56,6 +56,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bosun_config::{Config, DiskProbe, Identity};
+#[cfg(feature = "web")]
+use sha2::Digest as _;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -65,15 +67,23 @@ pub(crate) const INTERVAL: Duration = Duration::from_secs(1);
 /// The end of every line of [`restart_only`].
 const NEXT_START: &str = "takes effect at the next daemon start";
 
-/// What the watcher reports: the last reload's error, while it is the file's current content,
-/// and the lines the last reload logged.
+/// What the watcher reports about the last version of the file it processed.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Reported(Arc<Mutex<Seen>>);
+pub(crate) struct Reported(Arc<watch::Sender<Seen>>);
 
 #[derive(Debug, Default)]
-struct Seen {
+pub(crate) struct Seen {
     error: Option<String>,
     logged: Vec<String>,
+    #[cfg(feature = "web")]
+    pub(crate) observation: Option<Observation>,
+}
+
+#[cfg(feature = "web")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Observation {
+    pub(crate) digest: [u8; 32],
+    pub(crate) accepted: bool,
 }
 
 impl Reported {
@@ -83,7 +93,7 @@ impl Reported {
         expect(dead_code, reason = "the status methods (#70) report it")
     )]
     pub(crate) fn get(&self) -> Option<String> {
-        self.lock().error.clone()
+        self.0.borrow().error.clone()
     }
 
     /// The lines the last reload logged, in order.
@@ -92,15 +102,12 @@ impl Reported {
         expect(dead_code, reason = "the tests read what was logged")
     )]
     pub(crate) fn logged(&self) -> Vec<String> {
-        self.lock().logged.clone()
+        self.0.borrow().logged.clone()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Seen> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn set(&self, error: Option<String>, logged: Vec<String>) {
-        *self.lock() = Seen { error, logged };
+    #[cfg(feature = "web")]
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Seen> {
+        self.0.subscribe()
     }
 }
 
@@ -186,19 +193,10 @@ pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
                 }
             }
             (Some(before), Some(after)) => {
-                // Mutant (`mutant_reload_misses_queue_change`): the queue is not compared.
-                let queue = before.queue != after.queue
-                    && !bosun_mutant::mutant!("mutant_reload_misses_queue_change");
-                for (field, changed) in [
-                    ("identity", before.identity != after.identity),
-                    ("queue", queue),
-                    ("path", before.path != after.path),
-                ] {
-                    if changed {
-                        lines.push(format!(
-                            "repository {name}: its {field} changed: {NEXT_START}"
-                        ));
-                    }
+                for field in repo_changes(before, after) {
+                    lines.push(format!(
+                        "repository {name}: its {field} changed: {NEXT_START}"
+                    ));
                 }
             }
             // A repository removed: the reload stops its loop and stops serving it
@@ -239,6 +237,42 @@ pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
         }
     }
     lines
+}
+
+/// Whether the repository or its identity has a changed binding that waits for a restart.
+#[cfg(feature = "web")]
+pub(crate) fn repo_restart_pending(served: &Config, now: &Config, name: &str) -> bool {
+    let Some(after) = now.repos.get(name) else {
+        return false;
+    };
+    if let Some(before) = served.repos.get(name)
+        && repo_changes(before, after).next().is_some()
+    {
+        return true;
+    }
+    match (
+        served.identities.get(&after.identity),
+        now.identities.get(&after.identity),
+    ) {
+        (Some(before), Some(after)) => !identity_changes(before, after).is_empty(),
+        _ => true,
+    }
+}
+
+fn repo_changes(
+    before: &bosun_config::Repo,
+    after: &bosun_config::Repo,
+) -> impl Iterator<Item = &'static str> + use<> {
+    // Mutant (`mutant_reload_misses_queue_change`): the queue is not compared.
+    let queue =
+        before.queue != after.queue && !bosun_mutant::mutant!("mutant_reload_misses_queue_change");
+    [
+        ("identity", before.identity != after.identity),
+        ("queue", queue),
+        ("path", before.path != after.path),
+    ]
+    .into_iter()
+    .filter_map(|(field, changed)| changed.then_some(field))
 }
 
 /// The names of either map, in order, with each one's value in `start` and in `now`.
@@ -353,9 +387,9 @@ pub(crate) fn spawn(
     reported: Reported,
     baseline: Baseline,
 ) -> JoinHandle<()> {
-    // Read now, not in the task: an edit made right after this call is a change.
-    let mut last = std::fs::read(&path).ok();
     tokio::spawn(async move {
+        // Validate even the first observed bytes. The file may have changed since startup read it.
+        let mut last = None;
         let mut pending = Pending::default();
         let mut waiting = 0;
         loop {
@@ -367,10 +401,14 @@ pub(crate) fn spawn(
             if last.as_ref() == Some(&now) {
                 continue;
             }
-            last = Some(now.clone());
-            let text = String::from_utf8_lossy(&now);
             let previous = tx.borrow().clone();
-            let (config, error) = reload(&previous, &text, probe.as_ref());
+            let (config, error) = match std::str::from_utf8(&now) {
+                Ok(text) => reload(&previous, text, probe.as_ref()),
+                Err(_) => (
+                    Config::clone(&previous),
+                    Some("expected UTF-8 TOML".to_owned()),
+                ),
+            };
             // An invalid edit leaves what is pending as it is.
             let new = if error.is_none() {
                 let lines = restart_only(&baseline.get(), &config);
@@ -379,14 +417,33 @@ pub(crate) fn spawn(
             } else {
                 Vec::new()
             };
-            let logged = report(&path, error.as_deref(), waiting, &new);
+            let logged = if last.is_none() && error.is_none() && config == *previous && waiting == 0
+            {
+                Vec::new()
+            } else {
+                report(&path, error.as_deref(), waiting, &new)
+            };
             for line in &logged {
                 crate::log::log!("{line}");
             }
-            reported.set(error, logged);
-            if config != *previous {
-                tx.send_replace(Arc::new(config));
-            }
+            // Readers of the report and live config see the same publication.
+            reported.0.send_modify(|seen| {
+                #[cfg(feature = "web")]
+                let observation = Some(Observation {
+                    digest: sha2::Sha256::digest(&now).into(),
+                    accepted: error.is_none(),
+                });
+                if config != *previous {
+                    tx.send_replace(Arc::new(config));
+                }
+                *seen = Seen {
+                    error,
+                    logged,
+                    #[cfg(feature = "web")]
+                    observation,
+                };
+            });
+            last = Some(now);
         }
     })
 }

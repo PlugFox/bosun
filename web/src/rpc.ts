@@ -1,12 +1,13 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
-export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place";
+export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply";
 export type UsageMethod = "tokens.by_model" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
 export function readSubject(method: ReadMethod | "hello") {
   if (method === "reflect.get") return "run analysis";
   if (method === "cleanup.inventory") return "workspace cleanup";
+  if (method === "repo.settings.get" || method === "repo.settings.preview") return "repository settings";
   if (method === "tokens.by_model" || method === "tokens.pace" || method === "status.overview") return "usage";
   return "board";
 }
@@ -108,7 +109,10 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
       throw new RpcFailure("The daemon does not serve this identity.");
     }
     if (reply.error?.code === -32005) {
-      throw new RpcFailure("The requested card could not be found.");
+      throw new RpcFailure(subject === "repository settings" ? "The repository is unavailable in this identity." : "The requested card could not be found.");
+    }
+    if (method === "repo.settings.preview" && reply.error?.code === -32009) {
+      throw new RpcFailure("The configuration changed. Read settings again.");
     }
     if (!reply.error && reply.result != null) {
       if (subject !== "board" && "identity" in params) {
@@ -129,6 +133,10 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
             throw new RpcFailure("The daemon returned run analysis for a different repository.");
           }
         }
+        if ((method === "repo.settings.get" || method === "repo.settings.preview")
+            && (!("repo" in result) || !("repo" in params) || result.repo !== params.repo)) {
+          throw new RpcFailure("The daemon returned settings for a different repository.");
+        }
       }
       return reply.result;
     }
@@ -142,10 +150,13 @@ export async function boardWrite<Method extends WriteMethod>(
   params: BoardRpc[Method]["params"],
   signal: AbortSignal,
 ): Promise<BoardRpc[Method]["result"]> {
+  const refused = method === "repo.settings.apply" ? "The daemon refused the settings change." : "The daemon refused the board change.";
   const unknown = new WriteFailure(method === "card.rank"
     ? "The write outcome is unknown. Check the refreshed order before trying again."
     : method === "card.new"
       ? "The write outcome is unknown. Submit this draft again to finish creating the card."
+      : method === "repo.settings.apply"
+      ? "The write outcome is unknown. Read the settings before submitting again."
       : WRITE_UNKNOWN, [], false, true);
   const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw unknown; });
   if (response.status === 401) {
@@ -155,12 +166,15 @@ export async function boardWrite<Method extends WriteMethod>(
     throw new WriteFailure("The browser session expired. Submit again to start a new session.", [], true);
   }
   if (response.status >= 500) throw unknown;
-  if (!response.ok) throw new WriteFailure("The daemon refused the board change.");
+  if (!response.ok) throw new WriteFailure(refused);
   const reply: RpcReply<Method> = await response.json().catch(() => { throw unknown; });
   if (reply?.jsonrpc !== "2.0" || reply.id !== id) throw unknown;
   if (reply.error) {
     const data = reply.error.data;
     if (method === "card.new" && (reply.error.code === -32002 || reply.error.code === -32603)) throw unknown;
+    if (method === "repo.settings.apply" && reply.error.code === -32009) {
+      throw new WriteFailure("The configuration changed. Read settings again.");
+    }
     if (method === "card.rank" && reply.error.code === -32007) {
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }
@@ -173,10 +187,13 @@ export async function boardWrite<Method extends WriteMethod>(
           && typeof finding.message === "string")) {
       throw new WriteFailure("The card failed Ready lint.", data);
     }
-    throw new WriteFailure("The daemon refused the board change.");
+    throw new WriteFailure(refused);
   }
   if (reply.result == null || typeof reply.result !== "object") throw unknown;
   if ((method === "card.new" || method === "card.place") && (!("card" in reply.result) || !Number.isSafeInteger(reply.result.card)
     || reply.result.card < 1 || !("warnings" in reply.result) || !Array.isArray(reply.result.warnings))) throw unknown;
+  if (method === "repo.settings.apply" && (!("identity" in reply.result) || !("identity" in params)
+    || reply.result.identity !== params.identity || !("repo" in reply.result) || !("repo" in params)
+    || reply.result.repo !== params.repo)) throw unknown;
   return reply.result;
 }

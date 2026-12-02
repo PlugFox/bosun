@@ -71,6 +71,9 @@
 //! | `card.migrate` | [`CardMigrateParams`] | [`CardMigration`] |
 //! | `card.export` | [`CardExportParams`] | [`CardExport`] |
 //! | `card.restore` | [`CardRestoreParams`] | [`CardRestore`] |
+//! | `repo.settings.get` (web) | [`RepoSettingsParams`] | [`RepoSettingsView`] |
+//! | `repo.settings.preview` (web) | [`RepoSettingsEditParams`] | [`RepoSettingsPreview`] |
+//! | `repo.settings.apply` (web) | [`RepoSettingsEditParams`] | [`RepoSettingsApplied`] |
 //! | `item.get` | [`ItemParams`] | [`ItemDetail`] |
 //! | `item.restart` | [`RestartParams`] | [`RestartResult`] |
 //! | `session.get` | [`SessionParams`] | [`SessionInfo`] |
@@ -111,6 +114,7 @@ pub mod notify;
 pub mod pace;
 pub mod queue;
 mod reflect;
+mod repo_settings;
 mod report;
 pub mod rpc;
 pub mod status;
@@ -181,6 +185,12 @@ pub use queue::{
 pub use reflect::{
     DeliverySample, Reflect, ReflectAttempt, ReflectCategory, ReflectCommand, ReflectDelivery,
     ReflectGroup, ReflectSession, ReflectStep, ReflectTokens, ReflectToolGaps,
+};
+pub use repo_settings::{
+    RepoSetting, RepoSettingEdit, RepoSettingsApplied, RepoSettingsCandidate,
+    RepoSettingsConfigured, RepoSettingsEditParams, RepoSettingsEdits, RepoSettingsEffective,
+    RepoSettingsLanding, RepoSettingsParams, RepoSettingsPreview, RepoSettingsReload,
+    RepoSettingsView,
 };
 pub use report::{
     AbsentModel, Agreement, CategoryRow, CheckTokens, CommitPeriod, CommitRow, CommitScan,
@@ -728,6 +738,27 @@ pub mod method {
          and says whether its service accepted it. Takes the operator token."
     );
     method!(
+        RepoSettingsGet,
+        "repo.settings.get",
+        crate::RepoSettingsParams,
+        crate::RepoSettingsView,
+        "Dashboard HTTP only. Reads repository defaults, live claim settings and preset choices."
+    );
+    method!(
+        RepoSettingsPreview,
+        "repo.settings.preview",
+        crate::RepoSettingsEditParams,
+        crate::RepoSettingsPreview,
+        "Dashboard HTTP only. Validates and resolves typed edits against the given revision."
+    );
+    method!(
+        RepoSettingsApply,
+        "repo.settings.apply",
+        crate::RepoSettingsEditParams,
+        crate::RepoSettingsApplied,
+        "Dashboard HTTP only. Saves typed repository edits if the revision still matches."
+    );
+    method!(
         NotifyHook,
         "notify.hook",
         crate::HookParams,
@@ -786,6 +817,9 @@ pub const METHODS: &[&str] = &[
     method::CardMigrate::NAME,
     method::CardExport::NAME,
     method::CardRestore::NAME,
+    method::RepoSettingsGet::NAME,
+    method::RepoSettingsPreview::NAME,
+    method::RepoSettingsApply::NAME,
     method::ItemGet::NAME,
     method::ItemRestart::NAME,
     method::SessionGet::NAME,
@@ -1161,6 +1195,9 @@ pub fn schema() -> Value {
     add_method::<method::CardMigrate>(&mut generator, &mut methods);
     add_method::<method::CardExport>(&mut generator, &mut methods);
     add_method::<method::CardRestore>(&mut generator, &mut methods);
+    add_method::<method::RepoSettingsGet>(&mut generator, &mut methods);
+    add_method::<method::RepoSettingsPreview>(&mut generator, &mut methods);
+    add_method::<method::RepoSettingsApply>(&mut generator, &mut methods);
     add_method::<method::ItemGet>(&mut generator, &mut methods);
     add_method::<method::ItemRestart>(&mut generator, &mut methods);
     add_method::<method::SessionGet>(&mut generator, &mut methods);

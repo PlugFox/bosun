@@ -1,6 +1,7 @@
 //! HTTP requests to temporary loopback listeners backed by synthetic stores.
 
 mod reflect;
+mod repo_settings;
 mod write;
 
 use bosun_config::SystemProbe;
@@ -20,6 +21,15 @@ async fn with_server_assets(
     assets: Option<Bundle>,
     test: impl AsyncFnOnce(SocketAddr, &str),
 ) {
+    with_server_parts(world, assets, None, test).await;
+}
+
+async fn with_server_parts(
+    world: World,
+    assets: Option<Bundle>,
+    settings: Option<SettingsFile>,
+    test: impl AsyncFnOnce(SocketAddr, &str),
+) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = world.config();
     config.daemon.web_port = Some(0);
@@ -29,6 +39,9 @@ async fn with_server_assets(
         .unwrap();
     if let Some(assets) = assets {
         Arc::get_mut(&mut server.access).unwrap().assets = assets;
+    }
+    if let Some(settings) = settings {
+        server.attach_repo_settings(settings);
     }
     let addr = server.addr;
     assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);

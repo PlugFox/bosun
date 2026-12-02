@@ -2,11 +2,11 @@
 
 use super::*;
 
-fn browser_headers(addr: SocketAddr, token: &str) -> String {
+pub(super) fn browser_headers(addr: SocketAddr, token: &str) -> String {
     format!("{}Origin: http://{addr}\r\n", auth(addr, token))
 }
 
-async fn sign_in(addr: SocketAddr, token: &str) -> String {
+pub(super) async fn sign_in(addr: SocketAddr, token: &str) -> String {
     let reply = post(addr, "/session", &browser_headers(addr, token), "{}").await;
     status(&reply, 204);
     let cookie = reply
@@ -20,7 +20,12 @@ async fn sign_in(addr: SocketAddr, token: &str) -> String {
     cookie.split_once(';').unwrap().0.to_owned()
 }
 
-async fn browser_rpc(addr: SocketAddr, headers: &str, name: &str, params: Value) -> Value {
+pub(super) async fn browser_rpc(
+    addr: SocketAddr,
+    headers: &str,
+    name: &str,
+    params: Value,
+) -> Value {
     rpc_response(&post(addr, "/rpc", headers, &call(name, params)).await)
 }
 

@@ -7511,6 +7511,812 @@
       ],
       "type": "object"
     },
+    "RepoSetting": {
+      "properties": {
+        "source": {
+          "description": "The key or default that supplied the value.",
+          "type": "string"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "RepoSetting2": {
+      "properties": {
+        "source": {
+          "description": "The key or default that supplied the value.",
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ],
+      "type": "object"
+    },
+    "RepoSetting3": {
+      "properties": {
+        "source": {
+          "description": "The key or default that supplied the value.",
+          "type": "string"
+        },
+        "value": {
+          "items": {
+            "$ref": "#/$defs/RepoSettingsCandidate"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ],
+      "type": "object"
+    },
+    "RepoSetting4": {
+      "properties": {
+        "source": {
+          "description": "The key or default that supplied the value.",
+          "type": "string"
+        },
+        "value": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ],
+      "type": "object"
+    },
+    "RepoSetting5": {
+      "properties": {
+        "source": {
+          "description": "The key or default that supplied the value.",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "RepoSetting6": {
+      "properties": {
+        "source": {
+          "description": "The key or default that supplied the value.",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Wide"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ],
+      "type": "object"
+    },
+    "RepoSetting7": {
+      "properties": {
+        "source": {
+          "description": "The key or default that supplied the value.",
+          "type": "string"
+        },
+        "value": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ],
+      "type": "object"
+    },
+    "RepoSettingEdit": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "set",
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "inherit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RepoSettingEdit2": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "set",
+              "type": "string"
+            },
+            "value": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "inherit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RepoSettingEdit3": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "set",
+              "type": "string"
+            },
+            "value": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "inherit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RepoSettingEdit4": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "set",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Wide"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "inherit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RepoSettingEdit5": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "set",
+              "type": "string"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "inherit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RepoSettingsApplied": {
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "reload": {
+          "$ref": "#/$defs/RepoSettingsReload"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "restart_pending": {
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "The revision saved by this call.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "revision",
+        "reload",
+        "restart_pending"
+      ],
+      "type": "object"
+    },
+    "RepoSettingsCandidate": {
+      "properties": {
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "preset": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preset",
+        "provider",
+        "model"
+      ],
+      "type": "object"
+    },
+    "RepoSettingsConfigured": {
+      "description": "Repository keys explicitly present in the file.",
+      "properties": {
+        "auto_pause": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "budget_eqv": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "budget_wall_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fallback": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preset": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "verdict_timeout_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RepoSettingsEditParams": {
+      "additionalProperties": false,
+      "properties": {
+        "edits": {
+          "$ref": "#/$defs/RepoSettingsEdits"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "revision": {
+          "description": "Opaque revision from `repo.settings.get`, for this identity and repository.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "revision",
+        "edits"
+      ],
+      "type": "object"
+    },
+    "RepoSettingsEdits": {
+      "additionalProperties": false,
+      "description": "Only supplied edits are applied. `inherit` removes the repository's key.",
+      "properties": {
+        "auto_pause": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit5"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "budget_eqv": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit4"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "budget_wall_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit4"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit2"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit3"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verdict_timeout_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingEdit4"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RepoSettingsEffective": {
+      "description": "The claim defaults for a card without preset labels or contract overrides.",
+      "properties": {
+        "auto_pause": {
+          "$ref": "#/$defs/RepoSetting7"
+        },
+        "budget_eqv": {
+          "$ref": "#/$defs/RepoSetting5"
+        },
+        "budget_wall_s": {
+          "$ref": "#/$defs/RepoSetting5"
+        },
+        "effort": {
+          "$ref": "#/$defs/RepoSetting"
+        },
+        "fallback": {
+          "$ref": "#/$defs/RepoSetting3"
+        },
+        "model": {
+          "$ref": "#/$defs/RepoSetting"
+        },
+        "preset": {
+          "$ref": "#/$defs/RepoSetting"
+        },
+        "priority": {
+          "$ref": "#/$defs/RepoSetting4"
+        },
+        "provider": {
+          "$ref": "#/$defs/RepoSetting2"
+        },
+        "verdict_timeout_s": {
+          "$ref": "#/$defs/RepoSetting6"
+        }
+      },
+      "required": [
+        "preset",
+        "provider",
+        "model",
+        "effort",
+        "fallback",
+        "priority",
+        "budget_eqv",
+        "budget_wall_s",
+        "verdict_timeout_s",
+        "auto_pause"
+      ],
+      "type": "object"
+    },
+    "RepoSettingsLanding": {
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "local",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "merge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "pr",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RepoSettingsParams": {
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "RepoSettingsPreview": {
+      "properties": {
+        "configured": {
+          "$ref": "#/$defs/RepoSettingsConfigured"
+        },
+        "effective": {
+          "$ref": "#/$defs/RepoSettingsEffective"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "restart_pending": {
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "Revision the preview was based on. Send it with the same edits to apply.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "revision",
+        "restart_pending",
+        "configured",
+        "effective"
+      ],
+      "type": "object"
+    },
+    "RepoSettingsReload": {
+      "oneOf": [
+        {
+          "description": "The watcher accepted these bytes. Restart-only state is reported separately.",
+          "properties": {
+            "type": {
+              "const": "effective",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The watcher has yet to confirm this revision.",
+          "properties": {
+            "type": {
+              "const": "pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The watcher kept its previous configuration.",
+          "properties": {
+            "type": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The saved revision was replaced before apply confirmed it.",
+          "properties": {
+            "type": {
+              "const": "superseded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RepoSettingsView": {
+      "properties": {
+        "configured": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoSettingsConfigured"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while the file fails validation."
+        },
+        "effective": {
+          "$ref": "#/$defs/RepoSettingsEffective"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "landing": {
+          "$ref": "#/$defs/RepoSettingsLanding"
+        },
+        "notification_channels_configured": {
+          "type": "boolean"
+        },
+        "presets": {
+          "items": {
+            "$ref": "#/$defs/RepoSettingsCandidate"
+          },
+          "type": "array"
+        },
+        "reload": {
+          "$ref": "#/$defs/RepoSettingsReload"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "restart_pending": {
+          "description": "Restart-only changes in this repository's binding or identity.",
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "worktree_enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "revision",
+        "reload",
+        "restart_pending",
+        "effective",
+        "presets",
+        "landing",
+        "worktree_enabled",
+        "notification_channels_configured"
+      ],
+      "type": "object"
+    },
     "Report": {
       "description": "Result of `report.exact`.",
       "properties": {
@@ -9883,6 +10689,33 @@
       },
       "result": {
         "$ref": "#/$defs/Reflect"
+      }
+    },
+    "repo.settings.apply": {
+      "description": "Dashboard HTTP only. Saves typed repository edits if the revision still matches.",
+      "params": {
+        "$ref": "#/$defs/RepoSettingsEditParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RepoSettingsApplied"
+      }
+    },
+    "repo.settings.get": {
+      "description": "Dashboard HTTP only. Reads repository defaults, live claim settings and preset choices.",
+      "params": {
+        "$ref": "#/$defs/RepoSettingsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RepoSettingsView"
+      }
+    },
+    "repo.settings.preview": {
+      "description": "Dashboard HTTP only. Validates and resolves typed edits against the given revision.",
+      "params": {
+        "$ref": "#/$defs/RepoSettingsEditParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RepoSettingsPreview"
       }
     },
     "report.estimates": {

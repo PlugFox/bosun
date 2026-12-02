@@ -48,6 +48,10 @@ pub mod code {
     pub const CONFLICT: i32 = -32007;
     /// A board change invalidated a page cursor. Restart with a request without a cursor.
     pub const BOARD_PAGE_CHANGED: i32 = -32008;
+    /// The configuration file changed since the settings were read.
+    pub const REPO_SETTINGS_CHANGED: i32 = -32009;
+    /// The current configuration file failed validation.
+    pub const REPO_SETTINGS_INVALID: i32 = -32010;
 }
 
 /// A request or notification.

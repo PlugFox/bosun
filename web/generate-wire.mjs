@@ -16,6 +16,7 @@ const writeFields = {
 const methods = [
   "hello", "card.list", "card.page", "card.show", "tokens.by_model", "tokens.pace", "status.overview", "reflect.get",
   "cleanup.inventory",
+  "repo.settings.get", "repo.settings.preview", "repo.settings.apply",
   ...Object.keys(writeFields),
 ];
 // The web reflection uses the same fields as the local API, with a smaller response shape.

@@ -470,6 +470,12 @@ impl Settings {
         self.fallback_source.is_some()
     }
 
+    /// Where the ordered fallback list was configured, if one applies.
+    #[must_use]
+    pub fn fallback_source(&self) -> Option<&Source> {
+        self.fallback_source.as_ref()
+    }
+
     /// The settings in display order, as a key, an optional value and a source.
     #[must_use]
     pub fn rows(&self) -> Vec<(&'static str, Option<String>, String)> {

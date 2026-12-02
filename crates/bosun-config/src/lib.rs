@@ -527,9 +527,16 @@ pub struct Repo {
     /// of its identity (#9, #10). Default 0; higher claims first; equal priorities are ordered
     /// by the repository's name, ascending. Not part of [`Config::repo_hash`].
     pub priority: u32,
+    priority_configured: bool,
 }
 
 impl Repo {
+    /// The priority explicitly set in the repository table.
+    #[must_use]
+    pub fn configured_priority(&self) -> Option<u32> {
+        self.priority_configured.then_some(self.priority)
+    }
+
     /// Whether an interactive session in the repository's checkout pauses it automatically:
     /// `repo.<name>.auto_pause` when set; otherwise `false` for a repository with `worktree`,
     /// whose items work in the daemon's own clone and never share a tree with the user (#8,
@@ -766,6 +773,15 @@ pub struct Verdict {
     /// `unready_cap`: the not-ready runs allowed per item; one more is Needs you with
     /// `resource_unready`. Default 6.
     pub unready_cap: u32,
+    timeout_configured: bool,
+}
+
+impl Verdict {
+    /// The timeout explicitly set in the repository table.
+    #[must_use]
+    pub fn configured_timeout(&self) -> Option<Duration> {
+        self.timeout_configured.then_some(self.timeout)
+    }
 }
 
 /// The default of [`Verdict::unready_backoff`].
@@ -782,6 +798,7 @@ impl Default for Verdict {
             unready_exit: None,
             unready_backoff: DEFAULT_UNREADY_BACKOFF,
             unready_cap: DEFAULT_UNREADY_CAP,
+            timeout_configured: false,
         }
     }
 }
@@ -1136,7 +1153,8 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                         bosun_mutant::mutant!("mutant_config_publish_proposals_default_on"),
                         |(on, _)| on,
                     ),
-                    priority: r.priority,
+                    priority: r.priority.unwrap_or_default(),
+                    priority_configured: r.priority.is_some(),
                 },
             ))
         })

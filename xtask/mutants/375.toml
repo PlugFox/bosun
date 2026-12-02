@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_run_repo_settings_ignores_revision"
+breaks = "A stale settings request can edit the latest configuration"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::repo_settings_conflicts_when_the_revision_is_stale"]
+
+[[mutant]]
+name = "mutant_run_repo_settings_exposes_private_fields"
+breaks = "The dashboard repository view includes the private configuration path"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::repo_settings_returns_only_allowlisted_fields_and_presets"]
+
+[[mutant]]
+name = "mutant_run_repo_settings_accepts_wrong_identity"
+breaks = "A settings request can read a repository outside the named identity"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::repo_settings_refuses_a_repo_outside_the_named_identity"]

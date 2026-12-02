@@ -133,6 +133,13 @@ fn steps(group: &ReflectGroup, out: &mut String) {
 
 fn sessions(group: &ReflectGroup, out: &mut String) {
     out.push_str("**Inside the sessions**\n\n");
+    if let Some(gaps) = &group.tool_gaps {
+        let _ = writeln!(
+            out,
+            "Calls missing a result {}, unattributable tool records {}.\n",
+            gaps.missing_results, gaps.unattributable
+        );
+    }
     let Some(session) = &group.session else {
         let reason = group
             .session_reason

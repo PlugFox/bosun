@@ -38,10 +38,22 @@ pub struct ReflectGroup {
     pub session: Option<ReflectSession>,
     /// Why the group's tool figures are unavailable, if they are.
     pub session_reason: Option<String>,
+    /// Known gaps in Codex tool timing, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_gaps: Option<ReflectToolGaps>,
     /// `null` when none of the group's run sessions has a stored message.
     pub tokens: Option<ReflectTokens>,
     /// Up to five timed attempts, longest wall time first, then by item and attempt.
     pub slowest: Vec<ReflectAttempt>,
+}
+
+/// Tool records that contributed no measured wait.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectToolGaps {
+    /// Calls with no matching output record.
+    pub missing_results: u64,
+    /// Outputs with no matching call, or pairs without an interval in a measured run.
+    pub unattributable: u64,
 }
 
 /// The time of the group's outermost session steps, with the calls of their run sessions.
@@ -55,7 +67,7 @@ pub struct ReflectSession {
     /// The union of subagent run intervals per session, measured separately from `tools_ms`
     /// and bounded by `session_ms`. It can overlap other calls.
     pub subagent_ms: u64,
-    /// Calls whose result time is missing.
+    /// Calls whose result time is missing, or the total of the group's tool gaps when present.
     pub untimed_calls: u64,
     /// Up to 15 subjects, descending by total call duration, then by subject.
     pub commands: Vec<ReflectCommand>,

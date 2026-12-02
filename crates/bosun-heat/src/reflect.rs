@@ -8,13 +8,17 @@ use bosun_api::{
     ReflectStep, ReflectTokens, RepoRef,
 };
 use bosun_core::{Cost, PriceTable};
-use bosun_store::{AttemptTimingRow, ItemHistory, Reader, RunRow, StepSum, ToolRow, UsageRow};
+use bosun_store::{
+    AttemptTimingRow, ItemHistory, Reader, RunRow, SessionToolRow, StepSum, ToolRow, UsageRow,
+};
 
 use crate::detect::p90;
 use crate::detect::tools::{SUBAGENTS, TOOL_PROVIDER, interval, overlap, parser_gate, subject};
 use crate::exact::{rates, split};
 use crate::metrics::{join, ppm};
 use crate::{Inputs, Scope};
+
+mod codex;
 
 type Session<'a> = (&'a str, &'a str);
 type CallsBySession<'a> = BTreeMap<Session<'a>, Vec<&'a ToolRow>>;
@@ -268,6 +272,22 @@ fn session_figures(
         overlap(&tools).0
     }
     .min(session_ms);
+    let (commands, more_commands) = finish_commands(commands, session_ms);
+    Ok(ReflectSession {
+        session_ms,
+        tools_ms,
+        model_ms: session_ms - tools_ms,
+        subagent_ms: overlap(&subagents).0.min(session_ms),
+        untimed_calls,
+        commands,
+        more_commands,
+    })
+}
+
+fn finish_commands(
+    commands: BTreeMap<String, Command<'_>>,
+    session_ms: u64,
+) -> (Vec<ReflectCommand>, u64) {
     let mut commands: Vec<_> = commands
         .into_iter()
         .map(|(subject, command)| command.finish(subject, session_ms))
@@ -280,15 +300,7 @@ fn session_figures(
     });
     let more_commands = commands.len().saturating_sub(TOP_COMMANDS) as u64;
     commands.truncate(TOP_COMMANDS);
-    Ok(ReflectSession {
-        session_ms,
-        tools_ms,
-        model_ms: session_ms - tools_ms,
-        subagent_ms: overlap(&subagents).0.min(session_ms),
-        untimed_calls,
-        commands,
-        more_commands,
-    })
+    (commands, more_commands)
 }
 
 #[derive(Default)]
@@ -302,6 +314,7 @@ struct Group<'a> {
     slowest: Vec<ReflectAttempt>,
     seen: BTreeSet<Session<'a>>,
     timed_runs: BTreeSet<Session<'a>>,
+    codex_attempts: Vec<codex::MeasuredAttempt<'a>>,
     tokens: TokenFold,
     attempt_eqv: Vec<u64>,
     commits: u64,
@@ -378,8 +391,15 @@ impl<'a> Group<'a> {
         self.wall_ms += wall_ms;
         self.parked_ms += parked_ms;
         self.other_ms += wall_ms.saturating_sub(covered_ms);
-        if session_ms.is_some() {
-            self.timed_runs.extend(attempt.runs().map(session_key));
+        if let Some(session_ms) = session_ms {
+            if attempt.provider == codex::PROVIDER {
+                self.codex_attempts.push(codex::MeasuredAttempt {
+                    session_ms,
+                    runs: attempt.runs().collect(),
+                });
+            } else {
+                self.timed_runs.extend(attempt.runs().map(session_key));
+            }
         }
         self.slowest.push(ReflectAttempt {
             item: attempt.item().to_owned(),
@@ -397,6 +417,7 @@ impl<'a> Group<'a> {
         provider: &str,
         unit: u128,
         calls: &CallsBySession<'_>,
+        codex_calls: &codex::CallsBySession<'_>,
     ) -> ReflectGroup {
         let timed_attempts = self.slowest.len() as u64;
         self.slowest.sort_unstable_by(|left, right| {
@@ -411,11 +432,18 @@ impl<'a> Group<'a> {
             .steps
             .get(&("session", false))
             .map_or(0, |step| step.total_ms);
-        let (session, session_reason) =
-            match session_figures(provider, session_ms, &self.timed_runs, calls) {
-                Ok(session) => (Some(session), None),
-                Err(reason) => (None, Some(reason.to_owned())),
-            };
+        let (figures, tool_gaps) = if provider == codex::PROVIDER {
+            codex::session_figures(session_ms, &self.codex_attempts, codex_calls)
+        } else {
+            (
+                session_figures(provider, session_ms, &self.timed_runs, calls),
+                None,
+            )
+        };
+        let (session, session_reason) = match figures {
+            Ok(session) => (Some(session), None),
+            Err(reason) => (None, Some(reason.to_owned())),
+        };
         let mut steps: Vec<_> = self
             .steps
             .into_iter()
@@ -455,6 +483,7 @@ impl<'a> Group<'a> {
             steps,
             session,
             session_reason,
+            tool_gaps,
             tokens,
             slowest: self.slowest,
         }
@@ -465,6 +494,16 @@ impl<'a> Group<'a> {
 #[must_use]
 pub fn reflection(
     inputs: &Inputs<'_>,
+    identity: &str,
+    scope: Scope<'_>,
+    repo_ref: impl Fn(&str) -> RepoRef,
+) -> Reflect {
+    reflection_with_session_tools(inputs, &[], identity, scope, repo_ref)
+}
+
+fn reflection_with_session_tools(
+    inputs: &Inputs<'_>,
+    session_tools: &[SessionToolRow],
     identity: &str,
     scope: Scope<'_>,
     repo_ref: impl Fn(&str) -> RepoRef,
@@ -482,6 +521,10 @@ pub fn reflection(
             .entry((&joined.message.provider, &joined.message.session))
             .or_default()
             .push(joined.call);
+    }
+    let mut codex_calls = codex::CallsBySession::new();
+    for call in session_tools {
+        codex_calls.entry(&call.session).or_default().push(call);
     }
     let unit = u128::from(inputs.table.eqv(Cost::ZERO).reference_input());
     let mut groups: BTreeMap<_, Group<'_>> = BTreeMap::new();
@@ -509,7 +552,9 @@ pub fn reflection(
         repo: scope.repo.map(&repo_ref),
         groups: groups
             .into_iter()
-            .map(|((repo, provider), group)| group.finish(repo_ref(repo), provider, unit, &calls))
+            .map(|((repo, provider), group)| {
+                group.finish(repo_ref(repo), provider, unit, &calls, &codex_calls)
+            })
             .collect(),
     }
 }
@@ -551,6 +596,18 @@ pub async fn reflect(
     } else {
         Vec::new()
     };
+    let codex_sessions: Vec<_> = sessions
+        .iter()
+        .filter(|(provider, _)| provider == codex::PROVIDER)
+        .map(|(_, session)| session.as_str())
+        .collect();
+    let session_tools = if codex_sessions.is_empty() {
+        Vec::new()
+    } else {
+        reader
+            .session_tools(codex::PROVIDER, &codex_sessions)
+            .await?
+    };
     let inputs = Inputs {
         table: &table,
         usage: &usage,
@@ -559,7 +616,13 @@ pub async fn reflect(
         run_commits: &[],
         documents: None,
     };
-    Ok(reflection(&inputs, identity, scope, repo_ref))
+    Ok(reflection_with_session_tools(
+        &inputs,
+        &session_tools,
+        identity,
+        scope,
+        repo_ref,
+    ))
 }
 
 #[cfg(test)]

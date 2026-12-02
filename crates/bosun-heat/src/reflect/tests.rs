@@ -1,9 +1,12 @@
 //! Hand-computed timing and token figures, and a reflection through the seeded store.
 
-use bosun_core::{Attempt as CoreAttempt, Outcome};
-use bosun_store::AttemptRow;
+use bosun_core::{
+    Attempt as CoreAttempt, Ctx, Event, Exit, Item, ItemId, Outcome, SpawnMode, step as transition,
+};
+use bosun_ingest::{Ingest, Options as IngestOptions, codex as codex_ingest};
+use bosun_store::{AttemptRow, AttemptTiming, NewItem, Options, RunEnd, RunStart, Store, Write};
 
-use crate::detect::{MIN_PARSER_VERSION, NO_TOOL_FIGURES, REINGEST_NEEDED};
+use crate::detect::{MIN_PARSER_VERSION, REINGEST_NEEDED};
 use crate::items::tests::{check_golden, seeded_reflections};
 use crate::metrics::tests::{ALPHA, T, TO, call, closed, inputs, message, repo_ref, scope, tokens};
 
@@ -238,7 +241,10 @@ fn a_provider_without_messages_has_no_token_figures() {
     let unknown = &both.groups[1];
     assert_eq!((unknown.provider.as_str(), unknown.attempts), ("codex", 1));
     assert_eq!(unknown.session, None);
-    assert_eq!(unknown.session_reason.as_deref(), Some(NO_TOOL_FIGURES));
+    assert_eq!(
+        unknown.session_reason.as_deref(),
+        Some("no measured Codex session time")
+    );
     assert_eq!(unknown.tokens, None);
     assert_eq!(unknown.slowest[0].eqv, None);
 }
@@ -380,6 +386,234 @@ fn calls_running_at_once_are_counted_once_in_the_tools_time() {
             .iter()
             .all(|command| command.wall_ms == 10_000)
     );
+}
+
+const CODEX_THREAD: &str = "00000000-0000-4000-8000-017100000000";
+const CODEX_START: i64 = 948_067_200_000;
+
+async fn seed_codex_attempt(store: &Store) {
+    let item = ItemId::new("local:alpha#1");
+    let claim = transition(
+        &Item::new(item.clone()),
+        &Event::Claim,
+        &Ctx::at(CODEX_START),
+    )
+    .unwrap();
+    let running = transition(&claim.item, &Event::ClaimConfirmed, &Ctx::at(CODEX_START)).unwrap();
+    store
+        .writer()
+        .write(vec![
+            Write::Item(NewItem {
+                item: item.clone(),
+                name: "alpha".to_owned(),
+                repo: ALPHA.to_owned(),
+                card_key: None,
+                at_ms: CODEX_START,
+            }),
+            Write::Transition {
+                stepped: claim,
+                at_ms: CODEX_START,
+            },
+            Write::Transition {
+                stepped: running,
+                at_ms: CODEX_START,
+            },
+            Write::Run(RunStart {
+                item: item.clone(),
+                attempt: 1,
+                spawn: 1,
+                mode: SpawnMode::Fresh,
+                provider: "codex".to_owned(),
+                session_key: "bosun-session".to_owned(),
+                started_ms: CODEX_START + 3_000,
+                start_sha: None,
+                effort: None,
+                preset: None,
+            }),
+            Write::RunProviderSession {
+                item: item.clone(),
+                attempt: 1,
+                spawn: 1,
+                provider_session: CODEX_THREAD.to_owned(),
+            },
+            Write::RunEnded(RunEnd {
+                item: item.clone(),
+                attempt: 1,
+                spawn: 1,
+                exit: Exit::Ok,
+                head_sha: None,
+                ended_ms: CODEX_START + 22_000,
+                background_out: None,
+                reason: None,
+                resume_note: None,
+            }),
+            Write::AttemptTiming(AttemptTiming {
+                item,
+                attempt: 1,
+                total_ms: 24_000,
+                steps: vec![step("session", 19_000)],
+                at_ms: CODEX_START + 24_000,
+            }),
+        ])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn reflect_codex_tool_wait_does_not_double_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let date = root.join("2000/01/17");
+    std::fs::create_dir_all(&date).unwrap();
+    std::fs::write(
+        date.join(format!("rollout-2000-01-17T00-00-00-{CODEX_THREAD}.jsonl")),
+        include_bytes!(concat!(
+            "../../../../fixtures/codex/tool-wait/sessions/2000/01/17/",
+            "rollout-2000-01-17T00-00-00-00000000-0000-4000-8000-017100000000.jsonl"
+        )),
+    )
+    .unwrap();
+    let store = Store::open(dir.path().join("bosun.db"), Options::default())
+        .await
+        .unwrap();
+    seed_codex_attempt(&store).await;
+    let scope = Scope {
+        from_ms: CODEX_START,
+        to_ms: CODEX_START + 1,
+        repo: None,
+    };
+    let old = reflect(store.reader(), "personal", scope, repo_ref)
+        .await
+        .unwrap();
+    assert!(old.groups[0].session.is_none());
+    assert!(
+        old.groups[0]
+            .session_reason
+            .as_deref()
+            .unwrap()
+            .contains("bosun reingest")
+    );
+    assert!(old.groups[0].tool_gaps.is_none());
+
+    let ingest = Ingest::new(codex_ingest::Parser, root, &store, IngestOptions::default());
+    assert_eq!(ingest.scan().await.unwrap().failed, []);
+    let before = reflect(store.reader(), "personal", scope, repo_ref)
+        .await
+        .unwrap();
+    let group = &before.groups[0];
+    let session = group.session.as_ref().unwrap();
+    // The run starts at 03s. The waits are [03s, 20s] and [05s, 09s].
+    assert_eq!(
+        (session.session_ms, session.tools_ms, session.model_ms),
+        (19_000, 17_000, 2_000)
+    );
+    assert_eq!(
+        group.tool_gaps,
+        Some(bosun_api::ReflectToolGaps {
+            missing_results: 1,
+            unattributable: 2,
+        })
+    );
+    assert_eq!(session.untimed_calls, 3);
+    let commands: Vec<_> = session
+        .commands
+        .iter()
+        .map(|command| (command.subject.as_str(), command.calls, command.wall_ms))
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            ("exec_command cargo", 1, 17_000),
+            ("exec_command rg", 1, 4_000)
+        ]
+    );
+    let report = serde_json::to_string(&before).unwrap();
+    assert!(!report.contains("SYNTHETIC_ARGUMENT_SENTINEL"));
+    assert!(!report.contains("SYNTHETIC_OUTPUT_SENTINEL"));
+    assert!(!report.contains("/fixture/private-bin"));
+
+    assert_eq!(ingest.reingest().await.unwrap().failed, []);
+    let after = reflect(store.reader(), "personal", scope, repo_ref)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    drop(ingest);
+    store.close().await.unwrap();
+}
+
+fn codex_history(id: &str, session_ms: u64) -> ItemHistory {
+    let mut history = history(
+        id,
+        "codex",
+        Some((session_ms, vec![step("session", session_ms)])),
+    );
+    history.runs[0].started_ms = T + 5_000;
+    history.runs[0].ended_ms = Some(T + 15_000);
+    history
+}
+
+#[test]
+fn reflect_codex_tool_wait_without_a_measured_pair_is_unavailable() {
+    let history = codex_history("a", 10_000);
+    let usage = [message(
+        "codex",
+        "a-session",
+        None,
+        "run",
+        Some(ALPHA),
+        T,
+        tokens(5, 0, 0, 2),
+    )];
+    let table = bosun_core::default_table();
+    let inputs = inputs(&table, &usage, &[], std::slice::from_ref(&history), &[]);
+    let old = reflection_with_session_tools(&inputs, &[], "personal", scope(), repo_ref);
+    assert!(old.groups[0].session.is_none());
+    assert!(old.groups[0].tokens.is_some());
+    assert!(old.groups[0].tool_gaps.is_none());
+    let untimed = SessionToolRow {
+        session: "a-session".to_owned(),
+        call_id: "call_unstamped".to_owned(),
+        name: Some("apply_patch".to_owned()),
+        head: None,
+        call_ts_ms: Some(T + 6_000),
+        result_ts_ms: None,
+        result_seen: true,
+    };
+    let result = reflection_with_session_tools(&inputs, &[untimed], "personal", scope(), repo_ref);
+    let group = &result.groups[0];
+    assert!(group.session.is_none());
+    assert!(
+        group
+            .session_reason
+            .as_deref()
+            .unwrap()
+            .contains("no Codex tool pairs")
+    );
+    assert_eq!(group.tool_gaps.as_ref().unwrap().unattributable, 1);
+    assert!(group.tokens.is_some());
+}
+
+#[test]
+fn reflect_codex_tool_wait_is_clipped_to_the_run_and_capped_per_attempt() {
+    let histories = [codex_history("a", 8_000), codex_history("b", 20_000)];
+    let table = bosun_core::default_table();
+    let inputs = inputs(&table, &[], &[], &histories, &[]);
+    let call = SessionToolRow {
+        session: "a-session".to_owned(),
+        call_id: "call_clipped".to_owned(),
+        name: Some("exec_command".to_owned()),
+        head: Some("cargo".to_owned()),
+        call_ts_ms: Some(T),
+        result_ts_ms: Some(T + 20_000),
+        result_seen: true,
+    };
+    let result = reflection_with_session_tools(&inputs, &[call], "personal", scope(), repo_ref);
+    let session = result.groups[0].session.as_ref().unwrap();
+    assert_eq!(
+        (session.session_ms, session.tools_ms, session.model_ms),
+        (28_000, 8_000, 20_000)
+    );
+    assert_eq!(session.commands[0].wall_ms, 10_000);
 }
 
 #[test]

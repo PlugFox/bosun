@@ -197,6 +197,28 @@ pub struct ToolResult {
     pub media_bytes: u64,
 }
 
+/// A tool event of a transcript that does not identify its calling API message.
+/// The call and result share a provider call id within the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTool {
+    pub provider: String,
+    pub window: WindowKey,
+    pub call_id: String,
+    /// The timestamp of this record. Some rollouts have no time for one or both events.
+    pub ts_ms: Option<i64>,
+    pub event: SessionToolEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionToolEvent {
+    Call {
+        name: String,
+        /// For a shell tool, the scrubbed executable basename.
+        head: Option<String>,
+    },
+    Result,
+}
+
 /// How a tool call touched a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TouchKind {

@@ -946,7 +946,7 @@ export interface ReflectSession {
    */
   subagent_ms: number;
   /**
-   * Calls whose result time is missing.
+   * Calls whose result time is missing, or the total of the group's tool gaps when present.
    */
   untimed_calls: number;
 }

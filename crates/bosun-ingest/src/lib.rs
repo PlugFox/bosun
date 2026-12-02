@@ -53,7 +53,7 @@ pub use line::{Batch, Drift, LineParser, Outcome, ParsedLine, parse_lines, parse
 pub use meter::Stats;
 pub use normalise::{absolute, command_head, style_of};
 pub use record::{
-    FileTouch, LimitSample, ModelTotals, Record, SessionCheck, Source, ToolResult, TouchKind,
-    WindowMeta,
+    FileTouch, LimitSample, ModelTotals, Record, SessionCheck, SessionTool, Source, ToolResult,
+    TouchKind, WindowMeta,
 };
 pub use schedule::{Handle, spawn};

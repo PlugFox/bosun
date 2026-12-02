@@ -8,6 +8,9 @@
 //!   response's usage supplies the counts, with cache reads and writes taken out of input.
 //! - An `event_msg` with type `token_count` yields a [`Record::LimitSample`] for each window
 //!   reported in its rate limits. The same window can appear in either slot.
+//! - A `response_item` tool call or output yields a [`Record::SessionTool`], keyed by its
+//!   call id. Each side uses only its rollout record's timestamp. An unstamped item stays
+//!   untimed even when a nearby event or the output text gives a duration.
 //! - The others yield nothing.
 //!
 //! A line with an RFC 3339 timestamp passes it through whatever its outcome. Unknown types are
@@ -16,12 +19,15 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bosun_core::{LimitSample, Message, Origin, Tokens, Usage, WindowKey};
+use bosun_core::{
+    LimitSample, Message, Origin, SessionToolEvent, Tokens, Usage, WindowKey, publish::scrub,
+};
 use serde_json::{Map, Value};
 
 use crate::layout::{FileKind, Located, Provider};
 use crate::line::{LineParser, Outcome, gap};
-use crate::record::{Record, Source};
+use crate::record::{Record, SessionTool, Source};
+use crate::shell::{self, Dialect};
 use crate::time;
 
 #[cfg(test)]
@@ -33,7 +39,9 @@ pub const PROVIDER: &str = "codex";
 ///
 /// - 1: response usage and turn context.
 /// - 2: read rate limit samples from token counts, including when reingesting old rollouts.
-pub const PARSER_VERSION: u32 = 2;
+/// - 3: read tool call and output records. Use `bosun reingest` to recover events before an
+///   existing file's checkpoint.
+pub const PARSER_VERSION: u32 = 3;
 
 const USAGE_TYPE: &str = "token_usage_record";
 
@@ -159,6 +167,10 @@ impl LineParser for Parser {
                 Ok(message) => Outcome::Records(vec![Record::Message(message)]),
                 Err(reason) => make_gap(reason),
             },
+            Some("response_item") => match session_tool(source, payload, ts_ms) {
+                Ok(record) => Outcome::Records(record.into_iter().collect()),
+                Err(reason) => make_gap(reason),
+            },
             Some("event_msg") if payload["type"].as_str() == Some("token_count") => {
                 let limits = &payload["rate_limits"];
                 // Mutant (`mutant_ingest_codex_null_slot_gap`): a null slot makes the line a gap.
@@ -178,6 +190,93 @@ impl LineParser for Parser {
             },
         };
         (outcome, ts_ms)
+    }
+}
+
+fn session_tool(
+    source: &Source,
+    payload: &Value,
+    ts_ms: Option<i64>,
+) -> Result<Option<Record>, &'static str> {
+    let event = match payload["type"].as_str() {
+        Some("function_call" | "custom_tool_call") => {
+            let name = payload["name"]
+                .as_str()
+                .filter(|name| identifier(name))
+                .ok_or("no tool name")?;
+            let head = if matches!(name, "exec_command" | "shell_command" | "shell") {
+                let arguments = payload["arguments"]
+                    .as_str()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok());
+                arguments.as_ref().and_then(shell_head)
+            } else {
+                None
+            };
+            SessionToolEvent::Call {
+                name: scrub(name),
+                head,
+            }
+        }
+        Some("local_shell_call") => SessionToolEvent::Call {
+            name: "local_shell_call".to_owned(),
+            head: argv_head(&payload["action"]["command"]),
+        },
+        Some("function_call_output" | "custom_tool_call_output") => SessionToolEvent::Result,
+        _ => return Ok(None),
+    };
+    let call_id = payload["call_id"]
+        .as_str()
+        .filter(|id| identifier(id) && scrub(id) == *id)
+        .ok_or("no tool call id")?;
+    Ok(Some(Record::SessionTool(SessionTool {
+        provider: PROVIDER.to_owned(),
+        window: source.window.clone(),
+        call_id: call_id.to_owned(),
+        ts_ms,
+        event,
+    })))
+}
+
+fn identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 256
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn basename(executable: &str) -> Option<&str> {
+    let name = executable.rsplit(['/', '\\']).next()?;
+    identifier(name).then_some(name)
+}
+
+fn argv_head(command: &Value) -> Option<String> {
+    let executable = command.as_array()?.first()?.as_str()?;
+    basename(executable).map(scrub)
+}
+
+fn shell_head(args: &Value) -> Option<String> {
+    let command = args.get("cmd").or_else(|| args.get("command"))?;
+    let Some(text) = command.as_str() else {
+        return argv_head(command);
+    };
+    let parse = |dialect| {
+        let executable = shell::literal_command(text, dialect)?;
+        basename(&executable).map(scrub)
+    };
+    let shell = args["shell"]
+        .as_str()
+        .and_then(basename)
+        .unwrap_or_default();
+    match shell.to_ascii_lowercase().as_str() {
+        "pwsh" | "pwsh.exe" | "powershell" | "powershell.exe" => parse(Dialect::PowerShell),
+        "bash" | "bash.exe" | "sh" | "zsh" => parse(Dialect::Posix),
+        _ => {
+            // Without a known shell, only keep heads both lexers agree on. In particular,
+            // whitespace in a quoted assignment can be part of a credential.
+            let posix = parse(Dialect::Posix)?;
+            (parse(Dialect::PowerShell).as_ref() == Some(&posix)).then_some(posix)
+        }
     }
 }
 

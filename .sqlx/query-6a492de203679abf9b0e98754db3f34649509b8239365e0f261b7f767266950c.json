@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.session_key, t.tool_use_key, t.name, t.head, t.call_ts_ms,\n                      t.result_ts_ms, t.result_seen\n               FROM (SELECT DISTINCT value FROM json_each(?)) k\n               JOIN session s ON s.provider = ? AND s.session_key = k.value\n               JOIN session_tool_call t ON t.session_id = s.id\n               ORDER BY s.session_key, t.tool_use_key",
+  "describe": {
+    "columns": [
+      {
+        "name": "session_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session",
+            "name": "session_key"
+          }
+        }
+      },
+      {
+        "name": "tool_use_key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_tool_call",
+            "name": "tool_use_key"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_tool_call",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "head",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_tool_call",
+            "name": "head"
+          }
+        }
+      },
+      {
+        "name": "call_ts_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_tool_call",
+            "name": "call_ts_ms"
+          }
+        }
+      },
+      {
+        "name": "result_ts_ms",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_tool_call",
+            "name": "result_ts_ms"
+          }
+        }
+      },
+      {
+        "name": "result_seen",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_tool_call",
+            "name": "result_seen"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "6a492de203679abf9b0e98754db3f34649509b8239365e0f261b7f767266950c"
+}

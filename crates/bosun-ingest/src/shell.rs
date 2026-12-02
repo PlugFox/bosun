@@ -39,6 +39,16 @@ pub(crate) enum Dialect {
     PowerShell,
 }
 
+/// The first literal command word, with assignments and PowerShell's call operator skipped.
+pub(crate) fn literal_command(text: &str, dialect: Dialect) -> Option<String> {
+    let segment = Lexer::new(text, dialect).run().into_iter().next()?;
+    let word = segment
+        .words
+        .into_iter()
+        .find(|word| !is_assignment(word) && word.text != "&")?;
+    word.literal.then_some(word.text)
+}
+
 /// The files `command` names, as written (relative paths are relative to the directory the
 /// command started in), with how it touches each, in order of appearance. A `cd` earlier in
 /// the command moves the relative paths after it; after a `cd` to a place that cannot be told,

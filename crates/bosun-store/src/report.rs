@@ -106,6 +106,20 @@ pub struct ToolRow {
     pub parser_version: u32,
 }
 
+/// A call or result belonging directly to a transcript window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionToolRow {
+    pub session: String,
+    pub call_id: String,
+    /// Absent when only the result was ingested.
+    pub name: Option<String>,
+    pub head: Option<String>,
+    pub call_ts_ms: Option<i64>,
+    pub result_ts_ms: Option<i64>,
+    /// An output can exist without its own timestamp.
+    pub result_seen: bool,
+}
+
 /// The five stored counts, in the order of the `message` columns (the 5-minute cache write
 /// is the short one, the 1-hour one the long), as [`Tokens`].
 fn tokens([input, short, long, read, output]: [i64; 5]) -> Result<Tokens, Error> {
@@ -239,6 +253,44 @@ impl Reader {
             })
             .collect::<Result<_, Error>>()?;
         Ok((table, rows))
+    }
+
+    /// The tool events of the requested provider's sessions, paired by call id.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn session_tools(
+        &self,
+        provider: &str,
+        sessions: &[&str],
+    ) -> Result<Vec<SessionToolRow>, Error> {
+        let keys = serde_json::to_string(sessions)
+            .map_err(|e| Error::Corrupt(format!("session keys: {e}")))?;
+        let rows = sqlx::query!(
+            r#"SELECT s.session_key, t.tool_use_key, t.name, t.head, t.call_ts_ms,
+                      t.result_ts_ms, t.result_seen
+               FROM (SELECT DISTINCT value FROM json_each(?)) k
+               JOIN session s ON s.provider = ? AND s.session_key = k.value
+               JOIN session_tool_call t ON t.session_id = s.id
+               ORDER BY s.session_key, t.tool_use_key"#,
+            keys,
+            provider,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| SessionToolRow {
+                session: row.session_key,
+                call_id: row.tool_use_key,
+                name: row.name,
+                head: row.head,
+                call_ts_ms: row.call_ts_ms,
+                result_ts_ms: row.result_ts_ms,
+                result_seen: row.result_seen != 0,
+            })
+            .collect())
     }
 
     /// The provider's totals of every root session that has them, with the token sums over

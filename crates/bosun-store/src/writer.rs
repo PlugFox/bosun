@@ -8,9 +8,9 @@
 use std::time::Duration;
 
 use bosun_core::{
-    Commit, Effect, FileTouch, Gap, ItemId, LimitSample, Message, Rates, SessionCheck, Stepped,
-    ToolResult, WindowKey, WindowKind, WindowMeta, canonical_path, default_table, earliest, merge,
-    repo_root, strip_root, style_of,
+    Commit, Effect, FileTouch, Gap, ItemId, LimitSample, Message, Rates, SessionCheck, SessionTool,
+    SessionToolEvent, Stepped, ToolResult, WindowKey, WindowKind, WindowMeta, canonical_path,
+    default_table, earliest, merge, repo_root, strip_root, style_of,
 };
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Executor};
@@ -92,6 +92,8 @@ pub enum Write {
     /// The result of a tool call, applied to the stored call with its `tool_use` id. A result
     /// whose call is not stored is dropped.
     ToolResult(ToolResult),
+    /// A call or result keyed by window and call id, independent of message usage.
+    SessionTool(SessionTool),
     /// A file a stored tool call touched. A touch whose call is not stored is dropped.
     FileTouch(FileTouch),
     /// The provider's totals for a session and their window; replace what is stored for its
@@ -661,6 +663,7 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::Commit { repo, commit } => insert_commit(conn, &repo, &commit).await,
         Write::Session { provider, meta } => upsert_session(conn, &provider, &meta).await,
         Write::ToolResult(result) => apply_tool_result(conn, &result).await,
+        Write::SessionTool(tool) => upsert_session_tool(conn, &tool).await,
         Write::FileTouch(touch) => insert_file_touch(conn, &touch).await,
         Write::SessionCheck { check, recorded_ms } => {
             replace_session_check(conn, &check, recorded_ms).await
@@ -948,7 +951,8 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
         Write::Truncate => {
             // Mutant (`mutant_ingest_reingest_truncates`): every ingested row is deleted.
             conn.execute(
-                "DELETE FROM file_touch; DELETE FROM tool_call; DELETE FROM message;
+                "DELETE FROM file_touch; DELETE FROM tool_call; DELETE FROM session_tool_call;
+                 DELETE FROM message;
                  DELETE FROM ingest_gap; DELETE FROM session_check;
                  DELETE FROM session_check_window;",
             )
@@ -1447,6 +1451,57 @@ async fn apply_tool_result(conn: &mut SqliteConnection, result: &ToolResult) -> 
         .execute(&mut *conn)
         .await?;
     }
+    Ok(())
+}
+
+async fn upsert_session_tool(conn: &mut SqliteConnection, tool: &SessionTool) -> Result<(), Error> {
+    let session = session_id(conn, &tool.provider, &tool.window).await?;
+    let (name, head, called, answered, result_seen) = match &tool.event {
+        SessionToolEvent::Call { name, head } => (
+            Some(name.as_str()),
+            head.as_deref(),
+            tool.ts_ms,
+            None,
+            false,
+        ),
+        SessionToolEvent::Result => (None, None, None, tool.ts_ms, true),
+    };
+    // Mutant (`mutant_night_codex_pairs_by_order`): attach the result to the oldest pending call.
+    let by_order = if result_seen && bosun_mutant::mutant!("mutant_night_codex_pairs_by_order") {
+        sqlx::query_scalar!(
+            "SELECT tool_use_key FROM session_tool_call
+             WHERE session_id = ? AND name IS NOT NULL AND result_seen = 0
+             ORDER BY call_ts_ms, tool_use_key LIMIT 1",
+            session,
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+    } else {
+        None
+    };
+    let key = by_order.as_deref().unwrap_or(&tool.call_id);
+    sqlx::query!(
+        "INSERT INTO session_tool_call
+             (session_id, tool_use_key, name, head, call_ts_ms, result_ts_ms, result_seen)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (session_id, tool_use_key) DO UPDATE SET
+             name = coalesce(name, excluded.name),
+             head = coalesce(head, excluded.head),
+             call_ts_ms = coalesce(min(call_ts_ms, excluded.call_ts_ms),
+                                   call_ts_ms, excluded.call_ts_ms),
+             result_ts_ms = coalesce(min(result_ts_ms, excluded.result_ts_ms),
+                                     result_ts_ms, excluded.result_ts_ms),
+             result_seen = max(result_seen, excluded.result_seen)",
+        session,
+        key,
+        name,
+        head,
+        called,
+        answered,
+        result_seen,
+    )
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

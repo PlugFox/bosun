@@ -172,7 +172,7 @@ pub use queue::{
 };
 pub use reflect::{
     Reflect, ReflectAttempt, ReflectCategory, ReflectCommand, ReflectGroup, ReflectSession,
-    ReflectStep, ReflectTokens,
+    ReflectStep, ReflectTokens, ReflectToolGaps,
 };
 pub use report::{
     AbsentModel, Agreement, CategoryRow, CheckTokens, CommitPeriod, CommitRow, CommitScan,

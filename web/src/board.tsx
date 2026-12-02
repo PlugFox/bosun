@@ -729,7 +729,7 @@ function RunGroup(props: {
               <div><dt>Tool time</dt><dd>{wallTime(session().tools_ms)}</dd></div>
               <div><dt>Model time</dt><dd>{wallTime(session().model_ms)}</dd></div>
               <div><dt>Subagent time (may overlap)</dt><dd>{wallTime(session().subagent_ms)}</dd></div>
-              <div><dt>Calls missing result time</dt><dd>{number.format(session().untimed_calls)}</dd></div>
+              <div><dt>{group().provider === "codex" ? "Untimed or unmatched tool records" : "Calls missing result time"}</dt><dd>{number.format(session().untimed_calls)}</dd></div>
             </dl>
           </>
         )}

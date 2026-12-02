@@ -1,7 +1,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use bosun_store::{Options as StoreOptions, Store, UsageRow};
+use bosun_store::{Options as StoreOptions, SessionToolRow, Store, UsageRow};
 use serde_json::json;
 
 use super::*;
@@ -15,6 +15,7 @@ const REPO_B: &str = r"C:\fixture\repo-b";
 const LIMITS_START_MS: i64 = 947_980_800_000;
 const FIVE_HOUR_RESET_MS: i64 = 947_998_800_000;
 const WEEK_RESET_MS: i64 = 948_585_600_000;
+const FIRST_TOOL: &str = "toolu_000000000000000017100001";
 
 fn case(name: &str) -> PathBuf {
     fixtures().join(PROVIDER).join(name)
@@ -333,6 +334,199 @@ async fn open(dir: &Path) -> Store {
 
 async fn stored_usage(store: &Store) -> Vec<UsageRow> {
     store.reader().usage(0, i64::MAX).await.unwrap().1
+}
+
+#[tokio::test]
+async fn codex_tool_wait_pairs_by_call_id() {
+    let fixture = case("tool-wait");
+    let rollout = rollout(&fixture);
+    let thread = Parser.locate(&rollout).unwrap().window.session_id;
+    let bytes = std::fs::read(rollout).unwrap();
+    let split = bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .take(2)
+        .map(<[u8]>::len)
+        .sum::<usize>();
+    let dir = tempfile::tempdir().unwrap();
+    let target = copy_target(dir.path(), &fixture);
+    let root = dir.path().join("sessions");
+    let options = Options {
+        read_limit: 256,
+        ..Options::default()
+    };
+    // The first result is incomplete when the checkpoint is committed.
+    std::fs::write(&target, &bytes[..split + 20]).unwrap();
+    let store = open(dir.path()).await;
+    let ingest = Ingest::new(Parser, root.clone(), &store, options.clone());
+    let first = ingest.scan().await.unwrap();
+    assert_eq!(first.failed, []);
+    assert_eq!(first.parsed_bytes, split as u64);
+    let pending = store
+        .reader()
+        .session_tools(PROVIDER, &[&thread])
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 2);
+    assert!(pending.iter().all(|call| !call.result_seen));
+    drop(ingest);
+    store.close().await.unwrap();
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&target)
+        .unwrap()
+        .write_all(&bytes[split + 20..])
+        .unwrap();
+    let store = open(dir.path()).await;
+    let ingest = Ingest::new(Parser, root, &store, options);
+    let resumed = ingest.scan().await.unwrap();
+    assert_eq!(resumed.failed, []);
+    assert_eq!(resumed.restarted, 0);
+
+    let expected = tool_wait_rows(&thread);
+    let reader = store.reader();
+    assert_eq!(
+        reader.session_tools(PROVIDER, &[&thread]).await.unwrap(),
+        expected
+    );
+    assert_eq!(ingest.reingest().await.unwrap().failed, []);
+    assert_eq!(
+        reader.session_tools(PROVIDER, &[&thread]).await.unwrap(),
+        expected
+    );
+    assert_eq!(stored_usage(&store).await, []);
+    drop(ingest);
+    store.close().await.unwrap();
+    let database = std::fs::read(dir.path().join("bosun.db")).unwrap();
+    for sentinel in [
+        "SYNTHETIC_ARGUMENT_SENTINEL",
+        "SYNTHETIC_OUTPUT_SENTINEL",
+        "/fixture/private-bin",
+        "/fixture/private bin",
+    ] {
+        assert!(
+            !database
+                .windows(sentinel.len())
+                .any(|part| part == sentinel.as_bytes())
+        );
+    }
+}
+
+fn tool_wait_rows(thread: &str) -> [SessionToolRow; 5] {
+    const START: i64 = 948_067_200_000;
+    let row = |number: u32,
+               name: Option<&str>,
+               head: Option<&str>,
+               call: Option<i64>,
+               result: Option<i64>,
+               result_seen| {
+        let at = |second: i64| START + second * 1_000;
+        SessionToolRow {
+            session: thread.to_owned(),
+            call_id: format!("toolu_{:024}", 17_100_000 + number),
+            name: name.map(str::to_owned),
+            head: head.map(str::to_owned),
+            call_ts_ms: call.map(at),
+            result_ts_ms: result.map(at),
+            result_seen,
+        }
+    };
+    [
+        row(
+            1,
+            Some("exec_command"),
+            Some("cargo"),
+            Some(1),
+            Some(20),
+            true,
+        ),
+        row(2, Some("exec_command"), Some("rg"), Some(5), Some(9), true),
+        row(3, Some("exec_command"), Some("git"), Some(21), None, false),
+        row(4, None, None, None, Some(15), true),
+        row(5, Some("apply_patch"), None, Some(12), None, true),
+    ]
+}
+
+#[test]
+fn codex_tool_wait_leaves_an_unstamped_call_unknown_and_scrubs_its_head() {
+    let (source, _) = parse_fixture("tool-wait");
+    let token = format!("ghp_{}", "a".repeat(36));
+    let bytes = format!(
+        "{}\n{}\n",
+        json!({"timestamp": "2000-01-17T00:00:02.000Z", "type": "turn_context",
+               "payload": {"model": "synthetic"}}),
+        json!({"type": "response_item", "payload": {"type": "local_shell_call",
+               "call_id": "call_test", "action": {"command": [format!("/fixture/{token}"), "argument"]}}})
+    );
+    let batch = parse_lines(&Parser, &source, 0, bytes.as_bytes());
+    let [Record::SessionTool(tool)] = records_at(&batch, 1) else {
+        panic!("expected a session tool call");
+    };
+    assert_eq!(tool.ts_ms, None);
+    assert_eq!(
+        tool.event,
+        SessionToolEvent::Call {
+            name: "local_shell_call".to_owned(),
+            head: Some("[redacted]".to_owned())
+        }
+    );
+}
+
+#[tokio::test]
+async fn codex_tool_wait_keeps_a_result_seen_before_its_call_in_its_own_thread() {
+    let fixture = case("tool-wait");
+    let dir = tempfile::tempdir().unwrap();
+    let target = copy_target(dir.path(), &fixture);
+    let thread = Parser.locate(&target).unwrap().window.session_id;
+    let other_thread = "00000000-0000-4000-8000-017100000001";
+    let other_target =
+        target.with_file_name(format!("rollout-2000-01-17T00-00-00-{other_thread}.jsonl"));
+    let text = std::fs::read_to_string(rollout(&fixture)).unwrap();
+    let call = text.lines().find(|line| line.contains(FIRST_TOOL)).unwrap();
+    let result = text
+        .lines()
+        .rev()
+        .find(|line| line.contains(FIRST_TOOL))
+        .unwrap();
+    std::fs::write(&other_target, format!("{call}\n")).unwrap();
+    std::fs::write(&target, format!("{result}\n")).unwrap();
+    let store = open(dir.path()).await;
+    let ingest = Ingest::new(
+        Parser,
+        dir.path().join("sessions"),
+        &store,
+        Options::default(),
+    );
+    assert_eq!(ingest.scan().await.unwrap().failed, []);
+    let reader = store.reader();
+    let early = reader
+        .session_tools(PROVIDER, &[&thread, other_thread])
+        .await
+        .unwrap();
+    assert_eq!(early.len(), 2);
+    assert!(early[0].name.is_none() && early[0].result_seen);
+    assert!(early[1].name.is_some() && !early[1].result_seen);
+
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(target)
+            .unwrap(),
+        "{call}"
+    )
+    .unwrap();
+    assert_eq!(ingest.scan().await.unwrap().failed, []);
+    let paired = reader
+        .session_tools(PROVIDER, &[&thread, other_thread])
+        .await
+        .unwrap();
+    assert_eq!(paired.len(), 2);
+    assert_eq!(paired[0].name.as_deref(), Some("exec_command"));
+    assert_eq!(paired[0].call_ts_ms, early[1].call_ts_ms);
+    assert_eq!(paired[0].result_ts_ms, early[0].result_ts_ms);
+    assert_eq!(paired[1], early[1]);
+    drop(ingest);
+    store.close().await.unwrap();
 }
 
 #[tokio::test]

@@ -5,7 +5,8 @@
 use bosun_core::{Message, WindowKey};
 
 pub use bosun_core::{
-    FileTouch, LimitSample, ModelTotals, SessionCheck, ToolResult, TouchKind, WindowMeta,
+    FileTouch, LimitSample, ModelTotals, SessionCheck, SessionTool, ToolResult, TouchKind,
+    WindowMeta,
 };
 
 /// The file a line comes from, as the tailer knows it.
@@ -25,6 +26,8 @@ pub enum Record {
     Message(Message),
     /// The result of a tool call, matched to its call by `tool_use` id.
     ToolResult(ToolResult),
+    /// A tool call or result keyed within the source window.
+    SessionTool(SessionTool),
     /// A file a tool call read, wrote or searched.
     FileTouch(FileTouch),
     /// The provider's own totals for a session: a cross-check, never a source of the bill.

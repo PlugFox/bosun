@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT tool_use_key FROM session_tool_call\n             WHERE session_id = ? AND name IS NOT NULL AND result_seen = 0\n             ORDER BY call_ts_ms, tool_use_key LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "tool_use_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_tool_call",
+            "name": "tool_use_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "32e8230f9d6b549591779e60976e20ef04d2a513959cc81f83f7f949e17b42e4"
+}

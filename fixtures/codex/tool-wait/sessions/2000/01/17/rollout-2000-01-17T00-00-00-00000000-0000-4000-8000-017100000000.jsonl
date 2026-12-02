@@ -1,0 +1,8 @@
+{"timestamp":"2000-01-17T00:00:01.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"toolu_000000000000000017100001","arguments":"{\"cmd\":\"/fixture/private-bin/cargo test --api-key SYNTHETIC_ARGUMENT_SENTINEL\"}"}}
+{"timestamp":"2000-01-17T00:00:05.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"toolu_000000000000000017100002","arguments":"{\"cmd\":\"TOKEN=\\\"dummy SYNTHETIC_ARGUMENT_SENTINEL\\\" \\\"/fixture/private bin/rg\\\" SYNTHETIC_ARGUMENT_SENTINEL\"}"}}
+{"timestamp":"2000-01-17T00:00:09.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"toolu_000000000000000017100002","output":"SYNTHETIC_OUTPUT_SENTINEL"}}
+{"timestamp":"2000-01-17T00:00:12.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"toolu_000000000000000017100005","input":"SYNTHETIC_ARGUMENT_SENTINEL"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"toolu_000000000000000017100005","timestamp":"2000-01-17T00:00:13.000Z","output":"Wall time: 1 seconds\nSYNTHETIC_OUTPUT_SENTINEL"}}
+{"timestamp":"2000-01-17T00:00:15.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"toolu_000000000000000017100004","output":"SYNTHETIC_OUTPUT_SENTINEL"}}
+{"timestamp":"2000-01-17T00:00:20.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"toolu_000000000000000017100001","output":"SYNTHETIC_OUTPUT_SENTINEL"}}
+{"timestamp":"2000-01-17T00:00:21.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"toolu_000000000000000017100003","arguments":"{\"cmd\":\"TOKEN=SYNTHETIC_ARGUMENT_SENTINEL git status\"}"}}

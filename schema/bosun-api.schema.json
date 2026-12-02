@@ -6299,6 +6299,17 @@
           ],
           "description": "`null` when none of the group's run sessions has a stored message."
         },
+        "tool_gaps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReflectToolGaps"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Known gaps in Codex tool timing, if any."
+        },
         "wall_ms": {
           "description": "Total time of the timed attempts, less their outermost parked time.",
           "format": "uint64",
@@ -6360,7 +6371,7 @@
           "type": "integer"
         },
         "untimed_calls": {
-          "description": "Calls whose result time is missing.",
+          "description": "Calls whose result time is missing, or the total of the group's tool gaps when present.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -6498,6 +6509,28 @@
         "by_category",
         "cache_read_share_ppm",
         "eqv_per_attempt_median"
+      ],
+      "type": "object"
+    },
+    "ReflectToolGaps": {
+      "description": "Tool records that contributed no measured wait.",
+      "properties": {
+        "missing_results": {
+          "description": "Calls with no matching output record.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unattributable": {
+          "description": "Outputs with no matching call, or pairs without an interval in a measured run.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "missing_results",
+        "unattributable"
       ],
       "type": "object"
     },

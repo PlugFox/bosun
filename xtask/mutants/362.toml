@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_night_codex_pairs_by_order"
+breaks = "Attaches Codex tool results to pending calls in call order"
+package = "bosun-ingest"
+test = "codex::tests::codex_tool_wait_pairs_by_call_id"
+
+[[mutant]]
+name = "mutant_night_codex_counts_overlap_twice"
+breaks = "Sums overlapping Codex waits instead of taking their union"
+package = "bosun-heat"
+test = "reflect::tests::reflect_codex_tool_wait_does_not_double_count"

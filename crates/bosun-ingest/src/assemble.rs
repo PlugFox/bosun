@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bosun_core::{Message, earliest, merge};
 
-use crate::record::{FileTouch, LimitSample, Record, SessionCheck, ToolResult};
+use crate::record::{FileTouch, LimitSample, Record, SessionCheck, SessionTool, ToolResult};
 
 /// A fold of records from any number of files.
 #[derive(Debug, Default, Clone)]
@@ -15,6 +15,7 @@ pub struct Assembly {
     messages: BTreeMap<(String, String), Message>,
     /// By (provider, `tool_use` id).
     results: BTreeMap<(String, String), ToolResult>,
+    session_tools: Vec<SessionTool>,
     touches: BTreeSet<FileTouch>,
     /// By (provider, session id): the record with the largest offset.
     checks: BTreeMap<(String, String), SessionCheck>,
@@ -46,6 +47,7 @@ impl Assembly {
                     })
                     .or_insert(result);
             }
+            Record::SessionTool(tool) => self.session_tools.push(tool),
             Record::FileTouch(touch) => {
                 self.touches.insert(touch);
             }
@@ -103,5 +105,10 @@ impl Assembly {
     /// Every reported limit sample, in the order it was added.
     pub fn limit_samples(&self) -> impl Iterator<Item = &LimitSample> {
         self.limit_samples.iter()
+    }
+
+    /// The session tool events in input order. The store pairs them by window and call id.
+    pub fn session_tools(&self) -> impl Iterator<Item = &SessionTool> {
+        self.session_tools.iter()
     }
 }

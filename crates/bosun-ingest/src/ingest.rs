@@ -562,6 +562,7 @@ impl<P: Provider> Ingest<P> {
                     }
                 }
                 Record::ToolResult(result) => Write::ToolResult(result),
+                Record::SessionTool(tool) => Write::SessionTool(tool),
                 Record::FileTouch(touch) => Write::FileTouch(touch),
                 Record::SessionCheck(check) => Write::SessionCheck { check, recorded_ms },
                 Record::LimitSample(sample) => Write::LimitSample(sample),

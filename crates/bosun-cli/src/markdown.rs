@@ -990,6 +990,7 @@ mod tests {
             steps: Vec::new(),
             session: None,
             session_reason: Some("The provider stores no session timing.".to_owned()),
+            tool_gaps: None,
             tokens: None,
             slowest: Vec::new(),
         }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO session_tool_call\n             (session_id, tool_use_key, name, head, call_ts_ms, result_ts_ms, result_seen)\n         VALUES (?, ?, ?, ?, ?, ?, ?)\n         ON CONFLICT (session_id, tool_use_key) DO UPDATE SET\n             name = coalesce(name, excluded.name),\n             head = coalesce(head, excluded.head),\n             call_ts_ms = coalesce(min(call_ts_ms, excluded.call_ts_ms),\n                                   call_ts_ms, excluded.call_ts_ms),\n             result_ts_ms = coalesce(min(result_ts_ms, excluded.result_ts_ms),\n                                     result_ts_ms, excluded.result_ts_ms),\n             result_seen = max(result_seen, excluded.result_seen)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "ebdffb4d468bc8ff77bf4519bbce6fa91a3067c88ee153466b9cb494cd2e84aa"
+}

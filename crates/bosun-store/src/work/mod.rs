@@ -26,7 +26,7 @@ pub use read::{
     OutboxRow, ProcessRow, RecordedChild, RunRow, StoredItem, TransitionRow, VerdictRow,
     WorktreeRow,
 };
-pub use report::{CompletionSample, ItemHistory, RunCommitRow};
+pub use report::{CompletionRun, CompletionSample, ItemHistory, RunCommitRow};
 
 use bosun_core::{Exit, ItemId, RunResult, SpawnMode};
 

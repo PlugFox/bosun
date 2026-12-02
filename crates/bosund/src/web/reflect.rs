@@ -1,5 +1,7 @@
 //! The bounded web projection of `reflect.get`; the local API also ranks tool command heads.
 
+use std::collections::BTreeMap;
+
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{DeliveryBucket, DeliverySample, ReflectDelivery, ReflectGroup, method};
 use bosun_store::CompletionSample;
@@ -34,12 +36,28 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
     } else {
         repo_key
     };
-    let completion_samples = served
-        .store
-        .reader()
+    let reader = served.store.reader();
+    let completion_samples = reader
         .completion_samples(p.from_ms, p.to_ms, completion_repo)
         .await
         .map_err(api::failed)?;
+    let scope = bosun_heat::Scope {
+        from_ms: p.from_ms,
+        to_ms: p.to_ms,
+        repo: repo_key,
+    };
+    let card_costs = bosun_heat::card_costs(reader, scope, bosun_queue::lint::acceptance_size)
+        .await
+        .map_err(api::failed)?;
+    let costs = card_costs
+        .iter()
+        .map(|sample| {
+            (
+                (sample.item.as_str(), sample.completed_ms),
+                sample.eqv_per_acceptance_item,
+            )
+        })
+        .collect();
     let repositories: Vec<_> = snapshot.list.iter().map(|(name, _)| name).collect();
     let groups: Vec<_> = report.groups.iter().map(project_group).collect();
     Ok(json!({
@@ -49,13 +67,14 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
         "repo": report.repo,
         "repositories": repositories,
         "groups": groups,
-        "delivery": delivery(&completion_samples),
-        "delivery_buckets": bounded.then(|| delivery_buckets(&completion_samples, p.from_ms, p.to_ms)),
+        "delivery": delivery(&completion_samples, &costs),
+        "delivery_buckets": bounded.then(|| delivery_buckets(&completion_samples, &costs, p.from_ms, p.to_ms)),
     }))
 }
 
 fn delivery_buckets(
     mut rows: &[CompletionSample],
+    costs: &BTreeMap<(&str, i64), u64>,
     from_ms: i64,
     to_ms: i64,
 ) -> Vec<DeliveryBucket> {
@@ -68,13 +87,13 @@ fn delivery_buckets(
             DeliveryBucket {
                 from_ms: bin.start,
                 to_ms: bin.end,
-                delivery: delivery(completions),
+                delivery: delivery(completions, costs),
             }
         })
         .collect()
 }
 
-fn delivery(rows: &[CompletionSample]) -> ReflectDelivery {
+fn delivery(rows: &[CompletionSample], costs: &BTreeMap<(&str, i64), u64>) -> ReflectDelivery {
     ReflectDelivery {
         completed: rows.len(),
         retried: rows.iter().filter(|row| row.attempts > 1).count(),
@@ -82,6 +101,11 @@ fn delivery(rows: &[CompletionSample]) -> ReflectDelivery {
         agent_ms: median_sample(rows, |row| row.agent_ms),
         checks_ms: median_sample(rows, |row| row.checks_ms),
         tokens: median_sample(rows, |row| row.tokens),
+        eqv_per_acceptance_item: median(
+            rows.iter()
+                .filter_map(|row| costs.get(&(row.item.as_str(), row.completed_ms)).copied())
+                .collect(),
+        ),
     }
 }
 
@@ -89,7 +113,7 @@ fn median_sample(
     rows: &[CompletionSample],
     pick: impl Fn(&CompletionSample) -> Option<i64>,
 ) -> DeliverySample {
-    let mut values: Vec<u64> = rows
+    let values = rows
         .iter()
         .filter_map(|row| {
             // Mutant (`mutant_run_charts_missing_as_zero`): an unrecorded phase is measured as zero.
@@ -102,6 +126,10 @@ fn median_sample(
         })
         .filter_map(|value| u64::try_from(value).ok())
         .collect();
+    median(values)
+}
+
+fn median(mut values: Vec<u64>) -> DeliverySample {
     values.sort_unstable();
     let samples = values.len();
     DeliverySample {
@@ -189,6 +217,7 @@ mod tests {
     fn delivery_bins_keep_missing_phase_samples_out_of_the_median() {
         const DAY: i64 = 86_400_000;
         let before = CompletionSample {
+            item: "first".to_owned(),
             completed_ms: DAY - 1,
             attempts: 2,
             queue_ms: Some(0),
@@ -197,6 +226,7 @@ mod tests {
             tokens: None,
         };
         let after = CompletionSample {
+            item: "second".to_owned(),
             completed_ms: DAY,
             attempts: 1,
             queue_ms: None,
@@ -205,7 +235,8 @@ mod tests {
             tokens: None,
         };
         let rows = [before, after];
-        let bins = delivery_buckets(&rows, DAY - 1, 2 * DAY + 1);
+        let costs = BTreeMap::from([(("first", DAY - 1), 800), (("second", DAY + 1), 200)]);
+        let bins = delivery_buckets(&rows, &costs, DAY - 1, 2 * DAY + 1);
         assert_eq!(bins.len(), 3);
         assert_eq!((bins[0].from_ms, bins[0].to_ms), (DAY - 1, DAY));
         assert_eq!((bins[1].from_ms, bins[1].to_ms), (DAY, 2 * DAY));
@@ -233,7 +264,7 @@ mod tests {
                 samples: 1
             }
         );
-        let totals = delivery(&rows);
+        let totals = delivery(&rows, &costs);
         assert_eq!(
             totals.completed,
             bins.iter().map(|bin| bin.delivery.completed).sum::<usize>()
@@ -246,5 +277,20 @@ mod tests {
             }
         );
         assert_eq!(totals.queue_ms, bins[0].delivery.queue_ms);
+        assert_eq!(
+            totals.eqv_per_acceptance_item,
+            DeliverySample {
+                median: Some(800),
+                samples: 1
+            }
+        );
+        assert_eq!(
+            bins[0].delivery.eqv_per_acceptance_item,
+            totals.eqv_per_acceptance_item
+        );
+        assert_eq!(
+            bins[1].delivery.eqv_per_acceptance_item,
+            DeliverySample::default()
+        );
     }
 }

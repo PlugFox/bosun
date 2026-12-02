@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use bosun_core::{PriceTable, Tokens, TouchKind};
+use sqlx::SqliteConnection;
 
 use crate::error::{Error, from_db};
 use crate::read::{Reader, load_price_table};
@@ -204,11 +205,20 @@ impl Reader {
         &self,
         sessions: &[(String, String)],
     ) -> Result<(PriceTable, Vec<UsageRow>), Error> {
-        let keys = serde_json::to_string(sessions)
-            .map_err(|e| Error::Corrupt(format!("session keys: {e}")))?;
         let mut conn = self.pool.acquire().await?;
         let mut tx = sqlx::Connection::begin(&mut *conn).await?;
-        let table = load_price_table(&mut tx).await?;
+        let result = Self::session_usage_in(&mut tx, sessions).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    pub(crate) async fn session_usage_in(
+        tx: &mut SqliteConnection,
+        sessions: &[(String, String)],
+    ) -> Result<(PriceTable, Vec<UsageRow>), Error> {
+        let keys = serde_json::to_string(sessions)
+            .map_err(|e| Error::Corrupt(format!("session keys: {e}")))?;
+        let table = load_price_table(tx).await?;
         let rows = sqlx::query!(
             r#"SELECT m.provider, m.message_key, s.session_key, s.agent_key,
                       coalesce(root.kind, s.kind) AS "kind!: String",
@@ -227,9 +237,8 @@ impl Reader {
                ORDER BY m.ts_ms, m.provider, m.message_key"#,
             keys,
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(tx)
         .await?;
-        tx.commit().await?;
         let rows = rows
             .into_iter()
             .map(|row| {

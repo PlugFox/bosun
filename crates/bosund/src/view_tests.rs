@@ -2,6 +2,8 @@
 //! local-file board, their stores written as the loop writes them; and the same methods on a
 //! fake Projects v2 board (#111) and on an own board (#300).
 
+mod card_cost;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 

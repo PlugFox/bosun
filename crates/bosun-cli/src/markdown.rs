@@ -930,7 +930,11 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("| alpha |"))
             .collect();
-        assert_eq!(rows.len(), 15, "one row per metric:\n{text}");
+        assert_eq!(
+            rows.len(),
+            metrics.metrics.len(),
+            "one row per metric:\n{text}"
+        );
         let findings = rows
             .iter()
             .filter(|r| r.contains("| finding_tokens_per_session |"))

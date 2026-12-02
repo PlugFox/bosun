@@ -438,7 +438,8 @@ fn tail_of_non_runner(steps: &[Step]) -> bool {
 }
 
 /// Counts the unindented list items in the first level-two Acceptance section, outside fences.
-fn acceptance_size(body: &str) -> usize {
+#[must_use]
+pub fn acceptance_size(body: &str) -> usize {
     let mut open_fence = None;
     let mut in_acceptance = false;
     let mut count = 0;

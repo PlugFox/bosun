@@ -2,7 +2,7 @@
 //! the runs' commit ranges. Every number the report prints is computed by the caller
 //! (`bosun-heat`).
 
-use bosun_core::{Commit, ItemId};
+use bosun_core::{Commit, ItemId, PriceTable};
 
 use super::read::{
     AgentCallRow, AttemptRow, AttemptTimingRow, DenialRow, RunRow, StoredItem, TransitionRow,
@@ -10,6 +10,7 @@ use super::read::{
 };
 use crate::error::{Error, from_db};
 use crate::read::Reader;
+use crate::report::UsageRow;
 
 /// One item and everything recorded of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,12 +56,51 @@ pub struct RunCommitRow {
 /// The measured work and recorded usage of one successful completion.
 #[derive(Debug, sqlx::FromRow)]
 pub struct CompletionSample {
+    pub item: String,
     pub completed_ms: i64,
     pub attempts: i64,
     pub queue_ms: Option<i64>,
     pub agent_ms: Option<i64>,
     pub checks_ms: Option<i64>,
     pub tokens: Option<i64>,
+}
+
+/// A spawn attributed to a successful completion, with its accepted attempt's snapshot.
+#[derive(Debug, sqlx::FromRow)]
+pub struct CompletionRun {
+    pub item: String,
+    pub repo: String,
+    pub completed_ms: i64,
+    pub accepted_attempt: i64,
+    pub snapshot_body: Option<String>,
+    pub attempt: i64,
+    pub attempt_ended_ms: Option<i64>,
+    pub provider: String,
+    pub session: String,
+    /// A known file for this session has unread bytes or parser-reported unbilled usage.
+    pub transcript_incomplete: bool,
+}
+
+// Both delivery reads use the same completion and attempt boundaries.
+macro_rules! completion_cohort {
+    () => {
+        "WITH latest AS (
+            SELECT t.item_id, MAX(t.seq) AS seq
+            FROM transition t JOIN item i ON i.id = t.item_id
+            JOIN repo r ON r.id = i.repo_id
+            WHERE t.to_state = 'done' AND t.from_state <> 'done'
+              AND t.to_detail IN ('pass', 'flaky') AND t.ts_ms >= ? AND t.ts_ms < ?
+              AND (? IS NULL OR r.path = ?)
+            GROUP BY t.item_id
+        ), cohort AS (
+            SELECT t.item_id, t.attempt, t.ts_ms, t.seq
+            FROM latest l JOIN transition t ON t.item_id = l.item_id AND t.seq = l.seq
+        ), attempts AS (
+            SELECT a.id, a.item_id, a.number, a.ended_ms
+            FROM attempt a JOIN cohort c ON c.item_id = a.item_id
+            WHERE a.number <= c.attempt AND a.started_ms <= c.ts_ms
+        )"
+    };
 }
 
 impl Reader {
@@ -77,24 +117,9 @@ impl Reader {
         to_ms: i64,
         repo: Option<&str>,
     ) -> Result<Vec<CompletionSample>, Error> {
-        Ok(sqlx::query_as(
-            "WITH latest AS (
-                SELECT t.item_id, MAX(t.seq) AS seq
-                FROM transition t JOIN item i ON i.id = t.item_id
-                JOIN repo r ON r.id = i.repo_id
-                WHERE t.to_state = 'done' AND t.from_state <> 'done'
-                  AND t.to_detail IN ('pass', 'flaky') AND t.ts_ms >= ? AND t.ts_ms < ?
-                  AND (? IS NULL OR r.path = ?)
-                GROUP BY t.item_id
-            ), cohort AS (
-                SELECT t.item_id, t.attempt, t.ts_ms,
-                    (SELECT MIN(c.seq) FROM transition c WHERE c.item_id = t.item_id
-                       AND c.to_state = 'claimed' AND c.seq <= t.seq) AS claim_seq
-                FROM latest l JOIN transition t ON t.item_id = l.item_id AND t.seq = l.seq
-            ), attempts AS (
-                SELECT a.id, a.item_id FROM attempt a JOIN cohort c ON c.item_id = a.item_id
-                WHERE a.number <= c.attempt AND a.started_ms <= c.ts_ms
-            ), timing AS (
+        Ok(sqlx::query_as(concat!(
+            completion_cohort!(),
+            ", timing AS (
                 SELECT a.item_id, COUNT(DISTINCT a.id) AS attempts,
                     SUM(s.elapsed_ms) FILTER (WHERE s.step = 'session') AS agent_ms,
                     SUM(s.elapsed_ms) FILTER (WHERE s.step IN ('base verdict', 'verdict')) AS checks_ms
@@ -111,12 +136,12 @@ impl Reader {
                 JOIN message m ON m.session_id = s.id AND m.ts_ms <= c.ts_ms
                 GROUP BY x.item_id
             )
-            SELECT c.ts_ms AS completed_ms, COALESCE(t.attempts, 0) AS attempts,
+            SELECT i.item_key AS item, c.ts_ms AS completed_ms, COALESCE(t.attempts, 0) AS attempts,
                 claim.ts_ms - (
                     SELECT MAX(ready_ms) FROM (
                         SELECT ready.ts_ms AS ready_ms FROM transition ready
                         WHERE ready.item_id = c.item_id AND ready.to_state = 'ready'
-                          AND ready.seq < c.claim_seq AND ready.ts_ms <= claim.ts_ms
+                          AND ready.seq < claim.seq AND ready.ts_ms <= claim.ts_ms
                         UNION ALL
                         SELECT ready.at_ms FROM card_event ready
                         WHERE ready.card_id = card.id AND ready.actor <> 'import'
@@ -131,17 +156,78 @@ impl Reader {
             FROM cohort c JOIN item i ON i.id = c.item_id
             LEFT JOIN card ON card.id = CAST(substr(i.item_key, instr(i.item_key, '#') + 1) AS INTEGER)
                 AND i.item_key = card.repo || '#' || card.id
-            LEFT JOIN transition claim ON claim.item_id = c.item_id AND claim.seq = c.claim_seq
+            LEFT JOIN transition claim ON claim.item_id = c.item_id AND claim.seq = (
+                SELECT MIN(first.seq) FROM transition first WHERE first.item_id = c.item_id
+                  AND first.to_state = 'claimed' AND first.seq <= c.seq
+            )
             LEFT JOIN timing t ON t.item_id = c.item_id
             LEFT JOIN usage u ON u.item_id = c.item_id
-            ORDER BY c.ts_ms",
-        )
+            ORDER BY c.ts_ms"
+        ))
         .bind(from_ms)
         .bind(to_ms)
         .bind(repo)
         .bind(repo)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// Spawn attribution by item and spawn, the corresponding transcript messages oldest first,
+    /// and their prices. All rows for the delivery cohort come from one read snapshot.
+    ///
+    /// # Errors
+    ///
+    /// The database could not return the rows.
+    pub async fn completion_usage(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        repo: Option<&str>,
+    ) -> Result<Option<(Vec<CompletionRun>, PriceTable, Vec<UsageRow>)>, Error> {
+        let mut conn = self.pool.acquire().await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+        let runs: Vec<CompletionRun> = sqlx::query_as(concat!(
+            completion_cohort!(),
+            ", runs AS (
+                SELECT a.item_id, a.number, a.ended_ms, r.spawn, r.provider,
+                       coalesce(r.provider_session, r.session_key) AS session
+                FROM attempts a JOIN run r ON r.attempt_id = a.id
+                JOIN cohort c ON c.item_id = a.item_id
+                WHERE r.started_ms <= c.ts_ms
+            )
+            SELECT i.item_key AS item, repo.path AS repo, c.ts_ms AS completed_ms,
+                c.attempt AS accepted_attempt, s.body AS snapshot_body,
+                r.number AS attempt, r.ended_ms AS attempt_ended_ms, r.provider, r.session,
+                EXISTS (
+                    SELECT 1 FROM session w JOIN message m ON m.session_id = w.id
+                    JOIN source_file f ON f.id = m.source_file_id
+                    WHERE w.provider = r.provider AND w.session_key = r.session
+                      AND m.ts_ms <= c.ts_ms AND (f.parsed_offset < f.size OR f.unbilled_lines > 0)
+                ) AS transcript_incomplete
+            FROM cohort c JOIN item i ON i.id = c.item_id
+            JOIN repo ON repo.id = i.repo_id
+            JOIN attempt accepted ON accepted.item_id = c.item_id AND accepted.number = c.attempt
+            LEFT JOIN snapshot s ON s.id = accepted.snapshot_id
+            JOIN runs r ON r.item_id = c.item_id
+            ORDER BY i.item_key, r.spawn"
+        ))
+        .bind(from_ms)
+        .bind(to_ms)
+        .bind(repo)
+        .bind(repo)
+        .fetch_all(&mut *tx)
+        .await?;
+        if runs.is_empty() {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        let sessions: Vec<_> = runs
+            .iter()
+            .map(|run| (run.provider.clone(), run.session.clone()))
+            .collect();
+        let (table, rows) = Self::session_usage_in(&mut tx, &sessions).await?;
+        tx.commit().await?;
+        Ok(Some((runs, table, rows)))
     }
 
     /// The history of every item with a transition at `from_ms <= ts < to_ms`, by item id.

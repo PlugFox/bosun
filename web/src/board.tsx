@@ -1560,7 +1560,7 @@ function RunAnalysis(props: ConnectionActions & {
 
 function DeliveryMetrics(props: { data: ReflectDelivery; bins?: DeliveryBucket[] | null }) {
   const showTime = (sample: DeliverySample) => sample.median == null ? "Unavailable" : wallTime(sample.median);
-  const showTokens = (sample: DeliverySample) => sample.median == null ? "Unavailable" : number.format(sample.median);
+  const showTokens = (sample?: DeliverySample) => sample?.median == null ? "Unavailable" : number.format(sample.median);
   const retryShare = () => props.data.completed ? 100 * props.data.retried / props.data.completed : undefined;
   return (
     <section class="usage-panel" aria-labelledby="delivery-metrics">
@@ -1577,6 +1577,7 @@ function DeliveryMetrics(props: { data: ReflectDelivery; bins?: DeliveryBucket[]
           { label: "Agent time", value: showTime(props.data.agent_ms), coverage: props.data.agent_ms.samples },
           { label: "Checks time", value: showTime(props.data.checks_ms), coverage: props.data.checks_ms.samples },
           { label: "Recorded tokens per card", value: showTokens(props.data.tokens), coverage: props.data.tokens.samples },
+          { label: "Eqv tokens per acceptance item", value: showTokens(props.data.eqv_per_acceptance_item), coverage: props.data.eqv_per_acceptance_item?.samples ?? 0 },
         ]}>{(metric) => (
           <div><dt>{metric.label}</dt><dd>{metric.value}</dd><small>{metric.coverage} / {props.data.completed} cards</small></div>
         )}</For>

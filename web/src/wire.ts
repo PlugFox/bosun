@@ -1229,11 +1229,26 @@ export interface Reflect {
 }
 /**
  * Per-card delivery metrics for successful completions in the selected range.
+ *
+ * Cost per acceptance item uses one sample per item's last successful Done transition
+ * (`pass` or `flaky`) in the half-open range. The denominator is the top-level Acceptance
+ * count of the attempt's snapshot. The numerator bills the recorded main and sub-agent messages
+ * through the completion timestamp, at each message's model rates and then in input-equivalent
+ * tokens of the price table's reference model. Only tracked run sessions of that attempt and
+ * earlier attempts that ended by completion are eligible, including retries. A provider and
+ * transcript ID pair is billed once per card, including on resume. Heat groups all of a card's
+ * cost under the accepted attempt's last spawn provider and the card's repository.
+ *
+ * A missing snapshot, a zero count, a run without a main usage message by completion, a source
+ * file with unread bytes or parser-reported unbilled usage, or an unpriced message leaves out
+ * the card's sample. Reports give the number of measured cards and display an absent median as
+ * unavailable. Heat returns no row for a group without a measurement.
  */
 export interface ReflectDelivery {
   agent_ms: DeliverySample;
   checks_ms: DeliverySample;
   completed: number;
+  eqv_per_acceptance_item?: DeliverySample1;
   queue_ms: DeliverySample;
   retried: number;
   tokens: DeliverySample;
@@ -1242,6 +1257,13 @@ export interface ReflectDelivery {
  * The median over the completions with recorded values, with its sample count.
  */
 export interface DeliverySample {
+  median?: number | null;
+  samples: number;
+}
+/**
+ * The median over the completions with recorded values, with its sample count.
+ */
+export interface DeliverySample1 {
   median?: number | null;
   samples: number;
 }

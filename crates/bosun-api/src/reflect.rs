@@ -32,6 +32,20 @@ pub struct DeliveryBucket {
 }
 
 /// Per-card delivery metrics for successful completions in the selected range.
+///
+/// Cost per acceptance item uses one sample per item's last successful Done transition
+/// (`pass` or `flaky`) in the half-open range. The denominator is the top-level Acceptance
+/// count of the attempt's snapshot. The numerator bills the recorded main and sub-agent messages
+/// through the completion timestamp, at each message's model rates and then in input-equivalent
+/// tokens of the price table's reference model. Only tracked run sessions of that attempt and
+/// earlier attempts that ended by completion are eligible, including retries. A provider and
+/// transcript ID pair is billed once per card, including on resume. Heat groups all of a card's
+/// cost under the accepted attempt's last spawn provider and the card's repository.
+///
+/// A missing snapshot, a zero count, a run without a main usage message by completion, a source
+/// file with unread bytes or parser-reported unbilled usage, or an unpriced message leaves out
+/// the card's sample. Reports give the number of measured cards and display an absent median as
+/// unavailable. Heat returns no row for a group without a measurement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReflectDelivery {
     pub completed: usize,
@@ -40,10 +54,13 @@ pub struct ReflectDelivery {
     pub agent_ms: DeliverySample,
     pub checks_ms: DeliverySample,
     pub tokens: DeliverySample,
+    /// Input-equivalent tokens per top-level Acceptance item in the accepted snapshot.
+    #[serde(default)]
+    pub eqv_per_acceptance_item: DeliverySample,
 }
 
 /// The median over the completions with recorded values, with its sample count.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeliverySample {
     pub median: Option<u64>,
     pub samples: usize,

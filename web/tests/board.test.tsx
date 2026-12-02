@@ -2722,12 +2722,17 @@ test("shows measured zero, missing phases and retry coverage for the same comple
   const delivery = {
     ...EMPTY_DELIVERY,
     completed: 53, retried: 1, queue_ms: { median: 0, samples: 1 }, checks_ms: { median: 12, samples: 2 },
+    eqv_per_acceptance_item: { median: 800, samples: 1 },
   };
   reflection.respond({ ...RUN_REPORT, delivery, delivery_buckets: [
     { from_ms: midnight - 3_600_000, to_ms: midnight, delivery },
     { from_ms: midnight, to_ms: midnight + 3_600_000, delivery: EMPTY_DELIVERY },
   ] });
   await settle();
+  const cost = Array.from(find(".run-analysis .usage-stats").children)
+    .find((metric) => metric.querySelector("dt")?.textContent === "Eqv tokens per acceptance item");
+  expect(cost?.querySelector("dd")?.textContent).toBe("800");
+  expect(cost?.querySelector("small")?.textContent).toBe("1 / 53 cards");
   const phase = trend("Median phase duration");
   const bin = phase.querySelector("button")!;
   bin.focus();

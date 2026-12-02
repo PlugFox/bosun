@@ -665,9 +665,13 @@ pub(crate) async fn heat_metrics(state: &State, p: Value) -> Result<Value, Error
         let served = state.identity(&p.identity)?;
         let snapshot = served.repos.snapshot();
         let (_, scope) = report_scope(served, &snapshot, &p)?;
-        bosun_heat::heat_metrics(served.store.reader(), &served.name, scope, |key| {
-            served.repo(key)
-        })
+        bosun_heat::heat_metrics(
+            served.store.reader(),
+            &served.name,
+            scope,
+            |key| served.repo(key),
+            bosun_queue::lint::acceptance_size,
+        )
         .await
         .map_err(failed)
     })

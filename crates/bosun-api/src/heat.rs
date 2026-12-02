@@ -4,7 +4,7 @@
 //! A metric is one figure of one group: a repository, a provider and, for the metrics of
 //! sessions, a session kind. Two providers' rows are never folded into one figure: a group's
 //! key always holds its provider, and a before/after comparison is made within one provider.
-//! Only messages in a repository count. A metric whose sample is empty has no row.
+//! Session metrics count messages in a repository. A metric whose sample is empty has no row.
 //!
 //! Each row says what it is: `value` is the normalized figure in `unit` (integer division,
 //! rounded down; a share is in parts per million, `total * 1_000_000 / sample`), `total` its
@@ -21,7 +21,9 @@
 //! | `id` | `unit` | `sample_unit` | What it is | Estimate | Comparable |
 //! | --- | --- | --- | --- | --- | --- |
 //! | `eqv_per_commit` | `eqv_tokens_per_commit` | `commit` | The eqv of the provider's `run` messages, rounded down to a whole token, over the distinct commits its sessions' commit ranges list. Not the report's eqv per commit, which folds every message and commit of the repository. | no | yes |
+//! | `eqv_per_acceptance_item` | `eqv_tokens_per_acceptance_item` | `closed_item` | One bill divided by the accepted snapshot's top-level Acceptance count per completed card. `value` is the median of the whole-token ratios, `total` their sum. See [the delivery accounting](crate::ReflectDelivery). | no | yes |
 //! | `context_at_start` | `tokens` | `session` | The prompt size of the first message of each session's main transcript: `value` is their lower median, `total` their sum. | no | no |
+//! | `context_peak` | `tokens` | `session` | The largest measured prompt of each session's main transcript in the range and repository, as in the exact report's context curve. Prompt size includes uncached input and cache reads and writes. `value` is the lower median of the peaks, `total` their sum. Sessions without main-transcript usage in the scope have no sample. | no | no |
 //! | `rereads_per_session` | `reads_per_session` | `session` | Per session and file, the reads after its first one. Exec, unknown and search touches are not reads. | no | yes |
 //! | `finding_bytes_per_session` | `bytes_per_session` | `session` | The result bytes of the read and search calls before the session's first write call (every one without a write). | no | yes |
 //! | `finding_tokens_per_session` | `estimated_tokens_per_session` | `session` | The same calls, each `ceil(result bytes / bytes_per_token)` tokens. | **yes** | no |

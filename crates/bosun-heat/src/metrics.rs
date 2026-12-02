@@ -23,6 +23,7 @@ use bosun_api::{HeatMetric, HeatMetrics, RepoRef};
 use bosun_core::{Cost, Outcome, PriceTable, State, TouchKind};
 use bosun_store::{ItemHistory, Reader, RunCommitRow, ToolRow, UsageRow};
 
+use crate::card_cost::card_costs;
 use crate::estimate::BYTES_PER_TOKEN;
 use crate::exact::{Scope, rates};
 
@@ -186,8 +187,20 @@ const EQV_PER_COMMIT: Def = Def {
     sample_unit: "commit",
     comparable: true,
 };
+const EQV_PER_ACCEPTANCE_ITEM: Def = Def {
+    id: "eqv_per_acceptance_item",
+    unit: "eqv_tokens_per_acceptance_item",
+    sample_unit: "closed_item",
+    comparable: true,
+};
 const CONTEXT_AT_START: Def = Def {
     id: "context_at_start",
+    unit: "tokens",
+    sample_unit: "session",
+    comparable: false,
+};
+const CONTEXT_PEAK: Def = Def {
+    id: "context_peak",
     unit: "tokens",
     sample_unit: "session",
     comparable: false,
@@ -271,6 +284,8 @@ fn kind(name: &str) -> Option<&'static str> {
 struct Session<'a> {
     /// The time and prompt size of the first message of the main transcript.
     start: Option<(i64, u64)>,
+    /// The largest measured prompt of the main transcript.
+    peak: Option<u64>,
     /// Reads per path.
     reads: BTreeMap<&'a str, u64>,
     wrote: bool,
@@ -337,8 +352,11 @@ impl<'a> Folds<'a> {
                 group.cost = group.cost + rates.cost(&row.tokens);
             }
             let session = group.sessions.entry(&row.session).or_default();
-            if row.agent.is_none() && session.start.is_none_or(|(ts, _)| row.ts_ms < ts) {
-                session.start = Some((row.ts_ms, prompt));
+            if row.agent.is_none() {
+                if session.start.is_none_or(|(ts, _)| row.ts_ms < ts) {
+                    session.start = Some((row.ts_ms, prompt));
+                }
+                session.peak = session.peak.max(Some(prompt));
             }
         }
     }
@@ -436,23 +454,25 @@ impl<'a> Folds<'a> {
 /// The metrics of the sessions of one group.
 fn session_metrics(out: &mut Vec<Metric>, key: Key<'_>, group: &Group<'_>) {
     let sessions = group.sessions.len() as u64;
-    let mut starts: Vec<u64> = group
+    let starts = group
         .sessions
         .values()
         .filter_map(|s| s.start.map(|(_, size)| size))
         .collect();
-    starts.sort_unstable();
-    // The lower median.
-    if let Some(median) = starts.get(starts.len().saturating_sub(1) / 2) {
-        let total = starts.iter().sum();
-        out.push(metric(
-            key,
-            &CONTEXT_AT_START,
-            total,
-            starts.len() as u64,
-            *median,
-        ));
-    }
+    let peaks = group
+        .sessions
+        .values()
+        .filter_map(|s| {
+            // Mutant (`mutant_run_cost_uses_context_at_start`): report start as the peak.
+            if bosun_mutant::mutant!("mutant_run_cost_uses_context_at_start") {
+                s.start.map(|(_, size)| size)
+            } else {
+                s.peak
+            }
+        })
+        .collect();
+    push_median(out, key, &CONTEXT_AT_START, starts);
+    push_median(out, key, &CONTEXT_PEAK, peaks);
     let rereads = group
         .sessions
         .values()
@@ -484,10 +504,27 @@ pub fn metrics(inputs: &Inputs<'_>, scope: Scope<'_>) -> Vec<Metric> {
     folds.add_commits(inputs, scope);
     folds.add_items(inputs, scope);
     let mut out = folds.metrics(inputs.table);
+    sort_metrics(&mut out);
+    out
+}
+
+fn sort_metrics(out: &mut [Metric]) {
     out.sort_by(|a, b| {
         (&a.repo, &a.provider, a.kind, a.id).cmp(&(&b.repo, &b.provider, b.kind, b.id))
     });
-    out
+}
+
+fn push_median(out: &mut Vec<Metric>, key: Key<'_>, def: &Def, mut values: Vec<u64>) {
+    values.sort_unstable();
+    if let Some(median) = values.get(values.len().saturating_sub(1) / 2) {
+        out.push(metric(
+            key,
+            def,
+            values.iter().copied().fold(0, u64::saturating_add),
+            values.len() as u64,
+            *median,
+        ));
+    }
 }
 
 /// The metric of `key` by `def` over `(total, sample)`, unless its sample is empty.
@@ -587,6 +624,7 @@ pub async fn heat_metrics(
     identity: &str,
     scope: Scope<'_>,
     repo_ref: impl Fn(&str) -> RepoRef,
+    acceptance_size: impl Fn(&str) -> usize,
 ) -> Result<HeatMetrics, bosun_store::Error> {
     let (table, usage) = reader.usage(scope.from_ms, scope.to_ms).await?;
     let calls = reader.tool_calls(scope.from_ms, scope.to_ms).await?;
@@ -600,7 +638,29 @@ pub async fn heat_metrics(
         run_commits: &run_commits,
         documents: None,
     };
-    Ok(to_api(identity, scope, metrics(&inputs, scope), repo_ref))
+    let costs = card_costs(reader, scope, acceptance_size).await?;
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for cost in costs {
+        groups
+            .entry((cost.repo, cost.provider))
+            .or_default()
+            .push(cost.eqv_per_acceptance_item);
+    }
+    let mut out = metrics(&inputs, scope);
+    for ((repo, provider), mut values) in groups {
+        values.sort_unstable();
+        let value = values[(values.len() - 1) / 2].midpoint(values[values.len() / 2]);
+        let total = values.iter().copied().fold(0, u64::saturating_add);
+        out.push(metric(
+            (&repo, &provider, "run"),
+            &EQV_PER_ACCEPTANCE_ITEM,
+            total,
+            values.len() as u64,
+            value,
+        ));
+    }
+    sort_metrics(&mut out);
+    Ok(to_api(identity, scope, out, repo_ref))
 }
 
 #[cfg(test)]

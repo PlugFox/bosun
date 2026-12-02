@@ -611,6 +611,7 @@ fn every_generic_metric_is_computed_from_the_synthetic_corpus() {
     assert_eq!(run("eqv_per_commit"), (8625, 17250, 2));
     // r1 starts at 3000 (its sub-agent's 1500 is not a start), r2 at 6000; lower median 3000.
     assert_eq!(run("context_at_start"), (3000, 9000, 2));
+    assert_eq!(run("context_peak"), (3500, 9700, 2));
     // src/lib.rs twice in r1, src/main.rs twice in r2; tool/check.py read once, then run and
     // named, which are not reads: 1 + 1 = 2 over 2 sessions.
     assert_eq!(run("rereads_per_session"), (1, 2, 2));
@@ -631,6 +632,7 @@ fn every_generic_metric_is_computed_from_the_synthetic_corpus() {
 
     // i1 starts at 2400.
     assert_eq!(interactive("context_at_start"), (2400, 2400, 1));
+    assert_eq!(interactive("context_peak"), (2500, 2500, 1));
     assert_eq!(interactive("rereads_per_session"), (0, 0, 1));
     // The read of 500 bytes before the write.
     assert_eq!(interactive("finding_bytes_per_session"), (500, 500, 1));
@@ -640,9 +642,9 @@ fn every_generic_metric_is_computed_from_the_synthetic_corpus() {
     assert_eq!(interactive("cache_read_share"), (489_795, 2400, 4900));
     assert_eq!(interactive("tool_error_rate"), (0, 0, 2));
 
-    // Nine run metrics and six interactive ones, and nothing else: no item metric for the
+    // Ten run metrics and seven interactive ones, and nothing else: no item metric for the
     // interactive kind, no row for the message in no repository.
-    assert_eq!(rows.len(), 15, "{rows:#?}");
+    assert_eq!(rows.len(), 17, "{rows:#?}");
     assert!(
         rows.iter()
             .all(|m| m.repo == ALPHA && m.provider == "claude")
@@ -658,6 +660,55 @@ fn every_generic_metric_is_computed_from_the_synthetic_corpus() {
     let mut sorted = keys.clone();
     sorted.sort();
     assert_eq!(keys, sorted);
+}
+
+#[test]
+fn card_cost_scope_context_peak_measures_main_prompts_within_each_group() {
+    let table = bosun_core::default_table();
+    let msg = |provider, session, agent, repo, ts, n| {
+        message(
+            provider,
+            session,
+            agent,
+            "run",
+            Some(repo),
+            ts,
+            tokens(n, n, n, 500),
+        )
+    };
+    let usage = [
+        msg("claude", "shared", None, ALPHA, T, 100),
+        msg("claude", "shared", None, ALPHA, T + 1, 300),
+        msg("claude", "shared", Some("agent"), ALPHA, T + 2, 900),
+        msg("claude", "other", None, ALPHA, T, 200),
+        msg("claude", "other", None, ALPHA, T + 1, 250),
+        msg("claude", "agent-only", Some("agent"), ALPHA, T, 999),
+        msg("claude", "shared", None, "/demo/beta", T + 2, 800),
+        msg("claude", "shared", None, ALPHA, TO, 1000),
+        msg("codex", "shared", None, ALPHA, T, 400),
+        msg("codex", "shared", None, ALPHA, T + 1, 500),
+    ];
+    let input = inputs(&table, &usage, &[], &[], &[]);
+    let rows = metrics(
+        &input,
+        Scope {
+            repo: Some(ALPHA),
+            ..scope()
+        },
+    );
+    assert_eq!(
+        numbers(&rows, "claude", "run", "context_at_start"),
+        (300, 900, 2)
+    );
+    assert_eq!(
+        numbers(&rows, "claude", "run", "context_peak"),
+        (750, 1650, 2)
+    );
+    assert_eq!(
+        numbers(&rows, "codex", "run", "context_peak"),
+        (1500, 1500, 1)
+    );
+    assert!(rows.iter().all(|row| row.repo == ALPHA));
 }
 
 #[test]
@@ -683,7 +734,7 @@ fn a_metric_derived_from_bytes_is_labelled_an_estimate() {
 
     let json = serde_json::to_value(to_api("personal", scope(), rows, repo_ref)).unwrap();
     let metrics = json["metrics"].as_array().unwrap();
-    assert_eq!(metrics.len(), 15);
+    assert_eq!(metrics.len(), 17);
     for m in metrics {
         let estimate = m["id"] == "finding_tokens_per_session";
         assert_eq!(m["estimate"], serde_json::Value::Bool(estimate), "{m}");

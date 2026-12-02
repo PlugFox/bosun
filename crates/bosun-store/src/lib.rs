@@ -91,11 +91,11 @@ pub use report::{CheckRow, SessionToolRow, ToolRow, UsageRow, VersionHealth, Win
 pub use telegram::TelegramDraftCard;
 pub use work::{
     AgentCall, AgentCallKind, AgentCallRow, AttemptRow, AttemptTiming, AttemptTimingRow,
-    CompletionSample, DenialRow, DenialSource, DeniedCall, ItemHistory, LandingRow, LeaseWaitRow,
-    NewItem, NewProcess, NewWorktree, OutboxOp, OutboxRow, PrState, ProcessRow, RecordedChild,
-    RunCommitRow, RunCommits, RunDenials, RunEnd, RunRow, RunStart, Snapshot, StepSum, StoredItem,
-    TransitionRow, VerdictEnd, VerdictRow, VerdictStart, WorktreeKind, WorktreeRow, WorktreeState,
-    reason_name,
+    CompletionRun, CompletionSample, DenialRow, DenialSource, DeniedCall, ItemHistory, LandingRow,
+    LeaseWaitRow, NewItem, NewProcess, NewWorktree, OutboxOp, OutboxRow, PrState, ProcessRow,
+    RecordedChild, RunCommitRow, RunCommits, RunDenials, RunEnd, RunRow, RunStart, Snapshot,
+    StepSum, StoredItem, TransitionRow, VerdictEnd, VerdictRow, VerdictStart, WorktreeKind,
+    WorktreeRow, WorktreeState, reason_name,
 };
 pub use writer::{Configured, PriceChange, Repo, SourceFile, Write, Writer};
 

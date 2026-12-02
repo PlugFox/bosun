@@ -40,6 +40,23 @@
       "runner_comparable": false
     },
     {
+      "id": "context_peak",
+      "repo": {
+        "name": "alpha",
+        "path": "/demo/alpha"
+      },
+      "provider": "claude",
+      "kind": "interactive",
+      "value": 2500,
+      "total": 2500,
+      "sample": 1,
+      "unit": "tokens",
+      "sample_unit": "session",
+      "estimate": false,
+      "bytes_per_token": null,
+      "runner_comparable": false
+    },
+    {
       "id": "finding_bytes_per_session",
       "repo": {
         "name": "alpha",
@@ -134,6 +151,23 @@
       "kind": "run",
       "value": 3000,
       "total": 9000,
+      "sample": 2,
+      "unit": "tokens",
+      "sample_unit": "session",
+      "estimate": false,
+      "bytes_per_token": null,
+      "runner_comparable": false
+    },
+    {
+      "id": "context_peak",
+      "repo": {
+        "name": "alpha",
+        "path": "/demo/alpha"
+      },
+      "provider": "claude",
+      "kind": "run",
+      "value": 3500,
+      "total": 9700,
       "sample": 2,
       "unit": "tokens",
       "sample_unit": "session",

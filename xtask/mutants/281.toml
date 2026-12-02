@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_cost_counts_pending_attempt"
+breaks = "delivery includes a transcript from an attempt still pending at completion"
+package = "bosun-heat"
+test = "card_cost::tests::card_cost_scope_delivery_does_not_bill_pending_attempts"
+
+[[mutant]]
+name = "mutant_run_cost_uses_context_at_start"
+breaks = "the measured context peak reports only the first prompt"
+package = "bosun-heat"
+test = "metrics::tests::card_cost_scope_context_peak_measures_main_prompts_within_each_group"

@@ -38,6 +38,7 @@
 //! [`evaluate`] reads one repository's window (and the windows of the follow-ups due) and
 //! returns that batch; the daemon writes it.
 
+mod card_cost;
 mod curve;
 mod detect;
 mod estimate;
@@ -50,6 +51,7 @@ mod metrics;
 mod reconcile;
 mod reflect;
 
+pub use card_cost::{CardCost, card_costs};
 pub use detect::{
     ANY_PROVIDER, AttemptsEvidence, BUDGET_STOPS, BudgetEvidence, CommandEvidence,
     DENIED_TARGET_ACROSS_ITEMS, DenialEvidence, Detection, Detector, DirectoryEvidence,

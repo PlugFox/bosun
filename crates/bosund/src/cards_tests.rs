@@ -3,6 +3,7 @@
 mod export;
 mod link;
 mod migrate;
+mod page;
 mod place;
 
 use std::sync::Arc;

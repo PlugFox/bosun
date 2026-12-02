@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT e.id, e.card_id, e.kind, e.actor, e.detail_json, e.at_ms\n         FROM card_event AS e JOIN card AS c ON c.id = e.card_id\n         WHERE e.card_id IN (SELECT value FROM json_each(?)) AND (\n             NOT ? OR c.card_key <> 'restore:' || c.id OR e.id IS NOT (\n                 SELECT max(audit.id) FROM card_event AS audit\n                 WHERE audit.card_id = e.card_id AND audit.kind = 'restored' AND audit.actor = 'import'\n             )\n         ) ORDER BY e.card_id, e.at_ms, e.id",
+  "query": "SELECT e.id, e.card_id, e.kind, e.actor, e.detail_json, e.at_ms\n         FROM card_event AS e JOIN card AS c ON c.id = e.card_id\n         WHERE e.card_id IN (SELECT value FROM json_each(?)) AND (\n             NOT ? OR c.card_key <> 'restore:' || c.id OR e.id IS NOT (\n                 SELECT max(audit.id) FROM card_event AS audit\n                 WHERE audit.card_id = e.card_id AND audit.kind = 'restored' AND audit.actor = 'import'\n             )\n         ) ORDER BY e.card_id, CASE WHEN NOT ? THEN e.at_ms END, e.id",
   "describe": {
     "columns": [
       {
@@ -71,7 +71,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 3
     },
     "nullable": [
       false,
@@ -82,5 +82,5 @@
       false
     ]
   },
-  "hash": "bb6904caded6a3f01fca19bdb53ee47d34a9977c0c5704f77b0c86177e913be9"
+  "hash": "83bfc625d14d2de8c40b2c0a4b20cd902b1161edbd7a78ff526aee3ad7afdb71"
 }

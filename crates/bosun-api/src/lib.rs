@@ -64,6 +64,7 @@
 //! | `card.archive` | [`CardArchiveParams`] | [`CardChanged`] |
 //! | `card.show` | [`CardShowParams`] | [`CardDetail`] |
 //! | `card.list` | [`CardListParams`] | [`CardList`] |
+//! | `card.page` | [`CardPageParams`] | [`CardPage`] |
 //! | `card.link` | [`CardLinkParams`] | [`CardChanged`] |
 //! | `card.unlink` | [`CardUnlinkParams`] | [`CardChanged`] |
 //! | `card.sync` | [`CardSyncParams`] | [`CardSync`] |
@@ -130,10 +131,10 @@ pub use card::{
     CardDaemonComment, CardDetail, CardEditParams, CardEdited, CardExport, CardExportParams,
     CardHistoryEntry, CardIssueSync, CardJournalEntry, CardLinkDetail, CardLinkParams,
     CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams, CardMigration,
-    CardMoveParams, CardNewParams, CardPlaceParams, CardPlaceSource, CardPlaceTarget,
-    CardPlacement, CardRankColumn, CardRankGuard, CardRankParams, CardRankPosition, CardRestore,
-    CardRestoreParams, CardRunSummary, CardShowParams, CardSync, CardSyncParams, CardSyncStatus,
-    CardUnlinkParams, CardVerdictSummary, IssueLocator,
+    CardMoveParams, CardNewParams, CardPage, CardPageParams, CardPageRow, CardPlaceParams,
+    CardPlaceSource, CardPlaceTarget, CardPlacement, CardRankColumn, CardRankGuard, CardRankParams,
+    CardRankPosition, CardRestore, CardRestoreParams, CardRunSummary, CardShowParams, CardSync,
+    CardSyncParams, CardSyncStatus, CardUnlinkParams, CardVerdictSummary, IssueLocator,
 };
 pub use cleanup::{
     CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind,
@@ -553,6 +554,13 @@ pub mod method {
         "Lists cards in board order, with filters for repository, column, archival status and linked issue."
     );
     method!(
+        CardPage,
+        "card.page",
+        crate::CardPageParams,
+        crate::CardPage,
+        "Reads a bounded board or Done history page for an identity."
+    );
+    method!(
         CardLink,
         "card.link",
         crate::CardLinkParams,
@@ -771,6 +779,7 @@ pub const METHODS: &[&str] = &[
     method::CardArchive::NAME,
     method::CardShow::NAME,
     method::CardList::NAME,
+    method::CardPage::NAME,
     method::CardLink::NAME,
     method::CardUnlink::NAME,
     method::CardSync::NAME,
@@ -1145,6 +1154,7 @@ pub fn schema() -> Value {
     add_method::<method::CardArchive>(&mut generator, &mut methods);
     add_method::<method::CardShow>(&mut generator, &mut methods);
     add_method::<method::CardList>(&mut generator, &mut methods);
+    add_method::<method::CardPage>(&mut generator, &mut methods);
     add_method::<method::CardLink>(&mut generator, &mut methods);
     add_method::<method::CardUnlink>(&mut generator, &mut methods);
     add_method::<method::CardSync>(&mut generator, &mut methods);

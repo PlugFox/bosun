@@ -66,6 +66,7 @@ macro_rules! card_enum {
 }
 
 pub(crate) mod links;
+pub(crate) mod page;
 pub(crate) mod placement;
 
 card_enum! {
@@ -383,15 +384,17 @@ pub(crate) async fn create(
     let column = new.column.as_str();
     let origin = new.origin.as_str();
     let labels = json!(new.labels).to_string();
+    let title_folded = page::fold_title(&new.title);
     // Mutant (`mutant_store_card_explicit_id_overwrites`): an import overwrites an occupied id.
     let overwrite = bosun_mutant::mutant!("mutant_store_card_explicit_id_overwrites");
     let card = sqlx::query_scalar!(
-        r#"INSERT INTO card (id, card_key, repo, title, body, column_name, rank, labels_json,
+        r#"INSERT INTO card (id, card_key, repo, title, title_folded, body, column_name, rank, labels_json,
                             origin, origin_key, created_ms, updated_ms)
-           VALUES (?, CASE WHEN ? THEN lower(hex(randomblob(16))) ELSE ? END, ?, ?, ?, ?,
+           VALUES (?, CASE WHEN ? THEN lower(hex(randomblob(16))) ELSE ? END, ?, ?, ?, ?, ?,
                    (SELECT coalesce(max(rank), 0) + 1 FROM card), ?, ?, ?, ?, ?)
            ON CONFLICT (id) DO UPDATE SET card_key = excluded.card_key, repo = excluded.repo,
-               title = excluded.title, body = excluded.body, column_name = excluded.column_name,
+               title = excluded.title, title_folded = excluded.title_folded, body = excluded.body,
+               column_name = excluded.column_name, completed_ms = NULL,
                rank = excluded.rank, labels_json = excluded.labels_json, note = NULL,
                origin = excluded.origin, origin_key = excluded.origin_key, revision = 1,
                closed_ms = NULL, archived_ms = NULL, created_ms = excluded.created_ms,
@@ -403,6 +406,7 @@ pub(crate) async fn create(
         new.key,
         new.repo,
         new.title,
+        title_folded,
         new.body,
         column,
         labels,
@@ -474,6 +478,7 @@ pub(crate) async fn restore(conn: &mut SqliteConnection, image: &CardImage) -> R
     let column = card.column.as_str();
     let origin = card.origin.as_str();
     let labels = json!(card.labels).to_string();
+    let title_folded = page::fold_title(&card.title);
     let revision = to_db(card.revision, "the card revision")?;
     validate_title(&card.title)?;
     validate_repo(&card.repo, card.column)?;
@@ -495,14 +500,15 @@ pub(crate) async fn restore(conn: &mut SqliteConnection, image: &CardImage) -> R
     }
 
     let inserted = sqlx::query!(
-        "INSERT INTO card (id, card_key, repo, title, body, column_name, rank, labels_json, note,
+        "INSERT INTO card (id, card_key, repo, title, title_folded, body, column_name, rank, labels_json, note,
                            origin, origin_key, revision, closed_ms, archived_ms, created_ms, updated_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO NOTHING",
         id,
         key,
         card.repo,
         card.title,
+        title_folded,
         card.body,
         column,
         card.rank,
@@ -705,14 +711,17 @@ pub(crate) async fn edit(
         validate_repo(repo, read_column(&old.column_name)?)?;
     }
     let labels = labels.map(|labels| json!(labels).to_string());
+    let title_folded = title.map(page::fold_title);
     let bump = title.is_some() || body.is_some();
     let revision = sqlx::query_scalar!(
         r#"UPDATE card SET title = coalesce(?, title), body = coalesce(?, body),
+                           title_folded = coalesce(?, title_folded),
                            labels_json = coalesce(?, labels_json), repo = coalesce(?, repo),
                            revision = revision + ?, updated_ms = ?
            WHERE id = ? RETURNING revision AS "revision!: i64""#,
         title,
         body,
+        title_folded,
         labels,
         repo,
         bump,
@@ -1192,6 +1201,7 @@ async fn events_for(
 ) -> Result<BTreeMap<i64, Vec<CardEventRow>>, Error> {
     // Restore appends its local audit entry after inserting all the file's events. It has
     // the latest row id of any restore entry for this card, even if imported times are ahead.
+    // Backup events keep their append order so a restore can replay completion transitions.
     let rows = sqlx::query!(
         "SELECT e.id, e.card_id, e.kind, e.actor, e.detail_json, e.at_ms
          FROM card_event AS e JOIN card AS c ON c.id = e.card_id
@@ -1200,8 +1210,9 @@ async fn events_for(
                  SELECT max(audit.id) FROM card_event AS audit
                  WHERE audit.card_id = e.card_id AND audit.kind = 'restored' AND audit.actor = 'import'
              )
-         ) ORDER BY e.card_id, e.at_ms, e.id",
+         ) ORDER BY e.card_id, CASE WHEN NOT ? THEN e.at_ms END, e.id",
         ids,
+        portable,
         portable,
     )
     .fetch_all(conn)

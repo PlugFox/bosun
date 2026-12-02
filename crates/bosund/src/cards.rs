@@ -5,6 +5,7 @@
 mod export;
 mod link;
 mod migrate;
+mod page;
 mod place;
 
 use std::fmt::Write as _;
@@ -120,6 +121,12 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::CardList::NAME => {
             call::<method::CardList, _, _>(p, |p| async move {
                 list(state.identity(&p.identity)?, &p).await
+            })
+            .await
+        }
+        method::CardPage::NAME => {
+            call::<method::CardPage, _, _>(p, |p| async move {
+                page::read(state.identity(&p.identity)?, &p).await
             })
             .await
         }

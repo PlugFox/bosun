@@ -67,6 +67,10 @@ pub(crate) async fn open(
     )
     .await?;
     migrator.run(&mut conn).await?;
+    // Tests also open databases using a prefix of the migration history.
+    if migrator.iter().any(|migration| migration.version == 47) {
+        crate::cards::page::backfill_titles(&mut conn).await?;
+    }
     writer::seed_prices(&mut conn).await?;
     // The file itself holds the migrated schema and the seed, not only the WAL.
     sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -1266,6 +1270,61 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(later_tables, 0);
+    }
+
+    #[tokio::test]
+    async fn board_page_migration_recovers_completion_and_searches_old_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store_path(&dir);
+        let options = Options::default();
+        open(&path, &options, &up_to(46))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let mut conn = SqliteConnection::connect_with(&base_options(&path, &options))
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"INSERT INTO card
+                   (id, card_key, repo, title, body, column_name, rank, origin, created_ms, updated_ms)
+               VALUES (1, 'a', 'alpha', 'Straße complete', 'Synthetic body', 'done', 1, 'user', 1, 5000),
+                      (2, 'b', 'alpha', 'Straße imported', 'Synthetic body', 'done', 2, 'import', 1000, 5000);
+               INSERT INTO card_event (card_id, kind, actor, detail_json, at_ms) VALUES
+                   (1, 'moved', 'bosun', '{"from":"verify","to":"done"}', 80),
+                   (1, 'moved', 'user', '{"from":"done","to":"backlog"}', 90),
+                   (1, 'moved', 'bosun', '{"from":"verify","to":"done"}', 50),
+                   (1, 'edited', 'user', '{"fields":["title"]}', 5000),
+                   (2, 'created', 'import', '{"column":"done"}', 1000);"#,
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn.close().await.unwrap();
+
+        let store = Store::open(&path, options).await.unwrap();
+        let page = store
+            .reader()
+            .board_page(crate::BoardPageQuery {
+                column: Some(crate::CardColumn::Done),
+                repo: Some("alpha"),
+                archived: false,
+                search: Some("STRASSE"),
+                limit: 100,
+                after: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(
+            page.rows
+                .iter()
+                .map(|row| (row.id, row.completed_ms))
+                .collect::<Vec<_>>(),
+            [(1, Some(50)), (2, None)]
+        );
+        store.close().await.unwrap();
     }
 
     /// #57: a stage-0 database (migrations 1 to 3) migrates to this binary's schema, leaving a

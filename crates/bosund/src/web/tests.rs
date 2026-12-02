@@ -173,6 +173,35 @@ async fn web_http_refuses_non_board_methods() {
 }
 
 #[tokio::test]
+async fn board_page_is_available_to_the_web_reader() {
+    let world = World::with_queue("", true).await;
+    world
+        .ok(
+            "card.new",
+            json!({
+                "identity": "a", "operator": TOKEN, "repo": "alpha",
+                "title": "Synthetic", "body": "Synthetic body"
+            }),
+        )
+        .await;
+    with_server(world, async |addr, token| {
+        let read = call("card.page", json!({"identity": "a", "column": "Backlog"}));
+        let reply = rpc_response(&post(addr, "/rpc", &auth(addr, token), &read).await);
+        assert_eq!(reply["result"]["total"], 1);
+        let row = &reply["result"]["rows"][0];
+        assert_eq!(row["title"], "Synthetic");
+        assert_eq!(row["completed_ms"], Value::Null);
+        assert!(row.get("body").is_none());
+        assert!(row.get("journal").is_none());
+        status(
+            &post(addr, "/rpc", &auth(addr, "other-token"), &read).await,
+            401,
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn web_usage_reads_are_allowlisted() {
     with_server(World::with_queue("", true).await, async |addr, token| {
         let headers = format!("{}Origin: http://{addr}\r\n", auth(addr, token));

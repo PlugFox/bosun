@@ -447,6 +447,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "unicase",
 ]
 
 [[package]]
@@ -482,6 +483,7 @@ dependencies = [
  "bosun-store",
  "font8x8",
  "getrandom 0.4.3",
+ "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",

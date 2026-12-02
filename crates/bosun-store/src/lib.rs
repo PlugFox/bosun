@@ -71,6 +71,7 @@ pub use annotation::AnnotationRow;
 pub use cards::links::{
     CachedIssue, CardLinkRole, CardLinkRow, CardLinkTarget, IssueRef, IssueState,
 };
+pub use cards::page::{BoardPage, BoardPagePosition, BoardPageQuery, BoardPageRow, MAX_BOARD_PAGE};
 pub use cards::placement::{CardPlaceMove, CardPlaceTarget};
 pub use cards::{
     CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardImage, CardOrigin,

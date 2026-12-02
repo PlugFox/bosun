@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO card (id, card_key, repo, title, title_folded, body, column_name, rank, labels_json, note,\n                           origin, origin_key, revision, closed_ms, archived_ms, created_ms, updated_ms)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n         ON CONFLICT(id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 17
+    },
+    "nullable": []
+  },
+  "hash": "07043b6d44ef346f3a23f3c79bacb5371cf5a9fb1f1e4f970bf7cbe2bfad50fa"
+}

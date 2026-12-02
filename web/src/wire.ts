@@ -95,6 +95,10 @@ export interface BoardRpc {
     params: CardListParams;
     result: CardList;
   };
+  "card.page": {
+    params: CardPageParams;
+    result: CardPage;
+  };
   "card.show": {
     params: CardShowParams;
     result: CardDetail;
@@ -218,6 +222,82 @@ export interface CardListParams {
 export interface CardListRow {
   card: number;
   column: string;
+  /**
+   * The linked issue's URL.
+   */
+  issue?: string | null;
+  labels: string[];
+  rank: number;
+  /**
+   * Absent for an inbox card.
+   */
+  repo?: string | null;
+  title: string;
+}
+/**
+ * Params of `card.page`. Start without a cursor and continue with the returned cursor
+ * and the same filters and limit. An invalid or incompatible cursor returns `INVALID_PARAMS`.
+ * A membership or order change anywhere on the identity's board returns `BOARD_PAGE_CHANGED`.
+ * Discard earlier pages and start again in this case. Cursors expire on daemon restart.
+ */
+export interface CardPageParams {
+  /**
+   * Select archived cards when true, visible cards otherwise.
+   */
+  archived?: boolean;
+  /**
+   * The column's name on the board. Omit to search across all columns.
+   */
+  column?: string | null;
+  /**
+   * Opaque continuation of the same query. Omit for the first page.
+   */
+  cursor?: string | null;
+  identity: string;
+  /**
+   * Rows per page, from 1 to 100. Defaults to 50.
+   */
+  limit?: number;
+  /**
+   * Filter by repository name. Omit for all repositories and the inbox.
+   */
+  repo?: string | null;
+  /**
+   * An exact ID (for example C-12 or 12), or a case-insensitive title substring.
+   */
+  search?: string | null;
+}
+/**
+ * Result of `card.page`. Active cards come first by rank then ID, ascending. Done
+ * follows by completion time then ID, descending. Done cards with unknown times
+ * follow dated completions, ordered by descending ID.
+ */
+export interface CardPage {
+  /**
+   * Omitted on the last page.
+   */
+  next_cursor?: string | null;
+  rows: CardPageRow[];
+  /**
+   * Number of cards matching the filters, including those before this page.
+   */
+  total: number;
+}
+/**
+ * A lightweight row from `card.page`.
+ */
+export interface CardPageRow {
+  /**
+   * UTC milliseconds when the card was archived, absent for visible cards.
+   */
+  archived_ms?: number | null;
+  card: number;
+  column: string;
+  /**
+   * UTC milliseconds of the transition into Done. Null on an active card or when
+   * a Done card has no recorded completion, such as a legacy import.
+   */
+  completed_ms?: number | null;
   /**
    * The linked issue's URL.
    */

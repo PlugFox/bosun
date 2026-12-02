@@ -1473,6 +1473,152 @@
       ],
       "type": "object"
     },
+    "CardPage": {
+      "description": "Result of `card.page`. Active cards come first by rank then ID, ascending. Done\nfollows by completion time then ID, descending. Done cards with unknown times\nfollow dated completions, ordered by descending ID.",
+      "properties": {
+        "next_cursor": {
+          "description": "Omitted on the last page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/CardPageRow"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "Number of cards matching the filters, including those before this page.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "total"
+      ],
+      "type": "object"
+    },
+    "CardPageParams": {
+      "description": "Params of `card.page`. Start without a cursor and continue with the returned cursor\nand the same filters and limit. An invalid or incompatible cursor returns `INVALID_PARAMS`.\nA membership or order change anywhere on the identity's board returns `BOARD_PAGE_CHANGED`.\nDiscard earlier pages and start again in this case. Cursors expire on daemon restart.",
+      "properties": {
+        "archived": {
+          "default": false,
+          "description": "Select archived cards when true, visible cards otherwise.",
+          "type": "boolean"
+        },
+        "column": {
+          "description": "The column's name on the board. Omit to search across all columns.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "Opaque continuation of the same query. Omit for the first page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "description": "Rows per page, from 1 to 100. Defaults to 50.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "repo": {
+          "description": "Filter by repository name. Omit for all repositories and the inbox.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "search": {
+          "description": "An exact ID (for example C-12 or 12), or a case-insensitive title substring.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "identity"
+      ],
+      "type": "object"
+    },
+    "CardPageRow": {
+      "description": "A lightweight row from `card.page`.",
+      "properties": {
+        "archived_ms": {
+          "description": "UTC milliseconds when the card was archived, absent for visible cards.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "type": "string"
+        },
+        "completed_ms": {
+          "description": "UTC milliseconds of the transition into Done. Null on an active card or when\na Done card has no recorded completion, such as a legacy import.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "issue": {
+          "description": "The linked issue's URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rank": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "repo": {
+          "description": "Absent for an inbox card.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "card",
+        "title",
+        "column",
+        "labels",
+        "rank"
+      ],
+      "type": "object"
+    },
     "CardPlaceParams": {
       "additionalProperties": false,
       "description": "Params of `card.place`. Read both guards from `card.show` on this identity.",
@@ -9371,6 +9517,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardPlacement"
+      }
+    },
+    "card.page": {
+      "description": "Reads a bounded board or Done history page for an identity.",
+      "params": {
+        "$ref": "#/$defs/CardPageParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardPage"
       }
     },
     "card.place": {

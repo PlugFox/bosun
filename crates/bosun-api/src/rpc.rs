@@ -46,6 +46,8 @@ pub mod code {
     pub const RECOVERING: i32 = -32006;
     /// The card or anchor is no longer in the expected live column.
     pub const CONFLICT: i32 = -32007;
+    /// A board change invalidated a page cursor. Restart with a request without a cursor.
+    pub const BOARD_PAGE_CHANGED: i32 = -32008;
 }
 
 /// A request or notification.

@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_run_page_ignores_cursor_filter"
+breaks = "Board continuation repeats the first page"
+package = "bosun-store"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "cards_tests::page::board_page_applies_filters_and_resumes_after_the_rank_and_id"]
+
+[[mutant]]
+name = "mutant_run_page_uses_edit_time"
+breaks = "An edited Done card jumps to the front of history"
+package = "bosun-store"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "cards_tests::page::board_page_done_orders_by_completion_even_after_an_edit"]
+
+[[mutant]]
+name = "mutant_run_page_unbounded"
+breaks = "The store reads and returns more cards than the page limit"
+package = "bosun-store"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "cards_tests::page::board_page_limits_are_enforced_by_the_store"]

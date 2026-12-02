@@ -55,6 +55,8 @@ pub enum Error {
     CardRankConflict,
     /// The card or anchor cannot be placed as observed.
     CardPlaceConflict(String),
+    /// A board change invalidated the requested continuation.
+    BoardPageChanged,
     /// The writer task has stopped.
     Closed,
 }
@@ -92,6 +94,7 @@ impl fmt::Display for Error {
             Self::Refused(why) | Self::CardPlaceConflict(why) => f.write_str(why),
             Self::CardNotOnBoard(card) => write!(f, "card C-{card} is not on this board"),
             Self::CardRankConflict => f.write_str("the card or anchor is no longer in this column"),
+            Self::BoardPageChanged => f.write_str("The board changed. Restart paging."),
             Self::Closed => f.write_str("the store is closed"),
         }
     }

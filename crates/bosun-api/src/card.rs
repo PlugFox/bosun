@@ -283,6 +283,38 @@ pub struct CardListParams {
     pub issue: Option<String>,
 }
 
+/// Params of `card.page`. Start without a cursor and continue with the returned cursor
+/// and the same filters and limit. An invalid or incompatible cursor returns `INVALID_PARAMS`.
+/// A membership or order change anywhere on the identity's board returns `BOARD_PAGE_CHANGED`.
+/// Discard earlier pages and start again in this case. Cursors expire on daemon restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardPageParams {
+    pub identity: String,
+    /// Filter by repository name. Omit for all repositories and the inbox.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// The column's name on the board. Omit to search across all columns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// Select archived cards when true, visible cards otherwise.
+    #[serde(default)]
+    pub archived: bool,
+    /// An exact ID (for example C-12 or 12), or a case-insensitive title substring.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    /// Rows per page, from 1 to 100. Defaults to 50.
+    #[serde(default = "default_card_page_limit")]
+    #[schemars(range(min = 1, max = 100))]
+    pub limit: u16,
+    /// Opaque continuation of the same query. Omit for the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+const fn default_card_page_limit() -> u16 {
+    50
+}
+
 /// Params of `card.migrate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardMigrateParams {
@@ -414,6 +446,32 @@ pub struct CardListRow {
     /// The linked issue's URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+}
+
+/// A lightweight row from `card.page`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardPageRow {
+    #[serde(flatten)]
+    pub row: CardListRow,
+    /// UTC milliseconds when the card was archived, absent for visible cards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_ms: Option<i64>,
+    /// UTC milliseconds of the transition into Done. Null on an active card or when
+    /// a Done card has no recorded completion, such as a legacy import.
+    pub completed_ms: Option<i64>,
+}
+
+/// Result of `card.page`. Active cards come first by rank then ID, ascending. Done
+/// follows by completion time then ID, descending. Done cards with unknown times
+/// follow dated completions, ordered by descending ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardPage {
+    pub rows: Vec<CardPageRow>,
+    /// Number of cards matching the filters, including those before this page.
+    pub total: u64,
+    /// Omitted on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// Result of `card.list`. The issue filter also returns progress across all its links.

@@ -30,6 +30,7 @@ bosun-runner = { path = "../bosun-runner" }
 bosun-store = { path = "../bosun-store" }
 # The agent credentials (#63).
 getrandom.workspace = true
+hmac.workspace = true
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }

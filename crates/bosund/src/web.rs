@@ -341,6 +341,7 @@ async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorOb
     match name {
         method::Hello::NAME
         | method::CardList::NAME
+        | method::CardPage::NAME
         | method::CardShow::NAME
         | method::CleanupInventory::NAME => api::dispatch(state, name, params).await,
         method::ReflectGet::NAME => reflect::get(state, params).await,
@@ -459,6 +460,7 @@ fn rpc_reply(mut response: RpcResponse, report_lint: bool, placement: bool) -> R
             // Placement conflicts contain only fixed text and numeric card IDs.
             code::CONFLICT if placement => &error.message,
             code::CONFLICT => "The card or anchor is no longer in this column",
+            code::BOARD_PAGE_CHANGED => "The board changed. Restart paging.",
             code::FAILED if findings.is_some() => "The card failed Ready lint",
             _ => "Request failed",
         };

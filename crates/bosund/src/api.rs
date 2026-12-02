@@ -6,7 +6,7 @@ use bosun_api::rpc::{self, ErrorObject, Request, Response, code};
 use bosun_api::{
     AGENT_GROUP, API_VERSION, CommitScan, DaemonStatus, DriftedFile, Estimates, EventBody,
     FailedFile, HelloResult, IngestDrift, IngestStatus, LastPass, Method, ModelRow, PassReport,
-    Picodollars, ProviderModelRow, ReingestResult, RepoRef, RepoRow, Report, ReportParams,
+    Picodollars, ProviderModelRow, Reflect, ReingestResult, RepoRef, RepoRow, Report, ReportParams,
     Resources, SessionRow, TokenSums, TokensByModel, TokensByRepo, TokensBySession, TokensParams,
     TokensSummary, UnpricedModel, Wide, WorktreeView, method,
 };
@@ -137,7 +137,7 @@ pub(crate) fn pass_event(
     }
 }
 
-fn params<M: Method>(params: Value) -> Result<M::Params, ErrorObject> {
+pub(crate) fn params<M: Method>(params: Value) -> Result<M::Params, ErrorObject> {
     let params = if params.is_null() {
         Value::Object(serde_json::Map::new())
     } else {
@@ -581,14 +581,22 @@ async fn reflect_get(state: &State, p: Value) -> Result<Value, ErrorObject> {
     call::<method::ReflectGet, _, _>(p, |p| async move {
         let served = state.identity(&p.identity)?;
         let snapshot = served.repos.snapshot();
-        let (_, scope) = report_scope(served, &snapshot, &p)?;
-        bosun_heat::reflect(served.store.reader(), &served.name, scope, |key| {
-            served.repo(key)
-        })
-        .await
-        .map_err(failed)
+        reflect(served, &snapshot, &p).await
     })
     .await
+}
+
+pub(crate) async fn reflect(
+    served: &Served,
+    snapshot: &Snapshot,
+    p: &ReportParams,
+) -> Result<Reflect, ErrorObject> {
+    let (_, scope) = report_scope(served, snapshot, p)?;
+    bosun_heat::reflect(served.store.reader(), &served.name, scope, |key| {
+        snapshot.repo_ref(key)
+    })
+    .await
+    .map_err(failed)
 }
 
 /// The bills of one identity in the range, and their summary.
@@ -669,9 +677,13 @@ impl Served {
     /// The configured repository with store key `key`, or the key itself when the
     /// configuration no longer names it.
     pub(crate) fn repo(&self, key: &str) -> RepoRef {
-        self.repos
-            .snapshot()
-            .list
+        self.repos.snapshot().repo_ref(key)
+    }
+}
+
+impl Snapshot {
+    fn repo_ref(&self, key: &str) -> RepoRef {
+        self.list
             .iter()
             .find(|(_, repo)| repo.key == key)
             .map_or_else(

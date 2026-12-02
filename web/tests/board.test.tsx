@@ -2,7 +2,7 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
-import type { BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, TokensByModel } from "../src/wire";
+import type { BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, Reflect, TokensByModel } from "../src/wire";
 
 type Method = Exclude<keyof BoardRpc, "hello">;
 type RequestBody = {
@@ -1029,7 +1029,7 @@ const USAGE_STATUS: Overview = {
   ],
 };
 
-async function navigate(route: "board" | "usage") {
+async function navigate(route: "board" | "usage" | "run-analysis") {
   const link = find<HTMLAnchorElement>(`nav a[href="#${route}"]`);
   link.focus();
   link.click();
@@ -1163,4 +1163,128 @@ test("refuses usage results for a different identity", async () => {
   expect(alerts).toHaveLength(3);
   expect(Array.from(alerts).every((alert) => alert.textContent?.includes("different identity"))).toBe(true);
   expect(host.querySelector(".usage-chart, .usage-stats, .provider-limits")).toBeNull();
+});
+
+const RUN_REPORT: Reflect = {
+  identity: "alpha", from_ms: USAGE_NOW - DAY_MS, to_ms: USAGE_NOW, repo: null,
+  repositories: ["sample", "standby"],
+  groups: [
+    {
+      repo: { name: "sample", path: "/fixture/sample" }, provider: "claude", items: 2, attempts: 3,
+      timed_attempts: 2, wall_ms: 2350, parked_ms: 500, other_ms: 550,
+      steps: [
+        { step: "session", attempts: 2, total_ms: 1400, median_ms: 400, p90_ms: 1000 },
+        { step: "verdict", attempts: 2, total_ms: 400, median_ms: 100, p90_ms: 300 },
+      ],
+      session: { tools_ms: 200, model_ms: 1200, subagent_ms: 40, untimed_calls: 1 }, session_reason: null,
+      tokens: { eqv_per_attempt_median: 100 },
+      slowest: [
+        { item: "sample#1", attempt: 2, wall_ms: 1500, session_ms: 1000, verdict_ms: 300, eqv: 100 },
+        { item: "sample#2", attempt: 1, wall_ms: 850, session_ms: 400, verdict_ms: 100, eqv: 200 },
+      ],
+    },
+    {
+      repo: { name: "sample", path: "/fixture/sample" }, provider: "codex", items: 1, attempts: 1,
+      timed_attempts: 0, wall_ms: 0, parked_ms: 0, other_ms: 0, steps: [], slowest: [],
+      session: null, session_reason: "this provider's parser stores no tool figures", tokens: null,
+    },
+  ],
+};
+
+function lastReflectCall(from_ms: number, repo?: string) {
+  const index = calls.map((request) => request.body.method).lastIndexOf("reflect.get");
+  return call(index, "reflect.get", { identity: "alpha", from_ms, to_ms: USAGE_NOW, ...(repo ? { repo } : {}) });
+}
+
+async function openRunAnalysis() {
+  vi.spyOn(Date, "now").mockReturnValue(USAGE_NOW);
+  resizeBoard(false);
+  connect("alpha");
+  const board = call(0, "card.list", { identity: "alpha" });
+  await navigate("run-analysis");
+  expect(board.init.signal?.aborted).toBe(true);
+  expect(find(".board-layout").closest("[hidden]")).not.toBeNull();
+  return lastReflectCall(USAGE_NOW - DAY_MS);
+}
+
+test("shows reflected coverage, step percentiles and selectable attempt details", async () => {
+  const reflection = await openRunAnalysis();
+  expect(reflection.init).toMatchObject({ credentials: "omit", headers: { Authorization: `Bearer ${token}` } });
+  reflection.respond(RUN_REPORT);
+  await settle();
+
+  const groupRegion = find('[aria-label="Attempt groups table"]');
+  expect(groupRegion.tabIndex).toBe(0);
+  const rows = Array.from(groupRegion.querySelectorAll("tbody tr"));
+  const values = (row: Element) => Array.from(row.children, (cell) => cell.textContent?.trim());
+  expect(values(rows[0])).toEqual(["sample / claude", "2", "3", "2 / 3", "1", "2,350 ms"]);
+  expect(values(rows[1])).toEqual(["sample / codex", "1", "1", "0 / 1", "1", "Unavailable"]);
+  expect(rows[0].querySelector("meter")?.value).toBe(2350);
+  expect(find(".run-analysis").textContent).toContain("The Done count for this period is unavailable.");
+  const split = find('[aria-label="Attempt time split table"]');
+  expect(split.tabIndex).toBe(0);
+  expect(Array.from(split.querySelectorAll("tbody tr"), values)).toEqual([
+    ["session", "1,400 ms", "2", "400 ms", "1,000 ms"],
+    ["verdict", "400 ms", "2", "100 ms", "300 ms"],
+    ["Outside steps", "550 ms", "—"],
+  ]);
+  expect(find("#run-group-detail").textContent).toContain("Parked time outside wall time500 ms");
+  expect(find("#run-group-detail").textContent).toContain("Median eqv per attempt with stored messages100 eqv");
+
+  const slowest = find('[aria-label="Slowest attempts table"]');
+  expect(slowest.tabIndex).toBe(0);
+  expect(Array.from(slowest.querySelectorAll("tbody tr"), values)).toEqual([
+    ["sample#1", "2", "1,500 ms"], ["sample#2", "1", "850 ms"],
+  ]);
+  const attempt = find<HTMLButtonElement>('button[aria-label="sample#1, attempt 2"]');
+  attempt.focus();
+  expect(document.activeElement).toBe(attempt);
+  attempt.click();
+  expect(attempt.getAttribute("aria-expanded")).toBe("true");
+  expect(find("#run-attempt-heading").textContent).toBe("sample#1 · Attempt 2");
+  expect(find("#run-attempt-detail").textContent).toContain("Verdict time300 ms");
+  expect(find("#run-attempt-detail").textContent).toContain("Attempt eqv100 eqv");
+
+  button("sample / codex").click();
+  expect(button("sample / codex").getAttribute("aria-pressed")).toBe("true");
+  expect(find("#run-group-heading").textContent).toBe("sample / codex");
+  expect(find("#run-group-detail").textContent).toContain("No stored attempt timings in this group.");
+  expect(find("#run-group-detail").textContent).toContain("Unavailable · this provider's parser stores no tool figures");
+  expect(host.querySelector("#run-attempt-heading")).toBeNull();
+});
+
+test("clears run analysis and its selection on range or repository changes", async () => {
+  (await openRunAnalysis()).respond(RUN_REPORT);
+  await settle();
+  find<HTMLButtonElement>('button[aria-label="sample#1, attempt 2"]').click();
+  button("Refresh run analysis").click();
+  const first = lastReflectCall(USAGE_NOW - DAY_MS);
+  const [repo, range] = host.querySelectorAll<HTMLSelectElement>(".run-analysis select");
+  range.value = "7d";
+  range.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(first.init.signal?.aborted).toBe(true);
+  expect(host.querySelector("#run-group-detail")).toBeNull();
+  const week = lastReflectCall(USAGE_NOW - 7 * DAY_MS);
+
+  repo.value = "standby";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(week.init.signal?.aborted).toBe(true);
+  const current = lastReflectCall(USAGE_NOW - 7 * DAY_MS, "standby");
+  first.respond(RUN_REPORT);
+  week.respond({ ...RUN_REPORT, from_ms: USAGE_NOW - 7 * DAY_MS });
+  await settle();
+  expect(find('.run-analysis [role="status"]').textContent).toContain("Loading run analysis");
+  expect(host.querySelector("#run-group-detail")).toBeNull();
+
+  current.respond({ ...RUN_REPORT, from_ms: USAGE_NOW - 7 * DAY_MS });
+  await settle();
+  expect(find('.run-analysis [role="alert"]').textContent).toContain("different repository");
+  expect(host.querySelector("#run-group-detail")).toBeNull();
+  button("Refresh run analysis").click();
+  lastReflectCall(USAGE_NOW - 7 * DAY_MS, "standby").respond({
+    ...RUN_REPORT, repo: { name: "standby", path: "/fixture/standby" }, from_ms: USAGE_NOW - 7 * DAY_MS, groups: [],
+  });
+  await settle();
+  expect(find(".run-analysis").textContent).toContain("No attempts with a recorded run started in this range.");
+  expect(repo.value).toBe("standby");
 });

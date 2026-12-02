@@ -1,6 +1,7 @@
-//! The optional IPv4-loopback HTTP listener for the board and usage shell and its RPC subset.
+//! The optional IPv4-loopback HTTP listener for the dashboard and its RPC subset.
 
 mod assets;
+mod reflect;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -328,6 +329,7 @@ async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorOb
         method::Hello::NAME | method::CardList::NAME | method::CardShow::NAME => {
             api::dispatch(state, name, params).await
         }
+        method::ReflectGet::NAME => reflect::get(state, params).await,
         method::TokensByModel::NAME => {
             api::call::<method::TokensByModel, _, _>(params, |p| async move {
                 api::tokens_by_model(state, &p).await

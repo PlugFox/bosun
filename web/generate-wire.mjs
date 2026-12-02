@@ -12,9 +12,27 @@ const writeFields = {
   "card.move": ["identity", "card", "column"],
 };
 const methods = [
-  "hello", "card.list", "card.show", "tokens.by_model", "tokens.pace", "status.overview",
+  "hello", "card.list", "card.show", "tokens.by_model", "tokens.pace", "status.overview", "reflect.get",
   ...Object.keys(writeFields),
 ];
+// The web reflection uses the same fields as the local API, with a smaller response shape.
+const reflectFields = {
+  ReflectGroup: [
+    "repo", "provider", "items", "attempts", "timed_attempts", "wall_ms", "parked_ms", "other_ms",
+    "steps", "session", "session_reason", "tokens", "slowest",
+  ],
+  ReflectStep: ["step", "attempts", "total_ms", "median_ms", "p90_ms"],
+  ReflectSession: ["tools_ms", "model_ms", "subagent_ms", "untimed_calls"],
+  ReflectTokens: ["eqv_per_attempt_median"],
+};
+for (const [name, fields] of Object.entries(reflectFields)) {
+  const definition = schema.$defs[name];
+  definition.properties = Object.fromEntries(fields.map((field) => [field, definition.properties[field]]));
+  definition.required = definition.required.filter((field) => fields.includes(field));
+  delete definition.description;
+}
+schema.$defs.Reflect.properties.repositories = { type: "array", items: { type: "string" } };
+schema.$defs.Reflect.required.push("repositories");
 const properties = Object.fromEntries(
   methods.map((name) => {
     const { params, result } = schema["x-methods"][name];

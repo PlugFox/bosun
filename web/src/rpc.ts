@@ -2,6 +2,13 @@ import type { BoardRpc, LintFinding } from "./wire";
 
 export type WriteMethod = "card.new" | "card.edit" | "card.move";
 export type UsageMethod = "tokens.by_model" | "tokens.pace" | "status.overview";
+export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
+
+export function readSubject(method: ReadMethod | "hello") {
+  if (method === "reflect.get") return "run analysis";
+  if (method === "tokens.by_model" || method === "tokens.pace" || method === "status.overview") return "usage";
+  return "board";
+}
 
 export class RpcFailure extends Error {
   constructor(message: string, readonly unauthorized = false) {
@@ -68,8 +75,8 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
   params: BoardRpc[Method]["params"],
   signal: AbortSignal,
 ): Promise<BoardRpc[Method]["result"]> {
-  const usage = method === "tokens.by_model" || method === "tokens.pace" || method === "status.overview";
-  const failed = usage ? "Could not read usage from the daemon." : "Could not read from the board.";
+  const subject = readSubject(method);
+  const failed = subject === "board" ? "Could not read from the board." : `Could not read ${subject} from the daemon.`;
   const { id, response } = await rpc(token, method, params, signal, false);
   if (response.status === 401) {
     throw new RpcFailure("The web token was rejected. Enter a valid token and retry.", true);
@@ -87,13 +94,23 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
       throw new RpcFailure("The requested card could not be found.");
     }
     if (!reply.error && reply.result != null) {
-      if (usage && "identity" in params) {
+      if (subject !== "board" && "identity" in params) {
         const result = reply.result;
         const identity = "summary" in result ? result.summary.identity : "identity" in result ? result.identity : undefined;
-        if (identity !== params.identity) throw new RpcFailure("The daemon returned usage for a different identity.");
+        if (identity !== params.identity) throw new RpcFailure(`The daemon returned ${subject} for a different identity.`);
         if ("summary" in result && "from_ms" in params && "to_ms" in params
             && (result.summary.from_ms !== params.from_ms || result.summary.to_ms !== params.to_ms)) {
           throw new RpcFailure("The daemon returned usage for a different time range.");
+        }
+        if (method === "reflect.get") {
+          if (!("groups" in result) || !("from_ms" in params) || !("to_ms" in params)) throw new RpcFailure(failed);
+          if (result.from_ms !== params.from_ms || result.to_ms !== params.to_ms) {
+            throw new RpcFailure("The daemon returned run analysis for a different time range.");
+          }
+          const expectedRepo = "repo" in params ? params.repo : undefined;
+          if (expectedRepo ? result.repo?.name !== expectedRepo : result.repo !== null) {
+            throw new RpcFailure("The daemon returned run analysis for a different repository.");
+          }
         }
       }
       return reply.result;

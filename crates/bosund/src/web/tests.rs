@@ -1,5 +1,6 @@
 //! HTTP requests to temporary loopback listeners backed by synthetic stores.
 
+mod reflect;
 mod write;
 
 use bosun_config::SystemProbe;

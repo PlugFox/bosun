@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_night_web_reflect_unbounded"
+breaks = "Reflection reads bypass the web range cap"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::reflect::web_reflect_requires_bounded_range", "--exact"]
+
+[[mutant]]
+name = "mutant_night_web_reflect_nested_time"
+breaks = "Nested time is added to its outer step in the reflection time split"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::reflect::web_reflect_timing_matches_the_cli", "--exact"]

@@ -100,6 +100,24 @@ to Ready and displays any lint findings from the daemon.
 The browser opens a 30-minute session at `POST /session` before its first write. Each write
 uses the session cookie and the web bearer token, with the exact loopback origin and a JSON body.
 
+**Run analysis** uses the same `reflect.get` rollup as `bosun reflect`, scoped to the connected
+identity and optionally one configured repository. The dashboard uses a rolling 24-hour or
+7-day period ending at the browser's request time. The CLI defaults to 14 days ending at its
+current time. Pass the displayed UTC bounds to `bosun reflect --since ... --until ...` and match
+the repository filter to compare results. Both select attempts by start time, including the lower
+bound and excluding the upper bound. Attempts without a recorded run have no provider group.
+Attempts without a timing row appear in coverage but contribute no time samples. Timing and
+usage figures cover the recorded attempt, including any portion after the end of the range.
+
+Each provider group counts distinct items within that group. Items can appear under more than
+one provider after a retry, so the dashboard keeps the groups separate. Step percentiles are
+computed from per-attempt sums of each outermost step, including its repeated spans. Wall time
+excludes parked time. Session tool figures follow the CLI's provider and parser coverage.
+Select a group and a slowest attempt to see its recorded item ID and figures. Done throughput
+needs a count of completion transitions in the period, which this report does not provide.
+The authenticated web response accepts explicit ranges up to seven days and projects timing,
+coverage, and eqv fields without tool command details.
+
 #### Windows packaged smoke
 
 Build the Vite assets as above, then build the three executables and pass their paths explicitly.

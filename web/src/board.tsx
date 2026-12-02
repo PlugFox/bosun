@@ -2,7 +2,8 @@ import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount,
 import { createBoardRead, type ReadScope } from "./board-read";
 import { boardWrite, openBoardSession, WriteFailure, type WriteMethod } from "./rpc";
 import type {
-  AccountLimit, BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, TokensByModel, TokenSums,
+  AccountLimit, BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, ReflectAttempt, ReflectGroup,
+  TokensByModel, TokenSums,
 } from "./wire";
 
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
@@ -28,15 +29,20 @@ interface DetailVisit {
 export function BoardApp() {
   const [connection, setConnection] = createSignal<Connection>();
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
-  const usageRoute = () => window.location.hash === "#usage";
-  const [usage, setUsage] = createSignal(usageRoute());
-  const updateRoute = () => setUsage(usageRoute());
+  const dashboardRoute = () => {
+    if (window.location.hash === "#usage") return "usage";
+    if (window.location.hash === "#run-analysis") return "run-analysis";
+    return "board";
+  };
+  const [route, setRoute] = createSignal(dashboardRoute());
+  const updateRoute = () => setRoute(dashboardRoute());
+  const boardActive = () => route() === "board";
   window.addEventListener("hashchange", updateRoute);
   onCleanup(() => window.removeEventListener("hashchange", updateRoute));
 
   return (
     <main>
-      <h1>{usage() ? "Bosun usage" : "Bosun board"}</h1>
+      <h1>{boardActive() ? "Bosun board" : route() === "usage" ? "Bosun usage" : "Run analysis"}</h1>
       <Show when={connection()} keyed fallback={
         <ConnectionForm
           rejected={rejected()}
@@ -57,20 +63,24 @@ export function BoardApp() {
             setRejected({ identity: current.identity, message });
             disconnect();
           });
-          const [range, setRange] = createSignal<UsageRange>("24h");
+          const [range, setRange] = createSignal<AnalyticsRange>("24h");
           return (
             <>
               <nav class="dashboard-nav" aria-label="Dashboard">
-                <a href="#board" aria-current={usage() ? undefined : "page"}>Board</a>
-                <a href="#usage" aria-current={usage() ? "page" : undefined}>Usage</a>
+                <a href="#board" aria-current={boardActive() ? "page" : undefined}>Board</a>
+                <a href="#usage" aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
+                <a href="#run-analysis" aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
               </nav>
-              <div hidden={usage()}>
+              <div hidden={!boardActive()}>
                 <Board connection={current} disconnect={disconnect} rejectToken={rejectToken}
-                  active={() => !usage()} visible={() => visible() && !usage()} />
+                  active={boardActive} visible={() => visible() && boardActive()} />
               </div>
-              <Show when={usage()}>
+              <Show when={route() === "usage"}>
                 <Usage connection={current} disconnect={disconnect} rejectToken={rejectToken}
                   visible={visible} range={range()} setRange={setRange} />
+              </Show>
+              <Show when={route() === "run-analysis"}>
+                <RunAnalysis connection={current} disconnect={disconnect} rejectToken={rejectToken} visible={visible} />
               </Show>
             </>
           );
@@ -443,8 +453,8 @@ function ReadStatus(props: { updatedAt?: Date; error?: string; retry: () => void
   );
 }
 
-type UsageRange = "24h" | "7d";
-const RANGE_MS: Record<UsageRange, number> = { "24h": 86_400_000, "7d": 604_800_000 };
+type AnalyticsRange = "24h" | "7d";
+const RANGE_MS: Record<AnalyticsRange, number> = { "24h": 86_400_000, "7d": 604_800_000 };
 const number = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const utc = new Intl.DateTimeFormat("en", {
   dateStyle: "medium", timeStyle: "medium", timeZone: "UTC", hourCycle: "h23",
@@ -455,8 +465,8 @@ function Usage(props: {
   disconnect: () => void;
   rejectToken: ReadScope["rejectToken"];
   visible: ReadScope["visible"];
-  range: UsageRange;
-  setRange: (range: UsageRange) => void;
+  range: AnalyticsRange;
+  setRange: (range: AnalyticsRange) => void;
 }) {
   const { identity, token } = props.connection;
   const [revision, setRevision] = createSignal(0);
@@ -482,10 +492,7 @@ function Usage(props: {
       <div class="toolbar">
         <label>
           Transcript range
-          <select value={props.range} onChange={(event) => props.setRange(event.currentTarget.value as UsageRange)}>
-            <option value="24h">Last 24 hours</option>
-            <option value="7d">Last 7 days</option>
-          </select>
+          <AnalyticsRangeSelect range={props.range} setRange={props.setRange} />
         </label>
         <button type="button" onClick={() => setRevision((value) => value + 1)}>Refresh usage</button>
         <span class="identity">Identity <strong>{identity}</strong></span>
@@ -519,8 +526,221 @@ function Usage(props: {
   );
 }
 
-function UtcTime(props: { ms: number }) {
-  return <time datetime={new Date(props.ms).toISOString()}>{utc.format(props.ms)} UTC</time>;
+function AnalyticsRangeSelect(props: { range: AnalyticsRange; setRange: (range: AnalyticsRange) => void }) {
+  return (
+    <select value={props.range} onChange={(event) => props.setRange(event.currentTarget.value as AnalyticsRange)}>
+      <option value="24h">Last 24 hours</option>
+      <option value="7d">Last 7 days</option>
+    </select>
+  );
+}
+
+function RunAnalysis(props: {
+  connection: Connection;
+  disconnect: () => void;
+  rejectToken: ReadScope["rejectToken"];
+  visible: ReadScope["visible"];
+}) {
+  const { identity, token } = props.connection;
+  const [revision, setRevision] = createSignal(0);
+  const [range, setRange] = createSignal<AnalyticsRange>("24h");
+  const [repo, setRepo] = createSignal("");
+  const [repositories, setRepositories] = createSignal<string[]>([]);
+  const [selectedGroup, setSelectedGroup] = createSignal<string>();
+  const [selectedAttempt, setSelectedAttempt] = createSignal<string>();
+  const scope: ReadScope = { token, visible: props.visible, revision, rejectToken: props.rejectToken };
+  const report = createBoardRead(scope, "reflect.get", () => {
+    const duration = RANGE_MS[range()];
+    const repository = repo() || undefined;
+    return () => {
+      const to_ms = Date.now();
+      return { identity, repo: repository, from_ms: to_ms - duration, to_ms };
+    };
+  });
+  const groups = createMemo(() => report.data()?.groups ?? []);
+  const group = createMemo(() => groups().find((value) => groupKey(value) === selectedGroup()) ?? groups()[0]);
+  const wallMax = createMemo(() => groups().reduce((max, value) => Math.max(max, value.wall_ms), 1));
+
+  createEffect(() => {
+    const data = report.data();
+    if (data) setRepositories(data.repositories);
+  });
+
+  function selectGroup(key?: string) {
+    setSelectedGroup(key);
+    setSelectedAttempt(undefined);
+  }
+
+  return (
+    <div class="usage run-analysis">
+      <div class="toolbar">
+        <label>
+          Repository
+          <select value={repo()} onChange={(event) => batch(() => {
+            selectGroup();
+            setRepo(event.currentTarget.value);
+          })}>
+            <option value="">All repositories</option>
+            <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
+          </select>
+        </label>
+        <label>
+          Attempt start range
+          <AnalyticsRangeSelect range={range()} setRange={(value) => batch(() => {
+            selectGroup();
+            setRange(value);
+          })} />
+        </label>
+        <button type="button" onClick={() => setRevision((value) => value + 1)}>Refresh run analysis</button>
+        <span class="identity">Identity <strong>{identity}</strong></span>
+        <button type="button" onClick={props.disconnect}>Change connection</button>
+      </div>
+
+      <section class="usage-panel" aria-labelledby="run-attempts">
+        <h2 id="run-attempts">Attempts by repository and provider</h2>
+        <ReadStatus updatedAt={report.updatedAt()} error={report.error()} retry={report.retry} />
+        <Show when={report.data()} fallback={<Show when={!report.error()}><p role="status">Loading run analysis…</p></Show>}>
+          {(data) => (
+            <>
+              <p>Attempt starts from <UtcTime ms={data().from_ms} precise /> to <UtcTime ms={data().to_ms} precise /> (end exclusive).</p>
+              <p>Items attempted are distinct within each group. The Done count for this period is unavailable.</p>
+              <Show when={groups().length} fallback={<p>No attempts with a recorded run started in this range.</p>}>
+                <div class="usage-scroll" role="region" aria-label="Attempt groups table" tabIndex={0}>
+                  <table class="run-table">
+                    <caption>Coverage and wall time by group</caption>
+                    <thead><tr>
+                      <th scope="col">Repository / first provider</th><th scope="col">Items attempted</th>
+                      <th scope="col">Attempts</th><th scope="col">Timed attempts</th><th scope="col">Missing timing</th>
+                      <th scope="col">Wall time</th>
+                    </tr></thead>
+                    <tbody><For each={groups()}>{(entry) => (
+                      <tr>
+                        <th scope="row"><button type="button" aria-pressed={group() === entry} aria-controls="run-group-detail"
+                          onClick={() => batch(() => selectGroup(groupKey(entry)))}>{groupLabel(entry)}</button></th>
+                        <td>{number.format(entry.items)}</td><td>{number.format(entry.attempts)}</td>
+                        <td>{number.format(entry.timed_attempts)} / {number.format(entry.attempts)}</td>
+                        <td>{number.format(entry.attempts - entry.timed_attempts)}</td>
+                        <td><Show when={entry.timed_attempts} fallback="Unavailable">
+                          <WallBar ms={entry.wall_ms} max={wallMax()} />
+                        </Show></td>
+                      </tr>
+                    )}</For></tbody>
+                  </table>
+                </div>
+              </Show>
+            </>
+          )}
+        </Show>
+      </section>
+      <Show when={group()}>
+        {(entry) => <RunGroup group={entry()} selectedAttempt={selectedAttempt()} selectAttempt={setSelectedAttempt} />}
+      </Show>
+    </div>
+  );
+}
+
+function groupKey(group: ReflectGroup) {
+  return JSON.stringify([group.repo.path, group.provider]);
+}
+
+function groupLabel(group: ReflectGroup) {
+  return `${group.repo.name ?? group.repo.path} / ${group.provider}`;
+}
+
+function attemptKey(attempt: ReflectAttempt) {
+  return JSON.stringify([attempt.item, attempt.attempt]);
+}
+
+function wallTime(ms: number) {
+  return `${number.format(ms)} ms`;
+}
+
+function WallBar(props: { ms: number; max: number }) {
+  return <div class="wall-bar"><span>{wallTime(props.ms)}</span><meter min={0} max={props.max} value={props.ms} aria-hidden="true" /></div>;
+}
+
+function RunGroup(props: {
+  group: ReflectGroup;
+  selectedAttempt?: string;
+  selectAttempt: (key?: string) => void;
+}) {
+  const group = () => props.group;
+  const attempt = () => group().slowest.find((value) => attemptKey(value) === props.selectedAttempt);
+  const eqv = (value: number | null) => value === null ? "Unavailable" : `${number.format(value)} eqv`;
+  return (
+    <section id="run-group-detail" class="usage-panel" aria-labelledby="run-group-heading">
+      <h2 id="run-group-heading">{groupLabel(group())}</h2>
+      <dl class="usage-stats">
+        <div><dt>Wall time in timed attempts</dt><dd>{group().timed_attempts ? wallTime(group().wall_ms) : "Unavailable"}</dd></div>
+        <div><dt>Parked time outside wall time</dt><dd>{group().timed_attempts ? wallTime(group().parked_ms) : "Unavailable"}</dd></div>
+        <div><dt>Median eqv per attempt with stored messages</dt><dd>{eqv(group().tokens?.eqv_per_attempt_median ?? null)}</dd></div>
+      </dl>
+      <Show when={group().timed_attempts} fallback={<p>No stored attempt timings in this group.</p>}>
+        <div class="usage-scroll" role="region" aria-label="Attempt time split table" tabIndex={0}>
+          <table>
+            <caption>Wall time split by outermost step</caption>
+            <thead><tr>
+              <th scope="col">Step</th><th scope="col">Total</th><th scope="col">Timed samples</th>
+              <th scope="col">Median per sample</th><th scope="col">P90 per sample</th>
+            </tr></thead>
+            <tbody>
+              <For each={group().steps}>{(step) => (
+                <tr><th scope="row">{step.step}</th><td>{wallTime(step.total_ms)}</td><td>{number.format(step.attempts)}</td>
+                  <td>{wallTime(step.median_ms)}</td><td>{wallTime(step.p90_ms)}</td></tr>
+              )}</For>
+              <tr><th scope="row">Outside steps</th><td>{wallTime(group().other_ms)}</td><td colSpan={3}>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Each step sample totals its spans within one attempt. The median is the lower middle sample and p90 uses nearest rank.</p>
+        <div class="usage-scroll" role="region" aria-label="Slowest attempts table" tabIndex={0}>
+          <table class="run-table">
+            <caption>Slowest timed attempts</caption>
+            <thead><tr><th scope="col">Item</th><th scope="col">Attempt</th><th scope="col">Wall time</th></tr></thead>
+            <tbody><For each={group().slowest}>{(entry) => (
+              <tr>
+                <th scope="row"><button type="button" aria-label={`${entry.item}, attempt ${entry.attempt}`}
+                  aria-expanded={attempt() === entry} aria-controls="run-attempt-detail"
+                  onClick={() => props.selectAttempt(attempt() === entry ? undefined : attemptKey(entry))}>{entry.item}</button></th>
+                <td>{entry.attempt}</td><td><WallBar ms={entry.wall_ms} max={Math.max(1, group().slowest[0].wall_ms)} /></td>
+              </tr>
+            )}</For></tbody>
+          </table>
+        </div>
+        <section id="run-attempt-detail" hidden={!attempt()} aria-labelledby="run-attempt-heading">
+          <Show when={attempt()}>{(entry) => (
+            <>
+              <h3 id="run-attempt-heading">{entry().item} · Attempt {entry().attempt}</h3>
+              <dl class="usage-stats">
+                <div><dt>Wall time</dt><dd>{wallTime(entry().wall_ms)}</dd></div>
+                <div><dt>Session time</dt><dd>{wallTime(entry().session_ms)}</dd></div>
+                <div><dt>Verdict time</dt><dd>{wallTime(entry().verdict_ms)}</dd></div>
+                <div><dt>Attempt eqv</dt><dd>{eqv(entry().eqv ?? null)}</dd></div>
+              </dl>
+            </>
+          )}</Show>
+        </section>
+      </Show>
+      <h3>Session tool figures</h3>
+      <Show when={group().session} fallback={<p>Unavailable{group().session_reason ? ` · ${group().session_reason}` : ""}</p>}>
+        {(session) => (
+          <>
+            <dl class="usage-stats">
+              <div><dt>Tool time</dt><dd>{wallTime(session().tools_ms)}</dd></div>
+              <div><dt>Model time</dt><dd>{wallTime(session().model_ms)}</dd></div>
+              <div><dt>Subagent time (may overlap)</dt><dd>{wallTime(session().subagent_ms)}</dd></div>
+              <div><dt>Calls missing result time</dt><dd>{number.format(session().untimed_calls)}</dd></div>
+            </dl>
+          </>
+        )}
+      </Show>
+    </section>
+  );
+}
+
+function UtcTime(props: { ms: number; precise?: boolean }) {
+  const iso = () => new Date(props.ms).toISOString();
+  return <time datetime={iso()}>{props.precise ? iso() : `${utc.format(props.ms)} UTC`}</time>;
 }
 
 function UsageBreakdown(props: { data: TokensByModel; providers: string[] }) {

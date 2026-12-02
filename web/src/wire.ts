@@ -67,6 +67,10 @@ export interface BoardRpc {
     params: IdentityParams;
     result: Overview;
   };
+  "reflect.get": {
+    params: ReportParams;
+    result: Reflect;
+  };
   "card.new": {
     params: {
       identity: string;
@@ -825,6 +829,149 @@ export interface SessionSlots {
    * `identity.<name>.sessions`, as the identity's loops last reported it.
    */
   limit: number;
+}
+/**
+ * Params of `report.exact`: an identity, a half-open time range and an optional repository.
+ */
+export interface ReportParams {
+  /**
+   * Messages at or after this time. The previous period of the per-commit trend is the
+   * range of the same length that ends here.
+   */
+  from_ms: number;
+  identity: string;
+  /**
+   * A repository's name in the configuration: the sections of the range and repository
+   * scope count its messages and commits only.
+   */
+  repo?: string | null;
+  /**
+   * Messages before this time. Must be after `from_ms`.
+   */
+  to_ms: number;
+}
+/**
+ * Result of `reflect.get` ([`crate::ReportParams`]). Attempts are selected by start time.
+ */
+export interface Reflect {
+  from_ms: number;
+  /**
+   * By repository path key, then provider.
+   */
+  groups: ReflectGroup[];
+  identity: string;
+  /**
+   * The repository asked for; `null` for every repository of the identity.
+   */
+  repo?: RepoRef | null;
+  to_ms: number;
+  repositories: string[];
+}
+export interface ReflectGroup {
+  repo: RepoRef;
+  provider: string;
+  /**
+   * Distinct items with an attempt in this group.
+   */
+  items: number;
+  attempts: number;
+  /**
+   * Attempts with a stored timing row.
+   */
+  timed_attempts: number;
+  /**
+   * Total time of the timed attempts, less their outermost parked time.
+   */
+  wall_ms: number;
+  parked_ms: number;
+  /**
+   * Wall time outside every outermost step.
+   */
+  other_ms: number;
+  /**
+   * Descending by total time, then by step name and nesting.
+   */
+  steps: ReflectStep[];
+  /**
+   * `null` when the group's tool figures are unavailable.
+   */
+  session?: ReflectSession | null;
+  /**
+   * Why the group's tool figures are unavailable, if they are.
+   */
+  session_reason?: string | null;
+  /**
+   * `null` when none of the group's run sessions has a stored message.
+   */
+  tokens?: ReflectTokens | null;
+  /**
+   * Up to five timed attempts, longest wall time first, then by item and attempt.
+   */
+  slowest: ReflectAttempt[];
+}
+/**
+ * A repository as configured.
+ */
+export interface RepoRef {
+  /**
+   * Its name in the configuration; `null` when the store knows a root the configuration no
+   * longer names.
+   */
+  name?: string | null;
+  /**
+   * Its root as configured, or the store's key of it when the configuration no longer
+   * names it.
+   */
+  path: string;
+}
+export interface ReflectStep {
+  step: string;
+  attempts: number;
+  total_ms: number;
+  median_ms: number;
+  p90_ms: number;
+}
+export interface ReflectSession {
+  /**
+   * The union of tool call intervals per run session, bounded by `session_ms`.
+   */
+  tools_ms: number;
+  /**
+   * Session time outside the tool call intervals counted in `tools_ms`.
+   */
+  model_ms: number;
+  /**
+   * The union of subagent run intervals per session, measured separately from `tools_ms`
+   * and bounded by `session_ms`. It can overlap other calls.
+   */
+  subagent_ms: number;
+  /**
+   * Calls whose result time is missing.
+   */
+  untimed_calls: number;
+}
+export interface ReflectTokens {
+  /**
+   * The lower median over attempts with stored messages.
+   */
+  eqv_per_attempt_median: number;
+}
+/**
+ * One timed attempt among the group's slowest.
+ */
+export interface ReflectAttempt {
+  attempt: number;
+  /**
+   * `null` when none of this attempt's run sessions has a stored message.
+   */
+  eqv?: number | null;
+  item: string;
+  session_ms: number;
+  verdict_ms: number;
+  /**
+   * Its total time less outermost parked time.
+   */
+  wall_ms: number;
 }
 /**
  * Result of `card.new` and `card.move`.

@@ -1,5 +1,5 @@
 import { batch, createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
-import { boardRpc, RpcFailure, type UsageMethod } from "./rpc";
+import { boardRpc, readSubject, RpcFailure, type ReadMethod } from "./rpc";
 import type { BoardRpc } from "./wire";
 
 const REFRESH_MS = 30_000;
@@ -14,12 +14,12 @@ export interface ReadScope {
   rejectToken: (message: string) => void;
 }
 
-export function createBoardRead<Method extends "card.list" | "card.show" | UsageMethod>(
+export function createBoardRead<Method extends ReadMethod>(
   scope: ReadScope,
   method: Method,
   params: Accessor<BoardRpc[Method]["params"] | (() => BoardRpc[Method]["params"])>,
 ) {
-  const subject = method.startsWith("card.") ? "board" : "usage";
+  const subject = readSubject(method);
   const [snapshot, setSnapshot] = createSignal<{
     result: BoardRpc[Method]["result"];
     updatedAt: Date;
@@ -89,7 +89,7 @@ export function createBoardRead<Method extends "card.list" | "card.show" | Usage
           scope.rejectToken(failure.message);
           return;
         }
-        failed(failure instanceof RpcFailure ? failure.message : `Could not read ${subject === "board" ? "from the board" : "usage from the daemon"}.`);
+        failed(failure instanceof RpcFailure ? failure.message : `Could not read ${subject === "board" ? "from the board" : `${subject} from the daemon`}.`);
       }
     }
 

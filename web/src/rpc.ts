@@ -1,6 +1,7 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
 export type WriteMethod = "card.new" | "card.edit" | "card.move";
+export type UsageMethod = "tokens.by_model" | "tokens.pace" | "status.overview";
 
 export class RpcFailure extends Error {
   constructor(message: string, readonly unauthorized = false) {
@@ -67,12 +68,14 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
   params: BoardRpc[Method]["params"],
   signal: AbortSignal,
 ): Promise<BoardRpc[Method]["result"]> {
+  const usage = method === "tokens.by_model" || method === "tokens.pace" || method === "status.overview";
+  const failed = usage ? "Could not read usage from the daemon." : "Could not read from the board.";
   const { id, response } = await rpc(token, method, params, signal, false);
   if (response.status === 401) {
     throw new RpcFailure("The web token was rejected. Enter a valid token and retry.", true);
   }
   if (!response.ok) {
-    throw new RpcFailure("Could not read from the board.");
+    throw new RpcFailure(failed);
   }
 
   const reply: RpcReply<Method> = await response.json();
@@ -84,10 +87,19 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
       throw new RpcFailure("The requested card could not be found.");
     }
     if (!reply.error && reply.result != null) {
+      if (usage && "identity" in params) {
+        const result = reply.result;
+        const identity = "summary" in result ? result.summary.identity : "identity" in result ? result.identity : undefined;
+        if (identity !== params.identity) throw new RpcFailure("The daemon returned usage for a different identity.");
+        if ("summary" in result && "from_ms" in params && "to_ms" in params
+            && (result.summary.from_ms !== params.from_ms || result.summary.to_ms !== params.to_ms)) {
+          throw new RpcFailure("The daemon returned usage for a different time range.");
+        }
+      }
       return reply.result;
     }
   }
-  throw new RpcFailure("Could not read from the board.");
+  throw new RpcFailure(failed);
 }
 
 export async function boardWrite<Method extends WriteMethod>(

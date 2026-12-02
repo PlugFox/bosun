@@ -1021,11 +1021,26 @@ pub struct TokensByRepo {
     pub rows: Vec<RepoRow>,
 }
 
+/// Local transcript usage for one model of one provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderModelRow {
+    pub provider: String,
+    pub model: String,
+    pub sums: TokenSums,
+}
+
 /// Result of `tokens.by_model`. Rows are sorted by model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TokensByModel {
     pub summary: TokensSummary,
     pub rows: Vec<ModelRow>,
+    /// A second breakdown of the same messages, sorted by provider, then model.
+    /// Absent on daemons that only provide the model totals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_rows: Option<Vec<ProviderModelRow>>,
+    /// The identity's configured transcript ingests, including providers without a row in the range.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transcript_providers: Vec<String>,
 }
 
 fn add_method<M: Method>(generator: &mut SchemaGenerator, methods: &mut Map<String, Value>) {

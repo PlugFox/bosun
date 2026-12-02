@@ -6,9 +6,9 @@ use bosun_api::rpc::{self, ErrorObject, Request, Response, code};
 use bosun_api::{
     AGENT_GROUP, API_VERSION, CommitScan, DaemonStatus, DriftedFile, Estimates, EventBody,
     FailedFile, HelloResult, IngestDrift, IngestStatus, LastPass, Method, ModelRow, PassReport,
-    Picodollars, ReingestResult, RepoRef, RepoRow, Report, ReportParams, Resources, SessionRow,
-    TokenSums, TokensByModel, TokensByRepo, TokensBySession, TokensParams, TokensSummary,
-    UnpricedModel, Wide, WorktreeView, method,
+    Picodollars, ProviderModelRow, ReingestResult, RepoRef, RepoRow, Report, ReportParams,
+    Resources, SessionRow, TokenSums, TokensByModel, TokensByRepo, TokensBySession, TokensParams,
+    TokensSummary, UnpricedModel, Wide, WorktreeView, method,
 };
 use bosun_core::{Cost, PriceTable};
 use bosun_store::{Bill, By, Group};
@@ -223,20 +223,10 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             .await
         }
         method::TokensByModel::NAME => {
-            call::<method::TokensByModel, _, _>(p, |p| async move {
-                let (summary, bills) = tokens(state, &p, By::Model).await?;
-                let rows = bills
-                    .into_iter()
-                    .filter_map(|(group, bill)| match group {
-                        Group::Model(model) => Some(ModelRow {
-                            model,
-                            sums: sums(&bill),
-                        }),
-                        _ => None,
-                    })
-                    .collect();
-                Ok(TokensByModel { summary, rows })
-            })
+            call::<method::TokensByModel, _, _>(
+                p,
+                |p| async move { tokens_by_model(state, &p).await },
+            )
             .await
         }
         method::ReportExact::NAME => {
@@ -270,6 +260,48 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             format!("no method {name}"),
         )),
     }
+}
+
+pub(crate) async fn tokens_by_model(
+    state: &State,
+    p: &TokensParams,
+) -> Result<TokensByModel, ErrorObject> {
+    let served = state.identity(&p.identity)?;
+    let (table, bills) = served
+        .store
+        .reader()
+        .model_bills(p.from_ms.unwrap_or(i64::MIN), p.to_ms.unwrap_or(i64::MAX))
+        .await
+        .map_err(failed)?;
+    let model_bills = bills
+        .iter()
+        .filter_map(|(group, bill)| matches!(group, Group::Model(_)).then_some(bill));
+    let summary = summary(served, p, &table, model_bills);
+    let mut rows = Vec::new();
+    let mut provider_rows = Vec::new();
+    for (group, bill) in bills {
+        match group {
+            Group::Model(model) => rows.push(ModelRow {
+                model,
+                sums: sums(&bill),
+            }),
+            Group::ProviderModel { provider, model } => provider_rows.push(ProviderModelRow {
+                provider,
+                model,
+                sums: sums(&bill),
+            }),
+            _ => (),
+        }
+    }
+    Ok(TokensByModel {
+        summary,
+        rows,
+        provider_rows: Some(provider_rows),
+        transcript_providers: served
+            .ingests()
+            .map(|(provider, _)| provider.to_owned())
+            .collect(),
+    })
 }
 
 async fn tokens_by_repo(state: &State, p: &TokensParams) -> Result<TokensByRepo, ErrorObject> {
@@ -576,19 +608,19 @@ async fn tokens(
         )
         .await
         .map_err(failed)?;
-    Ok((summary(served, p, &table, &bills), bills))
+    Ok((summary(served, p, &table, bills.values()), bills))
 }
 
-fn summary(
+fn summary<'a>(
     served: &Served,
     p: &TokensParams,
     table: &PriceTable,
-    bills: &BTreeMap<Group, Bill>,
+    bills: impl Iterator<Item = &'a Bill>,
 ) -> TokensSummary {
     let mut total = TokenSums::default();
     let mut cost = Cost::ZERO;
     let mut unpriced: BTreeMap<&str, u64> = BTreeMap::new();
-    for bill in bills.values() {
+    for bill in bills {
         total.messages += bill.messages;
         total.input += bill.tokens.input;
         total.cache_write_5m += bill.tokens.cache_write_5m;

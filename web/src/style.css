@@ -79,6 +79,147 @@ a {
   color: var(--accent);
 }
 
+.dashboard-nav {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.dashboard-nav a {
+  padding: 0.5rem 0.85rem;
+  border-radius: 0.45rem;
+}
+
+.dashboard-nav a[aria-current="page"] {
+  background: var(--selected);
+  font-weight: 650;
+}
+
+.usage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.usage .toolbar {
+  margin: 0;
+}
+
+.usage-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: clamp(0.75rem, 2vw, 1.25rem);
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--surface);
+}
+
+.usage-panel h2 {
+  font-size: 1.25rem;
+}
+
+.usage-chart {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+}
+
+.usage-chart ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.usage-chart li {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(2rem, 3fr) minmax(0, 1fr);
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.usage-chart meter {
+  width: 100%;
+  height: 1.15rem;
+}
+
+.usage-chart li > :last-child {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-scroll {
+  overflow: auto;
+}
+
+.usage-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-scroll caption {
+  text-align: start;
+  font-weight: 650;
+  padding: 0.5rem 0;
+}
+
+.usage-scroll th, .usage-scroll td {
+  padding: 0.45rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  overflow-wrap: normal;
+}
+
+.usage-scroll tbody td {
+  white-space: nowrap;
+}
+
+.usage-scroll td[colspan] {
+  white-space: normal;
+}
+
+.usage-scroll tfoot {
+  font-weight: 650;
+}
+
+.usage-stats, .provider-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.usage-stats > div, .provider-limits > section {
+  background: var(--background);
+  border-radius: 0.45rem;
+  padding: 0.75rem;
+}
+
+.usage-stats dd {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 650;
+}
+
+.usage-panel summary {
+  cursor: pointer;
+  padding: 0.5rem 0;
+}
+
+@media (max-width: 36rem) {
+  .usage-chart li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .usage-chart li > :first-child {
+    grid-column: 1 / -1;
+  }
+}
+
 .connection, .preview {
   box-sizing: border-box;
   border: 1px solid var(--border);

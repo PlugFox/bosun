@@ -253,10 +253,38 @@ impl Reader {
                 .or_default()
                 .add(&table, &row.model, row.ts_ms, tokens);
         }
-        let bills = groups
-            .into_iter()
-            .map(|(group, fold)| (group, fold.finish(&table)))
-            .collect();
+        let bills = finish_bills(groups, &table);
+        Ok((table, bills))
+    }
+
+    /// The model and provider/model bills of the same half-open range and price snapshot.
+    /// Each message contributes to one bill in each breakdown.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn model_bills(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<(PriceTable, BTreeMap<Group, Bill>), Error> {
+        let (table, rows) = self.usage(from_ms, to_ms).await?;
+        let mut groups = BTreeMap::<Group, Fold>::new();
+        for row in rows {
+            let cost = table.cost(&row.model, row.ts_ms, &row.tokens);
+            groups
+                .entry(Group::Model(row.model.clone()))
+                .or_default()
+                .add_priced(row.tokens, &cost);
+            groups
+                .entry(Group::ProviderModel {
+                    provider: row.provider,
+                    model: row.model,
+                })
+                .or_default()
+                .add_priced(row.tokens, &cost);
+        }
+        let bills = finish_bills(groups, &table);
         Ok((table, bills))
     }
 }
@@ -284,6 +312,15 @@ pub enum Group {
     Repo(Option<String>),
     /// The model id as transcripts name it.
     Model(String),
+    /// The message's provider and the model id as the transcript names it.
+    ProviderModel { provider: String, model: String },
+}
+
+fn finish_bills(groups: BTreeMap<Group, Fold>, table: &PriceTable) -> BTreeMap<Group, Bill> {
+    groups
+        .into_iter()
+        .map(|(group, fold)| (group, fold.finish(table)))
+        .collect()
 }
 
 /// The sums of one bill as its messages are added.
@@ -297,15 +334,19 @@ struct Fold {
 
 impl Fold {
     fn add(&mut self, table: &PriceTable, model: &str, ts_ms: i64, t: Tokens) {
+        self.add_priced(t, &table.cost(model, ts_ms, &t));
+    }
+
+    fn add_priced(&mut self, t: Tokens, cost: &Result<Cost, bosun_core::UnknownModel>) {
         self.messages += 1;
         self.tokens.input += t.input;
         self.tokens.cache_write_5m += t.cache_write_5m;
         self.tokens.cache_write_1h += t.cache_write_1h;
         self.tokens.cache_read += t.cache_read;
         self.tokens.output += t.output;
-        match table.cost(model, ts_ms, &t) {
-            Ok(c) => self.cost = self.cost + c,
-            Err(unknown) => *self.unpriced.entry(unknown.model).or_insert(0) += 1,
+        match cost {
+            Ok(c) => self.cost = self.cost + *c,
+            Err(unknown) => *self.unpriced.entry(unknown.model.clone()).or_insert(0) += 1,
         }
     }
 

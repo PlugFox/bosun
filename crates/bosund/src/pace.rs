@@ -37,7 +37,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
     }
 }
 
-async fn pace(state: &State, served: &Served, now: i64) -> Result<Pace, ErrorObject> {
+pub(crate) async fn pace(state: &State, served: &Served, now: i64) -> Result<Pace, ErrorObject> {
     let reader = served.store.reader();
     let day_start = bosun_proc::last_local_midnight(now);
     let reset = bosun_proc::next_local_midnight(now);

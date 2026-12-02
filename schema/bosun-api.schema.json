@@ -5225,7 +5225,7 @@
           "type": "integer"
         },
         "buckets": {
-          "description": "Eqv per bucket, oldest first; the last bucket ends at `now_ms`.",
+          "description": "Eqv per half-open bucket, oldest first; the last bucket includes `now_ms`.",
           "items": {
             "format": "double",
             "type": "number"
@@ -5759,6 +5759,26 @@
         "last_seen_ms",
         "seen_count",
         "evidence"
+      ],
+      "type": "object"
+    },
+    "ProviderModelRow": {
+      "description": "Local transcript usage for one model of one provider.",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "sums": {
+          "$ref": "#/$defs/TokenSums"
+        }
+      },
+      "required": [
+        "provider",
+        "model",
+        "sums"
       ],
       "type": "object"
     },
@@ -7902,6 +7922,16 @@
     "TokensByModel": {
       "description": "Result of `tokens.by_model`. Rows are sorted by model.",
       "properties": {
+        "provider_rows": {
+          "description": "A second breakdown of the same messages, sorted by provider, then model.\nAbsent on daemons that only provide the model totals.",
+          "items": {
+            "$ref": "#/$defs/ProviderModelRow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "rows": {
           "items": {
             "$ref": "#/$defs/ModelRow"
@@ -7910,6 +7940,13 @@
         },
         "summary": {
           "$ref": "#/$defs/TokensSummary"
+        },
+        "transcript_providers": {
+          "description": "The identity's configured transcript ingests, including providers without a row in the range.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [

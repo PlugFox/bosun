@@ -1,4 +1,4 @@
-//! The optional IPv4-loopback HTTP listener for the board shell and its RPC subset.
+//! The optional IPv4-loopback HTTP listener for the board and usage shell and its RPC subset.
 
 mod assets;
 #[cfg(test)]
@@ -302,15 +302,13 @@ impl Access {
         } else if !read_origin {
             return refused(StatusCode::FORBIDDEN);
         // Mutant (`mutant_board_web_no_method_allowlist`): the full dispatcher is reachable.
+        // Mutant (`mutant_night_web_usage_allow_unknown`): reads outside the allowlist are reachable.
         } else if bosun_mutant::mutant!("mutant_board_web_no_method_allowlist")
-            || matches!(
-                request.method.as_str(),
-                method::Hello::NAME | method::CardList::NAME | method::CardShow::NAME
-            )
+            || bosun_mutant::mutant!("mutant_night_web_usage_allow_unknown")
         {
             api::dispatch(state, &request.method, request.params).await
         } else {
-            Err(ErrorObject::new(code::METHOD_NOT_FOUND, ""))
+            read(state, &request.method, request.params).await
         };
         match request.id {
             Some(id) => rpc_reply(
@@ -322,6 +320,38 @@ impl Access {
             ),
             None => reply(StatusCode::NO_CONTENT, "text/plain", Bytes::new()),
         }
+    }
+}
+
+async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorObject> {
+    match name {
+        method::Hello::NAME | method::CardList::NAME | method::CardShow::NAME => {
+            api::dispatch(state, name, params).await
+        }
+        method::TokensByModel::NAME => {
+            api::call::<method::TokensByModel, _, _>(params, |p| async move {
+                api::tokens_by_model(state, &p).await
+            })
+            .await
+        }
+        method::TokensPace::NAME => {
+            api::call::<method::TokensPace, _, _>(params, |p| async move {
+                crate::pace::pace(
+                    state,
+                    state.identity(&p.identity)?,
+                    crate::overview::now_ms(),
+                )
+                .await
+            })
+            .await
+        }
+        method::StatusOverview::NAME => {
+            api::call::<method::StatusOverview, _, _>(params, |p| async move {
+                crate::overview::overview(state, state.identity(&p.identity)?).await
+            })
+            .await
+        }
+        _ => Err(ErrorObject::new(code::METHOD_NOT_FOUND, "")),
     }
 }
 

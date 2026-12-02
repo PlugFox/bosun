@@ -1,7 +1,8 @@
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
-import type { BoardRpc, CardDetail, CardListRow, LintFinding } from "../src/wire";
+import type { UsageMethod } from "../src/rpc";
+import type { BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, TokensByModel } from "../src/wire";
 
 type Method = Exclude<keyof BoardRpc, "hello">;
 type RequestBody = {
@@ -71,6 +72,7 @@ beforeEach(() => {
 afterEach(() => {
   unmount();
   host.remove();
+  window.history.replaceState(null, "", window.location.pathname);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -969,4 +971,196 @@ test("ends the connection and cancels other retries when a current read is unaut
   expect(host.querySelector(".columns, .preview, time")).toBeNull();
   await vi.advanceTimersByTimeAsync(120_000);
   expect(calls).toHaveLength(3);
+});
+
+const USAGE_NOW = Date.UTC(2026, 0, 10, 12, 0, 0);
+const DAY_MS = 86_400_000;
+const USAGE: TokensByModel = {
+  summary: {
+    identity: "alpha", from_ms: USAGE_NOW - DAY_MS, to_ms: USAGE_NOW,
+    reference_model: "sample-ref", unpriced: [{ model: "sample-fast", messages: 1 }],
+    total: {
+      messages: 5, input: 140, output: 44, cache_read: 115, cache_write_5m: 11, cache_write_1h: 9,
+      eqv: 273.75, cost: "273750", unpriced_messages: 1,
+    },
+  },
+  rows: [],
+  provider_rows: [
+    { provider: "claude", model: "sample-ref", sums: {
+      messages: 2, input: 100, output: 24, cache_read: 75, cache_write_5m: 11, cache_write_1h: 9,
+      eqv: 206.25, cost: "206250", unpriced_messages: 0,
+    } },
+    { provider: "codex", model: "sample-fast", sums: {
+      messages: 3, input: 40, output: 20, cache_read: 40, cache_write_5m: 0, cache_write_1h: 0,
+      eqv: 67.5, cost: "67500", unpriced_messages: 1,
+    } },
+  ],
+  transcript_providers: ["claude", "codex", "agy"],
+};
+USAGE.rows = USAGE.provider_rows!.map(({ model, sums }) => ({ model, sums }))
+  .sort((a, b) => a.model.localeCompare(b.model));
+
+const USAGE_PACE: Pace = {
+  identity: "alpha", now_ms: USAGE_NOW, reference_model: "sample-ref", bucket_ms: 60_000,
+  day_start_ms: USAGE_NOW - DAY_MS / 2, reset_ms: USAGE_NOW + DAY_MS / 2,
+  today_eqv: 220.25, run_start_ms: USAGE_NOW - DAY_MS, run_eqv: 273.75,
+  buckets: [50, 1, 2, 3, 4, 5],
+  reference: {
+    type: "configured", daily_eqv: "1000", reserve_eqv: "100", cap_eqv: "900", eqv_per_minute: 0.94,
+  },
+};
+
+const USAGE_STATUS: Overview = {
+  identity: "alpha", daemon_version: "synthetic", started_ms: USAGE_NOW - DAY_MS, now_ms: USAGE_NOW,
+  killed: false, paused: false, repos: [], events: { epoch: "synthetic", head: 0, subscribers: 0 },
+  accounts: [
+    { provider: "claude", windows: [
+      { kind: "five_hour", source: "reported", start_ms: USAGE_NOW - 300_000, reset_ms: USAGE_NOW + 60_000 },
+    ] },
+    { provider: "codex", reserve: {
+      share_pct: 10, used_eqv: "0", limit_eqv: "0", held: false,
+      reported: { window_minutes: 300, used_pct: 42.5, limit_pct: 90, observed_ms: USAGE_NOW - 1000 },
+    } },
+    { provider: "agy", reserve: { share_pct: 10, used_eqv: "0", limit_eqv: "0", held: false } },
+    { provider: "expired-provider", reserve: {
+      share_pct: 5, used_eqv: "0", limit_eqv: "0", held: false,
+      reported: { window_minutes: 300, used_pct: 98, limit_pct: 95, observed_ms: USAGE_NOW - 2000, reset_ms: USAGE_NOW },
+    } },
+  ],
+};
+
+async function navigate(route: "board" | "usage") {
+  const link = find<HTMLAnchorElement>(`nav a[href="#${route}"]`);
+  link.focus();
+  link.click();
+  await vi.waitFor(() => expect(link.getAttribute("aria-current")).toBe("page"));
+}
+
+function lastUsageCall<Name extends UsageMethod>(method: Name, params: BoardRpc[Name]["params"]) {
+  const index = calls.map((request) => request.body.method).lastIndexOf(method);
+  return call(index, method, params);
+}
+
+async function openUsage() {
+  vi.spyOn(Date, "now").mockReturnValue(USAGE_NOW);
+  resizeBoard(false);
+  connect("alpha");
+  const board = call(0, "card.list", { identity: "alpha" });
+  await navigate("usage");
+  expect(board.init.signal?.aborted).toBe(true);
+  expect(find(".board-layout").closest("[hidden]")).not.toBeNull();
+  return {
+    usage: lastUsageCall("tokens.by_model", { identity: "alpha", from_ms: USAGE_NOW - DAY_MS, to_ms: USAGE_NOW }),
+    pace: lastUsageCall("tokens.pace", { identity: "alpha" }),
+    status: lastUsageCall("status.overview", { identity: "alpha" }),
+  };
+}
+
+async function showUsageFixture() {
+  const requests = await openUsage();
+  requests.usage.respond(USAGE);
+  requests.pace.respond(USAGE_PACE);
+  requests.status.respond(USAGE_STATUS);
+  await settle();
+}
+
+test("shows the typed usage totals in the chart and accessible tables", async () => {
+  await showUsageFixture();
+  const chart = find(".usage-chart");
+  expect(chart.textContent).toContain("Total 273.75 eqv");
+  const bars = Array.from(chart.querySelectorAll("meter"));
+  expect(bars.map((bar) => [bar.getAttribute("aria-label"), bar.value, bar.max, bar.getAttribute("aria-valuetext")])).toEqual([
+    ["claude / sample-ref, weighted usage", 206.25, 206.25, "206.25 eqv"],
+    ["codex / sample-fast, weighted usage", 67.5, 206.25, "67.5 eqv"],
+  ]);
+  const region = find('[aria-label="Transcript usage table"]');
+  region.focus();
+  expect(document.activeElement).toBe(region);
+  const table = find<HTMLTableElement>("#usage-breakdown ~ .usage-scroll table");
+  const cells = (row: HTMLTableRowElement) => Array.from(row.cells, (cell) => cell.textContent);
+  expect(cells(table.tBodies[0].rows[0])).toEqual(["claude", "sample-ref", "2", "100", "24", "75", "11", "9", "206.25", "0"]);
+  expect(cells(table.tBodies[0].rows[1])).toEqual(["codex", "sample-fast", "3", "40", "20", "40", "0", "0", "67.5", "1"]);
+  expect(cells(table.tFoot!.rows[0])).toEqual(["Total recorded", "5", "140", "44", "115", "11", "9", "273.75", "1"]);
+  expect(find(".usage-panel").textContent).toContain("input-equivalent tokens of sample-ref");
+  expect(find(".usage-stats").textContent).toContain("220.25 eqv");
+  expect(find(".usage-stats").textContent).toContain("3 eqv/min");
+  expect(find(".usage-panel[aria-labelledby=usage-pace]").textContent).toContain("Configured daily budget 1,000 eqv");
+  const details = find<HTMLDetailsElement>(".usage details");
+  find(".usage details summary").click();
+  expect(details.open).toBe(true);
+  const recent = details.querySelector("tbody")!;
+  expect(Array.from(recent.rows, (row) => row.cells[2].textContent)).toEqual(["50", "1", "2", "3", "4", "5"]);
+  expect(recent.rows[5].querySelector<HTMLTimeElement>("td time")?.dateTime).toBe(new Date(USAGE_NOW + 1).toISOString());
+});
+
+test("shows missing provider usage and limits without numeric zeros", async () => {
+  await showUsageFixture();
+  const rows = Array.from(find(".usage table tbody").querySelectorAll("tr"));
+  const missing = rows.find((row) => row.cells[0].textContent === "agy");
+  expect(Array.from(missing!.cells, (cell) => cell.textContent)).toEqual([
+    "agy", "No local transcript usage recorded in this range.",
+  ]);
+  expect(find(".usage-chart").textContent).not.toContain("agy");
+  const limits = Array.from(find(".provider-limits").querySelectorAll("section"));
+  const provider = (name: string) => limits.find((limit) => limit.querySelector("h3")?.textContent === name)!;
+  expect(Array.from(provider("agy").querySelectorAll("p"), (line) => line.textContent)).toEqual([
+    "No provider limit sample reported.", "Configured reserve 10%.",
+  ]);
+  expect(provider("codex").textContent).toContain("Reported use 42.5% of the 300-minute window.");
+  expect(provider("claude").textContent).toContain("Reported at limit");
+  expect(provider("expired-provider").textContent).toContain("Stale 300-minute limit sample");
+  expect(provider("expired-provider").textContent).not.toContain("98%");
+});
+
+test("cancels stale usage reads when range or route changes and retains the connection", async () => {
+  const first = await openUsage();
+  const range = find<HTMLSelectElement>(".usage select");
+  range.focus();
+  range.value = "7d";
+  range.dispatchEvent(new Event("change", { bubbles: true }));
+  const week = { identity: "alpha", from_ms: USAGE_NOW - 7 * DAY_MS, to_ms: USAGE_NOW };
+  const pending = lastUsageCall("tokens.by_model", week);
+  expect(first.usage.init.signal?.aborted).toBe(true);
+  expect(first.pace.init.signal?.aborted).toBe(false);
+  expect(first.status.init.signal?.aborted).toBe(false);
+  first.usage.respond(USAGE);
+  await settle();
+  expect(host.querySelector(".usage-chart")).toBeNull();
+
+  await navigate("board");
+  expect(pending.init.signal?.aborted).toBe(true);
+  expect(first.pace.init.signal?.aborted).toBe(true);
+  expect(first.status.init.signal?.aborted).toBe(true);
+  expect(host.querySelector(".usage")).toBeNull();
+  call(calls.length - 1, "card.list", { identity: "alpha" }).respond([]);
+  pending.fail(401);
+  await settle();
+  expect(host.querySelector(".connection")).toBeNull();
+
+  await navigate("usage");
+  expect(find<HTMLSelectElement>(".usage select").value).toBe("7d");
+  const next = lastUsageCall("tokens.by_model", week);
+  expect(next.init.credentials).toBe("omit");
+  expect(new Headers(next.init.headers).get("Authorization")).toBe(`Bearer ${token}`);
+  expect(sessions).toHaveLength(0);
+  next.respond(USAGE);
+  await settle();
+  expect(find(".usage [role=alert]").textContent).toContain("different time range");
+  expect(host.querySelector(".usage-chart")).toBeNull();
+  button("Retry").click();
+  lastUsageCall("tokens.by_model", week).respond({ ...USAGE, summary: { ...USAGE.summary, from_ms: week.from_ms } });
+  await settle();
+  expect(find(".usage-chart").textContent).toContain("273.75 eqv");
+});
+
+test("refuses usage results for a different identity", async () => {
+  const requests = await openUsage();
+  requests.usage.respond({ ...USAGE, summary: { ...USAGE.summary, identity: "other" } });
+  requests.pace.respond({ ...USAGE_PACE, identity: "other" });
+  requests.status.respond({ ...USAGE_STATUS, identity: "other" });
+  await settle();
+  const alerts = host.querySelectorAll(".usage [role=alert]");
+  expect(alerts).toHaveLength(3);
+  expect(Array.from(alerts).every((alert) => alert.textContent?.includes("different identity"))).toBe(true);
+  expect(host.querySelector(".usage-chart, .usage-stats, .provider-limits")).toBeNull();
 });

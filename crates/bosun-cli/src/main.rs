@@ -660,6 +660,8 @@ impl Tokens {
             Rows::Models(rows) => serde_json::to_value(bosun_api::TokensByModel {
                 summary: self.summary,
                 rows,
+                provider_rows: None,
+                transcript_providers: Vec::new(),
             })
             .map_err(|e| Failure::new(exit::FAILED, e.to_string()))?,
         };

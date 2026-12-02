@@ -37,7 +37,7 @@ pub struct Pace {
     pub run_eqv: f64,
     /// The width of each of [`Pace::buckets`].
     pub bucket_ms: u64,
-    /// Eqv per bucket, oldest first; the last bucket ends at `now_ms`.
+    /// Eqv per half-open bucket, oldest first; the last bucket includes `now_ms`.
     pub buckets: Vec<f64>,
     /// The pace the speed is measured against; absent when none is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]

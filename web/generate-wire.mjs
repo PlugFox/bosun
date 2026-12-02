@@ -11,7 +11,10 @@ const writeFields = {
   "card.edit": ["identity", "card", "title", "body"],
   "card.move": ["identity", "card", "column"],
 };
-const methods = ["hello", "card.list", "card.show", ...Object.keys(writeFields)];
+const methods = [
+  "hello", "card.list", "card.show", "tokens.by_model", "tokens.pace", "status.overview",
+  ...Object.keys(writeFields),
+];
 const properties = Object.fromEntries(
   methods.map((name) => {
     const { params, result } = schema["x-methods"][name];

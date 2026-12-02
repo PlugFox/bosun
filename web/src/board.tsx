@@ -1,7 +1,9 @@
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
 import { boardWrite, openBoardSession, WriteFailure, type WriteMethod } from "./rpc";
-import type { BoardRpc, CardDetail, CardListRow, LintFinding } from "./wire";
+import type {
+  AccountLimit, BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, TokensByModel, TokenSums,
+} from "./wire";
 
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
 const WIDE_BOARD = "(min-width: 72rem)";
@@ -26,10 +28,15 @@ interface DetailVisit {
 export function BoardApp() {
   const [connection, setConnection] = createSignal<Connection>();
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
+  const usageRoute = () => window.location.hash === "#usage";
+  const [usage, setUsage] = createSignal(usageRoute());
+  const updateRoute = () => setUsage(usageRoute());
+  window.addEventListener("hashchange", updateRoute);
+  onCleanup(() => window.removeEventListener("hashchange", updateRoute));
 
   return (
     <main>
-      <h1>Bosun board</h1>
+      <h1>{usage() ? "Bosun usage" : "Bosun board"}</h1>
       <Show when={connection()} keyed fallback={
         <ConnectionForm
           rejected={rejected()}
@@ -39,16 +46,35 @@ export function BoardApp() {
           })}
         />
       }>
-        {(current) => (
-          <Board
-            connection={current}
-            disconnect={() => setConnection(undefined)}
-            rejectToken={(message) => batch(() => {
-              setRejected({ identity: current.identity, message });
-              setConnection(undefined);
-            })}
-          />
-        )}
+        {(current) => {
+          const [visible, setVisible] = createSignal(document.visibilityState === "visible");
+          const updateVisibility = () => setVisible(document.visibilityState === "visible");
+          document.addEventListener("visibilitychange", updateVisibility);
+          onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility));
+
+          const disconnect = () => setConnection(undefined);
+          const rejectToken = (message: string) => batch(() => {
+            setRejected({ identity: current.identity, message });
+            disconnect();
+          });
+          const [range, setRange] = createSignal<UsageRange>("24h");
+          return (
+            <>
+              <nav class="dashboard-nav" aria-label="Dashboard">
+                <a href="#board" aria-current={usage() ? undefined : "page"}>Board</a>
+                <a href="#usage" aria-current={usage() ? "page" : undefined}>Usage</a>
+              </nav>
+              <div hidden={usage()}>
+                <Board connection={current} disconnect={disconnect} rejectToken={rejectToken}
+                  active={() => !usage()} visible={() => visible() && !usage()} />
+              </div>
+              <Show when={usage()}>
+                <Usage connection={current} disconnect={disconnect} rejectToken={rejectToken}
+                  visible={visible} range={range()} setRange={setRange} />
+              </Show>
+            </>
+          );
+        }}
       </Show>
     </main>
   );
@@ -89,16 +115,14 @@ function Board(props: {
   connection: Connection;
   disconnect: () => void;
   rejectToken: ReadScope["rejectToken"];
+  active: () => boolean;
+  visible: ReadScope["visible"];
 }) {
   const { identity, token } = props.connection;
-  const [visible, setVisible] = createSignal(document.visibilityState === "visible");
-  const updateVisibility = () => setVisible(document.visibilityState === "visible");
-  document.addEventListener("visibilitychange", updateVisibility);
-  onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility));
 
   const [revision, setRevision] = createSignal(0);
   const refresh = () => setRevision((value) => value + 1);
-  const scope: ReadScope = { token, visible, revision, rejectToken: props.rejectToken };
+  const scope: ReadScope = { token, visible: props.visible, revision, rejectToken: props.rejectToken };
   const [repo, setRepo] = createSignal("");
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [query, setQuery] = createSignal("");
@@ -120,7 +144,7 @@ function Board(props: {
   let search!: HTMLInputElement;
   let statusControl: HTMLSelectElement | undefined;
   const columnHeadings = new Map<string, HTMLHeadingElement>();
-  onMount(() => filter.focus());
+  onMount(() => { if (props.active()) filter.focus(); });
   onCleanup(() => lifetime.abort());
 
   function focusColumn() {
@@ -384,7 +408,7 @@ function Board(props: {
           const active = () => visit === activeVisit();
           return (
             <CardPreview
-              scope={{ ...scope, visible: () => visible() && active() }}
+              scope={{ ...scope, visible: () => scope.visible() && active() }}
               identity={identity}
               card={visit.card}
               active={active()}
@@ -416,6 +440,256 @@ function ReadStatus(props: { updatedAt?: Date; error?: string; retry: () => void
         </div>
       )}</Show>
     </>
+  );
+}
+
+type UsageRange = "24h" | "7d";
+const RANGE_MS: Record<UsageRange, number> = { "24h": 86_400_000, "7d": 604_800_000 };
+const number = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
+const utc = new Intl.DateTimeFormat("en", {
+  dateStyle: "medium", timeStyle: "medium", timeZone: "UTC", hourCycle: "h23",
+});
+
+function Usage(props: {
+  connection: Connection;
+  disconnect: () => void;
+  rejectToken: ReadScope["rejectToken"];
+  visible: ReadScope["visible"];
+  range: UsageRange;
+  setRange: (range: UsageRange) => void;
+}) {
+  const { identity, token } = props.connection;
+  const [revision, setRevision] = createSignal(0);
+  const scope: ReadScope = { token, visible: props.visible, revision, rejectToken: props.rejectToken };
+  const usage = createBoardRead(scope, "tokens.by_model", () => {
+    const duration = RANGE_MS[props.range];
+    return () => {
+      const to_ms = Date.now();
+      return { identity, from_ms: to_ms - duration, to_ms };
+    };
+  });
+  const pace = createBoardRead(scope, "tokens.pace", () => ({ identity }));
+  const status = createBoardRead(scope, "status.overview", () => ({ identity }));
+  const accounts = () => status.data()?.accounts ?? [];
+  const providers = createMemo(() => Array.from(new Set([
+    ...(usage.data()?.transcript_providers ?? []),
+    ...(usage.data()?.provider_rows ?? []).map((row) => row.provider),
+    ...accounts().map((account) => account.provider),
+  ])).sort());
+
+  return (
+    <div class="usage">
+      <div class="toolbar">
+        <label>
+          Transcript range
+          <select value={props.range} onChange={(event) => props.setRange(event.currentTarget.value as UsageRange)}>
+            <option value="24h">Last 24 hours</option>
+            <option value="7d">Last 7 days</option>
+          </select>
+        </label>
+        <button type="button" onClick={() => setRevision((value) => value + 1)}>Refresh usage</button>
+        <span class="identity">Identity <strong>{identity}</strong></span>
+        <button type="button" onClick={props.disconnect}>Change connection</button>
+      </div>
+
+      <section class="usage-panel" aria-labelledby="usage-breakdown">
+        <h2 id="usage-breakdown">Local transcript usage</h2>
+        <ReadStatus updatedAt={usage.updatedAt()} error={usage.error()} retry={usage.retry} />
+        <Show when={usage.data()} fallback={<Show when={!usage.error()}><p role="status">Loading transcript usage…</p></Show>}>
+          {(data) => <UsageBreakdown data={data()} providers={providers()} />}
+        </Show>
+      </section>
+
+      <section class="usage-panel" aria-labelledby="usage-pace">
+        <h2 id="usage-pace">Today’s pace</h2>
+        <ReadStatus updatedAt={pace.updatedAt()} error={pace.error()} retry={pace.retry} />
+        <Show when={pace.data()} fallback={<Show when={!pace.error()}><p role="status">Loading pace…</p></Show>}>
+          {(data) => <UsagePace pace={data()} />}
+        </Show>
+      </section>
+
+      <section class="usage-panel" aria-labelledby="usage-limits">
+        <h2 id="usage-limits">Provider limits</h2>
+        <ReadStatus updatedAt={status.updatedAt()} error={status.error()} retry={status.retry} />
+        <Show when={status.data()} fallback={<Show when={!status.error()}><p role="status">Loading provider limits…</p></Show>}>
+          {(data) => <ProviderLimits status={data()} providers={providers()} />}
+        </Show>
+      </section>
+    </div>
+  );
+}
+
+function UtcTime(props: { ms: number }) {
+  return <time datetime={new Date(props.ms).toISOString()}>{utc.format(props.ms)} UTC</time>;
+}
+
+function UsageBreakdown(props: { data: TokensByModel; providers: string[] }) {
+  const summary = () => props.data.summary;
+  const rows = createMemo(() => props.data.provider_rows ?? props.data.rows.map((row) => ({ ...row, provider: "Provider unavailable" })));
+  const missing = () => props.data.provider_rows == null ? [] :
+    props.providers.filter((provider) => !rows().some((row) => row.provider === provider));
+  const chartMax = () => rows().reduce((max, row) => Math.max(max, row.sums.eqv), 1);
+
+  return (
+    <>
+      <p>
+        From <UtcTime ms={summary().from_ms!} /> (inclusive) to <UtcTime ms={summary().to_ms!} /> (exclusive).
+      </p>
+      <p>Raw counts cover recorded messages. Eqv measures priced usage in input-equivalent tokens of <strong>{summary().reference_model}</strong>.</p>
+      <Show when={rows().length > 0} fallback={<p>No local transcript usage recorded in this range.</p>}>
+        <figure class="usage-chart">
+          <figcaption>Weighted usage by model · Total {number.format(summary().total.eqv)} eqv</figcaption>
+          <ul>
+            <For each={rows()}>{(row) => {
+              const label = `${row.provider} / ${row.model}`;
+              const value = `${number.format(row.sums.eqv)} eqv`;
+              return (
+                <li>
+                  <span>{label}</span>
+                  <meter min={0} max={chartMax()} value={row.sums.eqv} aria-label={`${label}, weighted usage`} aria-valuetext={value} />
+                  <span>{value}</span>
+                </li>
+              );
+            }}</For>
+          </ul>
+        </figure>
+      </Show>
+      <Show when={rows().length > 0 || missing().length > 0}>
+        <div class="usage-scroll" role="region" aria-label="Transcript usage table" tabIndex={0}>
+          <table>
+            <caption>Usage by provider and model</caption>
+            <thead><tr>
+              <th scope="col">Provider</th><th scope="col">Model</th><th scope="col">Messages</th>
+              <th scope="col">Input tokens</th><th scope="col">Output tokens</th><th scope="col">Cache read tokens</th>
+              <th scope="col">Cache write tokens (5m)</th><th scope="col">Cache write tokens (1h)</th>
+              <th scope="col">Eqv</th><th scope="col">Unpriced messages</th>
+            </tr></thead>
+            <tbody>
+              <For each={rows()}>{(row) => (
+                <tr><td>{row.provider}</td><th scope="row">{row.model}</th><TokenCells sums={row.sums} /></tr>
+              )}</For>
+              <For each={missing()}>{(provider) => (
+                <tr><th scope="row">{provider}</th><td colSpan={9}>No local transcript usage recorded in this range.</td></tr>
+              )}</For>
+            </tbody>
+            <Show when={rows().length > 0}>
+              <tfoot><tr><th scope="row" colSpan={2}>Total recorded</th><TokenCells sums={summary().total} /></tr></tfoot>
+            </Show>
+          </table>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+function TokenCells(props: { sums: TokenSums }) {
+  const sums = () => props.sums;
+  return (
+    <>
+      <td>{number.format(sums().messages)}</td>
+      <td>{number.format(sums().input)}</td>
+      <td>{number.format(sums().output)}</td>
+      <td>{number.format(sums().cache_read)}</td>
+      <td>{number.format(sums().cache_write_5m)}</td>
+      <td>{number.format(sums().cache_write_1h)}</td>
+      <td>{number.format(sums().eqv)}</td>
+      <td>{number.format(sums().unpriced_messages)}</td>
+    </>
+  );
+}
+
+function UsagePace(props: { pace: Pace }) {
+  const pace = () => props.pace;
+  const recent = createMemo(() => {
+    const bucketMinutes = Math.max(1, pace().bucket_ms) / 60_000;
+    const count = Math.max(1, Math.round(5 / bucketMinutes));
+    const buckets = pace().buckets.slice(-count);
+    const minutes = Math.max(1, buckets.length) * bucketMinutes;
+    return { minutes, rate: buckets.reduce((sum, eqv) => sum + eqv, 0) / minutes };
+  });
+  const bucketEnd = (index: number) => pace().now_ms + 1 - (pace().buckets.length - 1 - index) * pace().bucket_ms;
+
+  return (
+    <>
+      <p>Priced local transcript usage, in eqv of <strong>{pace().reference_model}</strong>. Updated <UtcTime ms={pace().now_ms} />.</p>
+      <dl class="usage-stats">
+        <div><dt>Today since daemon local midnight</dt><dd>{number.format(pace().today_eqv)} eqv</dd></div>
+        <Show when={pace().buckets.length > 0}>
+          <div><dt>Recent pace ({number.format(recent().minutes)} min)</dt><dd>{number.format(recent().rate)} eqv/min</dd></div>
+        </Show>
+      </dl>
+      <Show when={pace().reference} fallback={<p>No daily budget configured.</p>}>
+        {(reference) => <p>
+          Configured daily budget {number.format(BigInt(reference().daily_eqv))} eqv, of which {number.format(BigInt(reference().reserve_eqv))} eqv is reserved.
+          Run cap {number.format(BigInt(reference().cap_eqv))} eqv. Reference pace {number.format(reference().eqv_per_minute)} eqv/min until <UtcTime ms={pace().reset_ms} />.
+        </p>}
+      </Show>
+      <Show when={pace().buckets.length > 0}>
+        <details>
+          <summary>Recent usage buckets</summary>
+          <div class="usage-scroll" role="region" aria-label="Recent usage buckets table" tabIndex={0}>
+            <table>
+              <caption>Priced local transcript usage per bucket</caption>
+              <thead><tr><th scope="col">From (inclusive)</th><th scope="col">To (exclusive)</th><th scope="col">Eqv</th></tr></thead>
+              <tbody>
+                <For each={pace().buckets}>{(eqv, index) => (
+                  <tr>
+                    <th scope="row"><UtcTime ms={bucketEnd(index()) - pace().bucket_ms} /></th>
+                    <td><UtcTime ms={bucketEnd(index())} /></td><td>{number.format(eqv)}</td>
+                  </tr>
+                )}</For>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </Show>
+    </>
+  );
+}
+
+function ProviderLimits(props: { status: Overview; providers: string[] }) {
+  return (
+    <Show when={props.providers.length > 0} fallback={<p>No provider limit sample reported.</p>}>
+      <div class="provider-limits">
+        <For each={props.providers}>{(provider) => (
+          <ProviderLimit provider={provider} account={props.status.accounts?.find((account) => account.provider === provider)} now={props.status.now_ms} />
+        )}</For>
+      </div>
+    </Show>
+  );
+}
+
+function ProviderLimit(props: { provider: string; account?: AccountLimit; now: number }) {
+  const reserve = () => props.account?.reserve;
+  const reported = () => reserve()?.reported;
+  const windows = () => (props.account?.windows ?? []).filter((window) => window.source === "reported");
+
+  return (
+    <section>
+      <h3>{props.provider}</h3>
+      <Show when={reported()} fallback={<Show when={windows().length === 0}><p>No provider limit sample reported.</p></Show>}>
+        {(sample) => (
+          <Show when={(sample().reset_ms ?? sample().observed_ms + sample().window_minutes * 60_000) > props.now}
+            fallback={<p>Stale {sample().window_minutes}-minute limit sample, observed <UtcTime ms={sample().observed_ms} />.</p>}>
+            <p>
+              Reported use {number.format(sample().used_pct)}% of the {sample().window_minutes}-minute window.
+              Observed <UtcTime ms={sample().observed_ms} />.
+              <Show when={sample().reset_ms != null}> Resets <UtcTime ms={sample().reset_ms!} />.</Show>
+            </p>
+          </Show>
+        )}
+      </Show>
+      <For each={windows()}>{(window) => (
+        <p>
+          {window.reset_ms > props.now ? "Reported at limit" : "Stale limit observation"} ({window.kind.replaceAll("_", " ")}).
+          Reset <UtcTime ms={window.reset_ms} />.
+        </p>
+      )}</For>
+      <Show when={props.account?.held_until_ms != null && props.account.held_until_ms > props.now}>
+        <p>Limit hold until <UtcTime ms={props.account!.held_until_ms!} />.</p>
+      </Show>
+      <Show when={reserve()}>{(data) => <p>Configured reserve {number.format(data().share_pct)}%.</p>}</Show>
+    </section>
   );
 }
 

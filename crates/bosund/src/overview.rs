@@ -59,7 +59,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
     }
 }
 
-async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObject> {
+pub(crate) async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObject> {
     let now = now_ms();
     // One snapshot for the whole overview, so the names and the rows agree.
     let snapshot = served.repos.snapshot();

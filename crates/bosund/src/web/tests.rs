@@ -172,6 +172,145 @@ async fn web_http_refuses_non_board_methods() {
 }
 
 #[tokio::test]
+async fn web_usage_reads_are_allowlisted() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let headers = format!("{}Origin: http://{addr}\r\n", auth(addr, token));
+        for name in ["tokens.by_repo", "control.pause", "tokens.unknown"] {
+            let response = post(
+                addr,
+                "/rpc",
+                &headers,
+                &call(name, json!({"identity": "a"})),
+            )
+            .await;
+            assert_eq!(
+                rpc_response(&response)["error"]["code"],
+                code::METHOD_NOT_FOUND,
+                "{name}"
+            );
+        }
+        for (name, identity_path) in [
+            ("tokens.by_model", "/summary/identity"),
+            ("tokens.pace", "/identity"),
+            ("status.overview", "/identity"),
+        ] {
+            let request = call(name, json!({"identity": "a"}));
+            let response = post(addr, "/rpc", &headers, &request).await;
+            let result = &rpc_response(&response)["result"];
+            assert_eq!(result.pointer(identity_path), Some(&json!("a")), "{name}");
+            if name == "status.overview" {
+                assert_eq!(result["paused"], false);
+            }
+
+            let foreign = format!("{}Origin: http://foreign.invalid\r\n", auth(addr, token));
+            for (headers, expected) in [
+                (format!("Host: {addr}\r\n"), 401),
+                (auth(addr, TOKEN), 401),
+                (auth(addr, "foreign-web-token"), 401),
+                (foreign, 403),
+            ] {
+                status(&post(addr, "/rpc", &headers, &request).await, expected);
+            }
+            for (params, expected) in [
+                (json!({"identity": "unserved"}), code::UNKNOWN_IDENTITY),
+                (json!({"identity": ["a", "b"]}), code::INVALID_PARAMS),
+                (json!({}), code::INVALID_PARAMS),
+            ] {
+                let response = post(addr, "/rpc", &headers, &call(name, params)).await;
+                assert_eq!(rpc_response(&response)["error"]["code"], expected, "{name}");
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn web_usage_matches_the_cli_range_and_separates_providers_and_identities() {
+    use crate::view_tests::message;
+
+    let world = World::with_queue("", true).await;
+    let from = crate::overview::now_ms() - 60_000;
+    let to = from + 30_000;
+    let mut writes = message(1, "window", from, 120, 60);
+    // The same model name can occur under different providers.
+    let mut codex = message(2, "window", to - 1, 300, 0);
+    for write in &mut codex {
+        match write {
+            bosun_store::Write::SourceFile(file) => "codex".clone_into(&mut file.provider),
+            bosun_store::Write::Message { message, .. } => {
+                "codex".clone_into(&mut message.provider);
+                message.usage.tokens.output = 15;
+                message.usage.tokens.cache_write_5m = 20;
+                message.usage.tokens.cache_write_1h = 25;
+            }
+            _ => unreachable!("the fixture is one source file and one message"),
+        }
+    }
+    writes.extend(codex);
+    writes.extend(message(3, "window", from - 1, 7_000, 0));
+    writes.extend(message(4, "window", to, 8_000, 0));
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(writes)
+        .await
+        .unwrap();
+    world.state.identities["b"]
+        .store
+        .writer()
+        .write(message(5, "window", from, 9_000, 0))
+        .await
+        .unwrap();
+
+    let params = json!({"identity": "a", "from_ms": from, "to_ms": to});
+    let cli = api::dispatch(&world.state, method::TokensByModel::NAME, params.clone())
+        .await
+        .unwrap();
+    let by_session = api::dispatch(&world.state, method::TokensBySession::NAME, params.clone())
+        .await
+        .unwrap();
+    with_server(world, async move |addr, token| {
+        let headers = auth(addr, token);
+        let response = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call(method::TokensByModel::NAME, params),
+        )
+        .await;
+        let result = &rpc_response(&response)["result"];
+        assert_eq!(result, &cli);
+        assert_eq!(result["summary"], by_session["summary"]);
+        let data: bosun_api::TokensByModel = serde_json::from_value(result.clone()).unwrap();
+        assert_eq!(data.summary.from_ms, Some(from));
+        assert_eq!(data.summary.to_ms, Some(to));
+        assert_eq!(data.rows.len(), 1);
+        assert_eq!(data.rows[0].sums, data.summary.total);
+        let rows = data.provider_rows.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].provider, "claude");
+        assert_eq!(rows[0].sums.input, 120);
+        assert_eq!(rows[1].provider, "codex");
+        assert_eq!(rows[1].sums.input, 300);
+        assert_eq!(data.summary.total.messages, 2);
+        assert_eq!(data.summary.total.input, 420);
+        assert_eq!(data.summary.total.output, 15);
+        assert_eq!(data.summary.total.cache_read, 60);
+        assert_eq!(data.summary.total.cache_write_5m, 20);
+        assert_eq!(data.summary.total.cache_write_1h, 25);
+        assert_eq!(
+            data.summary.reference_model,
+            bosun_core::DEFAULT_REFERENCE_MODEL
+        );
+        assert!(
+            (data.summary.total.eqv - rows.iter().map(|row| row.sums.eqv).sum::<f64>()).abs()
+                < 1e-6
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn web_http_rejects_oversized_body() {
     with_server(World::with_queue("", true).await, async |addr, token| {
         let hello = call("hello", Value::Null);

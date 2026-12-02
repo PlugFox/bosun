@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_night_web_usage_allow_unknown"
+breaks = "Usage reads allow methods outside the web allowlist"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::web_usage_reads_are_allowlisted", "--exact"]

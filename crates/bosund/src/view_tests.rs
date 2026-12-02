@@ -1091,7 +1091,7 @@ async fn an_items_unread_provider_is_visible_before_and_after_spawn() {
 
 /// A stored message of window `session` at `ts_ms`: `input` uncached and `cached` read from
 /// the cache, of the reference model (one eqv per uncached input token).
-fn message(n: u64, session: &str, ts_ms: i64, input: u64, cached: u64) -> Vec<Write> {
+pub(crate) fn message(n: u64, session: &str, ts_ms: i64, input: u64, cached: u64) -> Vec<Write> {
     let file = format!("file-{n}");
     vec![
         Write::SourceFile(bosun_store::SourceFile {

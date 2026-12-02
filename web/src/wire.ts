@@ -15,6 +15,32 @@ export type CardList =
  * The relationship of a card to its linked issue.
  */
 export type CardLinkRole = "refs" | "closes";
+/**
+ * Where the reference pace came from.
+ */
+export type PaceReference = {
+  /**
+   * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
+   */
+  cap_eqv: string;
+  /**
+   * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
+   */
+  daily_eqv: string;
+  /**
+   * `max(cap - today, 0)` per minute until `reset_ms`.
+   */
+  eqv_per_minute: number;
+  /**
+   * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
+   */
+  reserve_eqv: string;
+  type: "configured";
+};
+/**
+ * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
+ */
+export type Wide = string;
 
 export interface BoardRpc {
   hello: {
@@ -28,6 +54,18 @@ export interface BoardRpc {
   "card.show": {
     params: CardShowParams;
     result: CardDetail;
+  };
+  "tokens.by_model": {
+    params: TokensParams;
+    result: TokensByModel;
+  };
+  "tokens.pace": {
+    params: PaceParams;
+    result: Pace;
+  };
+  "status.overview": {
+    params: IdentityParams;
+    result: Overview;
   };
   "card.new": {
     params: {
@@ -223,6 +261,570 @@ export interface CardLinkDetail {
   state: string;
   title: string;
   updated_at: string;
+}
+/**
+ * Params of `tokens.*`: an identity and a half-open time range of message timestamps.
+ */
+export interface TokensParams {
+  /**
+   * Messages at or after this time; unbounded when absent.
+   */
+  from_ms?: number | null;
+  identity: string;
+  /**
+   * Messages before this time; unbounded when absent.
+   */
+  to_ms?: number | null;
+}
+/**
+ * Result of `tokens.by_model`. Rows are sorted by model.
+ */
+export interface TokensByModel {
+  /**
+   * A second breakdown of the same messages, sorted by provider, then model.
+   * Absent on daemons that only provide the model totals.
+   */
+  provider_rows?: ProviderModelRow[] | null;
+  rows: ModelRow[];
+  summary: TokensSummary;
+  /**
+   * The identity's configured transcript ingests, including providers without a row in the range.
+   */
+  transcript_providers?: string[];
+}
+/**
+ * Local transcript usage for one model of one provider.
+ */
+export interface ProviderModelRow {
+  model: string;
+  provider: string;
+  sums: TokenSums;
+}
+/**
+ * Sums over a set of messages. Raw token counts are exact whatever the prices; the cost and
+ * eqv cover the priced messages only.
+ */
+export interface TokenSums {
+  /**
+   * Input read from the cache.
+   */
+  cache_read: number;
+  /**
+   * Input written to the 1-hour cache.
+   */
+  cache_write_1h: number;
+  /**
+   * Input written to the 5-minute cache.
+   */
+  cache_write_5m: number;
+  /**
+   * The cost of the priced messages, each at the price valid at its time.
+   */
+  cost: string;
+  /**
+   * `cost` in input-equivalent tokens of the reference model, rounded for display.
+   */
+  eqv: number;
+  /**
+   * Uncached input.
+   */
+  input: number;
+  /**
+   * API messages (distinct message ids), not transcript records.
+   */
+  messages: number;
+  output: number;
+  /**
+   * Messages of a model with no price at their time: in the token counts, not in the cost.
+   */
+  unpriced_messages: number;
+}
+/**
+ * One model of `tokens.by_model`.
+ */
+export interface ModelRow {
+  /**
+   * The model id as transcripts name it.
+   */
+  model: string;
+  sums: TokenSums;
+}
+/**
+ * What every `tokens.*` result holds besides its rows.
+ */
+export interface TokensSummary {
+  /**
+   * The range asked for.
+   */
+  from_ms?: number | null;
+  identity: string;
+  /**
+   * The model every eqv is measured against.
+   */
+  reference_model: string;
+  to_ms?: number | null;
+  total: TokenSums1;
+  /**
+   * Models with no price at the time of some of their messages, by name.
+   */
+  unpriced: UnpricedModel[];
+}
+/**
+ * Sums over a set of messages. Raw token counts are exact whatever the prices; the cost and
+ * eqv cover the priced messages only.
+ */
+export interface TokenSums1 {
+  /**
+   * Input read from the cache.
+   */
+  cache_read: number;
+  /**
+   * Input written to the 1-hour cache.
+   */
+  cache_write_1h: number;
+  /**
+   * Input written to the 5-minute cache.
+   */
+  cache_write_5m: number;
+  /**
+   * The cost of the priced messages, each at the price valid at its time.
+   */
+  cost: string;
+  /**
+   * `cost` in input-equivalent tokens of the reference model, rounded for display.
+   */
+  eqv: number;
+  /**
+   * Uncached input.
+   */
+  input: number;
+  /**
+   * API messages (distinct message ids), not transcript records.
+   */
+  messages: number;
+  output: number;
+  /**
+   * Messages of a model with no price at their time: in the token counts, not in the cost.
+   */
+  unpriced_messages: number;
+}
+/**
+ * A model with no price at the time of some messages.
+ */
+export interface UnpricedModel {
+  messages: number;
+  model: string;
+}
+/**
+ * Params of `tokens.pace`.
+ */
+export interface PaceParams {
+  identity: string;
+}
+/**
+ * Result of `tokens.pace`. Every eqv is of the identity's messages only (#2).
+ */
+export interface Pace {
+  /**
+   * The width of each of [`Pace::buckets`].
+   */
+  bucket_ms: number;
+  /**
+   * Eqv per half-open bucket, oldest first; the last bucket includes `now_ms`.
+   */
+  buckets: number[];
+  /**
+   * The last local midnight: where today's odometer starts.
+   */
+  day_start_ms: number;
+  identity: string;
+  /**
+   * The daemon's clock when it answered.
+   */
+  now_ms: number;
+  /**
+   * The pace the speed is measured against; absent when none is configured.
+   */
+  reference?: PaceReference | null;
+  /**
+   * The model every eqv is measured against.
+   */
+  reference_model: string;
+  /**
+   * The next local midnight: when the daily cap resets.
+   */
+  reset_ms: number;
+  /**
+   * Eqv since `run_start_ms`.
+   */
+  run_eqv: number;
+  /**
+   * When the daemon started: where this run's odometer starts.
+   */
+  run_start_ms: number;
+  /**
+   * Eqv since `day_start_ms`.
+   */
+  today_eqv: number;
+}
+/**
+ * Params of a method that names only an identity.
+ */
+export interface IdentityParams {
+  /**
+   * The identity's name in the configuration.
+   */
+  identity: string;
+}
+/**
+ * Result of `status.overview`.
+ */
+export interface Overview {
+  /**
+   * The identity's accounts (one per provider) with a known limit window, a limit hold in
+   * force, or a reserve (#10); absent when none. Only this identity's own accounts (#2).
+   */
+  accounts?: AccountLimit[];
+  daemon_version: string;
+  /**
+   * The daily cap parks the identity's queue until this time (local midnight).
+   */
+  daily_cap_until_ms?: number | null;
+  events: StreamStatus;
+  identity: string;
+  /**
+   * The kill switch is thrown (daemon-wide).
+   */
+  killed: boolean;
+  /**
+   * The daemon's clock when it answered: the `since_ms` of each item is against it.
+   */
+  now_ms: number;
+  /**
+   * Every repository of the identity is paused by hand.
+   */
+  paused: boolean;
+  /**
+   * Each repository of the identity, by name.
+   */
+  repos: RepoOverview[];
+  /**
+   * The identity's session slots (#10): how many items of its repositories may be in
+   * flight at once and how many are. Absent before any loop of the identity runs.
+   */
+  sessions?: SessionSlots | null;
+  /**
+   * When the daemon started.
+   */
+  started_ms: number;
+}
+/**
+ * An account of the identity (one provider) with a limit window, a limit hold, or a reserve.
+ */
+export interface AccountLimit {
+  /**
+   * The window limit holds every repository of the identity that runs this provider until
+   * this time; absent when it holds nothing.
+   */
+  held_until_ms?: number | null;
+  /**
+   * The runner's provider, such as `claude` or `codex`.
+   */
+  provider: string;
+  /**
+   * The account's reserve (#10), when the identity configures one: the share of its window
+   * runs leave for interactive work; absent without a reserve.
+   */
+  reserve?: ReserveView | null;
+  /**
+   * Its windows seen at their limit that reset after `now_ms`, by reset, then kind.
+   */
+  windows?: LimitWindowView[];
+}
+/**
+ * The reserve of an account (#10): runs stop once every session of the account has used the
+ * window's size less the share.
+ */
+export interface ReserveView {
+  /**
+   * The reserve holds every repository of the identity that runs this provider.
+   */
+  held: boolean;
+  /**
+   * The kind of the window the figure is of (`five_hour`, `seven_day`, or e.g. `300m`);
+   * absent while no window is known.
+   */
+  kind?: string | null;
+  /**
+   * What runs may reach: the size less the share; 0 while the size is not learned.
+   */
+  limit_eqv: string;
+  /**
+   * The current figure for a window whose used share Codex reported.
+   */
+  reported?: ReportedReserve | null;
+  /**
+   * The share of the window, in percent, that runs may not consume, as configured.
+   */
+  share_pct: number;
+  /**
+   * The window's size in eqv, learned by bosun from the spend between a window's start and
+   * the provider's refusal; present once learned for Claude.
+   */
+  size_eqv?: Wide | null;
+  /**
+   * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
+   */
+  used_eqv: string;
+}
+/**
+ * A reserve figure based on the provider's reported used share.
+ */
+export interface ReportedReserve {
+  /**
+   * The percentage of the window that runs may use.
+   */
+  limit_pct: number;
+  /**
+   * The time of the rollout line that reported the used share.
+   */
+  observed_ms: number;
+  /**
+   * The time at which the window resets, if reported.
+   */
+  reset_ms?: number | null;
+  /**
+   * The used share in percent, to two decimal places.
+   */
+  used_pct: number;
+  /**
+   * The length of the window, in minutes.
+   */
+  window_minutes: number;
+}
+/**
+ * A provider window seen at its limit (#10).
+ */
+export interface LimitWindowView {
+  /**
+   * The window's kind as stored: `five_hour`, `seven_day`, `other`.
+   */
+  kind: string;
+  /**
+   * When the window resets.
+   */
+  reset_ms: number;
+  /**
+   * `reported` (parsed from the provider's output) or `inferred`.
+   */
+  source: string;
+  /**
+   * When bosun first saw the window at its limit (the provider reports only the reset).
+   */
+  start_ms: number;
+}
+/**
+ * The identity's event stream: a client that subscribes with this epoch and
+ * `from_seq = head + 1` misses nothing published after this answer.
+ */
+export interface StreamStatus {
+  /**
+   * The daemon's epoch (#69).
+   */
+  epoch: string;
+  /**
+   * The sequence of the last event published; 0 before the first.
+   */
+  head: number;
+  /**
+   * Subscribers connected now.
+   */
+  subscribers: number;
+}
+/**
+ * One repository of the Overview.
+ */
+export interface RepoOverview {
+  /**
+   * The item in flight (claimed, running, parked, verifying or landing), if any.
+   */
+  current?: CurrentItem | null;
+  /**
+   * The hold in force on the repository, strongest first: `kill`, `pause`, `limit`,
+   * `reserve`, `daily_cap`; absent when none.
+   */
+  hold?: string | null;
+  /**
+   * The last verdict run that finished in the repository: of the item in flight, else of
+   * the item updated last.
+   */
+  last_verdict?: LastVerdict | null;
+  /**
+   * Its checkout as configured.
+   */
+  path: string;
+  /**
+   * `repo.<name>.priority` (#9, #10): higher claims first among the identity's
+   * repositories; ties by name. Default 0.
+   */
+  priority?: number;
+  /**
+   * Its queue's kind: `local_file`, `projects_v2`, `board`, or `none` when it has no queue.
+   */
+  queue: string;
+  /**
+   * Where its queue is, as the daemon read it at start: the local file's path as
+   * configured, or `<owner>/<number>` of a Projects v2 board. The identity's own board
+   * has no source. `bosun doctor` compares it with the configuration (#186).
+   */
+  queue_source?: string | null;
+  /**
+   * Its name in the configuration.
+   */
+  repo: string;
+  /**
+   * Its session slot (#10): `held` while its loop holds one, `waiting` while it would
+   * claim but a slot is not granted; absent otherwise.
+   */
+  slot?: string | null;
+  /**
+   * `working` while an item of the repository is in flight, else `idle`.
+   */
+  state: string;
+  /**
+   * Paused by the fast-death breaker (#7): why, until `bosun resume`. Absent when not
+   * tripped; a daemon restart lifts it.
+   */
+  tripped?: string | null;
+  /**
+   * The Ready cards that wait on an open blocker (#5) or a failing resource probe (#205),
+   * as the loop's last plan left them: the blocked ones in board order, then the ones that
+   * wait on a probe, in board order. Absent when none waits.
+   */
+  waiting?: WaitingCard[];
+}
+/**
+ * The item a repository is working on.
+ */
+export interface CurrentItem {
+  /**
+   * The current attempt; 0 before the first.
+   */
+  attempt: number;
+  /**
+   * The park reason, for `parked`.
+   */
+  detail?: string | null;
+  item: string;
+  /**
+   * When it entered its state: the time in state is `now_ms - since_ms`.
+   */
+  since_ms: number;
+  /**
+   * Its state (`claimed`, `running`, `parked`, `verifying`, `landing`).
+   */
+  state: string;
+  /**
+   * While its lease request is not granted: the full resource instances it waits for, each
+   * with its holders (another identity's holder is `busy`, see [`crate::lease`]). Absent
+   * when it waits for nothing.
+   */
+  waiting?: WaitingFor[];
+}
+/**
+ * A full resource instance an item's request waits for, in `status.overview` and `item.get`.
+ */
+export interface WaitingFor {
+  /**
+   * Its holders, as in [`ResourceView::holders`].
+   */
+  holders: string[];
+  /**
+   * `watched` or `quarantined` when the instance is (#206), or `hot` for a device held for
+   * its heat (#11 B): it counts as full.
+   */
+  quarantine?: string | null;
+  /**
+   * The instance, as in [`ResourceView::name`].
+   */
+  resource: string;
+}
+/**
+ * A verdict run that finished.
+ */
+export interface LastVerdict {
+  attempt: number;
+  ended_ms: number;
+  item: string;
+  /**
+   * `pass`, `fail` or `timeout`.
+   */
+  result: string;
+  run: number;
+}
+/**
+ * A Ready card that is not claimed because a blocker of it is open (#5) or a resource it
+ * would lease fails its probe (#205).
+ */
+export interface WaitingCard {
+  /**
+   * Its open blockers, in its `blocked-by` order; empty when it waits only on a probe.
+   */
+  blockers: OpenBlocker[];
+  /**
+   * The waiting card's item id, `<repo>#<card>`.
+   */
+  item: string;
+  /**
+   * The resources it would lease whose probe fails, as its own identity probed them.
+   * Absent when it waits on no probe.
+   */
+  unhealthy?: UnhealthyResource[];
+}
+/**
+ * An open `blocked-by` blocker of a waiting card.
+ */
+export interface OpenBlocker {
+  /**
+   * The blocker's item id, `<repo>#<card>`.
+   */
+  item: string;
+  /**
+   * Its state in the store (`needs_you`, `running`, ...); absent when the store has none.
+   */
+  state?: string | null;
+}
+/**
+ * A resource instance whose probe fails, as one identity probed it (#205): another
+ * identity's result is never shown (#2).
+ */
+export interface UnhealthyResource {
+  /**
+   * What the last failing probe said.
+   */
+  detail: string;
+  /**
+   * The instance the identity leases: `<name>`, `<name>/<identity>` or `<name>/<repo>`.
+   */
+  resource: string;
+  /**
+   * When the first probe of its failing streak ended.
+   */
+  since_ms: number;
+}
+/**
+ * An identity's session slots (#9, #10): the strict repository priority's limit.
+ */
+export interface SessionSlots {
+  /**
+   * The slots held now: items of the identity in flight. It can exceed `limit` after a
+   * restart under a lowered limit, until enough of them have left their loops.
+   */
+  held: number;
+  /**
+   * `identity.<name>.sessions`, as the identity's loops last reported it.
+   */
+  limit: number;
 }
 /**
  * Result of `card.new` and `card.move`.

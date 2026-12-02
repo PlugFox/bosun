@@ -1,5 +1,5 @@
 import { batch, createEffect, createSignal, onCleanup, type Accessor } from "solid-js";
-import { boardRpc, RpcFailure } from "./rpc";
+import { boardRpc, RpcFailure, type UsageMethod } from "./rpc";
 import type { BoardRpc } from "./wire";
 
 const REFRESH_MS = 30_000;
@@ -14,18 +14,19 @@ export interface ReadScope {
   rejectToken: (message: string) => void;
 }
 
-export function createBoardRead<Method extends "card.list" | "card.show">(
+export function createBoardRead<Method extends "card.list" | "card.show" | UsageMethod>(
   scope: ReadScope,
   method: Method,
-  params: Accessor<BoardRpc[Method]["params"]>,
+  params: Accessor<BoardRpc[Method]["params"] | (() => BoardRpc[Method]["params"])>,
 ) {
+  const subject = method.startsWith("card.") ? "board" : "usage";
   const [snapshot, setSnapshot] = createSignal<{
     result: BoardRpc[Method]["result"];
     updatedAt: Date;
   }>();
   const [error, setError] = createSignal<string>();
   const [attempt, setAttempt] = createSignal(0);
-  let previous: BoardRpc[Method]["params"] | undefined;
+  let previous: ReturnType<typeof params> | undefined;
 
   createEffect(() => {
     const query = params();
@@ -71,10 +72,10 @@ export function createBoardRead<Method extends "card.list" | "card.show">(
       timeout = window.setTimeout(() => {
         if (!finish(controller)) return;
         controller.abort();
-        failed("The board request timed out.");
+        failed(`The ${subject} request timed out.`);
       }, REQUEST_TIMEOUT_MS);
       try {
-        const result = await boardRpc(scope.token, method, query, controller.signal);
+        const result = await boardRpc(scope.token, method, typeof query === "function" ? query() : query, controller.signal);
         if (!finish(controller)) return;
         retryDelay = FIRST_RETRY_MS;
         poll = window.setTimeout(read, REFRESH_MS);
@@ -88,7 +89,7 @@ export function createBoardRead<Method extends "card.list" | "card.show">(
           scope.rejectToken(failure.message);
           return;
         }
-        failed(failure instanceof RpcFailure ? failure.message : "Could not read from the board.");
+        failed(failure instanceof RpcFailure ? failure.message : `Could not read ${subject === "board" ? "from the board" : "usage from the daemon"}.`);
       }
     }
 

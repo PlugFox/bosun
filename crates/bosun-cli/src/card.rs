@@ -11,12 +11,13 @@ use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
     CardArchiveParams, CardBackupFile, CardCloseParams, CardCommentParams, CardDetail,
     CardEditParams, CardExportParams, CardLinkParams, CardLinkRole, CardList, CardListParams,
-    CardListRow, CardMigrateParams, CardMigration, CardMoveParams, CardNewParams, CardPlacement,
-    CardRankParams, CardRestore, CardRestoreParams, CardShowParams, CardSyncParams, CardSyncStatus,
-    CardUnlinkParams, IssueLocator, LintFinding, method,
+    CardListRow, CardMigrateParams, CardMigration, CardMoveParams, CardNewParams, CardPlaceParams,
+    CardPlaceSource, CardPlaceTarget, CardPlacement, CardRankColumn, CardRankParams, CardRestore,
+    CardRestoreParams, CardShowParams, CardSyncParams, CardSyncStatus, CardUnlinkParams,
+    IssueLocator, LintFinding, method,
 };
 use bosun_client::{Client, Error};
-use clap::{ArgGroup, Args, Subcommand};
+use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 
 use crate::control::connect_operator;
 use crate::work::{json, render_findings};
@@ -58,6 +59,8 @@ pub(crate) enum CardCommand {
     Move(MoveArgs),
     /// Change a card's rank.
     Rank(RankArgs),
+    /// Move and rank a card together in Backlog or Ready.
+    Place(PlaceArgs),
     /// Add a journal entry.
     Comment(CommentArgs),
     /// Close or reopen a card.
@@ -155,6 +158,33 @@ pub(crate) struct RankArgs {
     before: Option<CardId>,
     #[arg(long)]
     top: bool,
+    #[arg(long)]
+    bottom: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum PlaceColumn {
+    Backlog,
+    Ready,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("position").args(["before", "after", "top", "bottom"]).required(true)))]
+pub(crate) struct PlaceArgs {
+    #[arg(value_name = "CARD")]
+    card: CardId,
+    #[arg(value_enum, ignore_case = true)]
+    column: PlaceColumn,
+    /// Place the card immediately before this anchor.
+    #[arg(long, value_name = "CARD")]
+    before: Option<CardId>,
+    /// Place the card immediately after this anchor.
+    #[arg(long, value_name = "CARD")]
+    after: Option<CardId>,
+    /// Place the card at the top of the destination column.
+    #[arg(long)]
+    top: bool,
+    /// Place the card at the bottom of the destination column.
     #[arg(long)]
     bottom: bool,
 }
@@ -264,6 +294,7 @@ pub(crate) async fn run(global: &Global, command: &CardCommand) -> Result<String
         CardCommand::Edit(args) => edit(global, args).await,
         CardCommand::Move(args) => move_card(global, args).await,
         CardCommand::Rank(args) => rank(global, args).await,
+        CardCommand::Place(args) => place(global, args).await,
         CardCommand::Comment(args) => comment(global, args).await,
         CardCommand::Close(args) => close(global, args).await,
         CardCommand::Archive(args) => archive(global, args).await,
@@ -827,6 +858,75 @@ async fn rank(global: &Global, args: &RankArgs) -> Result<String, Failure> {
     Ok(format!("{}\n", CardId(result.card)))
 }
 
+async fn place(global: &Global, args: &PlaceArgs) -> Result<String, Failure> {
+    let (mut client, operator) = connect_operator(global).await?;
+    place_on_board(&mut client, global, args, operator).await
+}
+
+async fn place_on_board(
+    client: &mut Client,
+    global: &Global,
+    args: &PlaceArgs,
+    operator: String,
+) -> Result<String, Failure> {
+    let (identity, detail) = match &global.identity {
+        Some(name) => (name.clone(), ask_card(client, name, args.card).await?),
+        None => find_card(client, global, args.card).await?,
+    };
+    let source = match detail.row.column.as_str() {
+        "Backlog" => CardPlaceSource::Backlog,
+        "Ready" => CardPlaceSource::Ready,
+        "Needs you" => CardPlaceSource::NeedsYou,
+        column => {
+            return Err(Failure::new(
+                exit::USAGE,
+                format!("{} cannot be placed from {column}", args.card),
+            ));
+        }
+    };
+    let source_guard = placement_guard(detail)?;
+    let target = if let Some(anchor) = args.before.or(args.after) {
+        let guard = placement_guard(ask_card(client, &identity, anchor).await?)?;
+        if args.after.is_some() {
+            CardPlaceTarget::After {
+                anchor: anchor.0,
+                guard,
+            }
+        } else {
+            CardPlaceTarget::Before {
+                anchor: anchor.0,
+                guard,
+            }
+        }
+    } else if args.top {
+        CardPlaceTarget::Top
+    } else {
+        CardPlaceTarget::Bottom
+    };
+    let result = client
+        .call::<method::CardPlace>(&CardPlaceParams {
+            identity,
+            operator,
+            card: args.card.0,
+            source,
+            source_guard,
+            column: match args.column {
+                PlaceColumn::Backlog => CardRankColumn::Backlog,
+                PlaceColumn::Ready => CardRankColumn::Ready,
+            },
+            target,
+        })
+        .await
+        .map_err(placement_failure)?;
+    Ok(render_placement(&result))
+}
+
+fn placement_guard(detail: CardDetail) -> Result<String, Failure> {
+    detail
+        .placement_guard
+        .ok_or_else(|| Failure::new(exit::FAILED, "this daemon does not support card placement"))
+}
+
 async fn comment(global: &Global, args: &CommentArgs) -> Result<String, Failure> {
     let source = if args.message.is_none() {
         Some(BodySource::select(args.file.as_deref())?)
@@ -1093,10 +1193,91 @@ mod tests {
     use std::collections::BTreeMap;
 
     use bosun_api::{CardDaemonComment, CardHistoryEntry, CardJournalEntry};
+    use bosun_client::framing;
     use clap::{CommandFactory as _, Parser as _};
+    use serde_json::{Value, json};
+    use tokio::io::BufReader;
 
     use super::*;
     use crate::Cli;
+
+    #[tokio::test]
+    async fn card_place_sends_the_observed_source_and_anchor_to_the_local_daemon() {
+        let (client_stream, server_stream) = tokio::io::duplex(4096);
+        let cli = Cli::try_parse_from([
+            "bosun",
+            "card",
+            "place",
+            "C-12",
+            "Ready",
+            "--after",
+            "C-13",
+            "--identity",
+            "team",
+        ])
+        .unwrap();
+        let crate::Command::Card(CardCommand::Place(args)) = &cli.command else {
+            panic!("expected card place");
+        };
+        let operator = "bosun-operator-synthetic";
+        let command = async {
+            let mut client = Client::over(Box::new(client_stream)).await.unwrap();
+            place_on_board(&mut client, &cli.global, args, operator.to_owned()).await
+        };
+        let server = async {
+            let (read, mut write) = tokio::io::split(server_stream);
+            let mut read = BufReader::new(read);
+            let mut source = detail();
+            source.row.column = "Backlog".to_owned();
+            source.placement_guard = Some("source-at-read".to_owned());
+            let mut anchor = detail();
+            anchor.row.card = 13;
+            anchor.placement_guard = Some("anchor-at-read".to_owned());
+            for (method, params, result) in [
+                (
+                    "hello",
+                    json!({}),
+                    json!({"api_version": bosun_api::API_VERSION, "daemon_version": "test", "pid": 1}),
+                ),
+                (
+                    "card.show",
+                    json!({"identity": "team", "card": 12}),
+                    json!(source),
+                ),
+                (
+                    "card.show",
+                    json!({"identity": "team", "card": 13}),
+                    json!(anchor),
+                ),
+                (
+                    "card.place",
+                    json!({
+                        "identity": "team", "operator": operator, "card": 12,
+                        "source": "Backlog", "source_guard": "source-at-read", "column": "Ready",
+                        "target": {"type": "after", "anchor": 13, "guard": "anchor-at-read"},
+                    }),
+                    json!({"card": 12, "item": "demo#12", "warnings": []}),
+                ),
+            ] {
+                let line = framing::read_line(&mut read).await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], method);
+                assert_eq!(request["params"], params);
+                framing::write_message(
+                    &mut write,
+                    &json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+                )
+                .await
+                .unwrap();
+            }
+        };
+        let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(command, server)
+        })
+        .await
+        .unwrap();
+        assert_eq!(output.unwrap(), "C-12 demo#12\n");
+    }
 
     #[test]
     fn an_issue_is_read_as_a_url_or_a_short_reference() {
@@ -1314,7 +1495,9 @@ mod tests {
         let parse = |args: &str| {
             Cli::try_parse_from(["bosun", "card"].into_iter().chain(args.split_whitespace()))
         };
-        assert!(Cli::command().find_subcommand("card").is_some());
+        let command = Cli::command();
+        let card = command.find_subcommand("card").unwrap();
+        assert!(card.find_subcommand("place").is_some());
         for command in [
             "new --repo demo --title Work --label a --label b --ready --file -",
             "edit C-12",
@@ -1323,6 +1506,10 @@ mod tests {
             "rank 12 --before c-13",
             "rank 12 --top",
             "rank 12 --bottom",
+            "place C-12 Ready --before C-13",
+            "place C-12 ready --after C-13",
+            "place C-12 backlog --top",
+            "place C-12 backlog --bottom",
             "comment C-12 -m Updated",
             "comment C-12 --file -",
             "comment C-12",
@@ -1337,6 +1524,9 @@ mod tests {
         }
         for bad in [
             "show demo#12",
+            "place C-12 Ready",
+            "place C-12 Ready --before C-13 --bottom",
+            "place C-12 Done --top",
             "new --file -",
             "edit C-12 --label a --no-labels",
             "comment 12 --file - -m conflict",
@@ -1460,6 +1650,7 @@ mod tests {
             origin_key: None,
             migrated_from: None,
             revision: 1,
+            placement_guard: None,
             created_ms: 0,
             updated_ms: 1,
             closed_ms: None,

@@ -66,6 +66,7 @@ macro_rules! card_enum {
 }
 
 pub(crate) mod links;
+pub(crate) mod placement;
 
 card_enum! {
     /// The six columns of the identity's board.
@@ -808,7 +809,31 @@ pub(crate) async fn rank(
     let card = write_id(card).map_err(conflict)?;
     let anchor = guard.map(|guard| guard.anchor).or(before);
     let anchor = anchor.map(write_id).transpose().map_err(conflict)?;
-    let column = scope.map(|guard| guard.column.as_str());
+    let target = match anchor {
+        Some(id) if guard.is_some_and(|guard| guard.after) => RankTarget::After(id),
+        Some(id) => RankTarget::Before(id),
+        None => RankTarget::Bottom,
+    };
+    rank_within(conn, card, scope.map(|guard| guard.column), target, change).await
+}
+
+#[derive(Clone, Copy)]
+enum RankTarget {
+    Before(i64),
+    After(i64),
+    Top,
+    Bottom,
+}
+
+async fn rank_within(
+    conn: &mut SqliteConnection,
+    card: i64,
+    scope: Option<CardColumn>,
+    target: RankTarget,
+    change: Change,
+) -> Result<(), Error> {
+    let conflict = |error| scope.map_or(error, |_| Error::CardRankConflict);
+    let column = scope.map(CardColumn::as_str);
     // The writer's connection belongs to the selected identity. Only this transaction's
     // live rows in the expected column can supply the card and anchor for a guarded reorder.
     let mut rows = sqlx::query!(
@@ -829,22 +854,25 @@ pub(crate) async fn rank(
     let slots = scope
         .map(|_| rows.iter().map(|row| row.rank).collect::<Vec<_>>())
         .filter(|slots| slots.windows(2).all(|pair| pair[0] != pair[1]));
-    let mut before = anchor;
-    if anchor != Some(card) {
+    let before = if matches!(target, RankTarget::Before(id) | RankTarget::After(id) if id == card) {
+        Some(card)
+    } else {
         let row = rows.remove(from);
-        let to = match anchor {
-            None => rows.len(),
-            Some(id) => {
+        let to = match target {
+            RankTarget::Top => 0,
+            RankTarget::Bottom => rows.len(),
+            RankTarget::Before(id) | RankTarget::After(id) => {
                 let index = rows
                     .iter()
                     .position(|row| row.id == id)
                     .ok_or_else(|| conflict(missing_card(id)))?;
-                index + usize::from(guard.is_some_and(|guard| guard.after))
+                index + usize::from(matches!(target, RankTarget::After(_)))
             }
         };
-        before = rows.get(to).map(|row| row.id);
+        let before = rows.get(to).map(|row| row.id);
         rows.insert(to, row);
-    }
+        before
+    };
     for (rank, row) in slots.into_iter().flatten().chain(1_i64..).zip(rows) {
         if rank != row.rank {
             sqlx::query!("UPDATE card SET rank = ? WHERE id = ?", rank, row.id)

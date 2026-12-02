@@ -11,6 +11,7 @@ const writeFields = {
   "card.edit": ["identity", "card", "title", "body"],
   "card.move": ["identity", "card", "column"],
   "card.rank": ["identity", "card", "guard"],
+  "card.place": ["identity", "card", "source", "source_guard", "column", "target"],
 };
 const methods = [
   "hello", "card.list", "card.show", "tokens.by_model", "tokens.pace", "status.overview", "reflect.get",

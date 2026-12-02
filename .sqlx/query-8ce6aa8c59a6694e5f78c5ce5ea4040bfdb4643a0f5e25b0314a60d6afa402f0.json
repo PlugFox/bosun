@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT state, EXISTS(SELECT 1 FROM outbox\n             WHERE item_id = item.id AND op = 'project' AND acked_ms IS NULL) AS \"pending!: bool\"\n           FROM item WHERE item_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "item",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "pending!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "8ce6aa8c59a6694e5f78c5ce5ea4040bfdb4643a0f5e25b0314a60d6afa402f0"
+}

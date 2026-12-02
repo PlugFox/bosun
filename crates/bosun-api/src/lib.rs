@@ -58,6 +58,7 @@
 //! | `card.edit` | [`CardEditParams`] | [`CardEdited`] |
 //! | `card.move` | [`CardMoveParams`] | [`CardPlacement`] |
 //! | `card.rank` | [`CardRankParams`] | [`CardChanged`] |
+//! | `card.place` | [`CardPlaceParams`] | [`CardPlacement`] |
 //! | `card.comment` | [`CardCommentParams`] | [`CardChanged`] |
 //! | `card.close` | [`CardCloseParams`] | [`CardChanged`] |
 //! | `card.archive` | [`CardArchiveParams`] | [`CardChanged`] |
@@ -129,9 +130,10 @@ pub use card::{
     CardDaemonComment, CardDetail, CardEditParams, CardEdited, CardExport, CardExportParams,
     CardHistoryEntry, CardIssueSync, CardJournalEntry, CardLinkDetail, CardLinkParams,
     CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams, CardMigration,
-    CardMoveParams, CardNewParams, CardPlacement, CardRankColumn, CardRankGuard, CardRankParams,
-    CardRankPosition, CardRestore, CardRestoreParams, CardRunSummary, CardShowParams, CardSync,
-    CardSyncParams, CardSyncStatus, CardUnlinkParams, CardVerdictSummary, IssueLocator,
+    CardMoveParams, CardNewParams, CardPlaceParams, CardPlaceSource, CardPlaceTarget,
+    CardPlacement, CardRankColumn, CardRankGuard, CardRankParams, CardRankPosition, CardRestore,
+    CardRestoreParams, CardRunSummary, CardShowParams, CardSync, CardSyncParams, CardSyncStatus,
+    CardUnlinkParams, CardVerdictSummary, IssueLocator,
 };
 pub use cleanup::{
     CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind,
@@ -509,6 +511,13 @@ pub mod method {
         "Ranks a card above another or at the bottom of the board. Takes the operator token."
     );
     method!(
+        CardPlace,
+        "card.place",
+        crate::CardPlaceParams,
+        crate::CardPlacement,
+        "Places an observed card at a live anchor or edge in Backlog or Ready, atomically moving and ranking it. Takes the operator token."
+    );
+    method!(
         CardComment,
         "card.comment",
         crate::CardCommentParams,
@@ -756,6 +765,7 @@ pub const METHODS: &[&str] = &[
     method::CardEdit::NAME,
     method::CardMove::NAME,
     method::CardRank::NAME,
+    method::CardPlace::NAME,
     method::CardComment::NAME,
     method::CardClose::NAME,
     method::CardArchive::NAME,
@@ -1129,6 +1139,7 @@ pub fn schema() -> Value {
     add_method::<method::CardEdit>(&mut generator, &mut methods);
     add_method::<method::CardMove>(&mut generator, &mut methods);
     add_method::<method::CardRank>(&mut generator, &mut methods);
+    add_method::<method::CardPlace>(&mut generator, &mut methods);
     add_method::<method::CardComment>(&mut generator, &mut methods);
     add_method::<method::CardClose>(&mut generator, &mut methods);
     add_method::<method::CardArchive>(&mut generator, &mut methods);

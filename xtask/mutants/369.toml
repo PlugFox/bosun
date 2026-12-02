@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_run_place_ignores_stale_card"
+breaks = "operator placement ignores the source observation"
+package = "bosund"
+test = "cards_tests::place::board_place_refuses_a_stale_card_even_in_the_same_column"
+
+[[mutant]]
+name = "mutant_run_place_splits_rank_and_move"
+breaks = "operator placement commits the move before it validates the destination anchor"
+package = "bosund"
+test = "cards_tests::place::board_place_commits_ready_order_and_history_together"
+
+[[mutant]]
+name = "mutant_run_place_bypasses_ready_lint"
+breaks = "operator placement into Ready bypasses lint and blocker validation"
+package = "bosund"
+test = "cards_tests::place::board_place_runs_ready_lint_and_checks_blockers"

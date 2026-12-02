@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use bosun_api::{
-    CardEditParams, CardLinkRole, CardMoveParams, CardNewParams, CardRankGuard, CardRankParams,
-    Method as _, method,
+    CardEditParams, CardLinkRole, CardMoveParams, CardNewParams, CardPlaceParams, CardRankGuard,
+    CardRankParams, Method as _, method,
 };
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -145,6 +145,7 @@ pub(super) enum Write {
     Edit,
     Move,
     Rank,
+    Place,
 }
 
 impl Write {
@@ -154,6 +155,7 @@ impl Write {
             method::CardEdit::NAME => Some(Self::Edit),
             method::CardMove::NAME => Some(Self::Move),
             method::CardRank::NAME => Some(Self::Rank),
+            method::CardPlace::NAME => Some(Self::Place),
             _ => None,
         }
     }
@@ -227,6 +229,14 @@ impl Write {
                         guard: Some(p.guard),
                     })?,
                 )
+            }
+            Self::Place => {
+                if params.get("operator").is_some() {
+                    return Err(ErrorObject::new(code::INVALID_PARAMS, ""));
+                }
+                let mut p: CardPlaceParams = parse(params)?;
+                operator.clone_into(&mut p.operator);
+                (method::CardPlace::NAME, api::result(&p)?)
             }
         };
         crate::cards::dispatch(state, method, params).await

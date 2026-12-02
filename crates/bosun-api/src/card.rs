@@ -195,6 +195,39 @@ pub enum CardRankPosition {
     After,
 }
 
+/// Params of `card.place`. Read both guards from `card.show` on this identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardPlaceParams {
+    pub identity: String,
+    #[serde(default)]
+    pub operator: String,
+    pub card: u64,
+    pub source: CardPlaceSource,
+    pub source_guard: String,
+    pub column: CardRankColumn,
+    pub target: CardPlaceTarget,
+}
+
+/// The observed source column, using its board name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum CardPlaceSource {
+    Backlog,
+    Ready,
+    #[serde(rename = "Needs you")]
+    NeedsYou,
+}
+
+/// A position within the destination column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum CardPlaceTarget {
+    Before { anchor: u64, guard: String },
+    After { anchor: u64, guard: String },
+    Top,
+    Bottom,
+}
+
 /// Params of `card.comment`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardCommentParams {
@@ -341,7 +374,7 @@ pub struct CardRestore {
     pub unconfigured_repos: Vec<String>,
 }
 
-/// Result of `card.new` and `card.move`.
+/// Result of `card.new`, `card.move` and `card.place`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardPlacement {
     pub card: u64,
@@ -521,6 +554,9 @@ pub struct CardDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrated_from: Option<String>,
     pub revision: u64,
+    /// Opaque observation of this card for `card.place`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_guard: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
     #[serde(skip_serializing_if = "Option::is_none")]

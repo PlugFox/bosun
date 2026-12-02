@@ -402,3 +402,66 @@ async fn web_rank_reorders_only_the_authenticated_live_column() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn board_place_http_requires_the_browser_write_credentials() {
+    let world = World::with_queue("", true).await;
+    let card = rank_fixture(&world, "a", "alpha").await;
+    let unlinted = world
+        .ok(
+            "card.new",
+            json!({"identity": "a", "repo": "alpha", "operator": TOKEN, "title": "Draft", "body": ""}),
+        )
+        .await["card"]
+        .as_u64()
+        .unwrap();
+    with_server(world, async |addr, token| {
+        let browser = browser_headers(addr, token);
+        let cookie = sign_in(addr, token).await;
+        let headers = format!("{browser}Cookie: {cookie}\r\n");
+        let request_for = async |card| {
+            let detail = browser_rpc(
+                addr,
+                &headers,
+                "card.show",
+                json!({"identity": "a", "card": card}),
+            )
+            .await;
+            json!({
+                "identity": "a", "card": card, "source": "Backlog", "column": "Ready",
+                "source_guard": detail["result"]["placement_guard"], "target": {"type": "top"},
+            })
+        };
+        let request = request_for(card).await;
+        let body = call("card.place", request.clone());
+        let before = rank_board(addr, &headers, "a").await;
+        status(&post(addr, "/rpc", &browser, &body).await, 401);
+        let no_bearer = format!("Host: {addr}\r\nOrigin: http://{addr}\r\nCookie: {cookie}\r\n");
+        status(&post(addr, "/rpc", &no_bearer, &body).await, 401);
+        let wrong_origin = format!(
+            "{}Origin: https://example.invalid\r\nCookie: {cookie}\r\n",
+            auth(addr, token)
+        );
+        status(&post(addr, "/rpc", &wrong_origin, &body).await, 403);
+        let mut supplied_operator = request.clone();
+        supplied_operator["operator"] = json!(TOKEN);
+        let denied = browser_rpc(addr, &headers, "card.place", supplied_operator).await;
+        assert_eq!(denied["error"]["code"], code::INVALID_PARAMS);
+        assert_eq!(rank_board(addr, &headers, "a").await, before);
+
+        let lint = browser_rpc(addr, &headers, "card.place", request_for(unlinted).await).await;
+        assert_eq!(lint["error"]["code"], code::FAILED);
+        assert_eq!(lint["error"]["data"][0]["severity"], "error");
+        let placed = browser_rpc(addr, &headers, "card.place", request.clone()).await;
+        assert_eq!(placed["result"]["card"], card);
+        let stale = browser_rpc(addr, &headers, "card.place", request).await;
+        assert_eq!(stale["error"]["code"], code::CONFLICT);
+        assert!(
+            stale["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Refresh")
+        );
+    })
+    .await;
+}

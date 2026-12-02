@@ -443,6 +443,7 @@ dependencies = [
  "bosun-core",
  "bosun-mutant",
  "serde_json",
+ "sha2",
  "sqlx",
  "tempfile",
  "tokio",

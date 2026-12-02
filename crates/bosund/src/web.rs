@@ -283,9 +283,10 @@ impl Access {
         };
         let request = match parse_rpc(&bytes) {
             Ok(request) => request,
-            Err(response) => return rpc_reply(*response, false),
+            Err(response) => return rpc_reply(*response, false, false),
         };
         let mut report_lint = false;
+        let mut placement = false;
         let outcome = if let Some(write) = Write::named(&request.method) {
             if !write_origin {
                 return refused(StatusCode::FORBIDDEN);
@@ -304,9 +305,12 @@ impl Access {
                 return rpc_reply(
                     RpcResponse::error(Value::Null, ErrorObject::new(code::INVALID_REQUEST, "")),
                     false,
+                    false,
                 );
             }
-            report_lint = matches!(write, Write::Move) && request.params["column"] == "Ready";
+            placement = matches!(write, Write::Place);
+            report_lint =
+                matches!(write, Write::Move | Write::Place) && request.params["column"] == "Ready";
             write.dispatch(state, operator, request.params).await
         } else if !read_origin {
             return refused(StatusCode::FORBIDDEN);
@@ -326,6 +330,7 @@ impl Access {
                     Err(error) => RpcResponse::error(id, error),
                 },
                 report_lint,
+                placement,
             ),
             None => reply(StatusCode::NO_CONTENT, "text/plain", Bytes::new()),
         }
@@ -432,7 +437,7 @@ fn valid_id(id: &Value) -> bool {
     id.is_null() || id.is_string() || id.is_number()
 }
 
-fn rpc_reply(mut response: RpcResponse, report_lint: bool) -> Reply {
+fn rpc_reply(mut response: RpcResponse, report_lint: bool, placement: bool) -> Reply {
     if !valid_id(&response.id) {
         response.id = Value::Null;
     }
@@ -451,6 +456,8 @@ fn rpc_reply(mut response: RpcResponse, report_lint: bool) -> Reply {
             code::INVALID_PARAMS => "Invalid params",
             code::UNKNOWN_IDENTITY => "Unknown identity",
             code::NOT_FOUND => "Not found",
+            // Placement conflicts contain only fixed text and numeric card IDs.
+            code::CONFLICT if placement => &error.message,
             code::CONFLICT => "The card or anchor is no longer in this column",
             code::FAILED if findings.is_some() => "The card failed Ready lint",
             _ => "Request failed",

@@ -801,6 +801,13 @@
             "null"
           ]
         },
+        "placement_guard": {
+          "description": "Opaque observation of this card for `card.place`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "rank": {
           "format": "int64",
           "type": "integer"
@@ -1466,8 +1473,133 @@
       ],
       "type": "object"
     },
+    "CardPlaceParams": {
+      "additionalProperties": false,
+      "description": "Params of `card.place`. Read both guards from `card.show` on this identity.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "$ref": "#/$defs/CardRankColumn"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "operator": {
+          "default": "",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/CardPlaceSource"
+        },
+        "source_guard": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/CardPlaceTarget"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "source",
+        "source_guard",
+        "column",
+        "target"
+      ],
+      "type": "object"
+    },
+    "CardPlaceSource": {
+      "description": "The observed source column, using its board name.",
+      "enum": [
+        "Backlog",
+        "Ready",
+        "Needs you"
+      ],
+      "type": "string"
+    },
+    "CardPlaceTarget": {
+      "description": "A position within the destination column.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "anchor": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "guard": {
+              "type": "string"
+            },
+            "type": {
+              "const": "before",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "anchor",
+            "guard"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "anchor": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "guard": {
+              "type": "string"
+            },
+            "type": {
+              "const": "after",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "anchor",
+            "guard"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "top",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "bottom",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "CardPlacement": {
-      "description": "Result of `card.new` and `card.move`.",
+      "description": "Result of `card.new`, `card.move` and `card.place`.",
       "properties": {
         "card": {
           "format": "uint64",
@@ -9236,6 +9368,15 @@
       "description": "Creates a card in Backlog or linted into Ready, optionally linking a GitHub issue. Takes the operator token.",
       "params": {
         "$ref": "#/$defs/CardNewParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardPlacement"
+      }
+    },
+    "card.place": {
+      "description": "Places an observed card at a live anchor or edge in Backlog or Ready, atomically moving and ranking it. Takes the operator token.",
+      "params": {
+        "$ref": "#/$defs/CardPlaceParams"
       },
       "result": {
         "$ref": "#/$defs/CardPlacement"

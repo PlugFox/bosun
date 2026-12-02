@@ -61,6 +61,30 @@ export type CardRankColumn = "Backlog" | "Ready";
  * Placement relative to the anchor.
  */
 export type CardRankPosition = "before" | "after";
+/**
+ * The observed source column, using its board name.
+ */
+export type CardPlaceSource = "Backlog" | "Ready" | "Needs you";
+/**
+ * A position within the destination column.
+ */
+export type CardPlaceTarget =
+  | {
+      anchor: number;
+      guard: string;
+      type: "before";
+    }
+  | {
+      anchor: number;
+      guard: string;
+      type: "after";
+    }
+  | {
+      type: "top";
+    }
+  | {
+      type: "bottom";
+    };
 
 export interface BoardRpc {
   hello: {
@@ -131,6 +155,17 @@ export interface BoardRpc {
       guard: CardRankGuard;
     };
     result: CardChanged;
+  };
+  "card.place": {
+    params: {
+      identity: string;
+      card: number;
+      source: CardPlaceSource;
+      source_guard: string;
+      column: CardRankColumn;
+      target: CardPlaceTarget;
+    };
+    result: CardPlacement;
   };
 }
 /**
@@ -244,6 +279,10 @@ export interface CardDetail {
   note?: string | null;
   origin: string;
   origin_key?: string | null;
+  /**
+   * Opaque observation of this card for `card.place`.
+   */
+  placement_guard?: string | null;
   rank: number;
   /**
    * Absent for an inbox card.
@@ -1089,7 +1128,7 @@ export interface CleanupEntry {
   repo: string;
 }
 /**
- * Result of `card.new` and `card.move`.
+ * Result of `card.new`, `card.move` and `card.place`.
  */
 export interface CardPlacement {
   card: number;

@@ -395,6 +395,16 @@ pub enum Write {
         actor: CardActor,
         at_ms: i64,
     },
+    /// Check the live source and move it, in the same batch as `CardPlaceRank`.
+    CardPlaceMove(cards::placement::CardPlaceMove),
+    /// Finish a placement by checking its anchor and ranking in the destination.
+    CardPlaceRank {
+        identity: String,
+        card: u64,
+        column: CardColumn,
+        target: cards::placement::CardPlaceTarget,
+        at_ms: i64,
+    },
     /// Close or reopen a card, independently of its board column.
     CardClosed {
         card: u64,
@@ -937,6 +947,14 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
             actor,
             at_ms,
         } => cards::rank(conn, card, before, guard, CardChange { actor, at_ms }).await,
+        Write::CardPlaceMove(p) => cards::placement::move_observed(conn, &p).await,
+        Write::CardPlaceRank {
+            identity,
+            card,
+            column,
+            target,
+            at_ms,
+        } => cards::placement::rank_observed(conn, &identity, card, column, target, at_ms).await,
         Write::CardClosed {
             card,
             closed,

@@ -5,6 +5,7 @@
 mod export;
 mod link;
 mod migrate;
+mod place;
 
 use std::fmt::Write as _;
 
@@ -59,6 +60,13 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             })
             .await
         }
+        method::CardPlace::NAME => {
+            call::<method::CardPlace, _, _>(p, |p| async move {
+                state.control.authorize(&p.operator)?;
+                place::place(state, state.identity(&p.identity)?, p).await
+            })
+            .await
+        }
         method::CardComment::NAME => {
             call::<method::CardComment, _, _>(p, |p| async move {
                 state.control.authorize(&p.operator)?;
@@ -110,7 +118,8 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::CardShow::NAME => {
             call::<method::CardShow, _, _>(p, |p| async move {
                 let served = state.identity(&p.identity)?;
-                show(served, get(state, served, p.card).await?).await
+                let (row, guard) = place::observe(served, p.card).await?;
+                show(served, row, guard).await
             })
             .await
         }
@@ -209,7 +218,10 @@ fn placement(card: u64, repo: &str, warnings: Vec<LintFinding>) -> CardPlacement
 
 async fn change(served: &Served, card: u64, batch: Vec<Write>) -> Result<CardChanged, ErrorObject> {
     served.store.writer().write(batch).await.map_err(|error| {
-        if matches!(error, bosun_store::Error::CardRankConflict) {
+        if matches!(
+            error,
+            bosun_store::Error::CardRankConflict | bosun_store::Error::CardPlaceConflict(_)
+        ) {
             ErrorObject::new(code::CONFLICT, error.to_string())
         } else {
             failed(error)
@@ -495,7 +507,7 @@ fn list_row(row: &CardRow, issue: Option<String>) -> CardListRow {
     }
 }
 
-async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> {
+async fn show(served: &Served, row: CardRow, guard: String) -> Result<CardDetail, ErrorObject> {
     let reader = served.store.reader();
     let item = repo_of(&row.repo).map(|repo| item_id(repo, row.id));
     let stored = match &item {
@@ -581,6 +593,7 @@ async fn show(served: &Served, row: CardRow) -> Result<CardDetail, ErrorObject> 
         origin_key: row.origin_key,
         migrated_from,
         revision: row.revision,
+        placement_guard: Some(guard),
         created_ms: row.created_ms,
         updated_ms: row.updated_ms,
         closed_ms: row.closed_ms,

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT 1 FROM card_link JOIN issue ON issue.id = card_link.issue_id\n         WHERE card_link.card_id = ? AND issue.state = 'closed'",
+  "describe": {
+    "columns": [
+      {
+        "name": "1",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "118ce8145a566f177c5632d198f4cb74a37a6a7dd1f578bd1164778f1be8c104"
+}

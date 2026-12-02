@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT max(id) FROM card_event WHERE card_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "max(id)",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "7dcd051603221ab2316872ca074602cd1c58fc2f0705372a7a784a3aa1d57e94"
+}

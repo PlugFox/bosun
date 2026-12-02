@@ -3,6 +3,7 @@
 mod export;
 mod link;
 mod migrate;
+mod place;
 
 use std::sync::Arc;
 
@@ -282,14 +283,17 @@ async fn an_agent_credential_cannot_move_a_card_to_ready() {
             on_blocking: Box::new(|| {}),
         })
         .unwrap();
-    let error = world
-        .call(
-            "card.move",
-            user(json!({"card": card, "column": "Ready", "credential": agent.token()})),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(error["code"], code::UNAUTHORIZED);
+    for (method, mut params) in [
+        ("card.move", user(json!({"card": card, "column": "Ready"}))),
+        (
+            "card.place",
+            place::params(&show(&world, card).await, "Ready", json!({"type": "top"})),
+        ),
+    ] {
+        params["credential"] = json!(agent.token());
+        let error = world.call(method, params).await.unwrap_err();
+        assert_eq!(error["code"], code::UNAUTHORIZED, "{method}: {error}");
+    }
     assert_eq!(show(&world, card).await["column"], "Backlog");
     world.close().await;
 }

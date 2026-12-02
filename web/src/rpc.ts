@@ -1,6 +1,6 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
-export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank";
+export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place";
 export type UsageMethod = "tokens.by_model" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
@@ -70,7 +70,7 @@ async function rpc<Method extends keyof BoardRpc>(
 interface RpcReply<Method extends keyof BoardRpc> {
   jsonrpc?: unknown;
   id?: unknown;
-  error?: { code?: unknown; data?: unknown };
+  error?: { code?: unknown; data?: unknown; message?: unknown };
   result?: BoardRpc[Method]["result"];
 }
 
@@ -149,7 +149,10 @@ export async function boardWrite<Method extends WriteMethod>(
     if (method === "card.rank" && reply.error.code === -32007) {
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }
-    if (method === "card.move" && reply.error.code === -32002 && Array.isArray(data)
+    if (method === "card.place" && reply.error.code === -32007 && typeof reply.error.message === "string") {
+      throw new WriteFailure(reply.error.message);
+    }
+    if ((method === "card.move" || method === "card.place") && reply.error.code === -32002 && Array.isArray(data)
         && data.every((finding) => (finding?.severity === "error" || finding?.severity === "warning")
           && typeof finding.message === "string")) {
       throw new WriteFailure("The card failed Ready lint.", data);

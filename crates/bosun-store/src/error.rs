@@ -53,6 +53,8 @@ pub enum Error {
     CardNotOnBoard(u64),
     /// A guarded reorder no longer has two live cards in the expected column.
     CardRankConflict,
+    /// The card or anchor cannot be placed as observed.
+    CardPlaceConflict(String),
     /// The writer task has stopped.
     Closed,
 }
@@ -87,7 +89,7 @@ impl fmt::Display for Error {
             Self::Merge(e) => e.fmt(f),
             Self::Prices(e) => write!(f, "price table: {e}"),
             Self::PriceChange(why) => write!(f, "price change refused: {why}"),
-            Self::Refused(why) => f.write_str(why),
+            Self::Refused(why) | Self::CardPlaceConflict(why) => f.write_str(why),
             Self::CardNotOnBoard(card) => write!(f, "card C-{card} is not on this board"),
             Self::CardRankConflict => f.write_str("the card or anchor is no longer in this column"),
             Self::Closed => f.write_str("the store is closed"),

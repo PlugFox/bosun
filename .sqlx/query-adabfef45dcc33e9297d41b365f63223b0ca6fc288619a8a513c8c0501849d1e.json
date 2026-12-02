@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO telegram_inbox (bot_id, update_id, recorded_s) VALUES (?, ?, ?)\n         ON CONFLICT (bot_id) DO UPDATE SET\n             update_id = excluded.update_id, recorded_s = excluded.recorded_s\n         WHERE telegram_inbox.update_id < excluded.update_id OR telegram_inbox.recorded_s < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "adabfef45dcc33e9297d41b365f63223b0ca6fc288619a8a513c8c0501849d1e"
+}

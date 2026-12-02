@@ -73,6 +73,53 @@ fn the_web_port_is_optional_and_must_fit_a_tcp_port() {
 }
 
 #[test]
+fn telegram_commands_require_an_explicit_identity_channel_chat_and_sender() {
+    assert_eq!(parse("", &Local).unwrap().daemon.telegram_bot, None);
+    let text = with_repo(
+        "[daemon.telegram_bot]\nidentity = 'personal'\nchannel = 'ops'\n\
+         chat_id = 5000000001\nsender_id = 5000000002\n",
+    );
+    assert_eq!(
+        parse(&text, &Local).unwrap().daemon.telegram_bot,
+        Some(TelegramBot {
+            identity: "personal".to_owned(),
+            channel: "ops".to_owned(),
+            chat_id: 5_000_000_001,
+            sender_id: 5_000_000_002,
+        })
+    );
+    for (from, to, diagnostic) in [
+        (
+            "identity = 'personal'\nchannel",
+            "identity = 'other'\nchannel",
+            "unknown identity",
+        ),
+        ("sender_id = 5000000002", "", "sender_id` is required"),
+        (
+            "sender_id = 5000000002",
+            "sender_id = '5'",
+            "sender_id` must be a positive integer",
+        ),
+        (
+            "chat_id = 5000000001",
+            "chat_id = -5",
+            "chat_id` must be a positive integer",
+        ),
+        (
+            "chat_id = 5000000001",
+            "chat_id = 5\noperator = 'synthetic'",
+            "unknown key",
+        ),
+    ] {
+        let found = problems(&text.replace(from, to));
+        assert!(
+            found.iter().any(|error| error.contains(diagnostic)),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
 fn the_stage_0_subset_is_read() {
     let text = format!(
         "[daemon]\n\
@@ -202,6 +249,7 @@ fn the_stage_1_keys_are_read() {
             fast_death_sessions: 4,
             fast_death_within: Duration::from_secs(90),
             web_port: None,
+            telegram_bot: None,
         }
     );
 

@@ -90,6 +90,7 @@ mod slots;
 mod state;
 #[cfg(test)]
 mod stream_tests;
+mod telegram_bot;
 mod thermal;
 #[cfg(test)]
 mod view_tests;

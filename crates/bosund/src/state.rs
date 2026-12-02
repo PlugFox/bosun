@@ -441,7 +441,11 @@ pub(crate) async fn run(
     let mut loops = crate::loops::Loops::new(Arc::new(kit), config_rx.clone());
     loops.start_all(&config, &state);
     let registry = tokio::spawn(loops.run(state.clone(), config_rx, baseline, token_file));
+    let telegram = crate::telegram_bot::start(&state, config.daemon.telegram_bot.as_ref()).await;
     listeners.serve(&state, token, stop).await;
+    if let Some(telegram) = telegram {
+        telegram.stop().await;
+    }
     // The watcher holds the sender: without it the registry and every loop end, killing each
     // loop's child first.
     watcher.abort();

@@ -62,6 +62,7 @@ mod open;
 mod proposal;
 mod read;
 mod report;
+mod telegram;
 mod work;
 mod writer;
 

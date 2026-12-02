@@ -15,7 +15,7 @@ use crate::{
     ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
     DEFAULT_DEVICE_SAMPLES, Daemon, ItemBudget, Landing, LandingMode, Limit, McpServer, Metric,
     PRESET_PROVIDERS, PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE,
-    QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, Verdict,
+    QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, TelegramBot, Verdict,
 };
 
 /// Sections of #4 that this version accepts and does not read.
@@ -330,9 +330,59 @@ impl Reader<'_> {
                         self.problem(at, format!("`{what}` must be an integer from 0 to 65535"));
                     }
                 }
+                "telegram_bot" => daemon.telegram_bot = self.telegram_bot(item, &what, key_at),
                 _ => self.ignored(key_at, &what),
             }
         }
+    }
+
+    fn telegram_bot(
+        &mut self,
+        item: &Item,
+        path: &str,
+        at: Option<Location>,
+    ) -> Option<TelegramBot> {
+        let table = self.table(item, path, at)?;
+        let mut identity = None;
+        let mut channel = None;
+        let mut chat_id = None;
+        let mut sender_id = None;
+        for (key, item) in table.iter() {
+            let what = format!("{path}.{key}");
+            match key {
+                "identity" => identity = self.word(item, &what),
+                "channel" => channel = self.word(item, &what),
+                "chat_id" | "sender_id" => {
+                    let id = item.as_integer().filter(|id| *id > 0);
+                    if id.is_none() {
+                        self.problem(
+                            self.at(item.span()),
+                            format!("`{what}` must be a positive integer"),
+                        );
+                    }
+                    if key == "chat_id" {
+                        chat_id = id;
+                    } else {
+                        sender_id = id;
+                    }
+                }
+                _ => self.problem(
+                    self.key_at(table, key, item),
+                    format!("unknown key `{what}`"),
+                ),
+            }
+        }
+        for key in ["identity", "channel", "chat_id", "sender_id"] {
+            if !table.contains_key(key) {
+                self.problem(at, format!("`{path}.{key}` is required"));
+            }
+        }
+        Some(TelegramBot {
+            identity: identity?,
+            channel: channel?,
+            chat_id: chat_id?,
+            sender_id: sender_id?,
+        })
     }
 
     /// Reads `[budget]`; returns where `reserve_eqv` is written.

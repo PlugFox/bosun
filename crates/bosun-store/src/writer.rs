@@ -531,6 +531,13 @@ pub struct PriceChange {
 #[derive(Debug)]
 enum Command {
     Batch(Vec<Write>, oneshot::Sender<Result<(), Error>>),
+    TelegramAck {
+        bot_id: i64,
+        update_id: i64,
+        now_s: i64,
+        keep_after_s: i64,
+        reply: oneshot::Sender<Result<bool, Error>>,
+    },
     Shutdown(oneshot::Sender<Result<(), Error>>),
 }
 
@@ -561,6 +568,33 @@ impl Writer {
         answer.await.map_err(|_| Error::Closed)?
     }
 
+    /// Claims an update and commits the new high-water mark before returning true.
+    /// An older or equal ID is a replay unless the existing mark predates `keep_after_s`.
+    ///
+    /// # Errors
+    ///
+    /// The write failed or the store is closed.
+    pub async fn acknowledge_telegram_update(
+        &self,
+        bot_id: i64,
+        update_id: i64,
+        now_s: i64,
+        keep_after_s: i64,
+    ) -> Result<bool, Error> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::TelegramAck {
+                bot_id,
+                update_id,
+                now_s,
+                keep_after_s,
+                reply,
+            })
+            .await
+            .map_err(|_| Error::Closed)?;
+        answer.await.map_err(|_| Error::Closed)?
+    }
+
     pub(crate) async fn shutdown(&self) -> Result<(), Error> {
         let (reply, answer) = oneshot::channel();
         self.commands
@@ -579,6 +613,11 @@ async fn run(mut conn: SqliteConnection, mut inbox: mpsc::Receiver<Command>, eve
             command = inbox.recv() => match command {
                 Some(Command::Batch(batch, reply)) => {
                     let _ = reply.send(apply_batch(&mut conn, batch).await);
+                }
+                Some(Command::TelegramAck { bot_id, update_id, now_s, keep_after_s, reply }) => {
+                    let _ = reply.send(crate::telegram::acknowledge(
+                        &mut conn, bot_id, update_id, now_s, keep_after_s
+                    ).await);
                 }
                 Some(Command::Shutdown(reply)) => {
                     let _ = reply.send(close(conn).await);

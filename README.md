@@ -208,6 +208,9 @@ Get-Content .\telegram-token.txt | bosun notify add ops --kind telegram --param 
 In a POSIX shell, use `bosun notify add ops --kind telegram --param chat=-1001234567890 --identity work < telegram-token.txt`.
 Use your channel's chat ID and your token source in place of the examples.
 
+For read-only commands in a private chat, see [Telegram inbound mode](docs/telegram-bot.md).
+Telegram channels send notifications only by default.
+
 ```text
 bosun notify status --identity work
 bosun notify test ops --identity work

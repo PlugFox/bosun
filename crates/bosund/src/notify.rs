@@ -192,7 +192,7 @@ impl Handle {
             .map_err(failed)
     }
 
-    async fn get(&self, entry: String) -> Result<Option<String>, ErrorObject> {
+    pub(crate) async fn get(&self, entry: String) -> Result<Option<String>, ErrorObject> {
         let secrets = self.secrets.clone();
         blocking(move || secrets.get(&entry)).await.map_err(failed)
     }

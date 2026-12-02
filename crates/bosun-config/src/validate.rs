@@ -30,6 +30,20 @@ const BUNDLE_PATHS: [(&str, BundlePath); 6] = [
 /// Appends every problem of `draft` to `problems`.
 pub(crate) fn validate(draft: &Draft, probe: &dyn DiskProbe, problems: &mut Vec<Problem>) {
     repo_identities(draft, problems);
+    if let Some(bot) = &draft.daemon.telegram_bot
+        && !draft
+            .identities
+            .iter()
+            .any(|identity| identity.name == bot.identity)
+    {
+        problems.push(Problem {
+            location: None,
+            message: format!(
+                "daemon.telegram_bot.identity names an unknown identity {:?}",
+                bot.identity
+            ),
+        });
+    }
     distinct(
         draft
             .repos

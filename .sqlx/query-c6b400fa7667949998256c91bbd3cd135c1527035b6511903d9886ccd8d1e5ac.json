@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT update_id, recorded_s FROM telegram_inbox WHERE bot_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "update_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "telegram_inbox",
+            "name": "update_id"
+          }
+        }
+      },
+      {
+        "name": "recorded_s",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "telegram_inbox",
+            "name": "recorded_s"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c6b400fa7667949998256c91bbd3cd135c1527035b6511903d9886ccd8d1e5ac"
+}

@@ -967,6 +967,17 @@ pub struct Daemon {
     /// `web_port`: IPv4-loopback board HTTP port at startup. Default `None`: disabled.
     /// Zero selects an ephemeral port. Requires a daemon built with the `web` feature.
     pub web_port: Option<u16>,
+    /// `[daemon.telegram_bot]`: opt-in read-only Telegram commands at startup.
+    pub telegram_bot: Option<TelegramBot>,
+}
+
+/// One notification channel and its allowlisted private chat and sender.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelegramBot {
+    pub identity: String,
+    pub channel: String,
+    pub chat_id: i64,
+    pub sender_id: i64,
 }
 
 impl Default for Daemon {
@@ -982,6 +993,7 @@ impl Default for Daemon {
             fast_death_sessions: 3,
             fast_death_within: Duration::from_mins(1),
             web_port: None,
+            telegram_bot: None,
         }
     }
 }

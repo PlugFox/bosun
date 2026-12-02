@@ -26,6 +26,7 @@
 //! - `loops::Loops::start_all` starts one loop per repository with a queue, as configured then.
 //! - `leases::Leases::new` reads `[resource.<name>]`.
 //! - The HTTP listener reads `daemon.web_port`.
+//! - The Telegram poller reads `daemon.telegram_bot`.
 //!
 //! A repository added under an identity the daemon serves is served at the reload instead
 //! (`loops::Loops::run`, #10): registered in the identity's store, its board built, scanned,
@@ -158,6 +159,11 @@ pub(crate) fn restart_only(served: &Config, now: &Config) -> Vec<String> {
     let mut lines = Vec::new();
     if served.daemon.web_port != now.daemon.web_port {
         lines.push(format!("daemon.web_port: the HTTP listener {NEXT_START}"));
+    }
+    if served.daemon.telegram_bot != now.daemon.telegram_bot {
+        lines.push(format!(
+            "daemon.telegram_bot: the Telegram poller {NEXT_START}"
+        ));
     }
     for (name, before, after) in pairs(&served.repos, &now.repos) {
         match (before, after) {

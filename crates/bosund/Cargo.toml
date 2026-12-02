@@ -51,6 +51,7 @@ tokio = { workspace = true, features = [
 toml_edit = { workspace = true, features = ["display"] }
 
 [dev-dependencies]
+bosun-notify = { path = "../bosun-notify", features = ["test-endpoint"] }
 # The fake GitHub of the Projects v2 backend, for the loop's scenarios on a board (#99).
 bosun-queue = { path = "../bosun-queue", features = ["testsuite"] }
 

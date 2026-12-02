@@ -1,4 +1,5 @@
-//! The `telegram` kind (#9): a message to one chat through the Telegram Bot API, outbound only.
+//! The `telegram` kind (#9): sends a message to one chat through the Telegram Bot API.
+//! The daemon's opt-in command poller uses the same HTTPS client.
 //!
 //! A channel has one parameter, `chat`, and a secret, the bot's token:
 //!
@@ -8,7 +9,7 @@
 //!   `https://api.telegram.org/bot<token>/getUpdates` in a browser once; `message.chat.id` of
 //!   the answer is the chat id (`123456789` for a person, `-1001234567890` for a group or a
 //!   channel). A public channel or group may be named by its username instead (`@demo_alerts`).
-//!   bosun itself never asks Telegram for updates.
+//!   bosun asks for updates only when its inbound mode is explicitly configured.
 //!
 //! ```text
 //! bosun notify add ops --kind telegram --param chat=-1001234567890 < token.txt
@@ -35,9 +36,7 @@
 //! whatever the client or the service said. (`ureq` logs through the `log` facade, which bosun
 //! installs no logger for.)
 //!
-//! The base URL is a constant; only this crate's tests construct a channel with another one.
-//! No `getUpdates`, no webhook endpoint: commands from a chat are remote control, an open
-//! question of #9.
+//! The base URL is fixed in production. The client never configures or removes webhooks.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -69,6 +68,40 @@ const REDACTED: &str = "[redacted]";
 
 /// The longest answer read, in bytes.
 const ANSWER_CAP: u64 = 64 * 1024;
+
+/// A full batch may contain long text, captions and entities even for ignored messages.
+const UPDATES_CAP: u64 = 4 * 1024 * 1024;
+
+/// The maximum number of updates requested at once.
+pub const UPDATE_BATCH: u16 = 32;
+/// The server's long poll fits inside the client's 30-second request deadline.
+const POLL_SECONDS: u64 = 20;
+
+/// A new ordinary message. The daemon checks its chat, sender and timestamp before using it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingMessage {
+    pub chat_id: i64,
+    pub private: bool,
+    pub sender_id: i64,
+    pub date: i64,
+    pub text: String,
+}
+
+/// An update to acknowledge, with a message only when it could carry a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub id: i64,
+    pub message: Option<IncomingMessage>,
+}
+
+/// The failure categories the inbound worker can act on, with no remote or secret text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotError {
+    Conflict,
+    RateLimited(Option<Duration>),
+    Rejected(u16),
+    Unavailable,
+}
 
 /// The chat a channel posts to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,10 +169,12 @@ impl fmt::Debug for Telegram {
 }
 
 impl Telegram {
-    pub(crate) fn new(
-        params: &BTreeMap<String, String>,
-        secret: Option<&str>,
-    ) -> Result<Self, String> {
+    /// Builds a client using Telegram's HTTPS endpoint and the channel's stored parameters.
+    ///
+    /// # Errors
+    ///
+    /// The channel parameters or bot token are invalid.
+    pub fn new(params: &BTreeMap<String, String>, secret: Option<&str>) -> Result<Self, String> {
         Self::with_base(BASE, params, secret)
     }
 
@@ -151,6 +186,20 @@ impl Telegram {
         secret: Option<&str>,
     ) -> Result<Self, String> {
         Self::with_base(base, params, secret)
+    }
+
+    /// A client for a synthetic Bot API on the IPv4 loopback interface.
+    ///
+    /// # Errors
+    ///
+    /// The channel parameters or bot token are invalid.
+    #[cfg(feature = "test-endpoint")]
+    pub fn loopback_for_test(
+        port: u16,
+        params: &BTreeMap<String, String>,
+        secret: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::with_base(&format!("http://127.0.0.1:{port}"), params, secret)
     }
 
     fn with_base(
@@ -185,6 +234,7 @@ impl Telegram {
             .build();
         let agent = ureq::Agent::config_builder()
             .tls_config(tls)
+            .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(crate::SEND_TIMEOUT))
             .build()
@@ -198,12 +248,12 @@ impl Telegram {
     }
 
     /// The request, as an error names it.
-    fn request(&self) -> String {
+    fn request(&self, method: &str) -> String {
         // Mutant (`mutant_telegram_token_in_error`): the URL with the token goes into errors.
         if bosun_mutant::mutant!("mutant_telegram_token_in_error") {
-            return format!("POST {}/bot{}/sendMessage", self.base, self.token);
+            return format!("POST {}/bot{}/{method}", self.base, self.token);
         }
-        format!("POST {}/bot{REDACTED}/sendMessage", self.base)
+        format!("POST {}/bot{REDACTED}/{method}", self.base)
     }
 
     /// `detail` with the token replaced, for an error.
@@ -229,20 +279,10 @@ impl Telegram {
             .and_then(|a| a.get("description"))
             .and_then(Value::as_str)
             .map_or_else(|| "no description".to_owned(), |d| self.clean(d));
-        let error = format!("{}: {status} {description}", self.request());
+        let error = format!("{}: {status} {description}", self.request("sendMessage"));
         match status {
             429 => {
-                let after = answer
-                    .as_ref()
-                    .and_then(|a| a.pointer("/parameters/retry_after"))
-                    .and_then(Value::as_u64)
-                    .map(Duration::from_secs);
-                // Mutant (`mutant_telegram_ignore_retry_after`): Telegram's wait is dropped.
-                let after = if bosun_mutant::mutant!("mutant_telegram_ignore_retry_after") {
-                    None
-                } else {
-                    after
-                };
+                let after = answer.as_ref().and_then(retry_after);
                 Err(SendError::Retry { after, error })
             }
             // A server error, or a 2xx answer that is not the Bot API's (a proxy's page, a cut
@@ -251,6 +291,150 @@ impl Telegram {
             _ => Err(SendError::Permanent(error)),
         }
     }
+
+    fn post(&self, method: &str, body: &Value, cap: u64) -> Result<(u16, String), SendError> {
+        let url = format!("{}/bot{}/{method}", self.base, self.token);
+        let mut response = self
+            .agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .send(body.to_string().as_str())
+            .map_err(|e| SendError::Retry {
+                after: None,
+                error: format!("{}: {}", self.request(method), self.clean(&e.to_string())),
+            })?;
+        let status = response.status().as_u16();
+        let mut answer = String::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(cap + 1)
+            .read_to_string(&mut answer)
+            .map_err(|e| SendError::Retry {
+                after: None,
+                error: format!(
+                    "{}: {status}, reading the answer: {}",
+                    self.request(method),
+                    self.clean(&e.to_string())
+                ),
+            })?;
+        if answer.len() as u64 > cap {
+            return Err(SendError::Retry {
+                after: None,
+                error: format!("{}: {status}, response too large", self.request(method)),
+            });
+        }
+        Ok((status, answer))
+    }
+
+    /// The numeric bot ID from the token prefix. It is stable across token rotations.
+    #[must_use]
+    pub fn bot_id(&self) -> Option<i64> {
+        self.token
+            .split_once(':')?
+            .0
+            .parse()
+            .ok()
+            .filter(|id| *id > 0)
+    }
+
+    /// Reads a bounded batch. Telegram confirms earlier updates when the offset is sent.
+    ///
+    /// # Errors
+    ///
+    /// The request failed or Telegram returned unusable updates.
+    pub fn get_updates(&self, offset: Option<i64>) -> Result<Vec<Update>, BotError> {
+        let mut body = json!({
+            "limit": UPDATE_BATCH,
+            "timeout": POLL_SECONDS,
+            "allowed_updates": ["message"],
+        });
+        if let Some(offset) = offset {
+            body["offset"] = json!(offset);
+        }
+        let data = self.bot_request("getUpdates", &body, UPDATES_CAP)?;
+        let updates = data["result"].as_array().ok_or(BotError::Unavailable)?;
+        if updates.len() > usize::from(UPDATE_BATCH) {
+            return Err(BotError::Unavailable);
+        }
+        updates
+            .iter()
+            .map(|value| {
+                let id = value["update_id"]
+                    .as_i64()
+                    .filter(|id| (0..i64::MAX).contains(id))
+                    .ok_or(BotError::Unavailable)?;
+                Ok(Update {
+                    id,
+                    message: incoming(value),
+                })
+            })
+            .collect()
+    }
+
+    /// Sends a plain-text command reply using the channel's chat.
+    ///
+    /// # Errors
+    ///
+    /// The request failed or Telegram rejected the message.
+    pub fn reply(&self, text: &str) -> Result<(), BotError> {
+        self.bot_request("sendMessage", &self.message_body(text), ANSWER_CAP)?;
+        Ok(())
+    }
+
+    fn bot_request(&self, method: &str, body: &Value, cap: u64) -> Result<Value, BotError> {
+        let (status, body) = self
+            .post(method, body, cap)
+            .map_err(|_| BotError::Unavailable)?;
+        let answer = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
+        match status {
+            200..=299 if answer["ok"] == true => Ok(answer),
+            409 => Err(BotError::Conflict),
+            429 => Err(BotError::RateLimited(retry_after(&answer))),
+            200..=299 | 500..=599 => Err(BotError::Unavailable),
+            _ => Err(BotError::Rejected(status)),
+        }
+    }
+
+    fn message_body(&self, text: &str) -> Value {
+        let mut body = json!({
+            "chat_id": self.chat.json(),
+            "text": message(text),
+            "link_preview_options": {"is_disabled": true},
+        });
+        // Mutant (`mutant_telegram_parse_mode`): the request asks for a markup mode.
+        if bosun_mutant::mutant!("mutant_telegram_parse_mode") {
+            body["parse_mode"] = json!("MarkdownV2");
+        }
+        body
+    }
+}
+
+fn retry_after(answer: &Value) -> Option<Duration> {
+    // Mutant (`mutant_telegram_ignore_retry_after`): Telegram's wait is dropped.
+    if bosun_mutant::mutant!("mutant_telegram_ignore_retry_after") {
+        return None;
+    }
+    answer
+        .pointer("/parameters/retry_after")
+        .and_then(Value::as_u64)
+        .map(Duration::from_secs)
+}
+
+fn incoming(update: &Value) -> Option<IncomingMessage> {
+    let message = update.get("message")?;
+    if message.get("sender_chat").is_some()
+        || message.pointer("/from/is_bot") == Some(&Value::Bool(true))
+    {
+        return None;
+    }
+    Some(IncomingMessage {
+        chat_id: message.pointer("/chat/id")?.as_i64()?,
+        private: message.pointer("/chat/type")?.as_str()? == "private",
+        sender_id: message.pointer("/from/id")?.as_i64()?,
+        date: message.get("date")?.as_i64()?,
+        text: message.get("text")?.as_str()?.to_owned(),
+    })
 }
 
 /// `text` as a message carries it: scrubbed and redacted, then cut to [`TEXT_CAP`] characters
@@ -274,48 +458,7 @@ fn message(text: &str) -> String {
 
 impl Notifier for Telegram {
     fn send(&self, text: &str) -> Result<(), SendError> {
-        #[allow(unused_mut, reason = "the mutant below changes it")]
-        let mut body = json!({
-            "chat_id": self.chat.json(),
-            "text": message(text),
-            "link_preview_options": {"is_disabled": true},
-        });
-        // Mutant (`mutant_telegram_parse_mode`): the request asks for a markup mode.
-        if bosun_mutant::mutant!("mutant_telegram_parse_mode") {
-            body["parse_mode"] = json!("MarkdownV2");
-        }
-        let url = format!("{}/bot{}/sendMessage", self.base, self.token);
-        let response = self
-            .agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .send(body.to_string().as_str());
-        let mut response = match response {
-            Ok(response) => response,
-            Err(e) => {
-                return Err(SendError::Retry {
-                    after: None,
-                    error: format!("{}: {}", self.request(), self.clean(&e.to_string())),
-                });
-            }
-        };
-        let status = response.status().as_u16();
-        let mut answer = String::new();
-        if let Err(e) = response
-            .body_mut()
-            .as_reader()
-            .take(ANSWER_CAP)
-            .read_to_string(&mut answer)
-        {
-            return Err(SendError::Retry {
-                after: None,
-                error: format!(
-                    "{}: {status}, reading the answer: {}",
-                    self.request(),
-                    self.clean(&e.to_string())
-                ),
-            });
-        }
+        let (status, answer) = self.post("sendMessage", &self.message_body(text), ANSWER_CAP)?;
         self.answer(status, &answer)
     }
 }

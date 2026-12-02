@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_night_tg_accepts_foreign_sender"
+breaks = "accepts commands from a foreign sender in the allowed private chat"
+package = "bosund"
+test = "telegram_bot::tests::telegram_bot_requires_private_allowlisted_identity"
+
+[[mutant]]
+name = "mutant_night_tg_replays_updates"
+breaks = "keeps Telegram update acknowledgements only in memory"
+package = "bosund"
+test = "telegram_bot::tests::telegram_bot_restart_deduplicates_updates"

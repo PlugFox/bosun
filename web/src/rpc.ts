@@ -16,6 +16,10 @@ export class RpcFailure extends Error {
   }
 }
 
+function rejectedToken() {
+  return new RpcFailure("The web token was rejected. Enter a valid token and retry.", true);
+}
+
 export class WriteFailure extends Error {
   constructor(message: string, readonly findings: LintFinding[] = [], readonly sessionExpired = false) {
     super(message);
@@ -45,7 +49,7 @@ export async function openBoardSession(token: string, signal: AbortSignal): Prom
   const failure = new WriteFailure("Could not start a browser session.");
   const response = await post("/session", token, {}, signal, true).catch(() => { throw failure; });
   if (response.status === 401) {
-    throw new WriteFailure("The web token was rejected. Change the connection to enter a valid token.");
+    throw rejectedToken();
   }
   if (response.status !== 204) throw failure;
 }
@@ -79,7 +83,7 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
   const failed = subject === "board" ? "Could not read from the board." : `Could not read ${subject} from the daemon.`;
   const { id, response } = await rpc(token, method, params, signal, false);
   if (response.status === 401) {
-    throw new RpcFailure("The web token was rejected. Enter a valid token and retry.", true);
+    throw rejectedToken();
   }
   if (!response.ok) {
     throw new RpcFailure(failed);
@@ -131,7 +135,7 @@ export async function boardWrite<Method extends WriteMethod>(
   const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw unknown; });
   if (response.status === 401) {
     if (response.headers.has("WWW-Authenticate")) {
-      throw new WriteFailure("The web token was rejected. Change the connection to enter a valid token.");
+      throw rejectedToken();
     }
     throw new WriteFailure("The browser session expired. Submit again to start a new session.", [], true);
   }

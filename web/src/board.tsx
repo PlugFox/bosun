@@ -1,6 +1,6 @@
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
-import { boardWrite, openBoardSession, WriteFailure, type WriteMethod } from "./rpc";
+import { boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardRankColumn, CardRankGuard, CardRankPosition,
   LintFinding, Overview, Pace, ReflectAttempt, ReflectGroup, TokensByModel, TokenSums,
@@ -9,6 +9,7 @@ import type {
 const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
 const WIDE_BOARD = "(min-width: 72rem)";
 const WRITE_TIMEOUT_MS = 10_000;
+const CONNECTION_KEY = "bosun.dashboard.connection";
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
 type SubmitWrite = <Method extends WriteMethod>(
@@ -20,6 +21,35 @@ interface Connection {
   token: string;
 }
 
+interface ConnectionActions extends Pick<ReadScope, "rejectToken" | "acceptToken"> {
+  connection: Connection;
+  disconnect: () => void;
+}
+
+function storedConnection(): Connection | undefined {
+  try {
+    const raw = localStorage.getItem(CONNECTION_KEY);
+    if (raw) {
+      const value: Partial<Connection> | null = JSON.parse(raw);
+      if (typeof value?.identity === "string" && value.identity.trim()
+        && typeof value.token === "string" && value.token.trim()) {
+        return { identity: value.identity, token: value.token };
+      }
+    }
+  } catch {
+    // Disabled or corrupt storage leaves the regular sign-in form available.
+  }
+}
+
+function rememberConnection(connection?: Connection) {
+  try {
+    if (connection) localStorage.setItem(CONNECTION_KEY, JSON.stringify(connection));
+    else localStorage.removeItem(CONNECTION_KEY);
+  } catch {
+    // A browser that blocks storage can still connect for the current page.
+  }
+}
+
 interface DetailVisit {
   card: number;
   trigger?: HTMLButtonElement;
@@ -27,7 +57,8 @@ interface DetailVisit {
 }
 
 export function BoardApp() {
-  const [connection, setConnection] = createSignal<Connection>();
+  const restored = storedConnection();
+  const [connection, setConnection] = createSignal<Connection | undefined>(restored);
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
   const dashboardRoute = () => {
     if (window.location.hash === "#usage") return "usage";
@@ -58,11 +89,22 @@ export function BoardApp() {
           document.addEventListener("visibilitychange", updateVisibility);
           onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility));
 
-          const disconnect = () => setConnection(undefined);
+          let remembered = current === restored;
+          const acceptToken = () => {
+            if (!remembered) {
+              rememberConnection(current);
+              remembered = true;
+            }
+          };
+          const disconnect = () => {
+            rememberConnection();
+            setConnection(undefined);
+          };
           const rejectToken = (message: string) => batch(() => {
             setRejected({ identity: current.identity, message });
             disconnect();
           });
+          const actions = { connection: current, disconnect, acceptToken, rejectToken };
           const [range, setRange] = createSignal<AnalyticsRange>("24h");
           return (
             <>
@@ -72,15 +114,15 @@ export function BoardApp() {
                 <a href="#run-analysis" aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
               </nav>
               <div hidden={!boardActive()}>
-                <Board connection={current} disconnect={disconnect} rejectToken={rejectToken}
+                <Board {...actions}
                   active={boardActive} visible={() => visible() && boardActive()} />
               </div>
               <Show when={route() === "usage"}>
-                <Usage connection={current} disconnect={disconnect} rejectToken={rejectToken}
+                <Usage {...actions}
                   visible={visible} range={range()} setRange={setRange} />
               </Show>
               <Show when={route() === "run-analysis"}>
-                <RunAnalysis connection={current} disconnect={disconnect} rejectToken={rejectToken} visible={visible} />
+                <RunAnalysis {...actions} visible={visible} />
               </Show>
             </>
           );
@@ -121,10 +163,7 @@ function ConnectionForm(props: {
   );
 }
 
-function Board(props: {
-  connection: Connection;
-  disconnect: () => void;
-  rejectToken: ReadScope["rejectToken"];
+function Board(props: ConnectionActions & {
   active: () => boolean;
   visible: ReadScope["visible"];
 }) {
@@ -132,7 +171,7 @@ function Board(props: {
 
   const [revision, setRevision] = createSignal(0);
   const refresh = () => setRevision((value) => value + 1);
-  const scope: ReadScope = { token, visible: props.visible, revision, rejectToken: props.rejectToken };
+  const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const [repo, setRepo] = createSignal("");
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [query, setQuery] = createSignal("");
@@ -234,7 +273,9 @@ function Board(props: {
       });
     } catch (failure) {
       if (lifetime.signal.aborted) return;
-      if (failure instanceof WriteFailure) {
+      if (failure instanceof RpcFailure && failure.unauthorized) {
+        props.rejectToken(failure.message);
+      } else if (failure instanceof WriteFailure) {
         if (failure.sessionExpired) hasSession = false;
         setFeedback({ error: failure.message, findings: failure.findings });
       } else {
@@ -577,17 +618,14 @@ const utc = new Intl.DateTimeFormat("en", {
   dateStyle: "medium", timeStyle: "medium", timeZone: "UTC", hourCycle: "h23",
 });
 
-function Usage(props: {
-  connection: Connection;
-  disconnect: () => void;
-  rejectToken: ReadScope["rejectToken"];
+function Usage(props: ConnectionActions & {
   visible: ReadScope["visible"];
   range: AnalyticsRange;
   setRange: (range: AnalyticsRange) => void;
 }) {
   const { identity, token } = props.connection;
   const [revision, setRevision] = createSignal(0);
-  const scope: ReadScope = { token, visible: props.visible, revision, rejectToken: props.rejectToken };
+  const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const usage = createBoardRead(scope, "tokens.by_model", () => {
     const duration = RANGE_MS[props.range];
     return () => {
@@ -652,10 +690,7 @@ function AnalyticsRangeSelect(props: { range: AnalyticsRange; setRange: (range: 
   );
 }
 
-function RunAnalysis(props: {
-  connection: Connection;
-  disconnect: () => void;
-  rejectToken: ReadScope["rejectToken"];
+function RunAnalysis(props: ConnectionActions & {
   visible: ReadScope["visible"];
 }) {
   const { identity, token } = props.connection;
@@ -665,7 +700,7 @@ function RunAnalysis(props: {
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [selectedGroup, setSelectedGroup] = createSignal<string>();
   const [selectedAttempt, setSelectedAttempt] = createSignal<string>();
-  const scope: ReadScope = { token, visible: props.visible, revision, rejectToken: props.rejectToken };
+  const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const report = createBoardRead(scope, "reflect.get", () => {
     const duration = RANGE_MS[range()];
     const repository = repo() || undefined;

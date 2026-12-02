@@ -36,7 +36,7 @@
 //! mcp_call_cap = 20             # calls of each agent tool per attempt
 //! fast_death_sessions = 3       # this many sessions in a row of one repository that crash
 //! fast_death_within = "60s"     # ... this soon after their spawn pause it until `bosun resume`
-//! # web_port = 8765            # optional IPv4-loopback board HTTP; requires bosund's web feature
+//! # web_port = 8055            # optional IPv4-loopback board HTTP; requires bosund's web feature
 //!
 //! [identity.personal]           # the identity bundle (#2)
 //! claude_config_dir = 'C:\Users\me\.claude'               # CLAUDE_CONFIG_DIR of the identity
@@ -967,21 +967,47 @@ pub struct Daemon {
     /// `web_port`: IPv4-loopback board HTTP port at startup. Default `None`: disabled.
     /// Zero selects an ephemeral port. Requires a daemon built with the `web` feature.
     pub web_port: Option<u16>,
+    /// Stable bearer for the loopback dashboard. If unset, each start generates one.
+    pub web_token: Option<WebToken>,
     /// `[daemon.telegram_bot]`: opt-in Telegram commands at startup.
     pub telegram_bot: Option<TelegramBot>,
 }
 
-/// One notification channel and its allowlisted private chat and sender.
+/// A web credential kept out of debug output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebToken(String);
+
+impl WebToken {
+    /// The token to use as the web bearer.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for WebToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+/// One notification channel and its allowlisted users.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelegramBot {
     pub identity: String,
     pub channel: String,
-    pub chat_id: i64,
-    pub sender_id: i64,
+    pub access: TelegramAccess,
     /// Permit draft requests if a tool-free planner is available. Defaults to false.
     pub draft_enabled: bool,
     /// Include truncated board titles in the planner's context. Defaults to false.
     pub draft_include_titles: bool,
+}
+
+/// Access to a bot's commands in private chats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TelegramAccess {
+    Users(BTreeSet<i64>),
+    Legacy { chat_id: i64, sender_id: i64 },
 }
 
 impl Default for Daemon {
@@ -997,6 +1023,7 @@ impl Default for Daemon {
             fast_death_sessions: 3,
             fast_death_within: Duration::from_mins(1),
             web_port: None,
+            web_token: None,
             telegram_bot: None,
         }
     }

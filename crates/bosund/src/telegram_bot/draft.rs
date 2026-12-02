@@ -1,5 +1,6 @@
 //! An opt-in, two-message pilot for creating an unassigned Backlog card.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
@@ -86,7 +87,6 @@ fn valid_text(text: &str, cap: usize, multiline: bool) -> bool {
 }
 
 struct Pending {
-    sender: i64,
     code: String,
     expires: Instant,
     proposal: Proposal,
@@ -97,7 +97,7 @@ pub(super) struct Drafts {
     reader: Reader,
     writer: Writer,
     include_titles: bool,
-    pending: Option<Pending>,
+    pending: BTreeMap<i64, Pending>,
 }
 
 impl Drafts {
@@ -112,7 +112,7 @@ impl Drafts {
             reader,
             writer,
             include_titles,
-            pending: None,
+            pending: BTreeMap::new(),
         }
     }
 
@@ -124,8 +124,10 @@ impl Drafts {
     }
 
     async fn suggest(&mut self, text: &str, sender: i64) -> String {
-        // A new request supersedes the previous preview, including on failure.
-        self.pending = None;
+        // A new request supersedes this sender's previous preview, including on failure.
+        let now = Instant::now();
+        self.pending
+            .retain(|&id, pending| id != sender && now < pending.expires);
         if text.is_empty() || text.chars().count() > SUGGESTION_CAP {
             return "Usage: /draft <idea of up to 1000 characters>.".to_owned();
         }
@@ -159,34 +161,32 @@ impl Drafts {
             proposal.title,
             proposal.body.replace('\n', "\n> "),
         );
-        self.pending = Some(Pending {
+        self.pending.insert(
             sender,
-            code,
-            expires: Instant::now() + CONFIRM_TTL,
-            proposal,
-        });
+            Pending {
+                code,
+                expires: Instant::now() + CONFIRM_TTL,
+                proposal,
+            },
+        );
         preview
     }
 
     pub(super) async fn confirm(&mut self, sender: i64, code: &str, now: Instant) -> String {
         if self
             .pending
-            .as_ref()
+            .get(&sender)
             .is_some_and(|pending| now >= pending.expires)
         {
-            self.pending = None;
+            self.pending.remove(&sender);
         }
-        let Some(pending) = self
-            .pending
-            .as_ref()
-            .filter(|p| p.sender == sender && p.code == code)
-        else {
+        let Some(pending) = self.pending.get(&sender).filter(|p| p.code == code) else {
             return REJECTED.to_owned();
         };
         let proposal = pending.proposal.clone();
         // Mutant (`mutant_night_tg_draft_accepts_replay`): the matching code stays usable.
         if !bosun_mutant::mutant!("mutant_night_tg_draft_accepts_replay") {
-            self.pending = None;
+            self.pending.remove(&sender);
         }
         if create_backlog_draft(&self.writer, proposal).await.is_ok() {
             "Backlog draft created.".to_owned()

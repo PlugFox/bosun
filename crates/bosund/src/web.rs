@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use bosun_api::rpc::{ErrorObject, Response as RpcResponse, code};
 use bosun_api::{LintFinding, Method as _, method};
+use bosun_client::operator::web_path as token_path;
 use bosun_config::Config;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -66,7 +67,14 @@ impl Server {
             .map(|repo| repo.path.as_path())
             .collect();
         control::outside_checkouts(operator_file, &checkouts)?;
-        let token = TokenFile::issue(token_path(operator_file))?;
+        let token = TokenFile::issue(
+            token_path(operator_file),
+            config
+                .daemon
+                .web_token
+                .as_ref()
+                .map(bosun_config::WebToken::as_str),
+        )?;
         let access = Arc::new(Access {
             host: addr.to_string(),
             origin: format!("http://{addr}"),
@@ -121,21 +129,21 @@ impl Server {
     }
 }
 
-fn token_path(operator_file: &Path) -> PathBuf {
-    let mut path = operator_file.as_os_str().to_owned();
-    path.push(".web-token");
-    path.into()
-}
-
 struct TokenFile {
     path: PathBuf,
     digest: [u8; 32],
 }
 
 impl TokenFile {
-    fn issue(path: PathBuf) -> Result<Self, String> {
-        let token = control::random_token("bosun-web-")
-            .map_err(|e| format!("daemon.web_port: cannot generate the web token: {e}"))?;
+    fn issue(path: PathBuf, configured: Option<&str>) -> Result<Self, String> {
+        let generated;
+        let token = if let Some(token) = configured {
+            token
+        } else {
+            generated = control::random_token("bosun-web-")
+                .map_err(|e| format!("daemon.web_port: cannot generate the web token: {e}"))?;
+            &generated
+        };
         let shown =
             |e: io::Error| format!("daemon.web_port: web token file {}: {e}", path.display());
         let dir = path

@@ -383,31 +383,28 @@ impl Telegram {
             .collect()
     }
 
-    /// Sends a plain-text command reply using the channel's chat.
+    /// Sends a plain-text command reply to the validated requester's chat.
     ///
     /// # Errors
     ///
     /// The request failed or Telegram rejected the message.
-    pub fn reply(&self, text: &str) -> Result<(), BotError> {
+    pub fn reply(&self, chat_id: i64, text: &str) -> Result<(), BotError> {
         self.bot_request(
             "sendMessage",
             JSON,
-            &self.message_body(text).to_string(),
+            &Self::message_body(&Chat::Id(chat_id), text).to_string(),
             ANSWER_CAP,
         )?;
         Ok(())
     }
 
-    /// Uploads a generated SVG chart as a document to the channel's numeric chat ID.
+    /// Uploads a generated SVG chart as a document to the validated requester's chat.
     ///
     /// # Errors
     ///
     /// The upload could not be prepared or sent, or Telegram rejected it.
-    pub fn reply_chart(&self, caption: &str, svg: &str) -> Result<(), BotError> {
+    pub fn reply_chart(&self, chat_id: i64, caption: &str, svg: &str) -> Result<(), BotError> {
         const BOUNDARY: &str = "bosun-usage-chart-boundary";
-        let Chat::Id(chat_id) = self.chat else {
-            return Err(BotError::Unavailable);
-        };
         let caption = message(caption, CAPTION_CAP);
         if caption.contains(BOUNDARY) || svg.contains(BOUNDARY) {
             return Err(BotError::Unavailable);
@@ -444,9 +441,9 @@ impl Telegram {
         }
     }
 
-    fn message_body(&self, text: &str) -> Value {
+    fn message_body(chat: &Chat, text: &str) -> Value {
         let mut body = json!({
-            "chat_id": self.chat.json(),
+            "chat_id": chat.json(),
             "text": message(text, TEXT_CAP),
             "link_preview_options": {"is_disabled": true},
         });
@@ -506,7 +503,7 @@ impl Notifier for Telegram {
         let (status, answer) = self.post(
             "sendMessage",
             JSON,
-            &self.message_body(text).to_string(),
+            &Self::message_body(&self.chat, text).to_string(),
             ANSWER_CAP,
         )?;
         self.answer(status, &answer)

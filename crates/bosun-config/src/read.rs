@@ -15,7 +15,7 @@ use crate::{
     ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
     DEFAULT_DEVICE_SAMPLES, Daemon, ItemBudget, Landing, LandingMode, Limit, McpServer, Metric,
     PRESET_PROVIDERS, PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE,
-    QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, TelegramBot, Verdict,
+    QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, TelegramAccess, TelegramBot, Verdict, WebToken,
 };
 
 /// Sections of #4 that this version accepts and does not read.
@@ -330,6 +330,23 @@ impl Reader<'_> {
                         self.problem(at, format!("`{what}` must be an integer from 0 to 65535"));
                     }
                 }
+                "web_token" => {
+                    daemon.web_token = item
+                        .as_str()
+                        .filter(|token| {
+                            (32..=256).contains(&token.len())
+                                && token.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+                                })
+                                && !token.starts_with("bosun-operator-")
+                        })
+                        .map(|token| WebToken(token.to_owned()));
+                    if daemon.web_token.is_none() {
+                        self.problem(self.at(item.span()), format!(
+                            "`{what}` must be a separate web token of 32 to 256 ASCII letters, digits, dashes or underscores"
+                        ));
+                    }
+                }
                 "telegram_bot" => daemon.telegram_bot = self.telegram_bot(item, &what, key_at),
                 _ => self.ignored(key_at, &what),
             }
@@ -347,6 +364,7 @@ impl Reader<'_> {
         let mut channel = None;
         let mut chat_id = None;
         let mut sender_id = None;
+        let mut allowed_user_ids = None;
         let mut draft_enabled = false;
         let mut draft_include_titles = false;
         for (key, item) in table.iter() {
@@ -356,6 +374,14 @@ impl Reader<'_> {
                 "channel" => channel = self.word(item, &what),
                 "draft_enabled" => set(&mut draft_enabled, self.bool(item, &what)),
                 "draft_include_titles" => set(&mut draft_include_titles, self.bool(item, &what)),
+                "allowed_user_ids" => {
+                    allowed_user_ids = item.as_str().and_then(telegram_user_ids);
+                    if allowed_user_ids.is_none() {
+                        self.problem(self.at(item.span()), format!(
+                            "`{what}` must be a comma-separated string of distinct positive integer user IDs"
+                        ));
+                    }
+                }
                 "chat_id" | "sender_id" => {
                     let id = item.as_integer().filter(|id| *id > 0);
                     if id.is_none() {
@@ -376,16 +402,38 @@ impl Reader<'_> {
                 ),
             }
         }
-        for key in ["identity", "channel", "chat_id", "sender_id"] {
+        for key in ["identity", "channel"] {
             if !table.contains_key(key) {
                 self.problem(at, format!("`{path}.{key}` is required"));
             }
         }
+        let access =
+            if table.contains_key("allowed_user_ids") {
+                if table.contains_key("chat_id") || table.contains_key("sender_id") {
+                    self.problem(at, format!(
+                    "`{path}.allowed_user_ids` cannot be combined with `chat_id` or `sender_id`"
+                ));
+                    return None;
+                }
+                TelegramAccess::Users(allowed_user_ids?)
+            } else {
+                for key in ["chat_id", "sender_id"] {
+                    if !table.contains_key(key) {
+                        self.problem(
+                            at,
+                            format!("`{path}.{key}` is required without `allowed_user_ids`"),
+                        );
+                    }
+                }
+                TelegramAccess::Legacy {
+                    chat_id: chat_id?,
+                    sender_id: sender_id?,
+                }
+            };
         Some(TelegramBot {
             identity: identity?,
             channel: channel?,
-            chat_id: chat_id?,
-            sender_id: sender_id?,
+            access,
             draft_enabled,
             draft_include_titles,
         })
@@ -2287,6 +2335,21 @@ impl Reader<'_> {
             at,
         })
     }
+}
+
+fn telegram_user_ids(text: &str) -> Option<BTreeSet<i64>> {
+    let mut ids = BTreeSet::new();
+    for field in text.split(',') {
+        let field = field.trim();
+        if !field.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let id = field.parse::<i64>().ok().filter(|id| *id > 0)?;
+        if !ids.insert(id) {
+            return None;
+        }
+    }
+    Some(ids)
 }
 
 /// The rule of `git check-ref-format --branch` that `name` breaks, or `None` for a valid

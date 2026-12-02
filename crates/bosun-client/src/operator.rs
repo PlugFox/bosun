@@ -16,7 +16,7 @@
 //! under an OS account of their own would.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::Endpoint;
 
@@ -55,6 +55,34 @@ pub fn read(endpoint: &Endpoint) -> Result<String, String> {
     } else {
         Err(format!("{} holds no operator token", file.display()))
     }
+}
+
+/// The separate web token file published alongside the operator token.
+#[must_use]
+pub fn web_path(operator_file: &Path) -> PathBuf {
+    let mut file = operator_file.as_os_str().to_owned();
+    file.push(".web-token");
+    file.into()
+}
+
+/// Reads the local daemon's web bearer from its user-only file.
+///
+/// # Errors
+///
+/// The path cannot be resolved, or the file is missing, unreadable or empty.
+pub fn read_web(endpoint: &Endpoint) -> Result<String, String> {
+    let file = web_path(&path(endpoint)?);
+    let text = std::fs::read_to_string(&file).map_err(|e| {
+        format!(
+            "cannot read the web token at {} ({e}); is the dashboard enabled?",
+            file.display()
+        )
+    })?;
+    let token = text.trim();
+    if token.is_empty() {
+        return Err(format!("{} holds no web token", file.display()));
+    }
+    Ok(token.to_owned())
 }
 
 pub(crate) fn path_in(

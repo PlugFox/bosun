@@ -1,8 +1,8 @@
 # Telegram inbound mode
 
 Add a Telegram notification channel for the intended identity using `bosun notify add`.
-Use a numeric private chat ID for the channel's `chat` parameter and put the bot token on
-standard input. The daemon retrieves it from the channel's existing credential-store entry.
+Set the channel's `chat` parameter to the destination for outbound notifications and put the
+bot token on standard input. The daemon retrieves it from the channel's existing credential-store entry.
 Use a bot whose updates are available for this daemon to consume.
 
 Add one table to the daemon configuration and restart. The IDs below are synthetic.
@@ -11,13 +11,14 @@ Add one table to the daemon configuration and restart. The IDs below are synthet
 [daemon.telegram_bot]
 identity = "work"
 channel = "ops"
-chat_id = 123456789
-sender_id = 123456789
+allowed_user_ids = "123456789, 987654321"
 ```
 
-The channel's chat must match `chat_id`. A new message must come from a private chat with
-that ID and from the numeric user ID in `sender_id`. Both checks apply even when the two IDs
-have the same value. Remove the table and restart to return to outbound-only operation.
+Use comma-separated, distinct positive numeric Telegram user IDs. Each allowed user opens
+a private chat with the bot and receives their own command replies and charts there. The
+sender and private chat IDs must match. Existing configurations can keep the `chat_id` and
+`sender_id` pair, with a channel whose numeric chat matches `chat_id`. Choose one
+configuration format. Remove the table and restart to return to outbound-only operation.
 Removing or replacing the live channel also stops the inbound worker when it next checks the
 channel. Add the replacement before restarting. A reply already in flight can finish.
 
@@ -64,8 +65,9 @@ at most 8 KiB with exactly two fields, a nonempty single-line `title` of at most
 and a nonempty `body` of at most 1,200 characters. Unknown fields and malformed output fail
 the request. The daemon previews the validated text before any board write. Review it before
 sending the displayed `/draft_confirm <code>` command. The code belongs to the sender and is
-valid for five minutes from preview generation. The poller keeps one pending preview in memory.
-A new draft request replaces it, even if that request fails. Restarting the poller clears it.
+valid for five minutes from preview generation. The poller keeps one pending preview per
+sender in memory. A new draft request replaces that sender's preview, even if the request
+fails. Restarting the poller clears all previews.
 Telegram delivery delays can shorten the time available to confirm.
 
 A matching confirmation consumes the code before attempting to create one unassigned Backlog

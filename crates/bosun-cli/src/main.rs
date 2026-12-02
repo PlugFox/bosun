@@ -400,6 +400,9 @@ enum Command {
     /// Checks the registration, configuration, directories, retention, git and the endpoint.
     #[command(after_help = EXIT_CODES)]
     Doctor(NameArgs),
+    /// Print the running local daemon's web access token to stdout.
+    #[command(after_help = EXIT_CODES)]
+    WebToken,
     /// Pauses a repository, or every repository: the current attempt finishes, nothing new
     /// starts.
     #[command(after_help = EXIT_CODES)]
@@ -635,6 +638,14 @@ async fn connect(global: &Global) -> Result<Client, Failure> {
         None => Endpoint::resolve().map_err(|e| Failure::new(exit::FAILED, e))?,
     };
     Ok(Client::connect(&endpoint).await?)
+}
+
+async fn web_token(global: &Global) -> Result<String, Failure> {
+    let endpoint = control::endpoint(global)?;
+    let _client = Client::connect(&endpoint).await?;
+    bosun_client::operator::read_web(&endpoint)
+        .map(|token| format!("{token}\n"))
+        .map_err(|e| Failure::new(exit::FAILED, e))
 }
 
 /// The rows of one identity's `tokens` section.
@@ -887,6 +898,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Install(args) => admin::install(global, args).await,
         Command::Uninstall(args) => admin::uninstall(global, args).await,
         Command::Doctor(args) => admin::doctor(global, args).await,
+        Command::WebToken => web_token(global).await,
         Command::Cleanup(args) => cleanup::run(global, args).await,
         Command::Pause(args) => control::pause(global, args, true).await,
         Command::Resume(args) => control::pause(global, args, false).await,

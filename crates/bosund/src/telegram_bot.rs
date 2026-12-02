@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bosun_config::TelegramBot;
+use bosun_config::{TelegramAccess, TelegramBot};
 use bosun_notify::telegram::{self, BotError, Telegram, UPDATE_BATCH, Update};
 use bosun_store::{ChannelRow, Reader, Writer};
 use tokio::sync::watch;
@@ -141,10 +141,13 @@ async fn connect(
         .await
         .map_err(|_| "cannot read notification channels")?
         .ok_or("the configured notification channel is missing")?;
-    if row.kind != telegram::KIND
-        || row.params.get("chat").and_then(|chat| chat.parse().ok()) != Some(config.chat_id)
+    if row.kind != telegram::KIND {
+        return Err("the channel must be Telegram");
+    }
+    if let TelegramAccess::Legacy { chat_id, .. } = config.access
+        && row.params.get("chat").and_then(|chat| chat.parse().ok()) != Some(chat_id)
     {
-        return Err("the channel must be Telegram and its numeric chat must match chat_id");
+        return Err("the channel's numeric chat must match chat_id");
     }
     let secret = served
         .notify
@@ -253,10 +256,10 @@ impl Poller {
             {
                 continue;
             }
-            if let Some(command) = command(&self.config, &update, now)
+            if let Some((chat_id, command)) = command(&self.config, &update, now)
                 && self.channel_is_current().await
             {
-                self.respond(command, stop).await;
+                self.respond(chat_id, command, stop).await;
             }
         }
         Ok(())
@@ -290,7 +293,12 @@ impl Poller {
         false
     }
 
-    async fn respond(&mut self, command: Inbound<'_>, stop: &mut watch::Receiver<bool>) {
+    async fn respond(
+        &mut self,
+        chat_id: i64,
+        command: Inbound<'_>,
+        stop: &mut watch::Receiver<bool>,
+    ) {
         let reply = match command {
             Inbound::Query(query) => tokio::time::timeout(
                 QUERY_TIMEOUT,
@@ -310,7 +318,7 @@ impl Poller {
             }
             let bot = self.bot.clone();
             let reply = reply.clone();
-            let Err(error) = blocking(move || reply.send(&bot)).await else {
+            let Err(error) = blocking(move || reply.send(&bot, chat_id)).await else {
                 return;
             };
             if let BotError::RateLimited(_) = error {
@@ -397,22 +405,29 @@ enum Reply {
 }
 
 impl Reply {
-    fn send(&self, bot: &Telegram) -> Result<(), BotError> {
+    fn send(&self, bot: &Telegram, chat_id: i64) -> Result<(), BotError> {
         match self {
-            Self::Text(text) => bot.reply(text),
-            Self::Chart { caption, svg } => bot.reply_chart(caption, svg),
+            Self::Text(text) => bot.reply(chat_id, text),
+            Self::Chart { caption, svg } => bot.reply_chart(chat_id, caption, svg),
         }
     }
 }
 
-fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<Inbound<'a>> {
+fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i64, Inbound<'a>)> {
     let message = update.message.as_ref()?;
     // Mutant (`mutant_night_tg_accepts_foreign_sender`): the private chat is enough.
-    let sender_allowed = bosun_mutant::mutant!("mutant_night_tg_accepts_foreign_sender")
-        || message.sender_id == config.sender_id;
+    let ignore_sender = bosun_mutant::mutant!("mutant_night_tg_accepts_foreign_sender");
+    let allowed = match &config.access {
+        TelegramAccess::Users(ids) => {
+            ids.contains(&message.chat_id)
+                && (ignore_sender || message.sender_id == message.chat_id)
+        }
+        TelegramAccess::Legacy { chat_id, sender_id } => {
+            message.chat_id == *chat_id && (ignore_sender || message.sender_id == *sender_id)
+        }
+    };
     if !message.private
-        || message.chat_id != config.chat_id
-        || !sender_allowed
+        || !allowed
         || !(now - MAX_AGE_S..=now + CLOCK_SKEW_S).contains(&message.date)
     {
         return None;
@@ -420,7 +435,7 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<Inb
     if config.draft_enabled
         && let Some(request) = draft::Request::parse(&message.text)
     {
-        return Some(Inbound::Draft(request, message.sender_id));
+        return Some((message.chat_id, Inbound::Draft(request, message.sender_id)));
     }
     let mut words = message.text.split_whitespace();
     let query = match (words.next()?, words.next(), words.next()) {
@@ -433,7 +448,7 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<Inb
         ("/chart", _, _) => Command::ChartHelp,
         _ => return None,
     };
-    Some(Inbound::Query(query))
+    Some((message.chat_id, Inbound::Query(query)))
 }
 
 struct Queries {

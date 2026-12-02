@@ -28,8 +28,10 @@ fn config() -> TelegramBot {
     TelegramBot {
         identity: "a".to_owned(),
         channel: "private-chat".to_owned(),
-        chat_id: CHAT,
-        sender_id: SENDER,
+        access: TelegramAccess::Legacy {
+            chat_id: CHAT,
+            sender_id: SENDER,
+        },
         draft_enabled: false,
         draft_include_titles: false,
     }
@@ -86,6 +88,10 @@ impl FakeApi {
     }
 
     async fn document(&self) -> Request<ChartDocument> {
+        self.document_to(CHAT).await
+    }
+
+    async fn document_to(&self, chat_id: i64) -> Request<ChartDocument> {
         let (raw, content_type) = self.raw_request("sendDocument").await;
         let boundary = content_type
             .strip_prefix("multipart/form-data; boundary=")
@@ -104,7 +110,7 @@ impl FakeApi {
         };
         assert_eq!(
             part("\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n"),
-            CHAT.to_string()
+            chat_id.to_string()
         );
         let caption = part("\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n");
         assert_eq!(
@@ -259,6 +265,52 @@ fn message(id: i64, text: &str) -> Value {
 }
 
 #[tokio::test]
+async fn telegram_bot_routes_allowlisted_private_users_to_their_own_chats() {
+    let world = World::new().await;
+    add_channel(&world).await;
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(chart_sample(1, crate::overview::now_ms() - 30_000, 321, 17))
+        .await
+        .unwrap();
+    let api = FakeApi::new().await;
+    let mut config = config();
+    config.access = TelegramAccess::Users([201, 202].into_iter().collect());
+    let bot = api.launch(&world, Some(&config)).await.unwrap();
+    let to = |id, chat, sender, text| {
+        let mut update = message(id, text);
+        update["message"]["chat"]["id"] = json!(chat);
+        update["message"]["from"]["id"] = json!(sender);
+        update
+    };
+    api.poll(-32)
+        .await
+        .updates(vec![
+            to(1, 201, 202, "/status"),
+            to(2, 203, 203, "/status"),
+            to(3, 201, 201, "/status"),
+            to(4, 202, 202, "/help"),
+            to(5, 202, 202, "/chart 1h"),
+        ])
+        .await;
+    for (id, text) in [
+        (201, "Status: 0 recorded items"),
+        (202, "/help /queue /status /tokens\n/chart 1h or /chart 24h"),
+    ] {
+        let response = api.request("sendMessage").await;
+        assert_eq!(response.body["chat_id"], id);
+        assert_eq!(response.body["text"], text);
+        response.send(200, json!({"ok": true})).await;
+    }
+    let doc = api.document_to(202).await;
+    assert_eq!(doc.body.samples().iter().sum::<u128>(), 338);
+    doc.send(200, json!({"ok": true})).await;
+    api.poll(6).await.stop(bot).await;
+    world.close().await;
+}
+
+#[tokio::test]
 async fn telegram_bot_requires_private_allowlisted_identity() {
     let world = World::new().await;
     add_channel(&world).await;
@@ -306,7 +358,10 @@ async fn telegram_bot_is_opt_in_and_has_one_local_poller_per_bot() {
     let api = FakeApi::new().await;
     assert!(api.launch(&world, None).await.is_none());
     let mut mismatch = config();
-    mismatch.chat_id += 1;
+    mismatch.access = TelegramAccess::Legacy {
+        chat_id: CHAT + 1,
+        sender_id: SENDER,
+    };
     assert!(api.launch(&world, Some(&mismatch)).await.is_none());
     api.quiet().await;
 
@@ -673,7 +728,7 @@ async fn telegram_chart_api_errors_discard_remote_details() {
         Some(&token()),
     )
     .unwrap();
-    let send = blocking(move || bot.reply_chart("Recorded usage", "<svg/>"));
+    let send = blocking(move || bot.reply_chart(CHAT, "Recorded usage", "<svg/>"));
     let (result, ()) = tokio::join!(send, async {
         api.document()
             .await

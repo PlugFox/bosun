@@ -289,7 +289,9 @@ function Assert-BoardViews($Fixture, $Web, $Mcp, $BrowserCard, [int]$Count) {
 function Test-PackagedBoard($Fixture, $Web, $Cookies) {
     Assert-PackagedAssets { param($Path) Invoke-BoardHttp $Web $Path }
     $Web.Token = [IO.File]::ReadAllText("$($Fixture.Operator).web-token").Trim()
-    Assert-Smoke ($Web.Token -cmatch '^bosun-web-[A-Za-z0-9_-]+$') 'The temporary web token is missing or malformed.'
+    Assert-Smoke ($Web.Token -ceq $Fixture.WebToken) 'The published web token differs from the configured one.'
+    $cliToken = (Invoke-SmokeCommand $Fixture.Bosun @('web-token') $Fixture).Trim()
+    Assert-Smoke ($cliToken -ceq $Web.Token) 'The local CLI returned a different web token.'
     $session = Invoke-BoardHttp $Web '/session' '{}'
     Assert-Smoke ($session.Status -eq 204 -and $Cookies.GetCookies([uri]"$($Web.Origin)/rpc").Count -eq 1) `
         'The browser did not receive an RPC session cookie.'
@@ -353,7 +355,7 @@ function Initialize-Fixture($Fixture) {
     $null = Invoke-SmokeCommand $Fixture.Git @('-c', 'user.name=Board Fixture', '-c', 'user.email=fixture@example.invalid',
         'commit', '--quiet', '--allow-empty', '-m', 'Board smoke fixture') $Fixture $repo
 
-    $configLines = @('[daemon]', 'web_port = 0', 'auto_pause = false')
+    $configLines = @('[daemon]', 'web_port = 0', "web_token = '$($Fixture.WebToken)'", 'auto_pause = false')
     foreach ($identity in @('primary', 'foreign')) {
         $claude = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root "claude-$identity")).FullName
         $database = Join-Path $Fixture.Root "$identity.db"
@@ -391,6 +393,7 @@ function Invoke-PackagedSmoke {
     $fixture = @{
         Root = $root; Config = (Join-Path $root 'bosun.toml'); Endpoint = "bosun-board-smoke-$id"
         Operator = (Join-Path $root 'operator.token'); Bosund = (Resolve-SmokeBinary $BosundPath)
+        WebToken = [guid]::NewGuid().ToString('N')
         Bosun = (Resolve-SmokeBinary $BosunPath); Mcp = (Resolve-SmokeBinary $McpPath)
         Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
     }

@@ -77,23 +77,36 @@ Set the listening port in the `[daemon]` table.
 
 ```toml
 [daemon]
-web_port = 8765
+web_port = 8055
+# web_token = "<your own random web token>"
 ```
 
-Start that `bosund` binary and open `http://127.0.0.1:8765/` for the board shell. The
+Start that `bosund` binary and open `http://127.0.0.1:8055/` for the board shell. The
 listener binds only to IPv4 loopback. Set `web_port = 0` to let the OS pick a port, then read
 the bound address from the daemon log. Removing `web_port` and restarting the daemon disables
 it. Stopping the daemon also closes the listener.
 
+Set `web_token` to reuse one random access token across daemon restarts. It accepts 32 to
+256 ASCII letters, digits, dashes or underscores. Keep a configuration that contains a token
+private and outside version control. With `web_token` omitted, the daemon generates a fresh
+token at each start. Restart the daemon to apply port or token changes.
+
+Run `bosun web-token` on the daemon's host under the same OS account. In PowerShell,
+`bosun web-token | Set-Clipboard` copies it without displaying it in the terminal.
+
 Local clients can send JSON-RPC 2.0 to `POST /rpc` for `hello`, `card.list` and `card.show`.
 Use `Authorization: Bearer <web token>`. The owner-only file has the operator file's path
 with `.web-token` appended. By default it is `%LOCALAPPDATA%\bosun\operator\<pipe>.token.web-token`
-on Windows and `<socket>.operator.web-token` on Unix. The daemon logs the file path at startup,
-generates a fresh token each time and removes its file on a clean stop.
+on Windows and `<socket>.operator.web-token` on Unix. The daemon logs the path at startup
+and removes the file on a clean stop.
 Use `127.0.0.1:<bound-port>` as `Host` and `http://127.0.0.1:<bound-port>` as `Origin` when
 sending that header.
 
-In the browser, connect with the web token and a served identity. You can create a card in
+In the browser, connect with the web token and a served identity. After a successful read,
+the dashboard saves the connection in the browser profile's local storage for that address
+and port. Use **Change connection** to forget it. A rejected token also clears the saved
+connection. Use a browser profile you control, since the saved token can be read from it.
+You can create a card in
 Backlog, edit its title and body, or move it to Backlog or Ready. Choose a configured repository
 when creating a card you plan to move to Ready. The board asks for confirmation before moving
 to Ready and displays any lint findings from the daemon.

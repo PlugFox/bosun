@@ -11,6 +11,7 @@ export interface ReadScope {
   token: string;
   visible: Accessor<boolean>;
   revision: Accessor<number>;
+  acceptToken: () => void;
   rejectToken: (message: string) => void;
 }
 
@@ -77,6 +78,7 @@ export function createBoardRead<Method extends ReadMethod>(
       try {
         const result = await boardRpc(scope.token, method, typeof query === "function" ? query() : query, controller.signal);
         if (!finish(controller)) return;
+        scope.acceptToken();
         retryDelay = FIRST_RETRY_MS;
         poll = window.setTimeout(read, REFRESH_MS);
         batch(() => {

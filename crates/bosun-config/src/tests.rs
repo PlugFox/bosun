@@ -60,7 +60,7 @@ fn a_malformed_file_is_refused_with_its_line_and_column() {
 fn the_web_port_is_optional_and_must_fit_a_tcp_port() {
     let default = parse("", &Local).unwrap();
     assert_eq!(default.daemon.web_port, None);
-    for port in [0, 8765, u16::MAX] {
+    for port in [0, 8055, u16::MAX] {
         let config = parse(&format!("[daemon]\nweb_port = {port}"), &Local).unwrap();
         assert_eq!(config.daemon.web_port, Some(port));
         assert_eq!(config.notices, []);
@@ -69,6 +69,26 @@ fn the_web_port_is_optional_and_must_fit_a_tcp_port() {
         let found = problems(&format!("[daemon]\nweb_port = {bad}"));
         assert_eq!(found.len(), 1);
         assert!(found[0].contains("`daemon.web_port` must be an integer"));
+    }
+}
+
+#[test]
+fn the_web_token_is_optional_validated_and_redacted() {
+    assert_eq!(parse("", &Local).unwrap().daemon.web_token, None);
+    let bearer = "synthetic-dash_token-0123456789abcdef";
+    let config = parse(&format!("[daemon]\nweb_token = '{bearer}'"), &Local).unwrap();
+    assert!(!format!("{config:?}").contains(bearer));
+    assert_eq!(config.daemon.web_token.unwrap().as_str(), bearer);
+    for bad in [
+        "",
+        "short",
+        "synthetic token with whitespace-0123456789",
+        "bosun-operator-synthetic-0123456789abcdef",
+        "a\nb",
+    ] {
+        let found = problems(&format!("[daemon]\nweb_token = '''{bad}'''"));
+        assert!(found[0].contains("`daemon.web_token`"));
+        assert!(bad.is_empty() || !found[0].contains(bad));
     }
 }
 
@@ -84,8 +104,10 @@ fn telegram_commands_require_an_explicit_identity_channel_chat_and_sender() {
         Some(TelegramBot {
             identity: "personal".to_owned(),
             channel: "ops".to_owned(),
-            chat_id: 5_000_000_001,
-            sender_id: 5_000_000_002,
+            access: TelegramAccess::Legacy {
+                chat_id: 5_000_000_001,
+                sender_id: 5_000_000_002,
+            },
             draft_enabled: false,
             draft_include_titles: false,
         })
@@ -119,6 +141,32 @@ fn telegram_commands_require_an_explicit_identity_channel_chat_and_sender() {
             "{found:?}"
         );
     }
+}
+
+#[test]
+fn telegram_commands_accept_distinct_csv_user_ids_without_a_chat_pair() {
+    let config = |fields: &str| {
+        with_repo(&format!(
+            "[daemon.telegram_bot]\nidentity = 'personal'\nchannel = 'ops'\n{fields}",
+        ))
+    };
+    let parsed = parse(&config("allowed_user_ids = '17, 5000000001'"), &Local).unwrap();
+    assert_eq!(
+        parsed.daemon.telegram_bot.unwrap().access,
+        TelegramAccess::Users(BTreeSet::from([17, 5_000_000_001]))
+    );
+    for invalid in [
+        "''", "'17, '", "'17,17'", "'17,0'", "'17,-2'", "'17,abc'", "17",
+    ] {
+        assert!(
+            problems(&config(&format!("allowed_user_ids = {invalid}")))[0]
+                .contains("distinct positive integer")
+        );
+    }
+    assert!(
+        problems(&config("allowed_user_ids = '17'\nsender_id = 17"))[0]
+            .contains("cannot be combined")
+    );
 }
 
 #[test]
@@ -280,6 +328,7 @@ fn the_stage_1_keys_are_read() {
             fast_death_sessions: 4,
             fast_death_within: Duration::from_secs(90),
             web_port: None,
+            web_token: None,
             telegram_bot: None,
         }
     );

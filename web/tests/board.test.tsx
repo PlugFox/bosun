@@ -864,15 +864,35 @@ test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async
     expect(host.innerHTML).not.toContain(bearer);
   }
   expect(location.href).toBe(initialUrl);
-  expect(localStorage.length).toBe(0);
   expect(sessionStorage.length).toBe(0);
   expect(document.cookie).toBe("");
+});
 
+test("remembers_only_a_valid_connection_and_forgets_it_on_disconnect_or_rejection", async () => {
+  connect("alpha");
+  expect(localStorage.length).toBe(0);
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  await settle();
+  unmount();
+  unmount = render(() => <BoardApp />, host);
+  const restored = call(1, "card.list", { identity: "alpha" });
+  expect(new Headers(restored.init.headers).get("Authorization")).toBe(`Bearer ${token}`);
+  restored.fail(401);
+  await settle();
+  expect(localStorage.length).toBe(0);
+  expect(find<HTMLInputElement>("input[type=password]").value).toBe("");
+
+  find<HTMLInputElement>("input[type=password]").value = token;
+  button("Retry").click();
+  call(2, "card.list", { identity: "alpha" }).respond([]);
+  await settle();
+  expect(localStorage.length).toBe(1);
+  button("Change connection").click();
+  expect(localStorage.length).toBe(0);
   unmount();
   unmount = render(() => <BoardApp />, host);
   expect(calls).toHaveLength(3);
   expect(find<HTMLInputElement>("input[type=password]").value).toBe("");
-  expect(host.querySelector(".columns")).toBeNull();
 });
 
 test("refreshes_only_while_visible_and_keeps_the_selected_card", async () => {

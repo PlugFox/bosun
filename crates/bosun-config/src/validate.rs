@@ -2,13 +2,13 @@
 //! budget's reserve, repositories' presets, worktree roots outside their repository, the
 //! landing modes this version carries out and shared build directories (#8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bosun_core::{PathStyle, strip_root};
 
 use crate::disk::{Disk, DiskProbe};
-use crate::error::Problem;
+use crate::error::{Location, Problem};
 use crate::read::{Draft, DraftIdentity, DraftRepo, DraftSharedBuild, PathValue};
 use crate::{LandingMode, Resource};
 
@@ -141,6 +141,7 @@ fn repo_identities(draft: &Draft, problems: &mut Vec<Problem>) {
         };
         if let Some(identity) = identities.get(identity.as_str()) {
             repo_preset(repo, identity, problems);
+            repo_fallback(repo, identity, problems);
         } else {
             problems.push(Problem {
                 location: *at,
@@ -182,6 +183,74 @@ fn repo_preset(repo: &DraftRepo, identity: &DraftIdentity, problems: &mut Vec<Pr
             repo.name, identity.name,
         ),
     });
+}
+
+fn repo_fallback(repo: &DraftRepo, identity: &DraftIdentity, problems: &mut Vec<Problem>) {
+    let Some((entries, at)) = &repo.fallback else {
+        return;
+    };
+    let what = format!("repo.{}.fallback", repo.name);
+    let primary = repo
+        .preset
+        .as_ref()
+        .map(|(label, _)| label.as_str())
+        .or_else(|| identity.presets.contains_key("medium").then_some("medium"));
+    if let Some(primary) = primary {
+        let labels = identity.presets.keys().map(String::as_str).collect();
+        preset_fallback(
+            entries,
+            &what,
+            &identity.name,
+            primary,
+            &labels,
+            *at,
+            problems,
+        );
+    } else {
+        problems.push(Problem {
+            location: *at,
+            message: format!(
+                "`{what}` needs a default preset. Set `repo.{}.preset` or define \
+                 `identity.{}.preset.medium`",
+                repo.name, identity.name,
+            ),
+        });
+    }
+}
+
+/// Verifies the references in an identity preset's list or a repository's override.
+pub(crate) fn preset_fallback(
+    entries: &[String],
+    what: &str,
+    identity: &str,
+    primary: &str,
+    labels: &BTreeSet<&str>,
+    at: Option<Location>,
+    problems: &mut Vec<Problem>,
+) {
+    let mut seen = BTreeSet::new();
+    // Mutant (`mutant_config_fallback_unchecked`): an unknown preset is accepted.
+    let check_label = !bosun_mutant::mutant!("mutant_config_fallback_unchecked");
+    for entry in entries {
+        let message = if entry == primary {
+            format!("`{what}` names its own preset `{primary}`")
+        } else if !seen.insert(entry) {
+            format!("`{what}` names `{entry}` more than once")
+        } else if check_label && !labels.contains(entry.as_str()) {
+            let labels = labels
+                .iter()
+                .map(|label| format!("`{label}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("`{what}` names `{entry}`; identity `{identity}` has preset labels {labels}")
+        } else {
+            continue;
+        };
+        problems.push(Problem {
+            location: at,
+            message,
+        });
+    }
 }
 
 /// Refuses a worktree root that is the repository's path or under it (#8): worktrees made

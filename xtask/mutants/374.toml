@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_model_fallback_ignores_repo"
+breaks = "Unlabelled cards use the identity preset's fallbacks instead of the repository's override"
+package = "bosun-config"
+test = "settings::tests::repo_model_priority_replaces_fallbacks_in_repository_order"
+
+[[mutant]]
+name = "mutant_run_model_fallback_overrides_card"
+breaks = "The repository's fallback list takes precedence over the card's preset label"
+package = "bosun-config"
+test = "settings::tests::repo_model_priority_keeps_card_labels_and_pins_in_control"

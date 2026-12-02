@@ -168,6 +168,11 @@
 //!   required with a `queue` when the repository has no `preset`.
 //! - `repo.<name>.preset` (#9) names a preset of the repository's identity to use for cards
 //!   without a preset label. See [card settings][settings] for precedence.
+//! - `repo.<name>.fallback` overrides the fallback list of that default preset (or `medium`
+//!   when the repository omits `preset` and the identity defines `medium`). It lists distinct
+//!   other presets of the same identity in claim order. Omitting the key inherits the preset's
+//!   list, and `[]` disables fallbacks. The key requires a default preset. A card with a preset
+//!   label uses that preset's own list. Edits take effect at the next claim.
 //! - `repo.<name>.effort` (#7, #9) supplies one of [`bosun_core::EFFORT_LEVELS`] for
 //!   `--effort`. See [card settings][settings] for precedence.
 //! - `repo.<name>.budget` (#10) sets per-item caps. `eqv` accepts a positive whole number or a
@@ -489,6 +494,8 @@ pub struct Repo {
     pub model: Option<String>,
     /// The identity's preset for cards without a preset label. See [card settings][settings].
     pub preset: Option<String>,
+    /// The default preset's ordered fallback override. `None` inherits the preset's list.
+    pub fallback: Option<Vec<String>>,
     /// The `effort` level from [`bosun_core::EFFORT_LEVELS`]. See [card settings][settings]
     /// for precedence.
     pub effort: Option<String>,
@@ -1099,6 +1106,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     queue: r.queue,
                     model: r.model,
                     preset: r.preset.map(|(label, _)| label),
+                    fallback: r.fallback.map(|(labels, _)| labels),
                     effort: r.effort,
                     budget: r.budget,
                     verdict: r.verdict,

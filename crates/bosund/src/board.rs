@@ -18,7 +18,10 @@ use bosun_api::{
     CardView, ColumnView, ExplainResult, LintFinding, LintParams, LintResult, Method, QueueView,
     RepoQueue, SettingView, method,
 };
-use bosun_config::{Repo, settings::Settings};
+use bosun_config::{
+    Repo,
+    settings::{Picked, Settings, Source},
+};
 use bosun_queue::{Card, Column, Lint, OPERATOR_AUTHOR, Snapshot};
 use bosun_store::StoredItem;
 use serde_json::Value;
@@ -102,9 +105,9 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::QueueExplain::NAME => {
             call::<method::QueueExplain, _, _>(p, |p| async move {
                 let lint = read_card_lint(state, &p).await?;
-                let settings = lint.settings.map_or_else(Vec::new, |settings| {
-                    explain_settings(state, &p, &settings, lint.fallback_configured)
-                });
+                let settings = lint
+                    .settings
+                    .map_or_else(Vec::new, |settings| explain_settings(state, &p, &settings));
                 Ok(ExplainResult {
                     card: p.card,
                     item: item_id(&p.repo, p.card),
@@ -123,14 +126,9 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
     }
 }
 
-fn explain_settings(
-    state: &State,
-    p: &LintParams,
-    settings: &Settings,
-    fallback_configured: bool,
-) -> Vec<SettingView> {
+fn explain_settings(state: &State, p: &LintParams, settings: &Settings) -> Vec<SettingView> {
     let mut rows = settings.rows();
-    if !fallback_configured {
+    if !settings.has_configured_fallback() {
         rows.retain(|(key, _, _)| *key != "fallback");
     }
     if settings.candidates.len() > 1 {
@@ -158,17 +156,24 @@ fn explain_settings(
         let model = candidate.model.as_deref().expect("the preset has a model");
         let value = format!("{label} ({}, {model})", candidate.provider);
         let source = if choice.held.len() == settings.candidates.len() {
-            "every candidate's account is held"
+            "every candidate's account is held".to_owned()
         } else if choice.held.is_empty() {
-            "the card's preset"
+            let source = &settings.preset.as_ref().expect("the primary preset").source;
+            match source {
+                Source::Preset {
+                    picked: Picked::Label,
+                    ..
+                } => "the card's preset".to_owned(),
+                source => source.to_string(),
+            }
         } else {
-            "the first candidate whose account is free"
+            "the first candidate whose account is free".to_owned()
         };
         let fallback = rows
             .iter()
             .position(|(key, _, _)| *key == "fallback")
             .expect("the fallback row");
-        rows.insert(fallback + 1, ("runs-now", Some(value), source.to_owned()));
+        rows.insert(fallback + 1, ("runs-now", Some(value), source));
     }
     rows.into_iter()
         .map(|(key, value, source)| SettingView {

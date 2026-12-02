@@ -66,7 +66,7 @@ impl World {
         Self::with_queue(extra, false).await
     }
 
-    async fn with_codex_presets(presets: &str) -> Self {
+    async fn with_codex_presets(presets: &str, repo_keys: &str) -> Self {
         let world = Self::new().await;
         let home = world.dir.path().join("codex");
         std::fs::create_dir(&home).unwrap();
@@ -75,7 +75,8 @@ impl World {
             .replace(
                 "[identity.a]\n",
                 &format!("[identity.a]\ncodex_home = '{}'\n", home.display()),
-            );
+            )
+            .replace("[repo.alpha]\n", &format!("[repo.alpha]\n{repo_keys}"));
         let mut config =
             bosun_config::parse(&format!("{text}\n{presets}"), &SystemProbe::new()).unwrap();
         config.repos.get_mut("alpha").unwrap().worktree = Some(bosun_config::Worktree::at(
@@ -489,6 +490,7 @@ async fn queue_explain_says_which_candidate_runs_now() {
     let mut world = World::with_codex_presets(
         "[identity.a.preset.night]\nprovider = 'codex'\nmodel = 'gpt'\nfallback = ['deep']\n\
          [identity.a.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\n",
+        "",
     )
     .await;
     world
@@ -535,10 +537,73 @@ async fn queue_explain_says_which_candidate_runs_now() {
 }
 
 #[tokio::test]
+async fn queue_explain_uses_the_repository_priority_for_unlabelled_cards() {
+    let mut world = World::with_codex_presets(
+        "[identity.a.preset.night]\nprovider = 'codex'\nmodel = 'gpt'\nfallback = ['deep']\n\
+         [identity.a.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\n\
+         [identity.a.preset.quick]\nprovider = 'claude'\nmodel = 'sonnet'\n",
+        "preset = 'night'\nfallback = ['quick', 'deep']\n",
+    )
+    .await;
+    world
+        .state
+        .runners
+        .providers
+        .insert("codex".to_owned(), PathBuf::from("fake-codex"));
+    let params = json!({"identity": "a", "repo": "alpha", "card": 1});
+    let explain = world.ok("queue.explain", params.clone()).await;
+    assert_eq!(
+        explain["settings"][5],
+        json!({
+            "key": "runs-now", "value": "night (codex, gpt)",
+            "source": "`identity.a.preset.night` (`repo.alpha.preset`)"
+        })
+    );
+
+    world
+        .state
+        .control
+        .set_limit("a", "codex", crate::executor::now_ms() + 3_600_000);
+    let mut cards = world.cards("alpha");
+    for (label, fallback, source, selected) in [
+        (
+            None,
+            "quick (claude, sonnet), deep (claude, opus)",
+            "`repo.alpha.fallback`",
+            "quick (claude, sonnet)",
+        ),
+        (
+            Some("night"),
+            "deep (claude, opus)",
+            "`identity.a.preset.night.fallback`",
+            "deep (claude, opus)",
+        ),
+    ] {
+        cards[0].labels = label.into_iter().map(str::to_owned).collect();
+        world.board("alpha", &cards);
+        let explain = world.ok("queue.explain", params.clone()).await;
+        assert_eq!(explain["claimable"], true, "{explain}");
+        assert_eq!(
+            explain["settings"][4],
+            json!({"key": "fallback", "value": fallback, "source": source})
+        );
+        assert_eq!(
+            explain["settings"][5],
+            json!({
+                "key": "runs-now", "value": selected,
+                "source": "the first candidate whose account is free"
+            })
+        );
+    }
+    world.close().await;
+}
+
+#[tokio::test]
 async fn queue_explain_warns_about_a_refused_fallback() {
     let world = World::with_codex_presets(
         "[identity.a.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\nfallback = ['night']\n\
          [identity.a.preset.night]\nprovider = 'codex'\nmodel = 'gpt'\n",
+        "",
     )
     .await;
     let mut cards = world.cards("alpha");

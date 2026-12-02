@@ -235,8 +235,6 @@ pub(crate) struct CardLint {
     pub(crate) claimable: bool,
     pub(crate) findings: Vec<LintFinding>,
     pub(crate) settings: Option<Settings>,
-    /// The resolved preset declares a fallback, even if the card pins itself to that preset.
-    pub(crate) fallback_configured: bool,
 }
 
 /// Completes [the static lint][super::static_lint] for the loop, the claim and the API. A
@@ -280,16 +278,10 @@ pub(crate) fn card_lint(card: &Card, lint: &Lint, place: Place<'_>, runners: &Ru
         });
         settings
     });
-    let fallback_configured = settings
-        .as_ref()
-        .and_then(|settings| settings.preset.as_ref())
-        .and_then(|preset| place.settings.presets.get(&preset.value))
-        .is_some_and(|preset| !preset.fallback.is_empty());
     CardLint {
         claimable,
         findings,
         settings,
-        fallback_configured,
     }
 }
 

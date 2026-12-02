@@ -11,6 +11,7 @@ use toml_edit::{Document, Item, TableLike};
 
 use crate::error::{Location, Notice, Problem};
 use crate::policy::{Census, CommandGuard, Policy, relative_entry};
+use crate::validate;
 use crate::{
     ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
     DEFAULT_DEVICE_SAMPLES, Daemon, ItemBudget, Landing, LandingMode, Limit, McpServer, Metric,
@@ -85,6 +86,7 @@ pub(crate) struct DraftRepo {
     pub(crate) queue: Option<Queue>,
     pub(crate) model: Option<String>,
     pub(crate) preset: Option<(String, Option<Location>)>,
+    pub(crate) fallback: Option<(Vec<String>, Option<Location>)>,
     pub(crate) effort: Option<String>,
     pub(crate) budget: Option<ItemBudget>,
     pub(crate) verdict: Verdict,
@@ -568,6 +570,7 @@ impl Reader<'_> {
             queue: None,
             model: None,
             preset: None,
+            fallback: None,
             effort: None,
             budget: None,
             verdict: Verdict::default(),
@@ -600,6 +603,11 @@ impl Reader<'_> {
                     repo.preset = self
                         .string(item, &what)
                         .map(|(label, _)| (label.to_owned(), key_at));
+                }
+                "fallback" => {
+                    repo.fallback = self
+                        .fallback_labels(item, key_at, &what)
+                        .map(|labels| (labels, key_at));
                 }
                 "effort" => repo.effort = self.effort(item, &what),
                 "budget" => {
@@ -1732,7 +1740,18 @@ impl Reader<'_> {
                     refused |= effort.is_none();
                 }
                 "fallback" => {
-                    fallback = self.preset_fallback(item, key_at, &what, identity, label, labels);
+                    if let Some(entries) = self.fallback_labels(item, key_at, &what) {
+                        validate::preset_fallback(
+                            &entries,
+                            &what,
+                            identity,
+                            label,
+                            labels,
+                            key_at,
+                            &mut self.problems,
+                        );
+                        fallback = entries;
+                    }
                 }
                 other => {
                     self.problem(
@@ -1762,50 +1781,22 @@ impl Reader<'_> {
         })
     }
 
-    fn preset_fallback(
+    fn fallback_labels(
         &mut self,
         item: &Item,
         at: Option<Location>,
         what: &str,
-        identity: &str,
-        label: &str,
-        labels: &BTreeSet<&str>,
-    ) -> Vec<String> {
-        let Some(entries) = item.as_array().and_then(|array| {
+    ) -> Option<Vec<String>> {
+        let entries = item.as_array().and_then(|array| {
             array
                 .iter()
-                .map(toml_edit::Value::as_str)
-                .collect::<Option<Vec<_>>>()
-        }) else {
+                .map(|entry| entry.as_str().map(str::to_owned))
+                .collect()
+        });
+        if entries.is_none() {
             self.problem(at, format!("`{what}` must be an array of strings"));
-            return Vec::new();
-        };
-        let mut seen = BTreeSet::new();
-        let mut fallback = Vec::new();
-        // Mutant (`mutant_config_fallback_unchecked`): an unknown preset is accepted.
-        let check_label = !bosun_mutant::mutant!("mutant_config_fallback_unchecked");
-        for entry in entries {
-            if entry == label {
-                self.problem(at, format!("`{what}` names its own preset `{label}`"));
-            } else if !seen.insert(entry) {
-                self.problem(at, format!("`{what}` names `{entry}` more than once"));
-            } else if check_label && !labels.contains(entry) {
-                let labels = labels
-                    .iter()
-                    .map(|label| format!("`{label}`"))
-                    .collect::<Vec<_>>();
-                self.problem(
-                    at,
-                    format!(
-                        "`{what}` names `{entry}`; identity `{identity}` has preset labels {}",
-                        labels.join(", ")
-                    ),
-                );
-            } else {
-                fallback.push(entry.to_owned());
-            }
         }
-        fallback
+        entries
     }
 
     /// Reads `[resource.<name>.artifact.<artifact>]` (#44 C). An unknown key (a `push` among

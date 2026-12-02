@@ -126,10 +126,10 @@ impl Config {
     /// Nor is `repo.<name>.publish_proposals`: it decides what heat writes, not how an item runs.
     /// Nor are `identity.<name>.sessions` and `repo.<name>.priority` (#9, #10): they decide when
     /// a loop claims (the session slots and their order), not how an item runs.
-    /// The identity's presets and `repo.<name>.preset` (#9) decide what a claim asks for, and
-    /// the claim stores it, so both are excluded. An item of an identity with presets that is
-    /// in flight across the daemon upgrade goes to Needs you once (`config_changed`): its
-    /// stored hash had the preset section.
+    /// The identity's presets and the repository's `preset` and `fallback` decide what a
+    /// claim asks for, and the claim stores its choice, so these keys are excluded. An item of
+    /// an identity with presets that is in flight across the daemon upgrade removing the
+    /// preset section goes to Needs you once (`config_changed`): its stored hash had it.
     /// `repo.<name>.budget` is included when the table is set.
     #[must_use]
     pub fn repo_hash(&self, name: &str) -> Option<String> {

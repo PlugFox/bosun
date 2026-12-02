@@ -126,6 +126,65 @@ async fn a_preset_edit_leaves_the_item_in_flight_alone() {
     assert!(report.contains("- Model asked: `sonnet`"), "{report}");
 }
 
+/// A fallback already chosen under a hold stays in the snapshot. The next claim under
+/// the same hold sees the new order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repo_model_priority_reloads_for_new_claims_and_keeps_the_snapshot_in_flight() {
+    let mut scene = Scene::with_worktrees(None).await;
+    super::providers::with_codex(&mut scene, true);
+    let config = |scene: &Scene| {
+        format!(
+            "{}\n[identity.test.preset.quick]\nprovider = 'claude'\nmodel = 'sonnet'\n\
+             [identity.test.preset.deep]\nprovider = 'claude'\nmodel = 'opus'\n",
+            medium_config(scene, "codex", "gpt", "medium")
+        )
+    };
+    scene.repo_more = "preset = 'medium'\nfallback = ['quick', 'deep']\n".to_owned();
+    std::fs::write(&scene.config_path, config(&scene)).unwrap();
+    scene
+        .control
+        .set_limit("test", "codex", scene.clock.wall_ms() + 3_600_000);
+
+    let (started, go) = (scene.path("started"), scene.path("go"));
+    scene.script(
+        1,
+        &[
+            format!("write {} x", started.display()),
+            format!("wait {}", go.display()),
+            "commit file1.txt x".to_owned(),
+        ],
+    );
+    scene.script(2, &["commit file2.txt x".to_owned()]);
+    scene.write_board(&[card(1, "In flight", "test -f file1.txt", "Item one.")]);
+    let (tx, task) = start_with_config(&scene);
+    wait_file(&started).await;
+
+    scene.repo_more = "preset = 'medium'\nfallback = ['deep', 'quick']\n".to_owned();
+    std::fs::write(&scene.config_path, config(&scene)).unwrap();
+    tx.send(Arc::new(scene.config())).unwrap();
+    std::fs::write(&go, "").unwrap();
+    let done = State::Done(Outcome::Pass);
+    let limit = Duration::from_secs(60);
+    assert_eq!(ended(&scene, 1, limit).await, done);
+    drained(&scene).await;
+
+    let mut cards = scene.cards();
+    cards.push(card(2, "After reload", "test -f file2.txt", "Item two."));
+    scene.write_board(&cards);
+    assert_eq!(ended(&scene, 2, limit).await, done);
+    drained(&scene).await;
+    task.abort();
+
+    let reader = scene.store.reader();
+    for (n, preset, model) in [(1, "quick", "sonnet"), (2, "deep", "opus")] {
+        let snapshot = reader.snapshot(&id(n)).await.unwrap().unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&snapshot.contract_json).unwrap();
+        assert_eq!(settings["preset"], preset);
+        assert_eq!(settings["session_model"], model);
+        assert_eq!(settings["preset_first"], "medium");
+    }
+}
+
 /// The identity `test` has `medium` (`sonnet`, `medium`) and `high` (`fable`, `xhigh`). Card 1
 /// has no label and gets `medium`; card 2 is labelled `high` and gets it; card 3 is labelled
 /// `high` and names `model = "haiku"`, which wins over the preset's model while the preset's

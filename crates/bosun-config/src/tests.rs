@@ -2276,6 +2276,73 @@ fn a_repositorys_preset_names_a_preset_of_its_identity() {
 }
 
 #[test]
+fn repo_model_priority_fallback_names_other_presets_of_the_same_identity() {
+    let other = format!(
+        "[identity.work]\nclaude_config_dir = '{}'\ndatabase = '{}'\n\
+         [identity.work.preset.work]\nprovider = 'claude'\nmodel = 'opus'\n",
+        abs("work/.claude"),
+        abs("data/work.db"),
+    );
+    let available = "identity `personal` has preset labels `medium`, `night`";
+    for (value, message) in [
+        ("['unknown']", format!("names `unknown`; {available}")),
+        ("['work']", format!("names `work`; {available}")),
+        ("['night']", "names its own preset `night`".to_owned()),
+        (
+            "['medium', 'medium']",
+            "names `medium` more than once".to_owned(),
+        ),
+        ("'medium'", "must be an array of strings".to_owned()),
+        ("['medium', 1]", "must be an array of strings".to_owned()),
+    ] {
+        let text = with_repo(&format!(
+            "preset = 'night'\n  fallback = {value}\n{REPO_PRESETS}{other}"
+        ));
+        assert_eq!(
+            problems(&text),
+            [format!("line 8, column 3: `repo.bosun.fallback` {message}")],
+            "{value}"
+        );
+    }
+
+    let no_default = problems(&with_repo("model = 'opus'\nfallback = []\n"));
+    assert_eq!(no_default.len(), 1);
+    assert!(no_default[0].contains("`repo.bosun.fallback` needs a default preset"));
+    let implicit_self = problems(&with_repo(&format!(
+        "fallback = ['medium']\n{REPO_PRESETS}"
+    )));
+    assert_eq!(implicit_self.len(), 1);
+    assert!(implicit_self[0].contains("`repo.bosun.fallback` names its own preset `medium`"));
+}
+
+#[test]
+fn repo_model_priority_fallback_edits_reload_without_changing_the_repository_hash() {
+    let config_text = |line: &str| with_repo(&format!("preset = 'night'\n{line}\n{REPO_PRESETS}"));
+    let start = parse(&config_text(""), &Local).unwrap();
+    assert_eq!(start.repos["bosun"].fallback, None);
+    let hash = start.repo_hash("bosun");
+    let changed = reload(start, &config_text("fallback = ['medium']"), &Local);
+    assert!(changed.error.is_none());
+    let edited = changed.config;
+    assert_eq!(
+        edited.repos["bosun"].fallback.as_deref().unwrap(),
+        ["medium"]
+    );
+    assert_eq!(edited.repo_hash("bosun"), hash);
+
+    let refused = reload(edited, &config_text("fallback = ['night']"), &Local);
+    assert!(refused.error.is_some());
+    assert_eq!(
+        refused.config.repos["bosun"].fallback.as_deref().unwrap(),
+        ["medium"]
+    );
+    let disabled = reload(refused.config, &config_text("fallback = []"), &Local);
+    assert!(disabled.error.is_none());
+    assert_eq!(disabled.config.repos["bosun"].fallback, Some(Vec::new()));
+    assert_eq!(disabled.config.repo_hash("bosun"), hash);
+}
+
+#[test]
 fn a_repositorys_budget_is_read_and_checked() {
     let budget = |keys: &str| with_repo(&format!("budget = {{ {keys} }}\n"));
     for (keys, eqv, wall) in [

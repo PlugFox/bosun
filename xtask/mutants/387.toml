@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_follow_draft_accepts_changed_content"
+breaks = "confirms a draft whose title or body changed after preview"
+package = "bosund"
+test = "telegram_bot::draft::tests::telegram_follow_draft_refuses_changed_preview_content"
+
+[[mutant]]
+name = "mutant_follow_draft_confirms_without_preview"
+breaks = "writes a draft from a confirmation code without a pending preview"
+package = "bosund"
+test = "telegram_bot::tests::draft_tests::telegram_follow_draft_confirmation_requires_a_preview"
+
+[[mutant]]
+name = "mutant_follow_draft_inserts_ready"
+breaks = "saves a Telegram draft in Ready instead of Backlog"
+package = "bosund"
+test = "telegram_bot::tests::draft_tests::telegram_follow_draft_saves_the_preview_as_unassigned_backlog"

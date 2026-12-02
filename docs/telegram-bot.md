@@ -88,40 +88,33 @@ If the photo's delivery is uncertain, the bot records the error category and mov
 
 ## Draft pilot
 
-`draft_enabled = true` in `[daemon.telegram_bot]` opts into `/draft <idea>` and
-`/draft_confirm <code>`. It defaults to `false`. Both commands use the same private chat and
-sender checks as the reporting commands. The production daemon has no draft planner. With the
-setting enabled it replies `Draft planner unavailable.` The pilot runs end to end with a fake
-planner and a loopback Telegram endpoint in tests.
+Set `draft_enabled = true` in `[daemon.telegram_bot]` and restart the daemon to enable the
+local template. The flag defaults to `false`. Draft commands use the same private chat and
+sender checks as reporting commands. The template uses only the message text and needs no
+provider or agent process. `draft_include_titles` applies only to the synthetic planner path.
 
-The planner receives up to 1,000 characters of suggestion text and the IDs and columns of up to
-24 unarchived cards in rank order from this identity's local board. `draft_include_titles = true`
-also permits the first 80 characters of each title. Leave it off when titles could contain
-sensitive data. The input carries no credentials, bodies, comments, transcripts, repository
-paths or action handles. The suggestion and any titles are untrusted text and may contain
-misleading instructions. Avoid including secrets in suggestions.
+Send `/draft <idea>` with up to 1,000 characters. The template trims the text, normalizes
+spacing and line breaks, and removes control and bidirectional formatting characters. The
+first nonempty line supplies the title, shortened to 120 characters if needed. The full
+normalized idea becomes the body. The preview shows the exact title and body to be saved.
 
-The board read and planner call share a three-second deadline. A reply must be a JSON object of
-at most 8 KiB with exactly two fields, a nonempty single-line `title` of at most 120 characters
-and a nonempty `body` of at most 1,200 characters. Unknown fields and malformed output fail
-the request. The daemon previews the validated text before any board write. Review it before
-sending the displayed `/draft_confirm <code>` command. The code belongs to the sender and is
-valid for five minutes from preview generation. The poller keeps one pending preview per
-sender in memory. A new draft request replaces that sender's preview, even if the request
-fails. Restarting the poller clears all previews.
-Telegram delivery delays can shorten the time available to confirm.
+Review the preview and send its `/draft_confirm <code>` command from the same account and
+private chat within five minutes. Telegram delivery delays can shorten that time. The bot
+keeps one pending preview per sender and accepts up to five previews per sender per minute.
+Send `/draft_cancel` to discard the current preview. A new `/draft` invalidates the previous
+code even if the new request fails. Restarting the poller clears all pending previews.
 
-A matching confirmation consumes the code before attempting to create one unassigned Backlog
-card on the local board. A write failure requires a new preview. Check the board if the result
-of a confirmation is unclear. The action only creates an inbox card. Assigning a repository or
-moving the card to Ready requires a separate action. Review the generated text again before
-scheduling it because previewed content can still contain unsafe or misleading instructions.
+Confirmation consumes the code and creates one unassigned card in Backlog on the configured
+identity's local board. Its origin key begins with `telegram-draft:`. Text resembling commands,
+labels, or board metadata stays in the title or body. Assigning a repository or moving the
+card to Ready requires a separate action. If the write result is unclear, check the board
+before requesting another draft.
 
-A future provider needs a dedicated cancellable inference call with an enforced input and
-response byte budget and a deadline. It must pass the suggestion and card projection as data
-and keep tools, session history, filesystem, shell, board access and arbitrary daemon RPC out
-of the request. Keep any provider authentication in the transport. The existing coding-agent
-runners launch CLI sessions and do not provide this contract.
+The synthetic planner tests still exercise the bounded board projection and strict two-field
+JSON reply. The board read and planner call share a three-second deadline. A future provider
+needs a dedicated cancellable inference call with an enforced input and response byte budget
+and a deadline. It must pass the suggestion and card projection as data and keep tools,
+session history, filesystem, shell, board access and arbitrary daemon RPC out of the request.
 
 ## Polling and acknowledgement
 

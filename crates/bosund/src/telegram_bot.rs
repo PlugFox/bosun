@@ -60,7 +60,7 @@ pub(crate) async fn start(state: &State, config: Option<&TelegramBot>) -> Option
         config,
         &std::env::temp_dir(),
         |row, secret| Telegram::new(&row.params, Some(secret)),
-        // The agent runners do not offer a bounded tool-free planner call.
+        // The daemon uses the local draft template.
         None,
         menu::Menus::default(),
     )
@@ -116,7 +116,7 @@ async fn launch(
             bootstrap: cursor.is_none(),
             writer: served.store.writer().clone(),
             menus,
-            drafts: planner.filter(|_| config.draft_enabled).map(|planner| {
+            drafts: config.draft_enabled.then(|| {
                 draft::Drafts::new(
                     planner,
                     reader.clone(),
@@ -353,8 +353,8 @@ impl Poller {
                 self.open_menu(owner, stop).await;
                 return;
             }
-            Inbound::Draft(request, sender) => Reply::Text(match &mut self.drafts {
-                Some(drafts) => drafts.answer(request, sender).await,
+            Inbound::Draft(request, owner) => Reply::Text(match &mut self.drafts {
+                Some(drafts) => drafts.answer(request, owner).await,
                 None => draft::UNAVAILABLE.to_owned(),
             }),
         };
@@ -589,7 +589,7 @@ impl Command<'_> {
 enum Inbound<'a> {
     Query(Command<'a>),
     Menu(menu::Owner),
-    Draft(draft::Request<'a>, i64),
+    Draft(draft::Request<'a>, menu::Owner),
 }
 
 #[derive(Clone)]
@@ -637,7 +637,7 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
     if config.draft_enabled
         && let Some(request) = draft::Request::parse(&message.text)
     {
-        return Some((message.chat_id, Inbound::Draft(request, message.sender_id)));
+        return Some((message.chat_id, Inbound::Draft(request, owner)));
     }
     let mut words = message.text.split_whitespace();
     let query = match (words.next()?, words.next(), words.next()) {
@@ -705,7 +705,7 @@ impl Queries {
             Command::Help => {
                 let mut help = HELP.to_owned();
                 if drafts_available {
-                    help.push_str("\n/draft <idea>\n/draft_confirm <code from preview>");
+                    help.push_str(draft::HELP);
                 }
                 help
             }

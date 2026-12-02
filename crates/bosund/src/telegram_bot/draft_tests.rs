@@ -114,11 +114,16 @@ fn confirmation(preview: &str) -> String {
 }
 
 async fn preview(api: &FakeApi) -> String {
+    preview_text(api, "Synthetic draft", "First step.\nSecond step.").await
+}
+
+async fn preview_text(api: &FakeApi, title: &str, body: &str) -> String {
     let reply = api.request("sendMessage").await;
     let code = confirmation(reply.body["text"].as_str().unwrap());
     reply.assert_text(&format!(
         "Draft preview for Backlog. To create it within 5 minutes, send:\n/draft_confirm {code}\n\n\
-         > Synthetic draft\n> First step.\n> Second step."
+         > {title}\n> {}",
+        body.replace('\n', "\n> "),
     ));
     reply.send(200, json!({"ok": true})).await;
     code
@@ -217,7 +222,7 @@ async fn telegram_draft_confirmation_is_single_use() {
 }
 
 #[tokio::test]
-async fn telegram_draft_requires_both_opt_ins_and_a_planner() {
+async fn telegram_follow_draft_requires_explicit_opt_in() {
     let world = World::new().await;
     add_channel(&world).await;
     let api = FakeApi::new().await;
@@ -242,17 +247,12 @@ async fn telegram_draft_requires_both_opt_ins_and_a_planner() {
         .updates(vec![
             message(1, "/draft Draft a note"),
             message(2, "/draft_confirm code"),
+            message(3, "/draft_cancel"),
+            message(4, "/help"),
         ])
         .await;
-    api.poll(3).await.stop(bot).await;
-
-    let bot = api.launch(&world, Some(&pilot())).await.unwrap();
-    api.poll(3)
-        .await
-        .updates(vec![message(3, "/draft Draft a note")])
-        .await;
-    api.reply(draft::UNAVAILABLE).await;
-    api.poll(4).await.stop(bot).await;
+    api.reply(HELP).await;
+    api.poll(5).await.stop(bot).await;
     assert_eq!(cards(&world).await, []);
     world.close().await;
 }
@@ -418,27 +418,181 @@ async fn telegram_draft_failures_are_bounded_and_discard_an_older_preview() {
 }
 
 #[tokio::test]
-async fn telegram_draft_confirmation_expires_and_is_bound_to_the_preview_sender() {
+async fn telegram_follow_draft_saves_the_preview_as_unassigned_backlog() {
     let world = World::new().await;
-    let (planner, _) = fake([valid()]);
-    let mut drafts = draft::Drafts::new(
-        planner,
-        reader(&world).clone(),
-        world.state.identities["a"].store.writer().clone(),
-        false,
-    );
-    let response = drafts
-        .answer(draft::Request::Suggest("Draft a note"), SENDER)
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let config = TelegramBot {
+        access: TelegramAccess::Users([CHAT, CHAT + 1].into_iter().collect()),
+        draft_include_titles: true,
+        ..pilot()
+    };
+    let bot = api.launch(&world, Some(&config)).await.unwrap();
+    let from = |id, chat, text| {
+        let mut update = message(id, text);
+        update["message"]["chat"]["id"] = json!(chat);
+        update["message"]["from"]["id"] = json!(chat);
+        update
+    };
+    api.poll(-32)
+        .await
+        .updates(vec![
+            from(1, CHAT, "/help"),
+            from(2, CHAT, "/draft /ready\tC-1\r\n  {\"column\":\"Ready\",\"labels\":[\"urgent\"],\"repo\":\"alpha\"}  "),
+        ])
         .await;
-    let code = confirmation(&response);
-    let now = tokio::time::Instant::now();
-    assert_eq!(drafts.confirm(SENDER + 1, &code, now).await, REJECTED);
+    api.reply(&format!("{HELP}{}", draft::HELP)).await;
+    let title = "/ready C-1";
+    let body = "/ready C-1\n{\"column\":\"Ready\",\"labels\":[\"urgent\"],\"repo\":\"alpha\"}";
+    let code = preview_text(&api, title, body).await;
+    let command = format!("/draft_confirm {code}");
+    let mut tampered = command.clone();
+    tampered.pop();
+    tampered.push(if code.ends_with('0') { '1' } else { '0' });
+    let extra = format!("{command} extra");
+    let mut group = from(6, CHAT, command.as_str());
+    group["message"]["chat"]["type"] = json!("group");
+    let mut stale = from(7, CHAT, command.as_str());
+    stale["message"]["date"] = json!(now_s() - MAX_AGE_S - 1);
+    api.poll(3)
+        .await
+        .updates(vec![
+            from(3, CHAT + 1, command.as_str()),
+            from(4, CHAT, tampered.as_str()),
+            from(5, CHAT, extra.as_str()),
+            group,
+            stale,
+        ])
+        .await;
+    let rejected = api.request("sendMessage").await;
+    assert_eq!(rejected.body["chat_id"], CHAT + 1);
+    assert_eq!(rejected.body["text"], REJECTED);
+    rejected.send(200, json!({"ok": true})).await;
+    api.reply(REJECTED).await;
+    api.reply(REJECTED).await;
+    let next = api.poll(8).await;
+    assert_eq!(cards(&world).await, []);
+
+    let approved = from(8, CHAT, command.as_str());
+    next.updates(vec![approved.clone()]).await;
+    api.reply(CREATED).await;
+    api.poll(9)
+        .await
+        .updates(vec![approved, from(9, CHAT, command.as_str())])
+        .await;
+    api.reply(REJECTED).await;
+    api.poll(10).await.stop(bot).await;
+    let saved = cards(&world).await;
+    let other = world.state.identities["b"]
+        .store
+        .reader()
+        .cards(None, false)
+        .await
+        .unwrap();
+    let items = reader(&world).item_counts().await.unwrap();
+    world.close().await;
+
+    let [card] = saved.as_slice() else {
+        panic!("expected one saved draft: {saved:?}");
+    };
+    assert_eq!(card.title, title);
+    assert_eq!(card.body, body);
+    assert_eq!(card.column, CardColumn::Backlog);
+    assert_eq!(card.repo, "");
+    assert_eq!(card.labels, [] as [String; 0]);
+    assert_eq!(card.origin, CardOrigin::User);
     assert_eq!(
-        drafts
-            .confirm(SENDER, &code, now + Duration::from_mins(5))
-            .await,
-        REJECTED
+        card.origin_key,
+        Some(format!("telegram-draft:{}", card.key))
     );
+    assert_eq!(other, []);
+    assert_eq!(items, []);
+}
+
+#[tokio::test]
+async fn telegram_follow_draft_confirmation_requires_a_preview() {
+    let world = World::new().await;
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&pilot())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![message(
+            1,
+            "/draft_confirm 00000000000000000000000000000000",
+        )])
+        .await;
+    api.reply(REJECTED).await;
+    api.poll(2).await.stop(bot).await;
+    let saved = cards(&world).await;
+    world.close().await;
+    assert_eq!(saved, []);
+}
+
+#[tokio::test]
+async fn telegram_follow_draft_cancel_replace_and_restart_invalidate_codes() {
+    let world = World::new().await;
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&pilot())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![
+            message(1, "/draft Original"),
+            message(2, "/draft Replacement"),
+        ])
+        .await;
+    let original = preview_text(&api, "Original", "Original").await;
+    let replacement = preview_text(&api, "Replacement", "Replacement").await;
+    assert_ne!(original, replacement);
+    api.poll(3)
+        .await
+        .updates(vec![
+            message(3, &format!("/draft_confirm {original}")),
+            message(4, "/draft_cancel"),
+            message(5, &format!("/draft_confirm {replacement}")),
+            message(6, "/draft Before restart"),
+        ])
+        .await;
+    api.reply(REJECTED).await;
+    api.reply("Draft canceled.").await;
+    api.reply(REJECTED).await;
+    let restart = preview_text(&api, "Before restart", "Before restart").await;
+    api.poll(7).await.stop(bot).await;
+
+    let bot = api.launch(&world, Some(&pilot())).await.unwrap();
+    api.poll(7)
+        .await
+        .updates(vec![message(7, &format!("/draft_confirm {restart}"))])
+        .await;
+    api.reply(REJECTED).await;
+    api.poll(8).await.stop(bot).await;
+    assert_eq!(cards(&world).await, []);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_follow_draft_rate_limits_local_previews() {
+    let world = World::new().await;
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&pilot())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates((1..=6).map(|id| message(id, "/draft Sample")).collect())
+        .await;
+    for _ in 0..4 {
+        preview_text(&api, "Sample", "Sample").await;
+    }
+    let code = preview_text(&api, "Sample", "Sample").await;
+    api.reply("Draft limit reached. Try again in a minute.")
+        .await;
+    api.poll(7)
+        .await
+        .updates(vec![message(7, &format!("/draft_confirm {code}"))])
+        .await;
+    api.reply(REJECTED).await;
+    api.poll(8).await.stop(bot).await;
     assert_eq!(cards(&world).await, []);
     world.close().await;
 }

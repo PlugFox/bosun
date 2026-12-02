@@ -612,6 +612,22 @@ pub(crate) async fn open(
             let _ = store.close().await;
             return Err((identities, format!("identity {}: {e}", plan.identity)));
         }
+        if let Err(e) = store
+            .writer()
+            .write(vec![bosun_store::Write::RecoverBatchChecks {
+                at_ms: crate::overview::now_ms(),
+            }])
+            .await
+        {
+            let _ = store.close().await;
+            return Err((
+                identities,
+                format!(
+                    "identity {}: cannot recover full checks: {e}",
+                    plan.identity
+                ),
+            ));
+        }
         // Every loop of the identity recovers under this start's number (#68).
         let boot = match executor::next_boot(store.reader(), store.writer()).await {
             Ok(boot) => boot,

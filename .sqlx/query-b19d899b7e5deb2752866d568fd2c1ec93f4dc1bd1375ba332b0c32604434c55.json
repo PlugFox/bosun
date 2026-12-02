@@ -1,0 +1,93 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH selected (kind, id) AS (\n                   SELECT 0, (SELECT id FROM batch_check_record\n                              WHERE repo_id = r.id AND commit_sha = ?2 ORDER BY id DESC LIMIT 1)\n                   FROM repo r WHERE name = ?1\n                   UNION ALL\n                   SELECT 1, (SELECT id FROM batch_check_record\n                              WHERE repo_id = r.id ORDER BY id DESC LIMIT 1)\n                   FROM repo r WHERE name = ?1\n                   UNION ALL\n                   SELECT 2, (SELECT id FROM batch_check_record\n                              WHERE repo_id = r.id AND state = 'passed' ORDER BY id DESC LIMIT 1)\n                   FROM repo r WHERE name = ?1\n               )\n               SELECT s.kind AS \"kind!: i64\", b.commit_sha, b.state AS \"state: BatchCheckState\",\n                      b.queued_ms, b.started_ms, b.ended_ms, b.diagnostic\n               FROM selected s JOIN batch_check_record b ON b.id = s.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "kind!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "commit_sha",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "commit_sha"
+          }
+        }
+      },
+      {
+        "name": "state: BatchCheckState",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "queued_ms",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "queued_ms"
+          }
+        }
+      },
+      {
+        "name": "started_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "started_ms"
+          }
+        }
+      },
+      {
+        "name": "ended_ms",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "ended_ms"
+          }
+        }
+      },
+      {
+        "name": "diagnostic",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "diagnostic"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "b19d899b7e5deb2752866d568fd2c1ec93f4dc1bd1375ba332b0c32604434c55"
+}

@@ -1,0 +1,308 @@
+//! Full post-batch check records. Queue order is durable, and an attempt handle can advance
+//! only its own row. There is one live or conclusive check per repository and exact commit.
+
+use sqlx::SqliteConnection;
+
+use crate::{Error, Reader, Writer};
+
+const INTERRUPTED: &str = "Full check interrupted";
+const DIAGNOSTIC_CAP: usize = 160;
+
+/// A complete SHA-1 or SHA-256 Git object ID, stored in lowercase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchCheckCommit(String);
+
+impl BatchCheckCommit {
+    /// Rejects abbreviations, ref names and arbitrary text.
+    #[must_use]
+    pub fn parse(sha: &str) -> Option<Self> {
+        (matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| Self(sha.to_ascii_lowercase()))
+    }
+
+    /// The canonical object ID.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The opaque handle issued only to a successful enqueue. Keep it with that check's work.
+#[derive(Debug)]
+pub struct BatchCheckAttempt(String);
+
+/// A check's published lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(rename_all = "snake_case")]
+pub enum BatchCheckState {
+    Queued,
+    InProgress,
+    Passed,
+    Failed,
+    Interrupted,
+}
+
+/// The outcome supplied when a started check ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatchCheckOutcome {
+    Passed,
+    Failed { exit_code: Option<i32> },
+    Interrupted,
+}
+
+impl BatchCheckOutcome {
+    fn state(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed { .. } => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    fn diagnostic(self, output: &str) -> Option<String> {
+        // Mutant (`mutant_follow_batch_report_exposes_raw_output`): use process output as the
+        // persisted diagnostic. In production every message comes from structured data.
+        if bosun_mutant::mutant!("mutant_follow_batch_report_exposes_raw_output") {
+            return Some(output.chars().take(DIAGNOSTIC_CAP).collect());
+        }
+        match self {
+            Self::Passed => None,
+            Self::Failed {
+                exit_code: Some(code),
+            } => Some(format!("Full check exited with code {code}")),
+            Self::Failed { exit_code: None } => Some("Full check failed".to_owned()),
+            Self::Interrupted => Some(INTERRUPTED.to_owned()),
+        }
+    }
+}
+
+/// The public data of one attempt. The attempt handle is private to its writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchCheckRow {
+    pub commit: String,
+    pub state: BatchCheckState,
+    pub queued_ms: i64,
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    pub diagnostic: Option<String>,
+}
+
+/// One repository's check history heads, read in one snapshot.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct BatchCheckHistory {
+    pub check: Option<BatchCheckRow>,
+    pub last_attempt: Option<BatchCheckRow>,
+    pub last_successful_commit: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Change {
+    Queue {
+        repo: String,
+        commit: BatchCheckCommit,
+        at_ms: i64,
+    },
+    Start {
+        token: String,
+        at_ms: i64,
+    },
+    Finish {
+        token: String,
+        at_ms: i64,
+        outcome: BatchCheckOutcome,
+        diagnostic: Option<String>,
+    },
+}
+
+impl Writer {
+    /// Queues a check in a named repository of this identity. A retry while it is still queued
+    /// returns the same handle. Returns `None` for an unknown repo or an already started or
+    /// conclusively finished check.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or the store is closed.
+    pub async fn queue_batch_check(
+        &self,
+        repo: &str,
+        commit: &BatchCheckCommit,
+        at_ms: i64,
+    ) -> Result<Option<BatchCheckAttempt>, Error> {
+        self.change_batch_check(Change::Queue {
+            repo: repo.to_owned(),
+            commit: commit.clone(),
+            at_ms,
+        })
+        .await
+        .map(|token| token.map(BatchCheckAttempt))
+    }
+
+    /// Starts a queued attempt. Only the caller that gets `true` may run it.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or the store is closed.
+    pub async fn start_batch_check(
+        &self,
+        attempt: &BatchCheckAttempt,
+        at_ms: i64,
+    ) -> Result<bool, Error> {
+        self.change_batch_check(Change::Start {
+            token: attempt.0.clone(),
+            at_ms,
+        })
+        .await
+        .map(|token| token.is_some())
+    }
+
+    /// Publishes the outcome only if this attempt is still in progress. The diagnostic is
+    /// derived from the outcome; stdout and stderr are discarded before the writer sees them.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or the store is closed.
+    pub async fn finish_batch_check(
+        &self,
+        attempt: &BatchCheckAttempt,
+        at_ms: i64,
+        outcome: BatchCheckOutcome,
+        output: &str,
+    ) -> Result<bool, Error> {
+        self.change_batch_check(Change::Finish {
+            token: attempt.0.clone(),
+            at_ms,
+            outcome,
+            diagnostic: outcome.diagnostic(output),
+        })
+        .await
+        .map(|token| token.is_some())
+    }
+}
+
+pub(crate) async fn apply(
+    conn: &mut SqliteConnection,
+    change: Change,
+) -> Result<Option<String>, Error> {
+    let token = match change {
+        Change::Queue {
+            repo,
+            commit,
+            at_ms,
+        } => {
+            let sha = commit.as_str();
+            sqlx::query_scalar!(
+                r#"INSERT INTO batch_check_record (repo_id, commit_sha, token, state, queued_ms)
+                   SELECT id, ?2, hex(randomblob(16)), 'queued', ?3 FROM repo WHERE name = ?1
+                   ON CONFLICT (repo_id, commit_sha) WHERE state <> 'interrupted'
+                   DO UPDATE SET state = excluded.state WHERE batch_check_record.state = 'queued'
+                   RETURNING token AS "token!: String""#,
+                repo,
+                sha,
+                at_ms,
+            )
+            .fetch_optional(conn)
+            .await?
+        }
+        Change::Start { token, at_ms } => {
+            sqlx::query_scalar!(
+                r#"UPDATE batch_check_record
+                   SET state = 'in_progress', started_ms = max(queued_ms, ?2)
+                   WHERE token = ?1 AND state = 'queued' RETURNING token"#,
+                token,
+                at_ms,
+            )
+            .fetch_optional(conn)
+            .await?
+        }
+        Change::Finish {
+            token,
+            at_ms,
+            outcome,
+            diagnostic,
+        } => {
+            let state = outcome.state();
+            sqlx::query_scalar!(
+                r#"UPDATE batch_check_record
+                   SET state = ?3, ended_ms = max(started_ms, ?2), diagnostic = ?4
+                   WHERE token = ?1 AND state = 'in_progress' RETURNING token"#,
+                token,
+                at_ms,
+                state,
+                diagnostic,
+            )
+            .fetch_optional(conn)
+            .await?
+        }
+    };
+    Ok(token)
+}
+
+pub(crate) async fn recover(conn: &mut SqliteConnection, at_ms: i64) -> Result<(), Error> {
+    sqlx::query!(
+        "UPDATE batch_check_record
+         SET state = 'interrupted', ended_ms = max(coalesce(started_ms, queued_ms), ?1),
+             diagnostic = ?2
+         WHERE state IN ('queued', 'in_progress')",
+        at_ms,
+        INTERRUPTED,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+impl Reader {
+    /// The requested commit's latest attempt, and the latest attempt and latest successful
+    /// commit of the repository in queue order. A late completion of older work cannot move
+    /// that successful commit backwards. An unknown repo has no history.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn batch_checks(
+        &self,
+        repo: &str,
+        commit: &BatchCheckCommit,
+    ) -> Result<BatchCheckHistory, Error> {
+        let sha = commit.as_str();
+        let rows = sqlx::query!(
+            r#"WITH selected (kind, id) AS (
+                   SELECT 0, (SELECT id FROM batch_check_record
+                              WHERE repo_id = r.id AND commit_sha = ?2 ORDER BY id DESC LIMIT 1)
+                   FROM repo r WHERE name = ?1
+                   UNION ALL
+                   SELECT 1, (SELECT id FROM batch_check_record
+                              WHERE repo_id = r.id ORDER BY id DESC LIMIT 1)
+                   FROM repo r WHERE name = ?1
+                   UNION ALL
+                   SELECT 2, (SELECT id FROM batch_check_record
+                              WHERE repo_id = r.id AND state = 'passed' ORDER BY id DESC LIMIT 1)
+                   FROM repo r WHERE name = ?1
+               )
+               SELECT s.kind AS "kind!: i64", b.commit_sha, b.state AS "state: BatchCheckState",
+                      b.queued_ms, b.started_ms, b.ended_ms, b.diagnostic
+               FROM selected s JOIN batch_check_record b ON b.id = s.id"#,
+            repo,
+            sha,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut history = BatchCheckHistory::default();
+        for row in rows {
+            let attempt = BatchCheckRow {
+                commit: row.commit_sha,
+                state: row.state,
+                queued_ms: row.queued_ms,
+                started_ms: row.started_ms,
+                ended_ms: row.ended_ms,
+                diagnostic: row.diagnostic,
+            };
+            match row.kind {
+                0 => history.check = Some(attempt),
+                1 => history.last_attempt = Some(attempt),
+                _ => history.last_successful_commit = Some(attempt.commit),
+            }
+        }
+        Ok(history)
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE batch_check_record\n         SET state = 'interrupted', ended_ms = max(coalesce(started_ms, queued_ms), ?1),\n             diagnostic = ?2\n         WHERE state IN ('queued', 'in_progress')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "12503a5b4bfaefd7af3cfe870c7c4b5578357e5151186f8ceabac18198e4443e"
+}

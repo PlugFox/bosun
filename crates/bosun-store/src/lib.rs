@@ -51,6 +51,7 @@
 
 mod activity;
 mod annotation;
+mod batch_check;
 mod cards;
 mod device;
 mod error;
@@ -68,6 +69,10 @@ mod writer;
 
 pub use activity::RecentSession;
 pub use annotation::AnnotationRow;
+pub use batch_check::{
+    BatchCheckAttempt, BatchCheckCommit, BatchCheckHistory, BatchCheckOutcome, BatchCheckRow,
+    BatchCheckState,
+};
 pub use cards::links::{
     CachedIssue, CardLinkRole, CardLinkRow, CardLinkTarget, IssueRef, IssueState,
 };

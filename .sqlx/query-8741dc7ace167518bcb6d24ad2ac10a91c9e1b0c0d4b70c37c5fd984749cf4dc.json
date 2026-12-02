@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE batch_check_record\n                   SET state = ?3, ended_ms = max(started_ms, ?2), diagnostic = ?4\n                   WHERE token = ?1 AND state = 'in_progress' RETURNING token",
+  "describe": {
+    "columns": [
+      {
+        "name": "token",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "token"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8741dc7ace167518bcb6d24ad2ac10a91c9e1b0c0d4b70c37c5fd984749cf4dc"
+}

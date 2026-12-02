@@ -5,8 +5,9 @@
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    AccountLimit, CurrentItem, LastVerdict, LimitWindowView, Method, Overview, RepoOverview,
-    ReportedReserve, ReserveView, SessionSlots, StreamStatus, Wide, method,
+    AccountLimit, BatchCheckParams, BatchCheckState, BatchCheckStatus, BatchCheckView, CurrentItem,
+    LastVerdict, LimitWindowView, Method, Overview, RepoOverview, ReportedReserve, ReserveView,
+    SessionSlots, StreamStatus, Wide, method,
 };
 use bosun_config::Queue;
 use bosun_store::StoredItem;
@@ -52,10 +53,77 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             })
             .await
         }
+        method::StatusBatchCheck::NAME => {
+            call::<method::StatusBatchCheck, _, _>(p, |p| async move {
+                batch_check(state.identity(&p.identity)?, &p).await
+            })
+            .await
+        }
         _ => Err(ErrorObject::new(
             code::METHOD_NOT_FOUND,
             format!("no method {name}"),
         )),
+    }
+}
+
+async fn batch_check(
+    served: &Served,
+    p: &BatchCheckParams,
+) -> Result<BatchCheckStatus, ErrorObject> {
+    let snapshot = served.repos.snapshot();
+    if !snapshot.list.iter().any(|(name, _)| *name == p.repo) {
+        return Err(ErrorObject::new(
+            code::NOT_FOUND,
+            "no such repository for this identity",
+        ));
+    }
+    let commit = bosun_store::BatchCheckCommit::parse(&p.commit)
+        .ok_or_else(|| ErrorObject::new(code::INVALID_PARAMS, "expected a full Git commit ID"))?;
+    let history = served
+        .store
+        .reader()
+        .batch_checks(&p.repo, &commit)
+        .await
+        .map_err(failed)?;
+    // Mutant (`mutant_follow_batch_stable_wrong_commit`): present the last successful commit's
+    // check as the requested commit's check, even if the commit IDs differ.
+    let exact = if bosun_mutant::mutant!("mutant_follow_batch_stable_wrong_commit")
+        && let Some(previous) = &history.last_successful_commit
+        && let Some(previous) = bosun_store::BatchCheckCommit::parse(previous)
+    {
+        served
+            .store
+            .reader()
+            .batch_checks(&p.repo, &previous)
+            .await
+            .map_err(failed)?
+            .check
+    } else {
+        history.check
+    };
+    Ok(BatchCheckStatus {
+        commit: commit.as_str().to_owned(),
+        check: exact.map(batch_check_view),
+        last_attempt: history.last_attempt.map(batch_check_view),
+        last_successful_commit: history.last_successful_commit,
+    })
+}
+
+fn batch_check_view(row: bosun_store::BatchCheckRow) -> BatchCheckView {
+    use bosun_store::BatchCheckState as Stored;
+    BatchCheckView {
+        commit: row.commit,
+        state: match row.state {
+            Stored::Queued => BatchCheckState::Queued,
+            Stored::InProgress => BatchCheckState::InProgress,
+            Stored::Passed => BatchCheckState::Passed,
+            Stored::Failed => BatchCheckState::Failed,
+            Stored::Interrupted => BatchCheckState::Interrupted,
+        },
+        queued_ms: row.queued_ms,
+        started_ms: row.started_ms,
+        ended_ms: row.ended_ms,
+        diagnostic: row.diagnostic,
     }
 }
 

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_batch_stable_wrong_commit"
+breaks = "status for an exact commit reuses a prior commit's successful check"
+package = "bosund"
+test = "view_tests::batch_check::batch_check_record_lineage_keeps_passes_bound_to_exact_commits"
+
+[[mutant]]
+name = "mutant_follow_batch_report_exposes_raw_output"
+breaks = "a full check exposes raw process output in its status diagnostic"
+package = "bosund"
+test = "view_tests::batch_check::batch_check_record_status_projects_bounded_safe_diagnostics"

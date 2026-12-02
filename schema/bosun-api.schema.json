@@ -508,6 +508,176 @@
       ],
       "type": "object"
     },
+    "BatchCheckParams": {
+      "description": "Read the full post-batch check for one exact commit of a named repository.",
+      "properties": {
+        "commit": {
+          "description": "The full SHA-1 or SHA-256 Git object ID.",
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "commit"
+      ],
+      "type": "object"
+    },
+    "BatchCheckState": {
+      "description": "Only a completed full check can publish a pass.",
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "queued",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "in_progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "passed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "interrupted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BatchCheckStatus": {
+      "description": "Full post-batch check status scoped to a repository of the requested identity.",
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchCheckView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its latest attempt. Absent if that exact commit has never been checked."
+        },
+        "commit": {
+          "description": "The requested commit, in lowercase.",
+          "type": "string"
+        },
+        "last_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchCheckView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The repository's latest queued attempt, which may belong to another commit."
+        },
+        "last_successful_commit": {
+          "description": "The newest commit in queue order whose full check published a pass.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "commit"
+      ],
+      "type": "object"
+    },
+    "BatchCheckView": {
+      "description": "One full post-batch check attempt with its lifecycle and timestamps.",
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "diagnostic": {
+          "description": "Bounded diagnostic from the check's outcome.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ended_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "queued_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "started_ms": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/BatchCheckState"
+        }
+      },
+      "required": [
+        "commit",
+        "state",
+        "queued_ms"
+      ],
+      "type": "object"
+    },
     "ByFile": {
       "description": "Cost by file: the results of the calls that touched each file.",
       "properties": {
@@ -11222,6 +11392,15 @@
       },
       "result": {
         "$ref": "#/$defs/SessionTail"
+      }
+    },
+    "status.batch_check": {
+      "description": "The full check of one exact commit and the repository's latest attempt and successful commit.",
+      "params": {
+        "$ref": "#/$defs/BatchCheckParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BatchCheckStatus"
       }
     },
     "status.daemon": {

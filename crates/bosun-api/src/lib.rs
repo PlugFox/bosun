@@ -52,6 +52,7 @@
 //! | `control.resume` | [`PauseParams`] | [`ControlStatus`] |
 //! | `control.kill` | [`KillParams`] | [`KillResult`] |
 //! | `status.overview` | [`IdentityParams`] | [`Overview`] |
+//! | `status.batch_check` | [`BatchCheckParams`] | [`BatchCheckStatus`] |
 //! | `queue.get` | [`QueueParams`] | [`QueueView`] |
 //! | `queue.lint` | [`LintParams`] | [`LintResult`] |
 //! | `queue.explain` | [`LintParams`] | [`ExplainResult`] |
@@ -209,8 +210,9 @@ pub use report::{
     ScanState, SessionAgreement, Trend, Undercount, VersionRow, WindowCurve,
 };
 pub use status::{
-    AccountLimit, CurrentItem, LastVerdict, LimitWindowView, OpenBlocker, Overview, RepoOverview,
-    ReportedReserve, ReserveView, SessionSlots, StreamStatus, UnhealthyResource, WaitingCard,
+    AccountLimit, BatchCheckParams, BatchCheckState, BatchCheckStatus, BatchCheckView, CurrentItem,
+    LastVerdict, LimitWindowView, OpenBlocker, Overview, RepoOverview, ReportedReserve,
+    ReserveView, SessionSlots, StreamStatus, UnhealthyResource, WaitingCard,
 };
 pub use wire::{Picodollars, Wide};
 
@@ -485,6 +487,13 @@ pub mod method {
         crate::Overview,
         "The Overview of the identity: per repository its state, the item in flight with its \
      attempt and time in state, the last verdict, and the control state."
+    );
+    method!(
+        StatusBatchCheck,
+        "status.batch_check",
+        crate::BatchCheckParams,
+        crate::BatchCheckStatus,
+        "The full check of one exact commit and the repository's latest attempt and successful commit."
     );
     method!(
         QueueGet,
@@ -845,6 +854,7 @@ pub const METHODS: &[&str] = &[
     method::ControlResume::NAME,
     method::ControlKill::NAME,
     method::StatusOverview::NAME,
+    method::StatusBatchCheck::NAME,
     method::QueueGet::NAME,
     method::QueueLint::NAME,
     method::QueueExplain::NAME,
@@ -1258,6 +1268,7 @@ pub fn schema() -> Value {
     add_method::<method::ControlResume>(&mut generator, &mut methods);
     add_method::<method::ControlKill>(&mut generator, &mut methods);
     add_method::<method::StatusOverview>(&mut generator, &mut methods);
+    add_method::<method::StatusBatchCheck>(&mut generator, &mut methods);
     add_method::<method::QueueGet>(&mut generator, &mut methods);
     add_method::<method::QueueLint>(&mut generator, &mut methods);
     add_method::<method::QueueExplain>(&mut generator, &mut methods);

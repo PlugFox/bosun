@@ -5,6 +5,57 @@ use serde::{Deserialize, Serialize};
 
 use crate::Wide;
 
+/// Read the full post-batch check for one exact commit of a named repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BatchCheckParams {
+    pub identity: String,
+    pub repo: String,
+    /// The full SHA-1 or SHA-256 Git object ID.
+    pub commit: String,
+}
+
+/// Full post-batch check status scoped to a repository of the requested identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BatchCheckStatus {
+    /// The requested commit, in lowercase.
+    pub commit: String,
+    /// Its latest attempt. Absent if that exact commit has never been checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<BatchCheckView>,
+    /// The repository's latest queued attempt, which may belong to another commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt: Option<BatchCheckView>,
+    /// The newest commit in queue order whose full check published a pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_successful_commit: Option<String>,
+}
+
+/// One full post-batch check attempt with its lifecycle and timestamps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BatchCheckView {
+    pub commit: String,
+    pub state: BatchCheckState,
+    pub queued_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
+    /// Bounded diagnostic from the check's outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<String>,
+}
+
+/// Only a completed full check can publish a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BatchCheckState {
+    Queued,
+    InProgress,
+    Passed,
+    Failed,
+    Interrupted,
+}
+
 /// Result of `status.overview`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Overview {

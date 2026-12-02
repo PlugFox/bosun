@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
+use crate::batch_check;
 use crate::cards::links::{self, CachedIssue, CardLinkRole, CardLinkTarget, IssueRef};
 use crate::cards::{
     self, CardActor, CardColumn, CardImage, CardRankGuard, CardRow, Change as CardChange,
@@ -43,6 +44,8 @@ const QUEUE: usize = 64;
 /// One change to the database. A batch of them is applied in one transaction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Write {
+    /// Interrupts checks left queued or in progress by the previous daemon of this identity.
+    RecoverBatchChecks { at_ms: i64 },
     /// Registers a transcript file or records how far it has been parsed.
     SourceFile(SourceFile),
     /// A record of a message, merged with what is stored by [`bosun_core::merge`]. Its source
@@ -543,6 +546,10 @@ pub struct PriceChange {
 #[derive(Debug)]
 enum Command {
     Batch(Vec<Write>, oneshot::Sender<Result<(), Error>>),
+    BatchCheck(
+        batch_check::Change,
+        oneshot::Sender<Result<Option<String>, Error>>,
+    ),
     TelegramAck {
         bot_id: i64,
         update_id: i64,
@@ -575,6 +582,18 @@ impl Writer {
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(Command::Batch(batch, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        answer.await.map_err(|_| Error::Closed)?
+    }
+
+    pub(crate) async fn change_batch_check(
+        &self,
+        change: batch_check::Change,
+    ) -> Result<Option<String>, Error> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::BatchCheck(change, reply))
             .await
             .map_err(|_| Error::Closed)?;
         answer.await.map_err(|_| Error::Closed)?
@@ -625,6 +644,9 @@ async fn run(mut conn: SqliteConnection, mut inbox: mpsc::Receiver<Command>, eve
             command = inbox.recv() => match command {
                 Some(Command::Batch(batch, reply)) => {
                     let _ = reply.send(apply_batch(&mut conn, batch).await);
+                }
+                Some(Command::BatchCheck(change, reply)) => {
+                    let _ = reply.send(batch_check::apply(&mut conn, change).await);
                 }
                 Some(Command::TelegramAck { bot_id, update_id, now_s, keep_after_s, reply }) => {
                     let _ = reply.send(crate::telegram::acknowledge(
@@ -697,6 +719,7 @@ fn failpoint(_row: usize) {}
 #[allow(clippy::too_many_lines)]
 async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
     match write {
+        Write::RecoverBatchChecks { at_ms } => batch_check::recover(conn, at_ms).await,
         Write::SourceFile(file) => upsert_source_file(conn, &file).await,
         Write::Message {
             message,
@@ -1327,6 +1350,7 @@ async fn merge_repo(conn: &mut SqliteConnection, from: i64, into: i64) -> Result
         "UPDATE proposal SET repo_id = ?2 WHERE repo_id = ?1",
         // One row per repository: `into`'s wins, `from`'s is deleted below.
         "UPDATE OR IGNORE heat_evaluation SET repo_id = ?2 WHERE repo_id = ?1",
+        "UPDATE OR IGNORE batch_check_record SET repo_id = ?2 WHERE repo_id = ?1",
     ] {
         sqlx::query(statement)
             .bind(from)
@@ -1338,6 +1362,7 @@ async fn merge_repo(conn: &mut SqliteConnection, from: i64, into: i64) -> Result
         r#"DELETE FROM "commit" WHERE repo_id = ?"#,
         "DELETE FROM run_commit WHERE repo_id = ?",
         "DELETE FROM heat_evaluation WHERE repo_id = ?",
+        "DELETE FROM batch_check_record WHERE repo_id = ?",
         "DELETE FROM repo WHERE id = ?",
     ] {
         sqlx::query(statement)

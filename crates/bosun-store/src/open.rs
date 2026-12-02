@@ -1327,6 +1327,46 @@ mod tests {
         store.close().await.unwrap();
     }
 
+    /// A version 47 repository survives the migration and starts with no full check history.
+    #[tokio::test]
+    async fn batch_check_record_migration_preserves_the_existing_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store_path(&dir);
+        let options = Options::default();
+        let old = open(&path, &options, &up_to(47)).await.unwrap();
+        old.writer()
+            .write(vec![crate::Write::Configured(vec![crate::Configured {
+                name: "sample".to_owned(),
+                path: dir.path().join("sample").display().to_string(),
+            }])])
+            .await
+            .unwrap();
+        let before = old.reader().repos().await.unwrap();
+        old.close().await.unwrap();
+
+        let store = Store::open(&path, options).await.unwrap();
+        assert_eq!(store.reader().repos().await.unwrap(), before);
+        assert_eq!(before[0].name.as_deref(), Some("sample"));
+        let commit = crate::BatchCheckCommit::parse(&"a".repeat(40)).unwrap();
+        assert_eq!(
+            store
+                .reader()
+                .batch_checks("sample", &commit)
+                .await
+                .unwrap(),
+            crate::BatchCheckHistory::default()
+        );
+        assert!(
+            store
+                .writer()
+                .queue_batch_check("sample", &commit, 1)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        store.close().await.unwrap();
+    }
+
     /// #57: a stage-0 database (migrations 1 to 3) migrates to this binary's schema, leaving a
     /// copy of itself, and its bill is unchanged.
     #[tokio::test]

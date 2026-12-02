@@ -3,6 +3,7 @@ import { DeliveryTrends, formatEqv, ModelChart, usageEqv, UsageTrends } from "./
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
+import { parseProgressHash, Progress, progressHash } from "./progress";
 import { cleanupHash, Repositories, type RequestLeave } from "./repositories";
 import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
@@ -73,11 +74,13 @@ interface DetailVisit {
   trigger?: HTMLButtonElement;
 }
 
-type RequestRoute = (card: number | undefined, apply: () => void, defer?: () => void) => void;
+type RequestRoute = (card: number | undefined, apply: () => void, defer?: () => void, trigger?: HTMLElement) => void;
 
 function cardFromHash(hash: string) {
   // Mutant (`mutant_run_dialog_loses_card_hash`): treat a direct card link as a plain board route.
   if (TEST_MUTANT === "mutant_run_dialog_loses_card_hash") return;
+  const progress = parseProgressHash(hash);
+  if (progress) return progress.card;
   const match = /^#(?:history\/)?card-([1-9][0-9]*)$/.exec(hash);
   if (match) {
     const card = Number(match[1]);
@@ -99,10 +102,14 @@ export function BoardApp() {
   const [connection, setConnection] = createSignal<Connection | undefined>(restored);
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
   const [hash, setHash] = createSignal(window.location.hash);
+  const [lastProgressRepo, setLastProgressRepo] = createSignal(parseProgressHash(hash())?.repo);
   let requestRoute: RequestRoute | undefined;
   let leaveRepositories: RequestLeave | undefined;
   let pageHeading!: HTMLHeadingElement;
+  const progressRoute = createMemo(() => parseProgressHash(hash()));
+  const progressRepo = createMemo(() => progressRoute()?.repo);
   const route = createMemo(() => {
+    if (progressRoute()) return "progress";
     if (hash() === "#history" || hash().startsWith("#history/card-")) return "history";
     if (hash() === "#usage") return "usage";
     if (hash() === "#run-analysis") return "run-analysis";
@@ -113,6 +120,7 @@ export function BoardApp() {
   const boardActive = () => route() === "board";
   const historyActive = () => route() === "history";
   const workspaceActive = () => boardActive() || historyActive();
+  const progressCardActive = () => !!progressRoute() && cardFromHash(hash()) !== undefined;
   function setRouteHash(next: string, mode: "push" | "replace") {
     if (window.location.hash !== next) {
       const url = next || `${window.location.pathname}${window.location.search}`;
@@ -120,14 +128,22 @@ export function BoardApp() {
       else window.history.replaceState(window.history.state, "", url);
     }
     setHash(next);
+    const repo = parseProgressHash(next)?.repo;
+    if (repo) setLastProgressRepo(repo);
   }
-  function navigateHash(next: string, external = false) {
+  function navigateHash(next: string, external = false, trigger?: HTMLElement) {
     const current = hash();
     if (next === current && (external || current === "#repositories")) return;
-    const apply = () => setRouteHash(next, external ? "replace" : "push");
+    const apply = () => {
+      const wasProgress = !!progressRoute();
+      setRouteHash(next, external ? "replace" : "push");
+      if (cardFromHash(next) === undefined && wasProgress !== !!parseProgressHash(next)) {
+        queueMicrotask(() => { if (cardFromHash(hash()) === undefined) pageHeading.focus(); });
+      }
+    };
     // A browser Back or hash edit has already moved the URL. Keep its destination in history.
     const defer = external ? () => setRouteHash(current, "push") : undefined;
-    const proceed = () => requestRoute ? requestRoute(cardFromHash(next), apply, defer) : apply();
+    const proceed = () => requestRoute ? requestRoute(cardFromHash(next), apply, defer, trigger) : apply();
     if (leaveRepositories) {
       leaveRepositories(() => {
         proceed();
@@ -138,7 +154,7 @@ export function BoardApp() {
   function followRoute(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    navigateHash(event.currentTarget.hash);
+    navigateHash(event.currentTarget.hash, false, progressRoute() ? event.currentTarget : undefined);
   }
   const updateRoute = () => navigateHash(window.location.hash, true);
   window.addEventListener("hashchange", updateRoute);
@@ -156,6 +172,7 @@ export function BoardApp() {
           <Show when={connection()}>
             <nav class="dashboard-nav" aria-label="Dashboard">
               <a href="#board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
+              <a href={progressHash(lastProgressRepo())} onClick={followRoute} aria-current={progressRoute() ? "page" : undefined}>Progress</a>
               <a href="#history" onClick={followRoute} aria-current={historyActive() ? "page" : undefined}>History</a>
               <a href="#repositories" onClick={followRoute} aria-current={route() === "repositories" ? "page" : undefined}>Repositories</a>
               <a href="#usage" onClick={followRoute} aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
@@ -166,7 +183,7 @@ export function BoardApp() {
         </div>
       </header>
       <main>
-        <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
+        <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : progressRoute() ? "Progress" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
           : route() === "cleanup" ? "Workspace cleanup" : route() === "repositories" ? "Repositories" : "Run analysis"}</h1>
         <Show when={connection()} keyed fallback={
           <ConnectionForm
@@ -206,14 +223,23 @@ export function BoardApp() {
             const filters = { range, setRange, repo, setRepo, repositories, setRepositories };
             return (
               <>
-                <div hidden={!workspaceActive()}>
+                <div hidden={!workspaceActive() && !progressCardActive()}>
                   <Board {...actions}
-                    active={workspaceActive} visible={() => visible() && workspaceActive()} history={historyActive}
+                    active={workspaceActive} visible={() => visible() && (workspaceActive() || progressCardActive())} history={historyActive}
+                    progressReturnHash={progressRoute() ? progressHash(progressRepo()) : undefined}
                     initialCard={cardFromHash(hash())} setRouteHash={setRouteHash}
                     followRoute={followRoute}
                     registerRoute={(handler) => requestRoute = handler}
                     focusPage={() => pageHeading.focus()} />
                 </div>
+                <Show when={progressRoute()}>
+                  <Progress {...actions} visible={() => visible() && !progressCardActive()}
+                    repo={progressRepo()} followRoute={followRoute}
+                    chooseRepo={(repo, replace) => {
+                      if (replace) setRouteHash(progressHash(repo), "replace");
+                      else navigateHash(progressHash(repo));
+                    }} />
+                </Show>
                 <Show when={route() === "repositories"}>
                   <Repositories {...actions} visible={visible} followRoute={followRoute}
                     registerLeave={(handler) => leaveRepositories = handler} />
@@ -273,6 +299,7 @@ function Board(props: ConnectionActions & {
   visible: ReadScope["visible"];
   history: () => boolean;
   initialCard?: number;
+  progressReturnHash?: string;
   setRouteHash: (hash: string, mode: "push" | "replace") => void;
   followRoute: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
   registerRoute: (handler?: RequestRoute) => void;
@@ -287,8 +314,9 @@ function Board(props: ConnectionActions & {
   const [query, setQuery] = createSignal("");
   const [historyQuery, setHistoryQuery] = createSignal("");
   const [archived, setArchived] = createSignal(false);
-  const returnHash = () => props.history() ? "#history" : "#board";
-  const detailHash = (card: number) => props.history() ? `#history/card-${card}` : `#card-${card}`;
+  const returnHash = () => props.progressReturnHash ?? (props.history() ? "#history" : "#board");
+  const detailHash = (card: number) => props.progressReturnHash ? `${props.progressReturnHash}/card-${card}`
+    : props.history() ? `#history/card-${card}` : `#card-${card}`;
   const viewport = window.matchMedia(WIDE_BOARD);
   const [compact, setCompact] = createSignal(!viewport.matches);
   const [status, setStatus] = createSignal(COLUMNS[0]);
@@ -312,7 +340,7 @@ function Board(props: ConnectionActions & {
   let hasSession = false;
   let dialog: HTMLDialogElement | undefined;
   let lastDialogFocus: HTMLElement | undefined;
-  let rootTrigger: HTMLButtonElement | undefined;
+  let rootTrigger: HTMLElement | undefined;
   let keepButton!: HTMLButtonElement;
   let filter!: HTMLSelectElement;
   let search!: HTMLInputElement;
@@ -320,7 +348,7 @@ function Board(props: ConnectionActions & {
   let statusControl: HTMLSelectElement | undefined;
   const columnHeadings = new Map<string, HTMLHeadingElement>();
   onMount(() => { if (props.active() && !dialogOpen()) filter.focus(); });
-  props.registerRoute((card, apply, defer) => {
+  props.registerRoute((card, apply, defer, trigger) => {
     if (card !== undefined && card === selected()) {
       apply();
       return;
@@ -331,7 +359,7 @@ function Board(props: ConnectionActions & {
       batch(() => {
         apply();
         if (card === undefined) closeDialog();
-        else showCard(card);
+        else showCard(card, trigger);
       });
       if (((wasOpen && !props.active()) || (wasHistory !== props.history() && !dialogOpen()))
         && !rejectedAccess()) props.focusPage();
@@ -421,9 +449,10 @@ function Board(props: ConnectionActions & {
     });
     finishRejectedConnection();
     queueMicrotask(() => {
-      if (!filter.isConnected || !props.active() || dialogOpen()) return;
-      if (trigger?.isConnected && !trigger.closest("[hidden]") && !trigger.disabled) trigger.focus();
-      else focusColumn();
+      if (!filter.isConnected || dialogOpen()) return;
+      if (trigger?.isConnected && !trigger.closest("[hidden]") && !trigger.matches(":disabled")) trigger.focus();
+      else if (props.active()) focusColumn();
+      else if (props.progressReturnHash) props.focusPage();
     });
   }
 
@@ -447,7 +476,7 @@ function Board(props: ConnectionActions & {
     }));
   }
 
-  function showCard(card: number, trigger?: HTMLButtonElement) {
+  function showCard(card: number, trigger?: HTMLElement) {
     if (rejectedAccess()) {
       finishRejectedConnection();
       return;
@@ -577,7 +606,7 @@ function Board(props: ConnectionActions & {
     }
     return queries;
   });
-  const list = createBoardPages({ ...scope, visible: () => scope.visible() && !props.history() }, boardQueries);
+  const list = createBoardPages({ ...scope, visible: () => scope.visible() && props.active() && !props.history() }, boardQueries);
   const history = createBoardPages({ ...scope, visible: () => scope.visible() && props.history() }, createMemo(() => [{
     key: "history", params: {
       identity, column: archived() ? undefined : "Done", archived: archived() || undefined,
@@ -720,7 +749,7 @@ function Board(props: ConnectionActions & {
 
   return (
     <>
-      <div class="toolbar board-toolbar">
+      <div class="toolbar board-toolbar" hidden={!props.active()}>
         <div class="board-filters">
           <label>
             Repository
@@ -786,9 +815,9 @@ function Board(props: ConnectionActions & {
         </div>
       </div>
 
-      <Show when={!dialogOpen()}><WriteFeedback notice={feedback()} /></Show>
+      <Show when={props.active() && !dialogOpen()}><WriteFeedback notice={feedback()} /></Show>
 
-      <div class="board-layout" classList={{ compact: compact(), dragging: !!drag.active() }} hidden={props.history()}
+      <div class="board-layout" classList={{ compact: compact(), dragging: !!drag.active() }} hidden={!props.active() || props.history()}
         ref={(element) => { dragSurface = element; drag.surface(element); }}
         on:lostpointercapture={drag.lostCapture}>
         <div class="board-list">
@@ -970,7 +999,7 @@ function Board(props: ConnectionActions & {
           </Show>
         </section>
       </Show>
-      <Show when={drag.confirmation()}>
+      <Show when={props.active() && drag.confirmation()}>
         <CardDialog label="placement-heading" description="placement-description" dismiss={drag.cancel}
           initialFocus={() => cancelPlacement.focus()}>
           <div class="placement-confirmation">
@@ -1015,7 +1044,7 @@ function Board(props: ConnectionActions & {
                 <CardPreview
                   scope={{ ...scope, visible: () => scope.visible() && active() }}
                   identity={identity} card={visit.card} href={detailHash(visit.card)} active={active()} busy={busy()}
-                  placeFromBoard={!props.history() && cards().has(visit.card)}
+                  placeFromBoard={props.active() && !props.history() && cards().has(visit.card)}
                   draft={active() ? draft() : undefined} feedback={active() ? feedback() : undefined}
                   saveBlocked={!!rejectedAccess()} write={write}
                   startEdit={(detail) => {

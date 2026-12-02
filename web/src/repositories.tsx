@@ -2,6 +2,7 @@ import { batch, createEffect, createMemo, createSignal, createUniqueId, For, on,
 import { createBoardRead } from "./board-read";
 import { DashboardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { FallbackOrder } from "./fallback-order";
+import { progressHash } from "./progress";
 import { draftChanged, EFFORT_LEVELS, Policy, rebaseDraft, toDraft, toEdits, validateDraft, type SettingsDraft } from "./repo-policy";
 import { boardRpc, boardWrite, openBoardSession, RepoSettingsFailure, RpcFailure, WriteFailure } from "./rpc";
 import type { RepoSettingsEditParams, RepoSettingsPreview, RepoSettingsReload, RepoSettingsView } from "./wire";
@@ -133,7 +134,10 @@ export function Repositories(props: {
               <section class="repo-detail" aria-labelledby="repository-heading">
                 <div class="repo-panel-heading">
                   <h2 ref={(heading) => repoHeading = heading} id="repository-heading" tabindex="-1">{name}</h2>
-                  <a href={cleanupHash(name)} onClick={props.followRoute}>Workspace cleanup</a>
+                  <div class="card-actions">
+                    <a href={progressHash(name)} onClick={props.followRoute}>Progress</a>
+                    <a href={cleanupHash(name)} onClick={props.followRoute}>Workspace cleanup</a>
+                  </div>
                 </div>
                 <Show when={settings.error()}>
                   <div class="read-error" role="alert"><p>{settings.error()}</p>

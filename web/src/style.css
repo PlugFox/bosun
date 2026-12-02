@@ -145,6 +145,64 @@ a {
   color: var(--accent);
 }
 
+.progress-view {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.progress-view .toolbar {
+  margin: 0;
+}
+
+.progress-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.progress-panel {
+  display: grid;
+  gap: 0.75rem;
+  padding: clamp(0.75rem, 2vw, 1.25rem);
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.progress-panel :is(h2, h3, dl, ol, ul) {
+  margin: 0;
+}
+
+.progress-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 0.5rem 0.75rem;
+}
+
+.progress-facts dt {
+  color: var(--muted);
+}
+
+.progress-facts dd {
+  margin: 0;
+}
+
+.progress-list {
+  padding-inline-start: 1.5rem;
+}
+
+.progress-list li + li {
+  margin-block-start: 0.375rem;
+}
+
+@media (min-width: 56rem) {
+  .progress-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  }
+}
+
 .usage {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

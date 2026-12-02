@@ -211,7 +211,10 @@ export interface BoardRpc {
     result: Pace;
   };
   "status.overview": {
-    params: IdentityParams;
+    params: {
+      identity: string;
+      progress_repo?: string;
+    };
     result: Overview;
   };
   "reflect.get": {
@@ -824,15 +827,6 @@ export interface Pace {
   today_eqv: number;
 }
 /**
- * Params of a method that names only an identity.
- */
-export interface IdentityParams {
-  /**
-   * The identity's name in the configuration.
-   */
-  identity: string;
-}
-/**
  * Result of `status.overview`.
  */
 export interface Overview {
@@ -873,6 +867,7 @@ export interface Overview {
    * When the daemon started.
    */
   started_ms: number;
+  progress?: ProgressObservation;
 }
 /**
  * An account of the identity (one provider) with a limit window, a limit hold, or a reserve.
@@ -1181,6 +1176,11 @@ export interface SessionSlots {
    * `identity.<name>.sessions`, as the identity's loops last reported it.
    */
   limit: number;
+}
+export interface ProgressObservation {
+  repo: string;
+  model?: string | null;
+  next_ready?: number | null;
 }
 /**
  * Params of `report.exact`: an identity, a half-open time range and an optional repository.

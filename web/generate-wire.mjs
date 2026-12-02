@@ -37,11 +37,31 @@ for (const [name, fields] of Object.entries(reflectFields)) {
 }
 schema.$defs.Reflect.properties.repositories = { type: "array", items: { type: "string" } };
 schema.$defs.Reflect.required.push("repositories");
+// The web overview may include the observations for one selected repository.
+schema.$defs.Overview.properties.progress = {
+  title: "ProgressObservation",
+  type: "object",
+  required: ["repo"],
+  additionalProperties: false,
+  properties: {
+    repo: { type: "string" },
+    model: { type: ["string", "null"] },
+    next_ready: { type: ["integer", "null"] },
+  },
+};
 const properties = Object.fromEntries(
   methods.map((name) => {
     const { params, result } = schema["x-methods"][name];
     const fields = writeFields[name];
     let browserParams = params;
+    if (name === "status.overview") {
+      browserParams = {
+        type: "object",
+        required: ["identity"],
+        additionalProperties: false,
+        properties: { identity: { type: "string" }, progress_repo: { type: "string" } },
+      };
+    }
     if (fields) {
       const definition = schema.$defs[params.$ref.split("/").at(-1)];
       browserParams = {

@@ -1,0 +1,290 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createRead, type ReadScope } from "./board-read";
+import { boardRpc, RpcFailure } from "./rpc";
+import type { CardPage, CardPageRow, Overview, RepoOverview } from "./wire";
+
+const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
+const READY_LIMIT = 20;
+const UNAVAILABLE = "Unavailable";
+
+export function progressHash(repo?: string, card?: number) {
+  const base = repo ? `#progress/${encodeURIComponent(repo)}` : "#progress";
+  return card === undefined ? base : `${base}/card-${card}`;
+}
+
+export function parseProgressHash(hash: string) {
+  const match = /^#progress(?:\/([^/]+)(?:\/card-([1-9][0-9]*))?)?$/.exec(hash);
+  if (!match) return;
+  try {
+    const card = Number(match[2]);
+    return { repo: match[1] ? decodeURIComponent(match[1]) : undefined, card: Number.isSafeInteger(card) ? card : undefined };
+  } catch {
+    return {};
+  }
+}
+
+type FollowRoute = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
+
+interface ProgressBoard {
+  active?: CardPageRow;
+  ready: CardPage;
+  attention: CardPage;
+  done: CardPage;
+}
+
+interface ProgressObservation {
+  overview: Overview;
+  repo?: RepoOverview;
+  receivedAt: number;
+  board?: ProgressBoard;
+}
+
+export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | "visible"> & {
+  connection: { identity: string; token: string };
+  repo?: string;
+  chooseRepo: (repo: string, replace?: boolean) => void;
+  disconnect: () => void;
+  followRoute: FollowRoute;
+}) {
+  const { identity, token } = props.connection;
+  const { followRoute } = props;
+  const [online, setOnline] = createSignal(navigator.onLine);
+  const [repositories, setRepositories] = createSignal<string[]>([]);
+  const [tick, setTick] = createSignal(0);
+  let picker!: HTMLSelectElement;
+  const updateOnline = () => setOnline(navigator.onLine);
+  window.addEventListener("online", updateOnline);
+  window.addEventListener("offline", updateOnline);
+  onCleanup(() => {
+    window.removeEventListener("online", updateOnline);
+    window.removeEventListener("offline", updateOnline);
+  });
+
+  const visible = () => props.visible() && online();
+  const read = createRead({
+    token, visible, revision: () => 0, acceptToken: props.acceptToken, rejectToken: props.rejectToken,
+  }, () => props.repo ?? "", async (name, signal): Promise<ProgressObservation> => {
+    const overview = await boardRpc(token, "status.overview", { identity, progress_repo: name }, signal);
+    signal.throwIfAborted();
+    const receivedAt = performance.now();
+    if (!Array.isArray(overview.repos) || (overview.progress && overview.progress.repo !== name)) {
+      throw new RpcFailure("The daemon returned progress outside the selected repository.");
+    }
+    const repo = overview.repos.find((repo) => repo.repo === name);
+    if (repo?.queue !== "board") return { overview, repo, receivedAt };
+
+    function page(column: string | undefined, limit: number, card?: number) {
+      return boardRpc(token, "card.page", { identity, repo: name, column, limit, search: card ? `C-${card}` : undefined }, signal).then((page) => {
+        if (!Array.isArray(page.rows) || page.rows.length > limit || !Number.isSafeInteger(page.total)
+          || page.total < page.rows.length || page.rows.some((row) => row.repo !== name
+            || (column && row.column !== column) || (card && row.card !== card))) {
+          throw new RpcFailure("The daemon returned an invalid progress board page.");
+        }
+        return page;
+      });
+    }
+    const activeCard = itemNumber(name, repo.current?.item);
+    const [ready, attention, done, active] = await Promise.all([
+      page("Ready", READY_LIMIT), page("Needs you", 1), page("Done", 1),
+      activeCard === undefined ? undefined : page(undefined, 1, activeCard),
+    ]);
+    return { overview, repo, receivedAt, board: { ready, attention, done, active: active?.rows[0] } };
+  }, "progress");
+
+  const overview = () => read.data()?.overview;
+  const repo = () => read.data()?.repo;
+  const board = () => read.data()?.board;
+  const current = () => repo()?.current;
+  const elapsedAtObservation = createMemo(() => {
+    const now = overview()?.now_ms;
+    const since = current()?.since_ms;
+    if (now != null && since != null && since > 0 && now >= since && Number.isFinite(now - since)) return now - since;
+  });
+  const stale = () => !online() || !!read.error();
+
+  createEffect(() => {
+    const data = overview();
+    if (!data) return;
+    const names = data.repos.map(({ repo }) => repo);
+    setRepositories(names);
+    if (!props.repo && names.length) props.chooseRepo(names[0], true);
+  });
+
+  createEffect(() => {
+    if (!visible() || stale() || elapsedAtObservation() === undefined || !read.data()) return;
+    const receivedAt = read.data()!.receivedAt;
+    const update = () => setTick(Math.max(0, performance.now() - receivedAt));
+    update();
+    const timer = window.setInterval(update, 1000);
+    onCleanup(() => window.clearInterval(timer));
+  });
+
+  const elapsed = () => {
+    const observed = elapsedAtObservation();
+    return observed === undefined ? undefined : Math.floor((observed + (stale() ? 0 : tick())) / 1000);
+  };
+  const observedAt = () => dateOf(overview()?.now_ms);
+  const next = () => {
+    const candidate = overview()?.progress?.next_ready;
+    if (candidate == null || !Number.isSafeInteger(candidate) || candidate <= 0) return;
+    const ready = board()?.ready;
+    if (!ready || ready.rows.length < ready.total || ready.rows.some(({ card }) => card === candidate)) return candidate;
+  };
+  const readyTitle = (card: number) => board()?.ready.rows.find((row) => row.card === card)?.title;
+  const selectedName = () => props.repo ?? "";
+
+  function BoardCard(props: { card: number; title?: string }) {
+    return <CardLink repo={selectedName()} card={props.card} title={props.title ?? readyTitle(props.card)}
+      followRoute={followRoute} fallbackFocus={() => picker.focus()} />;
+  }
+
+  function ItemLink(props: { item: string; title?: string }) {
+    const card = () => repo()?.queue === "board" ? itemNumber(selectedName(), props.item) : undefined;
+    return <Show when={card()} fallback={props.item}>{(found) => <BoardCard card={found()} title={props.title} />}</Show>;
+  }
+
+  return (
+    <div class="progress-view">
+      <div class="toolbar progress-toolbar">
+        <label>Repository
+          <select ref={picker} value={selectedName()} onChange={(event) => props.chooseRepo(event.currentTarget.value)}>
+            <Show when={!selectedName()}><option value="" disabled>Select a repository</option></Show>
+            <Show when={selectedName() && !repositories().includes(selectedName())}>
+              <option value={selectedName()} disabled>Select a repository</option>
+            </Show>
+            <For each={repositories()}>{(name) => <option value={name} selected={name === selectedName()}>{name}</option>}</For>
+          </select>
+        </label>
+        <button type="button" onClick={read.retry}>Refresh progress</button>
+        <span class="identity">Identity <strong>{identity}</strong></span>
+        <button type="button" onClick={props.disconnect}>Change connection</button>
+      </div>
+      <p class="read-updated">Last observed <ObservedTime date={observedAt()} /></p>
+      <Show when={!online() || read.error()}>
+        <p class="read-error" role="alert">{online() ? read.error() : "Connection is offline."}{read.data() ? " Showing the last observation." : ""}</p>
+      </Show>
+      <Show when={!read.data() && !stale()}><p role="status">Loading progress…</p></Show>
+      <Show when={overview()}>{(status) => (
+        <p class="progress-slots">Run slots for {identity} <strong>{status().sessions
+          ? `${status().sessions!.held} of ${status().sessions!.limit} in use` : UNAVAILABLE}</strong></p>
+      )}</Show>
+      <Show when={repo()} fallback={<Show when={read.data()}><p>{selectedName()
+        ? "This repository is unavailable in this identity." : "No repositories are served for this identity."}</p></Show>}>
+        {(repository) => (
+          <div class="progress-grid">
+            <section class="progress-panel" aria-labelledby="progress-current">
+              <h2 id="progress-current">Current work</h2>
+              <Show when={current()} fallback={<p>{repository().state === "idle" ? "Idle" : UNAVAILABLE}</p>}>
+                {(active) => (
+                  <dl class="progress-facts">
+                    <dt>Active card</dt><dd><ItemLink item={active().item} title={board()?.active?.title} /></dd>
+                    <dt>Phase</dt><dd>{label(active().state)}</dd>
+                    <dt>Elapsed in phase</dt><dd><Elapsed seconds={elapsed()} /></dd>
+                    <dt>Attempt</dt><dd>{active().attempt > 0 ? active().attempt : UNAVAILABLE}</dd>
+                    <dt>Effective model</dt><dd>{overview()?.progress?.model || UNAVAILABLE}</dd>
+                    <Show when={active().detail}><dt>Reason</dt><dd>{label(active().detail!)}</dd></Show>
+                    <Show when={active().waiting?.length}>
+                      <dt>Waiting for resources</dt><dd>{active().waiting!.map(({ resource }) => resource).join(", ")}</dd>
+                    </Show>
+                  </dl>
+                )}
+              </Show>
+              <dl class="progress-facts">
+                <dt>Repository slot</dt><dd>{repository().slot === "held" ? "Held"
+                  : repository().slot === "waiting" ? "Waiting for a run slot" : UNAVAILABLE}</dd>
+                <dt>Latest verdict</dt>
+                <dd><Show when={repository().last_verdict} fallback={UNAVAILABLE}>{(verdict) => (
+                  <>{label(verdict().result)} · <ItemLink item={verdict().item} /> · attempt {verdict().attempt}, run {verdict().run}</>
+                )}</Show></dd>
+                <dt>Hold</dt><dd>{label(repository().hold ?? repository().tripped) || "None reported"}</dd>
+              </dl>
+            </section>
+            <section class="progress-panel" aria-labelledby="progress-queue">
+              <h2 id="progress-queue">Queue</h2>
+              <dl class="progress-facts">
+                <dt>Next eligible Ready card</dt>
+                <dd><Show when={next()} fallback={board()?.ready.total === 0 ? "No Ready cards" : UNAVAILABLE}>{(card) => (
+                  <><ItemLink item={`${selectedName()}#${card()}`} /> · Waiting for a run slot</>
+                )}</Show></dd>
+                <dt>Attention</dt><dd>{board()?.attention.total ?? UNAVAILABLE}</dd>
+                <dt>Latest Done card</dt>
+                <dd><Show when={board()?.done.rows[0]} fallback={board() ? "No Done cards" : UNAVAILABLE}>{(card) => (
+                  <><BoardCard card={card().card} title={card().title} /> · <ObservedTime date={dateOf(card().completed_ms)} /></>
+                )}</Show></dd>
+              </dl>
+              <h3>Dependency and probe waits</h3>
+              <Show when={repository().waiting?.length} fallback={<p>None reported by the scheduler.</p>}>
+                <ul class="progress-list"><For each={repository().waiting}>{(wait) => (
+                  <li><ItemLink item={wait.item} />
+                    <ul>
+                      <For each={wait.blockers}>{(blocker) => <li>Waiting on <ItemLink item={blocker.item} /> · {label(blocker.state) || UNAVAILABLE}</li>}</For>
+                      <For each={wait.unhealthy}>{(probe) => <li>Probe failing for {probe.resource}</li>}</For>
+                    </ul>
+                  </li>
+                )}</For></ul>
+              </Show>
+              <h3>Ready rank</h3>
+              <Show when={board()?.ready} fallback={<p>{UNAVAILABLE}</p>}>{(ready) => (
+                <Show when={ready().total > 0} fallback={<p>No Ready cards.</p>}>
+                  <p>{ready().rows.length} of {ready().total} in board order</p>
+                  <ol class="progress-list"><For each={ready().rows.map(({ card }) => card)}>{(card) => (
+                    <li><BoardCard card={card} /></li>
+                  )}</For></ol>
+                </Show>
+              )}</Show>
+            </section>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function itemNumber(repo: string, item?: string) {
+  if (!item) return;
+  const card = Number(item.slice(repo.length + 1));
+  if (item === `${repo}#${card}` && Number.isSafeInteger(card) && card > 0) return card;
+}
+
+function CardLink(props: { repo: string; card: number; title?: string; followRoute: FollowRoute; fallbackFocus: () => void }) {
+  let link!: HTMLAnchorElement;
+  onCleanup(() => {
+    if (document.activeElement === link) queueMicrotask(() => {
+      if (document.activeElement === document.body) props.fallbackFocus();
+    });
+  });
+  return <a ref={link} href={progressHash(props.repo, props.card)} onClick={props.followRoute}
+    aria-haspopup="dialog">#{props.card}{props.title ? ` ${props.title}` : ""}</a>;
+}
+
+function label(value?: string | null) {
+  return value ? value[0].toUpperCase() + value.slice(1).replaceAll("_", " ") : "";
+}
+
+function dateOf(ms?: number | null) {
+  if (ms == null || ms <= 0) return;
+  const date = new Date(ms);
+  if (Number.isFinite(date.getTime())) return date;
+}
+
+function ObservedTime(props: { date?: Date }) {
+  return <Show when={props.date} fallback={UNAVAILABLE}>{(date) => (
+    <time datetime={date().toISOString()}>{date().toLocaleString()}</time>
+  )}</Show>;
+}
+
+function Elapsed(props: { seconds?: number }) {
+  const seconds = () => props.seconds ?? 0;
+  // Mutant (`mutant_follow_progress_invents_eta`): invent an ETA when elapsed time is unavailable.
+  const fallback = TEST_MUTANT === "mutant_follow_progress_invents_eta" ? "About 10 min remaining" : UNAVAILABLE;
+  return <Show when={props.seconds !== undefined} fallback={fallback}>
+    <time datetime={`PT${seconds()}S`}>{elapsedLabel(seconds())}</time>
+  </Show>;
+}
+
+function elapsedLabel(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const secs = seconds % 60;
+  return `${hours ? `${hours} h ` : ""}${hours || minutes ? `${minutes} min ` : ""}${secs} s`;
+}

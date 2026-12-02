@@ -582,6 +582,34 @@ impl Reader {
             .collect()
     }
 
+    /// The model of the latest main-transcript message of the attempt's latest spawn.
+    ///
+    /// # Errors
+    /// The database query failed.
+    pub async fn observed_run_model(
+        &self,
+        item: &ItemId,
+        attempt: u32,
+    ) -> Result<Option<String>, Error> {
+        Ok(sqlx::query_scalar::<_, String>(
+            "WITH latest AS (
+                 SELECT r.provider, r.started_ms,
+                     CASE WHEN ? THEN r.session_key ELSE coalesce(r.provider_session, r.session_key) END AS session_key
+                 FROM run r JOIN attempt a ON a.id = r.attempt_id JOIN item i ON i.id = a.item_id
+                 WHERE i.item_key = ? AND a.number = ? ORDER BY r.spawn DESC LIMIT 1
+             )
+             SELECT md.name FROM latest r JOIN session s
+                 ON s.provider = r.provider AND s.session_key = r.session_key AND s.agent_key IS NULL
+             JOIN message m ON m.session_id = s.id JOIN model md ON md.id = m.model_id
+             WHERE m.ts_ms >= r.started_ms ORDER BY m.ts_ms DESC, m.message_key DESC LIMIT 1",
+        )
+        .bind(super::run_by_session_key())
+        .bind(&item.0)
+        .bind(attempt)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// The attempt number and result of the latest verdict run, without command output.
     ///
     /// # Errors

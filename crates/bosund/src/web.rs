@@ -1,6 +1,7 @@
 //! The optional IPv4-loopback HTTP listener for the dashboard and its RPC subset.
 
 mod assets;
+mod progress;
 mod reflect;
 mod repo_settings;
 #[cfg(test)]
@@ -388,12 +389,7 @@ async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorOb
             })
             .await
         }
-        method::StatusOverview::NAME => {
-            api::call::<method::StatusOverview, _, _>(params, |p| async move {
-                crate::overview::overview(state, state.identity(&p.identity)?).await
-            })
-            .await
-        }
+        method::StatusOverview::NAME => progress::overview(state, params).await,
         _ => Err(ErrorObject::new(code::METHOD_NOT_FOUND, "")),
     }
 }

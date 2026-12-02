@@ -100,7 +100,7 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
   params: BoardRpc[Method]["params"],
   signal: AbortSignal,
 ): Promise<BoardRpc[Method]["result"]> {
-  const subject = readSubject(method);
+  const subject = method === "status.overview" && "progress_repo" in params ? "progress" : readSubject(method);
   const failed = subject === "board" ? "Could not read from the board." : `Could not read ${subject} from the daemon.`;
   const { id, response } = await rpc(token, method, params, signal, false);
   if (response.status === 401) {

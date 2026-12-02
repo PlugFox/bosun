@@ -44,7 +44,7 @@ impl Loop {
 
     /// Asks for a session slot for a claim (#9, #10): `false` when the slots refuse, logged
     /// once per wait.
-    pub(super) fn take_slot(&mut self, repo: &Repo, identity: &Identity) -> bool {
+    pub(super) fn take_slot(&mut self, repo: &Repo, identity: &Identity, card: &Card) -> bool {
         let Some(seat) = &self.seat else {
             // A loop that started unconfigured has no seat: nothing of the identity to wait for.
             return true;
@@ -59,7 +59,7 @@ impl Loop {
         } else {
             identity.sessions
         };
-        if seat.take(repo.priority, limit) {
+        if seat.take_for(repo.priority, limit, card.id.0) {
             self.slot_said = false;
             return true;
         }
@@ -339,7 +339,7 @@ impl Loop {
         }
         // The session slots of the identity (#9, #10): refused, the card stays in Ready with
         // nothing written, and the loop wants the next free slot.
-        if !self.take_slot(repo, identity) {
+        if !self.take_slot(repo, identity, card) {
             return;
         }
         let next = &next;

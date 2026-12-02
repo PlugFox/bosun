@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_progress_invents_eta"
+breaks = "Progress invents a remaining time when elapsed time is unavailable"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "progress_reports_only_observed_durations"]
+
+[[mutant]]
+name = "mutant_follow_progress_displays_stale_repo"
+breaks = "A superseded progress response replaces the selected repository's observation"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "progress_ignores_superseded_snapshots"]

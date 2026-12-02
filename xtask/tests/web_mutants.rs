@@ -124,6 +124,26 @@ fn repo_settings_save_the_reviewed_order() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn progress_reports_only_observed_durations() {
+    check(
+        "follows idle, running, verifying and Done using observed progress",
+        "mutant_follow_progress_invents_eta",
+        bosun_mutant::mutant!("mutant_follow_progress_invents_eta"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn progress_ignores_superseded_snapshots() {
+    check(
+        "ignores progress replies after a repository change, hide or disconnect",
+        "mutant_follow_progress_displays_stale_repo",
+        bosun_mutant::mutant!("mutant_follow_progress_displays_stale_repo"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"
@@ -144,6 +164,7 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "src/dialog.tsx",
         "src/drag.ts",
         "src/fallback-order.tsx",
+        "src/progress.tsx",
         "src/repo-policy.tsx",
         "src/repositories.tsx",
         "src/rpc.ts",

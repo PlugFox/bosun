@@ -26,7 +26,7 @@ export function createBoardRead<Method extends ReadMethod>(
   ), readSubject(method));
 }
 
-function createRead<Query, Result>(
+export function createRead<Query, Result>(
   scope: ReadScope,
   params: Accessor<Query>,
   load: (query: Query, signal: AbortSignal, previous?: Result) => Promise<Result>,
@@ -95,7 +95,10 @@ function createRead<Query, Result>(
       try {
         const result = await untrack(() => load(query, controller.signal, snapshot()?.result));
         // Mutant (`mutant_run_repo_ui_uses_stale_repo`): let a superseded repository read replace the current snapshot.
-        if (!finish(controller) && !(subject === "repository settings" && TEST_MUTANT === "mutant_run_repo_ui_uses_stale_repo")) return;
+        if (!finish(controller)
+          && !(subject === "repository settings" && TEST_MUTANT === "mutant_run_repo_ui_uses_stale_repo")
+          // Mutant (`mutant_follow_progress_displays_stale_repo`): let old progress replace the current snapshot.
+          && !(subject === "progress" && TEST_MUTANT === "mutant_follow_progress_displays_stale_repo")) return;
         scope.acceptToken();
         retryDelay = FIRST_RETRY_MS;
         if (scope.poll !== false) poll = window.setTimeout(read, REFRESH_MS);
@@ -106,6 +109,7 @@ function createRead<Query, Result>(
         });
       } catch (failure) {
         if (!finish(controller)) return;
+        controller.abort();
         if (failure instanceof RpcFailure && failure.unauthorized) {
           setLoading(false);
           scope.rejectToken(failure.message);

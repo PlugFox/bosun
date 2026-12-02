@@ -55,6 +55,7 @@ struct Entry {
     priority: u32,
     state: SlotState,
     number: u64,
+    waiting_card: Option<u64>,
 }
 
 /// One identity's seats.
@@ -112,6 +113,7 @@ impl Slots {
                 priority,
                 state: SlotState::Starting,
                 number,
+                waiting_card: None,
             },
         );
         number
@@ -143,7 +145,15 @@ impl Slots {
         }
     }
 
-    fn take(&mut self, identity: &str, repo: &str, number: u64, priority: u32, limit: u32) -> bool {
+    fn take(
+        &mut self,
+        identity: &str,
+        repo: &str,
+        number: u64,
+        priority: u32,
+        limit: u32,
+        card: u64,
+    ) -> bool {
         let Some(seats) = self.own(identity, repo, number) else {
             return false;
         };
@@ -170,6 +180,7 @@ impl Slots {
             });
         let granted = !full && !unknown && !outranked;
         if let Some(entry) = seats.repos.get_mut(repo) {
+            entry.waiting_card = (!granted).then_some(card);
             entry.state = if granted {
                 SlotState::Held
             } else {
@@ -195,6 +206,9 @@ impl Slots {
         if let Some(entry) = seats.repos.get_mut(repo) {
             entry.priority = priority;
             if entry.state != SlotState::Held {
+                if !wanted {
+                    entry.waiting_card = None;
+                }
                 entry.state = if wanted {
                     SlotState::Wanting
                 } else {
@@ -240,6 +254,17 @@ impl Slots {
                 .collect(),
         })
     }
+
+    /// The card that passed the last poll's checks and was refused only by slot arbitration.
+    #[cfg(feature = "web")]
+    pub(crate) fn waiting_card(&self, identity: &str, repo: &str) -> Option<u64> {
+        let entry = self.identities.get(identity)?.repos.get(repo)?;
+        if entry.state == SlotState::Wanting {
+            entry.waiting_card
+        } else {
+            None
+        }
+    }
 }
 
 /// A repository loop's seat in its identity's slots. Dropping it removes the seat, while it is
@@ -278,10 +303,20 @@ impl Seat {
     }
 
     /// Asks for a slot for a claim: granted, the seat holds one; refused, it wants one.
-    pub(crate) fn take(&self, priority: u32, limit: u32) -> bool {
-        self.control
-            .slots()
-            .take(&self.identity, &self.repo, self.number, priority, limit)
+    pub(crate) fn take_for(&self, priority: u32, limit: u32, card: u64) -> bool {
+        self.control.slots().take(
+            &self.identity,
+            &self.repo,
+            self.number,
+            priority,
+            limit,
+            card,
+        )
+    }
+
+    #[cfg(test)]
+    fn take(&self, priority: u32, limit: u32) -> bool {
+        self.take_for(priority, limit, 1)
     }
 
     /// A poll ended; `wanted`: it reached the claim and was refused only by the slots.

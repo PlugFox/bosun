@@ -4,7 +4,7 @@ import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
 import type {
   BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CleanupEntry, LintFinding, Overview, Pace, Reflect,
-  RepoSettingsView, UsageReport,
+  RepoOverview, RepoSettingsView, UsageReport,
 } from "../src/wire";
 
 type TestRpc = BoardRpc & {
@@ -3107,4 +3107,222 @@ test("labels invalid fields and keeps draft edits through validation and a save 
   expect(repoField("Primary preset").value).toBe("deep");
   button("Preview changes").click();
   lastRepoCall("repo.settings.preview", { ...request, revision: "new-config" });
+});
+
+function progressRepo(repo: string, facts: Partial<RepoOverview> = {}): RepoOverview {
+  return { repo, path: "/synthetic", queue: "board", state: "idle", ...facts };
+}
+
+function progressStatus(repo: RepoOverview, facts: Partial<NonNullable<Overview["progress"]>> = {}, identity = "alpha"): Overview {
+  return {
+    ...USAGE_STATUS, identity, accounts: [], now_ms: Date.now(),
+    repos: [repo, progressRepo(repo.repo === "sample" ? "standby" : "sample")],
+    sessions: { held: repo.current ? 1 : 0, limit: 2 }, progress: { repo: repo.repo, ...facts },
+  };
+}
+
+function progressCall(repo: string, identity = "alpha") {
+  const index = calls.map(({ body }) => body.method).lastIndexOf("status.overview");
+  return call(index, "status.overview", { identity, progress_repo: repo });
+}
+
+function progressPage(repo: string, column: string, limit: number, identity = "alpha") {
+  const request = calls.filter(({ body }) => body.method === "card.page" && body.params.column === column).at(-1);
+  return call(calls.indexOf(request!), "card.page", { identity, repo, column, limit });
+}
+
+async function progressPages(repo: string, rows: CardPageRow[], attention = 0, identity = "alpha", active?: CardPageRow) {
+  await vi.advanceTimersByTimeAsync(0);
+  const ready = rows.filter(({ column }) => column === "Ready");
+  const done = rows.filter(({ column }) => column === "Done");
+  progressPage(repo, "Needs you", 1, identity).respond({ rows: [], total: attention });
+  progressPage(repo, "Done", 1, identity).respond({ rows: done, total: done.length });
+  if (active) call(calls.length - 1, "card.page", { identity, repo, limit: 1, search: `C-${active.card}` })
+    .respond({ rows: [active], total: 1 });
+  const pending = progressPage(repo, "Ready", 20, identity);
+  return { pending, respond: () => pending.respond({ rows: ready, total: ready.length }) };
+}
+
+function progressFact(name: string) {
+  const term = [...host.querySelectorAll(".progress-facts dt")].find((term) => term.textContent === name);
+  expect(term, name).toBeDefined();
+  return term!.nextElementSibling as HTMLElement;
+}
+
+function progressPath(hash: string) {
+  window.history.replaceState(null, "", hash);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+test("follows idle, running, verifying and Done using observed progress", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(USAGE_NOW);
+  resizeBoard(false);
+  connect("alpha");
+  const blocked = row(10, "Blocked fixture", "Ready", 20, "sample");
+  const eligible = row(28, "Run fixture", "Ready", 90, "sample");
+  call(0, "board", { identity: "alpha" }).respond([blocked, eligible]);
+  await vi.advanceTimersByTimeAsync(0);
+  changeSelect(find(".board-filters select"), "sample");
+  input(".board-filters input", "Run");
+  find<HTMLAnchorElement>('nav a[href="#progress"]').click();
+  const listing = progressStatus(progressRepo("sample"));
+  progressCall("").respond({ ...listing, progress: undefined });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.activeElement).toBe(find("h1"));
+
+  rawPages = true;
+  const idle = progressRepo("sample", {
+    slot: "waiting", waiting: [{ item: "sample#10", blockers: [{ item: "sample#8", state: "needs_you" }] }],
+  });
+  progressCall("sample").respond(progressStatus(idle, { next_ready: 28 }));
+  (await progressPages("sample", [blocked, eligible], 3)).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find(".progress-panel").textContent).toContain("Idle");
+  expect(progressFact("Next eligible Ready card").textContent).toContain("#28 Run fixture · Waiting for a run slot");
+  expect(progressFact("Attention").textContent).toBe("3");
+  expect(find(".progress-slots").textContent).toContain("0 of 2 in use");
+  expect([...host.querySelectorAll(".progress-panel ol a")].map((link) => link.textContent))
+    .toEqual(["#10 Blocked fixture", "#28 Run fixture"]);
+  expect(find('a[href="#progress/sample/card-8"]').parentElement?.textContent).toContain("Waiting on #8 · Needs you");
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  const running = progressRepo("sample", { state: "working", slot: "held",
+    current: { item: "sample#28", attempt: 2, since_ms: Date.now() - 4_000, state: "running" } });
+  const active = { ...eligible, column: "In progress" };
+  progressCall("sample").respond(progressStatus(running, { model: "fixture-observed" }));
+  (await progressPages("sample", [blocked], 0, "alpha", active)).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(progressFact("Phase").textContent).toBe("Running");
+  expect(progressFact("Active card").textContent).toBe("#28 Run fixture");
+  expect(progressFact("Attempt").textContent).toBe("2");
+  expect(progressFact("Effective model").textContent).toBe("fixture-observed");
+  expect(progressFact("Elapsed in phase").textContent).toBe("4 s");
+  expect(find(".progress-slots").textContent).toContain("1 of 2 in use");
+  expect(find(".progress-view .read-updated time").getAttribute("datetime")).toBe(new Date(Date.now()).toISOString());
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(progressFact("Elapsed in phase").textContent).toBe("6 s");
+
+  const trigger = progressFact("Active card").querySelector("a")!;
+  trigger.focus();
+  trigger.click();
+  expect(window.location.hash).toBe("#progress/sample/card-28");
+  const detailRead = call(calls.length - 1, "card.show", { identity: "alpha", card: 28 });
+  detailRead.respond(detail(active, "Synthetic run"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.activeElement).toBe(find("#card-dialog-heading"));
+  const dialogCalls = calls.length;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(calls.slice(dialogCalls).map(({ body }) => body.method)).toEqual(["card.show"]);
+  button("Close").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.activeElement).toBe(trigger);
+  expect(window.location.hash).toBe("#progress/sample");
+
+  const verdict = { item: "sample#28", attempt: 2, run: 1, result: "pass", ended_ms: Date.now() };
+  progressCall("sample").respond(progressStatus({ ...running, current: { ...running.current!, state: "verifying", since_ms: 0 } }));
+  (await progressPages("sample", [blocked], 0, "alpha", { ...active, column: "Verify" })).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(progressFact("Phase").textContent).toBe("Verifying");
+  expect(progressFact("Effective model").textContent).toBe("Unavailable");
+  expect(progressFact("Elapsed in phase").textContent).toBe("Unavailable");
+  expect(find(".progress-view").textContent).not.toMatch(/%|remaining|ETA/i);
+
+  button("Refresh progress").click();
+  const done = { ...eligible, column: "Done", completed_ms: Date.now() };
+  progressCall("sample").respond(progressStatus(progressRepo("sample", { last_verdict: verdict, hold: "pause" })));
+  (await progressPages("sample", [blocked, done])).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(progressFact("Latest verdict").textContent).toContain("Pass · #28 · attempt 2");
+  expect(progressFact("Hold").textContent).toBe("Pause");
+  expect(progressFact("Latest Done card").querySelector("a")?.hash).toBe("#progress/sample/card-28");
+  expect(find<HTMLSelectElement>(".progress-toolbar select").value).toBe("sample");
+  find<HTMLAnchorElement>('nav a[href="#board"]').click();
+  expect(find<HTMLSelectElement>(".board-filters select").value).toBe("sample");
+  expect(find<HTMLInputElement>(".board-filters input").value).toBe("Run");
+});
+
+test("ignores progress replies after a repository change, hide or disconnect", async () => {
+  vi.useFakeTimers();
+  rawPages = true;
+  progressPath("#progress/sample");
+  connect("alpha");
+  const sample = progressStatus(progressRepo("sample"));
+  progressCall("sample").respond(sample);
+  (await progressPages("sample", [])).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  button("Refresh progress").click();
+  progressCall("sample").respond(sample);
+  const late = await progressPages("sample", [row(25, "Previous repository", "Ready", 1, "sample")]);
+  changeSelect(find(".progress-toolbar select"), "standby");
+  expect(late.pending.init.signal?.aborted).toBe(true);
+  const standby = progressStatus(progressRepo("standby"));
+  const current = row(41, "Current repository", "Ready", 1, "standby");
+  progressCall("standby").respond(standby);
+  (await progressPages("standby", [current])).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  late.respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find(".progress-view").textContent).toContain("Current repository");
+  expect(find(".progress-view").textContent).not.toContain("Previous repository");
+
+  button("Refresh progress").click();
+  progressCall("standby").respond(standby);
+  const hidden = await progressPages("standby", [row(42, "Hidden response", "Ready", 1, "standby")]);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(hidden.pending.init.signal?.aborted).toBe(true);
+  const count = calls.length;
+  hidden.respond();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(calls).toHaveLength(count);
+  expect(find(".progress-view").textContent).toContain("Current repository");
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+
+  const lost = progressCall("standby");
+  lost.lose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find('.progress-view [role="alert"]').textContent).toContain("Showing the last observation.");
+  button("Refresh progress").click();
+  progressCall("standby").respond(standby);
+  const offline = await progressPages("standby", [row(43, "Offline response", "Ready", 1, "standby")]);
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  window.dispatchEvent(new Event("offline"));
+  expect(offline.pending.init.signal?.aborted).toBe(true);
+  offline.respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find('.progress-view [role="alert"]').textContent).toContain("Connection is offline.");
+  expect(find(".progress-view").textContent).toContain("Current repository");
+  online.mockReturnValue(true);
+  window.dispatchEvent(new Event("online"));
+
+  progressCall("standby").respond(standby);
+  const disconnected = await progressPages("standby", [row(44, "Disconnected response", "Ready", 1, "standby")]);
+  button("Change connection").click();
+  expect(disconnected.pending.init.signal?.aborted).toBe(true);
+  connect("beta");
+  const beta = progressStatus(progressRepo("standby"), {}, "beta");
+  progressCall("standby", "beta").respond(beta);
+  (await progressPages("standby", [], 0, "beta")).respond();
+  disconnected.respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find(".progress-view .identity").textContent).toBe("Identity beta");
+  expect(find(".progress-view").textContent).not.toContain("Disconnected response");
+});
+
+test("opens Progress for the selected repository and preserves its scope", async () => {
+  await openRepositories();
+  changeSelect(find(".repo-picker-narrow select"), "standby");
+  const pending = lastRepoCall("repo.settings.get", { identity: "alpha", repo: "standby" });
+  find<HTMLAnchorElement>('.repo-panel-heading a[href="#progress/standby"]').click();
+  expect(pending.init.signal?.aborted).toBe(true);
+  const standby = progressStatus(progressRepo("standby", { queue: "local_file" }));
+  progressCall("standby").respond({ ...standby, repos: [...standby.repos].reverse() });
+  await settle();
+  expect(find("h1").textContent).toBe("Progress");
+  expect(document.activeElement).toBe(find("h1"));
+  expect(find<HTMLSelectElement>(".progress-toolbar select").value).toBe("standby");
+  expect(progressFact("Attention").textContent).toBe("Unavailable");
+  expect(calls.at(-1)?.body.method).toBe("status.overview");
 });

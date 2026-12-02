@@ -96,6 +96,7 @@ pub(crate) fn validate(draft: &Draft, probe: &dyn DiskProbe, problems: &mut Vec<
     }
 
     for identity in &draft.identities {
+        identity_default(identity, problems);
         let Some(database) = &identity.database else {
             continue;
         };
@@ -129,6 +130,20 @@ pub(crate) fn validate(draft: &Draft, probe: &dyn DiskProbe, problems: &mut Vec<
     }
 }
 
+fn identity_default(identity: &DraftIdentity, problems: &mut Vec<Problem>) {
+    if let Some((label, at)) = &identity.default_preset
+        && !identity.presets.contains_key(label)
+    {
+        problems.push(Problem {
+            location: *at,
+            message: format!(
+                "`identity.{}.default_preset` names `{label}`, which is not a preset of this identity",
+                identity.name,
+            ),
+        });
+    }
+}
+
 fn repo_identities(draft: &Draft, problems: &mut Vec<Problem>) {
     let identities: BTreeMap<_, _> = draft
         .identities
@@ -136,12 +151,31 @@ fn repo_identities(draft: &Draft, problems: &mut Vec<Problem>) {
         .map(|i| (i.name.as_str(), i))
         .collect();
     for repo in &draft.repos {
+        let owner = repo
+            .identity
+            .as_ref()
+            .and_then(|(name, _)| identities.get(name.as_str()));
+        // Fail closed (#133): a queue needs a model, either directly or through a preset.
+        // Mutant (`mutant_config_queue_without_model`): a queue admits no model policy.
+        if !bosun_mutant::mutant!("mutant_config_queue_without_model")
+            && repo.queue_without_model_keys
+            && owner.is_none_or(|i| i.default_preset.is_none())
+        {
+            problems.push(Problem {
+                location: repo.at,
+                message: format!(
+                    "`repo.{}` has a `queue` and no `model` or `preset`: set either key or \
+                     select the identity's `default_preset`",
+                    repo.name
+                ),
+            });
+        }
         let Some((identity, at)) = &repo.identity else {
             continue;
         };
-        if let Some(identity) = identities.get(identity.as_str()) {
-            repo_preset(repo, identity, problems);
-            repo_fallback(repo, identity, problems);
+        if let Some(owner) = owner {
+            repo_preset(repo, owner, problems);
+            repo_fallback(repo, owner, problems);
         } else {
             problems.push(Problem {
                 location: *at,
@@ -194,7 +228,17 @@ fn repo_fallback(repo: &DraftRepo, identity: &DraftIdentity, problems: &mut Vec<
         .preset
         .as_ref()
         .map(|(label, _)| label.as_str())
-        .or_else(|| identity.presets.contains_key("medium").then_some("medium"));
+        .or_else(|| {
+            crate::settings::default_preset(
+                &identity.presets,
+                identity
+                    .default_preset
+                    .as_ref()
+                    .map(|(label, _)| label.as_str()),
+                repo.model.is_some(),
+            )
+            .map(|(label, _, _)| label)
+        });
     if let Some(primary) = primary {
         let labels = identity.presets.keys().map(String::as_str).collect();
         preset_fallback(
@@ -210,8 +254,8 @@ fn repo_fallback(repo: &DraftRepo, identity: &DraftIdentity, problems: &mut Vec<
         problems.push(Problem {
             location: *at,
             message: format!(
-                "`{what}` needs a default preset. Set `repo.{}.preset` or define \
-                 `identity.{}.preset.medium`",
+                "`{what}` needs a default preset. Set `repo.{}.preset` or use a default \
+                 from identity `{}`",
                 repo.name, identity.name,
             ),
         });

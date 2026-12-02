@@ -1,5 +1,7 @@
 //! Repository settings over the real HTTP admission and config watcher, with synthetic files.
 
+mod identity_default;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

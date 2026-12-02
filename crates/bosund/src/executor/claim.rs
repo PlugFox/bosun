@@ -173,8 +173,15 @@ pub(crate) async fn claim(
     let (lint_card, lint_repo) = (card.clone(), repo.clone());
     let resources = super::lint_resources(repo, &shared.deps.leases.names());
     let presets = shared.presets_for(identity);
-    let place = settings_place(&shared.options.repo, repo, presets, &config.budget);
+    let place = settings_place(
+        &shared.options.repo,
+        repo,
+        presets,
+        identity.default_preset.as_deref(),
+        &config.budget,
+    );
     let lint_presets = presets.clone();
+    let lint_default = identity.default_preset.clone();
     let lint_budget = config.budget.clone();
     let repo_name = shared.options.repo.clone();
     let lint_span = shared.deps.timings.span(item, attempt, Step::Lint);
@@ -183,7 +190,13 @@ pub(crate) async fn claim(
         // here only the card itself is linted again.
         let mut card = lint_card;
         card.blocked_by.clear();
-        let place = settings_place(&repo_name, &lint_repo, &lint_presets, &lint_budget);
+        let place = settings_place(
+            &repo_name,
+            &lint_repo,
+            &lint_presets,
+            lint_default.as_deref(),
+            &lint_budget,
+        );
         let mut lint = static_lint(&card, place, &on_board, &resources);
         lint.findings
             .retain(|f| !matches!(f.code, bosun_queue::Code::UnknownBlocker(_)));

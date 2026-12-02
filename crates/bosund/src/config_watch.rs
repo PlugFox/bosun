@@ -250,10 +250,13 @@ pub(crate) fn repo_restart_pending(served: &Config, now: &Config, name: &str) ->
     {
         return true;
     }
-    match (
-        served.identities.get(&after.identity),
-        now.identities.get(&after.identity),
-    ) {
+    identity_restart_pending(served, now, &after.identity)
+}
+
+/// Whether this identity's binding differs from the one the daemon serves.
+#[cfg(feature = "web")]
+pub(crate) fn identity_restart_pending(served: &Config, now: &Config, name: &str) -> bool {
+    match (served.identities.get(name), now.identities.get(name)) {
         (Some(before), Some(after)) => !identity_changes(before, after).is_empty(),
         _ => true,
     }

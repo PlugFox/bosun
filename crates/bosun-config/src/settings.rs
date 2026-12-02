@@ -2,8 +2,8 @@
 //!
 //! | Setting | Precedence, highest first |
 //! | --- | --- |
-//! | `preset` | The card's preset label, then `repo.<name>.preset`, then `medium` if defined, then none. |
-//! | `provider` | The selected preset's `provider`, then the card's `runner`, then `claude`. |
+//! | `preset` | The card's preset label, then `repo.<name>.preset`, then the identity's explicit `default_preset` for repos without a raw model. Without an explicit identity default, `medium` applies if defined. |
+//! | `provider` | The selected preset's `provider`, then the card's `runner`, then `claude`. An incompatible card `runner` bypasses an inherited explicit identity default. |
 //! | `model` | The card's `model`, then the selected preset's `model` (or `repo.<name>.model` when no preset applies), then none. |
 //! | `effort` | The card's `effort`, then the selected preset's `effort`, then `repo.<name>.effort`, then none. |
 //! | `fallback` | The resolved settings come first, then `repo.<name>.fallback` for cards without a preset label when the key is set, otherwise the selected preset's list. A card with `model` or `runner` uses only the first candidate. Each fallback supplies its own provider and model, and uses the same effort precedence with its own `effort`. The fallbacks' lists are ignored. |
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::time::Duration;
 
-use crate::{Budget, LandingMode, Preset, Repo, read::DURATION_UNITS};
+use crate::{Budget, Identity, LandingMode, Preset, Repo, read::DURATION_UNITS};
 
 /// The provider when neither a preset nor the card names one.
 pub const DEFAULT_PROVIDER: &str = "claude";
@@ -40,6 +40,7 @@ pub struct Place<'a> {
     pub repo: &'a Repo,
     pub identity_name: &'a str,
     pub presets: &'a BTreeMap<String, Preset>,
+    pub default_preset: Option<&'a str>,
     pub budget: &'a Budget,
 }
 
@@ -48,6 +49,7 @@ pub struct Place<'a> {
 pub enum Picked {
     Label,
     Repo(String),
+    IdentityDefault,
     Fallback,
 }
 
@@ -95,6 +97,9 @@ impl fmt::Display for Source {
                 match picked {
                     Picked::Label => f.write_str("` (the card's label)"),
                     Picked::Repo(repo) => write!(f, "` (`repo.{repo}.preset`)"),
+                    Picked::IdentityDefault => {
+                        write!(f, "` (`identity.{identity}.default_preset`)")
+                    }
                     Picked::Fallback => f.write_str("` (no preset label)"),
                 }
             }
@@ -169,6 +174,40 @@ pub struct Choice {
     pub held: Vec<usize>,
 }
 
+pub(crate) fn default_preset<'a>(
+    presets: &'a BTreeMap<String, Preset>,
+    explicit: Option<&str>,
+    raw_model: bool,
+) -> Option<(&'a str, &'a Preset, Picked)> {
+    let (label, picked) = match explicit {
+        Some(_) if raw_model => return None,
+        Some(label) => (label, Picked::IdentityDefault),
+        None => {
+            // Mutant (`mutant_loop_preset_no_medium`): the `medium` fallback is skipped.
+            if bosun_mutant::mutant!("mutant_loop_preset_no_medium") {
+                return None;
+            }
+            ("medium", Picked::Fallback)
+        }
+    };
+    presets
+        .get_key_value(label)
+        .map(|(label, preset)| (label.as_str(), preset, picked))
+}
+
+impl Identity {
+    /// The baseline preset for an inheriting repository, with its selection source.
+    #[must_use]
+    pub fn model_default(&self, name: &str) -> Option<Setting<String>> {
+        let (label, _, picked) =
+            default_preset(&self.presets, self.default_preset.as_deref(), false)?;
+        Some(Setting::new(
+            label.to_owned(),
+            preset_source(name, label, &picked, None),
+        ))
+    }
+}
+
 fn chosen_preset<'a>(
     place: &Place<'a>,
     card: &CardKeys<'_>,
@@ -181,6 +220,13 @@ fn chosen_preset<'a>(
         .and_then(|label| place.presets.get_key_value(label))
         .map(|(label, preset)| (label.as_str(), preset, Picked::Label))
         .or_else(|| {
+            // Mutant (`mutant_follow_identity_default_overrides_repo`): the shared preset
+            // displaces both forms of repository model policy.
+            if bosun_mutant::mutant!("mutant_follow_identity_default_overrides_repo")
+                && place.default_preset.is_some()
+            {
+                return default_preset(place.presets, place.default_preset, false);
+            }
             // Mutant (`mutant_settings_repo_preset_ignored`): the repository's preset is skipped.
             let label = place
                 .repo
@@ -191,14 +237,16 @@ fn chosen_preset<'a>(
             Some((label, preset, Picked::Repo(place.repo_name.to_owned())))
         })
         .or_else(|| {
-            // Mutant (`mutant_loop_preset_no_medium`): the `medium` fallback is skipped.
-            if bosun_mutant::mutant!("mutant_loop_preset_no_medium") {
-                return None;
-            }
-            place
-                .presets
-                .get_key_value("medium")
-                .map(|(label, preset)| (label.as_str(), preset, Picked::Fallback))
+            default_preset(
+                place.presets,
+                place.default_preset,
+                place.repo.model.is_some(),
+            )
+            .filter(|(_, preset, picked)| {
+                // A card's explicit runner may opt out of an incompatible shared default.
+                !matches!(picked, Picked::IdentityDefault)
+                    || card.runner.is_none_or(|runner| runner == preset.provider)
+            })
         })
 }
 
@@ -604,6 +652,7 @@ model = 'gpt-test'
             repo: &config.repos[repo_name],
             identity_name: "test",
             presets: &config.identities["test"].presets,
+            default_preset: config.identities["test"].default_preset.as_deref(),
             budget: &config.budget,
         }
     }

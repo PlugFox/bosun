@@ -241,6 +241,18 @@ export interface BoardRpc {
     params: RepoSettingsEditParams;
     result: RepoSettingsApplied;
   };
+  "identity.model_default.get": {
+    params: IdentityModelDefaultParams;
+    result: IdentityModelDefaultView;
+  };
+  "identity.model_default.preview": {
+    params: IdentityModelDefaultEditParams;
+    result: IdentityModelDefaultPreview;
+  };
+  "identity.model_default.apply": {
+    params: IdentityModelDefaultEditParams;
+    result: IdentityModelDefaultApplied;
+  };
   "card.new": {
     params: {
       identity: string;
@@ -1582,6 +1594,55 @@ export interface RepoSettingsApplied {
   /**
    * The revision saved by this call.
    */
+  revision: string;
+}
+export interface IdentityModelDefaultParams {
+  identity: string;
+}
+export interface IdentityModelDefaultView {
+  /**
+   * The explicit selection on disk, when the file is valid and the key is set.
+   */
+  configured?: string | null;
+  effective: RepoSetting1;
+  identity: string;
+  presets: RepoSettingsCandidate[];
+  reload: RepoSettingsReload;
+  restart_pending: boolean;
+  revision: string;
+}
+/**
+ * The baseline preset for an inheriting repository and where it came from.
+ */
+export interface RepoSetting1 {
+  /**
+   * The key or default that supplied the value.
+   */
+  source: string;
+  value?: string | null;
+}
+export interface IdentityModelDefaultEditParams {
+  default_preset: RepoSettingEdit;
+  identity: string;
+  /**
+   * Opaque revision obtained by reading this identity's catalog.
+   */
+  revision: string;
+}
+export interface IdentityModelDefaultPreview {
+  configured?: string | null;
+  effective: RepoSetting;
+  identity: string;
+  restart_pending: boolean;
+  /**
+   * Send this base revision and the same selection to apply.
+   */
+  revision: string;
+}
+export interface IdentityModelDefaultApplied {
+  identity: string;
+  reload: RepoSettingsReload;
+  restart_pending: boolean;
   revision: string;
 }
 /**

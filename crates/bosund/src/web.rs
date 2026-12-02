@@ -36,6 +36,10 @@ use crate::{api, control, private_file, state::State};
 use self::assets::Bundle;
 pub(crate) use self::repo_settings::SettingsFile;
 #[cfg(test)]
+pub(crate) use self::repo_settings::identity_default::{
+    apply as apply_identity_default, get as read_identity_default,
+};
+#[cfg(test)]
 pub(crate) use self::repo_settings::{apply as apply_repo_settings, read as read_repo_settings};
 use self::write::{Sessions, Write};
 
@@ -329,6 +333,9 @@ impl Access {
                 .await
         } else if !read_origin {
             return refused(StatusCode::FORBIDDEN);
+        } else if request.method == method::IdentityModelDefaultGet::NAME {
+            repo_settings::identity_default::get(state, self.settings.as_ref(), request.params)
+                .await
         } else if matches!(
             request.method.as_str(),
             method::RepoSettingsGet::NAME | method::RepoSettingsPreview::NAME

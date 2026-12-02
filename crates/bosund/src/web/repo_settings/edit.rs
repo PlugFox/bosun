@@ -89,6 +89,20 @@ pub(super) fn patch(
     Ok(())
 }
 
+pub(super) fn patch_identity_default(
+    doc: &mut DocumentMut,
+    name: &str,
+    edit: RepoSettingEdit<String>,
+) {
+    let identity = doc
+        .get_mut("identity")
+        .and_then(Item::as_table_like_mut)
+        .and_then(|table| table.get_mut(name))
+        .and_then(Item::as_table_like_mut)
+        .expect("a validated identity has a table");
+    field(identity, "default_preset", Some(edit), value);
+}
+
 /// Model IDs are passed as a provider argument. Admit IDs, without shell or path syntax.
 fn model_id(model: &str) -> bool {
     model

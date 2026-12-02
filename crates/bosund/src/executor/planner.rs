@@ -538,9 +538,11 @@ impl Loop {
             &self.shared.options.repo,
             repo,
             presets,
+            identity.default_preset.as_deref(),
             &config.budget,
         );
         let lint_presets = presets.clone();
+        let lint_default = identity.default_preset.clone();
         let lint_budget = config.budget.clone();
         let repo_name = self.shared.options.repo.clone();
         let repo_owned = repo.clone();
@@ -550,6 +552,7 @@ impl Loop {
                 &repo_name,
                 &repo_owned,
                 &lint_presets,
+                lint_default.as_deref(),
                 &lint_budget,
             );
             claim::static_lint(&card_owned, place, &on_board, &resources)

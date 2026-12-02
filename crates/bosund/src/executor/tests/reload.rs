@@ -98,17 +98,15 @@ fn now_ms() -> i64 {
     .unwrap()
 }
 
-/// The web settings write takes effect for the first claim through the already running loop.
 #[cfg(feature = "web")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn repo_settings_apply_changes_the_next_claim_without_a_restart() {
-    use bosun_api::{Method as _, method};
-    use serde_json::json;
-
-    let scene = Scene::new().await;
-    scene.write_board(&[]);
-    let start = scene.config();
-    let state = state_of(&scene, &start, "settings-epoch").await;
+fn watched_settings(
+    scene: &Scene,
+    start: Config,
+) -> (
+    Arc<crate::web::SettingsFile>,
+    watch::Receiver<Arc<Config>>,
+    tokio::task::JoinHandle<()>,
+) {
     let baseline = config_watch::Baseline::new(start.clone());
     let (tx, rx) = watch::channel(Arc::new(start));
     let probe = Arc::new(SystemProbe::new());
@@ -129,6 +127,21 @@ async fn repo_settings_apply_changes_the_next_claim_without_a_restart() {
         reported,
         baseline,
     );
+    (settings, rx, watcher)
+}
+
+/// The web settings write takes effect for the first claim through the already running loop.
+#[cfg(feature = "web")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repo_settings_apply_changes_the_next_claim_without_a_restart() {
+    use bosun_api::{Method as _, method};
+    use serde_json::json;
+
+    let scene = Scene::new().await;
+    scene.write_board(&[]);
+    let start = scene.config();
+    let state = state_of(&scene, &start, "settings-epoch").await;
+    let (settings, rx, watcher) = watched_settings(&scene, start);
     let (options, deps) = scene.options_and_deps(None, scene.queue());
     let task = tokio::spawn(Loop::new(options, deps, rx).run());
     let settings = Some(&settings);
@@ -175,6 +188,104 @@ async fn repo_settings_apply_changes_the_next_claim_without_a_restart() {
         Some("high")
     );
     drained(&scene).await;
+    watcher.abort();
+    task.abort();
+    let _ = watcher.await;
+    let _ = task.await;
+    crate::state::shut_down(Arc::try_unwrap(state).unwrap().identities).await;
+}
+
+/// A confirmed identity default applies to a later claim and preserves the running claim.
+#[cfg(feature = "web")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn identity_model_default_hot_reloads_for_new_claims() {
+    use bosun_api::{Method as _, method};
+    use serde_json::json;
+
+    let scene = Scene::new().await;
+    let text = scene
+        .config_text("'docs/frozen'")
+        .replace(
+            "[identity.test]\n",
+            "[identity.test]\ndefault_preset = 'medium'\n",
+        )
+        .replace("model = 'opus'\n", "");
+    std::fs::write(
+        &scene.config_path,
+        format!(
+            "{text}\n[identity.test.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\n\
+         [identity.test.preset.quick]\nprovider = 'claude'\nmodel = 'haiku'\n"
+        ),
+    )
+    .unwrap();
+    let start = scene.config();
+    let state = state_of(&scene, &start, "identity-default-epoch").await;
+    let (settings, rx, watcher) = watched_settings(&scene, start);
+    let (started, go) = (scene.path("started"), scene.path("go"));
+    scene.script(
+        1,
+        &[
+            format!("write {} x", started.display()),
+            format!("wait {}", go.display()),
+            "commit one.txt first".to_owned(),
+        ],
+    );
+    scene.script(2, &["commit two.txt second".to_owned()]);
+    scene.write_board(&[card(1, "First", "test -f one.txt", "An in-flight card.")]);
+    let (options, deps) = scene.options_and_deps(None, scene.queue());
+    let task = tokio::spawn(Loop::new(options, deps, rx).run());
+    wait_file_by(&started, &SceneDeadline::new(LIMIT)).await;
+
+    let read =
+        crate::web::read_identity_default(&state, Some(&settings), json!({"identity": "test"}))
+            .await
+            .unwrap();
+    let applied = crate::web::apply_identity_default(
+        &state,
+        Some(&settings),
+        json!({
+            "identity": "test", "revision": read["revision"],
+            "default_preset": {"type": "set", "value": "quick"}
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied["reload"]["type"], "effective");
+    assert_eq!(applied["restart_pending"], false);
+    let repo = crate::web::read_repo_settings(
+        &state,
+        Some(&settings),
+        method::RepoSettingsGet::NAME,
+        json!({"identity": "test", "repo": "demo"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(repo["effective"]["model"]["value"], "haiku");
+    assert_eq!(
+        repo["effective"]["model"]["source"],
+        "`identity.test.preset.quick.model` (`identity.test.default_preset`)"
+    );
+
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(ended(&scene, 1, LIMIT).await, State::Done(Outcome::Pass));
+    drained(&scene).await;
+    let mut cards = scene.cards();
+    cards.push(card(2, "Second", "test -f two.txt", "A later claim."));
+    scene.write_board(&cards);
+    assert_eq!(ended(&scene, 2, LIMIT).await, State::Done(Outcome::Pass));
+    drained(&scene).await;
+
+    let reader = scene.store.reader();
+    for (n, preset, model) in [(1, "medium", "sonnet"), (2, "quick", "haiku")] {
+        let snapshot = reader
+            .snapshot(&ItemId::new(format!("demo#{n}")))
+            .await
+            .unwrap()
+            .unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&snapshot.contract_json).unwrap();
+        assert_eq!(settings["preset"], preset);
+        assert_eq!(settings["session_model"], model);
+    }
     watcher.abort();
     task.abort();
     let _ = watcher.await;

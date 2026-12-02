@@ -825,6 +825,7 @@ pub(crate) fn settings_place<'a>(
     repo_name: &'a str,
     repo: &'a Repo,
     presets: &'a BTreeMap<String, Preset>,
+    default_preset: Option<&'a str>,
     budget: &'a Budget,
 ) -> Place<'a> {
     Place {
@@ -832,6 +833,7 @@ pub(crate) fn settings_place<'a>(
         repo,
         identity_name: &repo.identity,
         presets,
+        default_preset,
         budget,
     }
 }
@@ -866,7 +868,7 @@ pub(super) fn unlabelled_settings(
     settings_of(
         contract,
         &[],
-        settings_place(repo_name, repo, &presets, &config.budget),
+        settings_place(repo_name, repo, &presets, None, &config.budget),
     )
 }
 
@@ -2823,6 +2825,7 @@ mod tests {
             "demo",
             &config.repos["demo"],
             &config.identities["test"].presets,
+            config.identities["test"].default_preset.as_deref(),
             &config.budget,
         )
     }

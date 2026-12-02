@@ -72,7 +72,7 @@
 //! build_dirs = ["target"]       # new ignored files are expected here only
 //! queue = { kind = "projects", owner = "me", number = 7 }  # or kind = "local_file", file = '...'
 //! preset = "high"               # preset of this identity for cards without a preset label
-//! model = "opus"                # required with a queue when `preset` is absent (#133)
+//! model = "opus"                # a queue needs a model, repo preset, or explicit identity default
 //! effort = "high"               # the sessions' default effort level; default: none passed
 //! budget = { eqv = "8M", wall = "2h" } # per-item caps, overridden by the card
 //! verdict = { timeout = "30m", unready_exit = 75 } # and `shell`, default `sh` (from Git on
@@ -165,11 +165,12 @@
 //!   unprotected; so is an unknown key of a `resource`, a `worktree`, a
 //!   `worktree.shared_build`, a `landing.merge`, a `landing.pr` or a `sweep`.
 //! - `repo.<name>.model` (#133) supplies the repository's model for `--model`. The key is
-//!   required with a `queue` when the repository has no `preset`.
+//!   required with a `queue` unless the repository has a `preset` or the identity has an
+//!   explicit `default_preset`.
 //! - `repo.<name>.preset` (#9) names a preset of the repository's identity to use for cards
 //!   without a preset label. See [card settings][settings] for precedence.
-//! - `repo.<name>.fallback` overrides the fallback list of that default preset (or `medium`
-//!   when the repository omits `preset` and the identity defines `medium`). It lists distinct
+//! - `repo.<name>.fallback` overrides the fallback list of the preset selected by default.
+//!   It lists distinct
 //!   other presets of the same identity in claim order. Omitting the key inherits the preset's
 //!   list, and `[]` disables fallbacks. The key requires a default preset. A card with a preset
 //!   label uses that preset's own list. Edits take effect at the next claim.
@@ -191,6 +192,10 @@
 //!   any other preset. A card that names `model` or `runner` uses only its first candidate.
 //!   Unknown keys are refused. Presets are read live. An edit takes effect
 //!   at the next claim. An item in flight keeps what it was claimed with.
+//! - `identity.<name>.default_preset` optionally selects an existing preset of that identity
+//!   for repositories with neither `preset` nor `model`. Without the key, the implicit
+//!   `medium` behavior still applies when that preset exists. The setting is read live at
+//!   claim time.
 //! - `identity.<name>.codex_probe`: additional program names for `bosun doctor` to run with
 //!   `--version` in the Codex sandbox. `git` and `cargo` are always checked. Names consist of
 //!   ASCII letters, digits, `.`, `_`, `+` or `-` and start with a letter or digit.
@@ -441,6 +446,8 @@ pub struct Identity {
     pub author_allowlist: BTreeSet<String>,
     /// `preset.<label>`: the identity's presets by label (#9); empty when none.
     pub presets: BTreeMap<String, Preset>,
+    /// `default_preset`: a preset of this identity for repositories without local model policy.
+    pub default_preset: Option<String>,
     /// `sessions`: how many items of the identity's repositories may be in flight at once (#9,
     /// #10): the session slots of the strict repository priority. A positive whole number;
     /// default 1. A slot is held from an item's claim until it leaves the loop; a lower-priority
@@ -490,7 +497,8 @@ pub struct Repo {
     /// sessions are only ingested.
     pub queue: Option<Queue>,
     /// The `model` name or alias the runner accepts, such as `opus`. Required when
-    /// `queue` is set and `preset` is absent. See [card settings][settings] for precedence.
+    /// `queue` is set and neither a repository preset nor an explicit identity default
+    /// supplies a model. See [card settings][settings] for precedence.
     pub model: Option<String>,
     /// The identity's preset for cards without a preset label. See [card settings][settings].
     pub preset: Option<String>,
@@ -1103,6 +1111,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     remote_allowlist: i.remote_allowlist,
                     author_allowlist: i.author_allowlist,
                     presets: i.presets,
+                    default_preset: i.default_preset.map(|(label, _)| label),
                     sessions: i.sessions,
                     reserve_pct: i.reserve_pct,
                 },

@@ -4992,6 +4992,134 @@
       ],
       "type": "object"
     },
+    "IdentityModelDefaultApplied": {
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "reload": {
+          "$ref": "#/$defs/RepoSettingsReload"
+        },
+        "restart_pending": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "revision",
+        "reload",
+        "restart_pending"
+      ],
+      "type": "object"
+    },
+    "IdentityModelDefaultEditParams": {
+      "additionalProperties": false,
+      "properties": {
+        "default_preset": {
+          "$ref": "#/$defs/RepoSettingEdit"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "revision": {
+          "description": "Opaque revision obtained by reading this identity's catalog.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "revision",
+        "default_preset"
+      ],
+      "type": "object"
+    },
+    "IdentityModelDefaultParams": {
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity"
+      ],
+      "type": "object"
+    },
+    "IdentityModelDefaultPreview": {
+      "properties": {
+        "configured": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effective": {
+          "$ref": "#/$defs/RepoSetting"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "restart_pending": {
+          "type": "boolean"
+        },
+        "revision": {
+          "description": "Send this base revision and the same selection to apply.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "revision",
+        "effective",
+        "restart_pending"
+      ],
+      "type": "object"
+    },
+    "IdentityModelDefaultView": {
+      "properties": {
+        "configured": {
+          "description": "The explicit selection on disk, when the file is valid and the key is set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effective": {
+          "$ref": "#/$defs/RepoSetting",
+          "description": "The baseline preset for an inheriting repository and where it came from."
+        },
+        "identity": {
+          "type": "string"
+        },
+        "presets": {
+          "items": {
+            "$ref": "#/$defs/RepoSettingsCandidate"
+          },
+          "type": "array"
+        },
+        "reload": {
+          "$ref": "#/$defs/RepoSettingsReload"
+        },
+        "restart_pending": {
+          "type": "boolean"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "revision",
+        "presets",
+        "effective",
+        "reload",
+        "restart_pending"
+      ],
+      "type": "object"
+    },
     "IdentityParams": {
       "description": "Params of a method that names only an identity.",
       "properties": {
@@ -10696,6 +10824,33 @@
       },
       "result": {
         "$ref": "#/$defs/HelloResult"
+      }
+    },
+    "identity.model_default.apply": {
+      "description": "Dashboard HTTP only. Saves a default selection if the revision still matches.",
+      "params": {
+        "$ref": "#/$defs/IdentityModelDefaultEditParams"
+      },
+      "result": {
+        "$ref": "#/$defs/IdentityModelDefaultApplied"
+      }
+    },
+    "identity.model_default.get": {
+      "description": "Dashboard HTTP only. Reads one identity's preset catalog and default selection.",
+      "params": {
+        "$ref": "#/$defs/IdentityModelDefaultParams"
+      },
+      "result": {
+        "$ref": "#/$defs/IdentityModelDefaultView"
+      }
+    },
+    "identity.model_default.preview": {
+      "description": "Dashboard HTTP only. Validates a default selection at the supplied revision.",
+      "params": {
+        "$ref": "#/$defs/IdentityModelDefaultEditParams"
+      },
+      "result": {
+        "$ref": "#/$defs/IdentityModelDefaultPreview"
       }
     },
     "ingest.reingest": {

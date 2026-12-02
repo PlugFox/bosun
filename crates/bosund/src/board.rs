@@ -19,7 +19,7 @@ use bosun_api::{
     RepoQueue, SettingView, method,
 };
 use bosun_config::{
-    Repo,
+    Budget, Identity, Repo,
     settings::{Picked, Settings, Source},
 };
 use bosun_queue::{Card, Column, Lint, OPERATOR_AUTHOR, Snapshot};
@@ -221,8 +221,8 @@ pub(crate) async fn lint_card(
     let (repo, identity, budget) = served.lint_config(&name, &admitted);
     let resources = crate::executor::lint_resources(&repo, &served.resources);
     blocking(move || {
-        let place = settings_place(&name, &repo, &identity.presets, &budget);
-        static_lint(&card, place, &on_board, &resources)
+        let place = lint_place(&name, &repo, &identity, &budget);
+        static_lint(&card, place.settings, &on_board, &resources)
     })
     .await
 }
@@ -245,13 +245,28 @@ async fn read_card_lint(state: &State, p: &LintParams) -> Result<provider::CardL
             )
         })?;
         let on_board = changes.cards.iter().map(|c| c.id.0).collect();
-        let place = provider::Place {
-            settings: settings_place(&name, &repo, &identity.presets, &budget),
-            has_codex_home: identity.codex_home.is_some(),
-        };
+        let place = lint_place(&name, &repo, &identity, &budget);
         Ok(check_card(card, place, &on_board, &resources, &runners))
     })
     .await
+}
+
+fn lint_place<'a>(
+    name: &'a str,
+    repo: &'a Repo,
+    identity: &'a Identity,
+    budget: &'a Budget,
+) -> provider::Place<'a> {
+    provider::Place {
+        settings: settings_place(
+            name,
+            repo,
+            &identity.presets,
+            identity.default_preset.as_deref(),
+            budget,
+        ),
+        has_codex_home: identity.codex_home.is_some(),
+    }
 }
 
 fn check_card(
@@ -317,10 +332,7 @@ async fn repo_queue(
     let resources = crate::executor::lint_resources(&lint_repo, &served.resources);
     let runners = state.runners.clone();
     let lints: BTreeMap<u64, Vec<LintFinding>> = blocking(move || {
-        let place = provider::Place {
-            settings: settings_place(&lint_repo_name, &lint_repo, &identity.presets, &budget),
-            has_codex_home: identity.codex_home.is_some(),
-        };
+        let place = lint_place(&lint_repo_name, &lint_repo, &identity, &budget);
         ready
             .iter()
             .map(|card| {

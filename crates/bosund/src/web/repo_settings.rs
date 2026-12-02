@@ -1,6 +1,7 @@
 //! Identity-scoped repository defaults backed by the daemon's watched configuration file.
 
 mod edit;
+pub(super) mod identity_default;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -67,14 +68,20 @@ impl SettingsFile {
     }
 
     fn revision(&self, scope: &Scope, stamp: [u8; 32]) -> String {
+        self.scoped_revision(
+            &["bosun repo settings", &scope.identity, &scope.name],
+            stamp,
+        )
+    }
+
+    fn scoped_revision(&self, scope: &[&str], stamp: [u8; 32]) -> String {
         // A revision covers the entire file, including intervening edits elsewhere. An HMAC
         // keeps it from being used to verify guesses about credentials in that file.
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("a valid HMAC key");
-        mac.update(b"bosun repo settings\0");
-        mac.update(scope.identity.as_bytes());
-        mac.update(b"\0");
-        mac.update(scope.name.as_bytes());
-        mac.update(b"\0");
+        for part in scope {
+            mac.update(part.as_bytes());
+            mac.update(b"\0");
+        }
         mac.update(&stamp);
         mac.finalize()
             .into_bytes()
@@ -111,16 +118,7 @@ impl SettingsFile {
             restart_pending: self.restart_pending(&scope, disk.as_ref().unwrap_or(&active)),
             configured,
             effective: effective(&scope.name, repo, identity, &active),
-            presets: identity
-                .presets
-                .iter()
-                .map(|(label, preset)| RepoSettingsCandidate {
-                    preset: label.clone(),
-                    provider: preset.provider.clone(),
-                    model: preset.model.clone(),
-                    effort: preset.effort.clone(),
-                })
-                .collect(),
+            presets: catalog(identity).collect(),
             landing,
             worktree_enabled: repo.worktree.is_some(),
             notification_channels_configured: false,
@@ -144,12 +142,23 @@ impl SettingsFile {
         }
         let before = self.parsed(&original)?;
         scope.repo(&before)?;
+        self.prepare_edit(original, before, |doc| {
+            edit::patch(doc, &scope.name, request.edits)
+        })
+    }
+
+    fn prepare_edit(
+        &self,
+        original: Vec<u8>,
+        before: Config,
+        patch: impl FnOnce(&mut DocumentMut) -> Result<(), ErrorObject>,
+    ) -> Result<Prepared, ErrorObject> {
         let mut doc: DocumentMut = std::str::from_utf8(&original)
             .map_err(|_| config_invalid())?
             .parse()
             .map_err(|_| config_invalid())?;
         let rendered_before = doc.to_string();
-        edit::patch(&mut doc, &scope.name, request.edits)?;
+        patch(&mut doc)?;
         let rendered = doc.to_string();
         let (next, config) = if rendered == rendered_before {
             (None, before)
@@ -191,6 +200,11 @@ impl SettingsFile {
         // disconnects from its blocking task. The watcher remains the sole runtime publisher.
         let _guard = self.edits.lock().map_err(|_| unavailable())?;
         let prepared = self.prepare(scope, request)?;
+        let stamp = self.persist(&prepared)?;
+        Ok((stamp, self.restart_pending(scope, &prepared.config)))
+    }
+
+    fn persist(&self, prepared: &Prepared) -> Result<[u8; 32], ErrorObject> {
         let temp = prepared
             .next
             .as_deref()
@@ -198,9 +212,8 @@ impl SettingsFile {
             .transpose()
             .map_err(|_| unavailable())?;
         edit::persist(temp, &self.path, &prepared.original)?;
-        Ok((
-            digest(prepared.next.as_deref().unwrap_or(&prepared.original)),
-            self.restart_pending(scope, &prepared.config),
+        Ok(digest(
+            prepared.next.as_deref().unwrap_or(&prepared.original),
         ))
     }
 
@@ -212,6 +225,20 @@ impl SettingsFile {
         let file = self.clone();
         let target = scope.clone();
         let (stamp, restart_pending) = blocking(move || file.save(&target, request)).await?;
+        let reload = self.await_reload(stamp).await?;
+        Ok(RepoSettingsApplied {
+            revision: self.revision(&scope, stamp),
+            reload,
+            restart_pending,
+            identity: scope.identity,
+            repo: scope.name,
+        })
+    }
+
+    async fn await_reload(
+        self: &Arc<Self>,
+        stamp: [u8; 32],
+    ) -> Result<RepoSettingsReload, ErrorObject> {
         let mut observed = self.reported.subscribe();
         let _ = tokio::time::timeout(
             3 * config_watch::INTERVAL,
@@ -222,21 +249,14 @@ impl SettingsFile {
         )
         .await;
         let file = self.clone();
-        let reload = blocking(move || {
+        blocking(move || {
             Ok(match edit::read(&file.path) {
                 Ok(bytes) if digest(&bytes) == stamp => reload(file.current().1, stamp),
                 Ok(_) => RepoSettingsReload::Superseded,
                 Err(_) => RepoSettingsReload::Pending,
             })
         })
-        .await?;
-        Ok(RepoSettingsApplied {
-            revision: self.revision(&scope, stamp),
-            reload,
-            restart_pending,
-            identity: scope.identity,
-            repo: scope.name,
-        })
+        .await
     }
 }
 
@@ -361,6 +381,7 @@ fn effective(
             repo,
             identity_name: &repo.identity,
             presets: &identity.presets,
+            default_preset: identity.default_preset.as_deref(),
             budget: &config.budget,
         },
         &CardKeys::default(),
@@ -410,13 +431,7 @@ fn effective(
             .collect(),
     };
     RepoSettingsEffective {
-        preset: settings.preset.map_or(
-            RepoSetting {
-                value: None,
-                source: Source::Default.to_string(),
-            },
-            |setting| from_setting(setting, Some),
-        ),
+        preset: preset_setting(settings.preset),
         provider: from_setting(settings.provider, std::convert::identity),
         model: from_setting(settings.model, std::convert::identity),
         effort: from_setting(settings.effort, std::convert::identity),
@@ -443,6 +458,28 @@ fn from_setting<T, U>(setting: Setting<T>, value: impl FnOnce(T) -> U) -> RepoSe
         value: value(setting.value),
         source: setting.source.to_string(),
     }
+}
+
+fn preset_setting(setting: Option<Setting<String>>) -> RepoSetting<Option<String>> {
+    setting.map_or_else(
+        || RepoSetting {
+            value: None,
+            source: Source::Default.to_string(),
+        },
+        |setting| from_setting(setting, Some),
+    )
+}
+
+fn catalog(identity: &Identity) -> impl Iterator<Item = RepoSettingsCandidate> {
+    identity
+        .presets
+        .iter()
+        .map(|(label, preset)| RepoSettingsCandidate {
+            preset: label.clone(),
+            provider: preset.provider.clone(),
+            model: preset.model.clone(),
+            effort: preset.effort.clone(),
+        })
 }
 
 fn reload(observed: Option<Observation>, stamp: [u8; 32]) -> RepoSettingsReload {

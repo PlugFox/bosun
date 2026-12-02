@@ -126,7 +126,7 @@ impl Config {
     /// Nor is `repo.<name>.publish_proposals`: it decides what heat writes, not how an item runs.
     /// Nor are `identity.<name>.sessions` and `repo.<name>.priority` (#9, #10): they decide when
     /// a loop claims (the session slots and their order), not how an item runs.
-    /// The identity's presets and the repository's `preset` and `fallback` decide what a
+    /// The identity's presets and default, and the repository's `preset` and `fallback`, decide what a
     /// claim asks for, and the claim stores its choice, so these keys are excluded. An item of
     /// an identity with presets that is in flight across the daemon upgrade removing the
     /// preset section goes to Needs you once (`config_changed`): its stored hash had it.

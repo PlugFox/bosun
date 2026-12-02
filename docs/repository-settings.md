@@ -45,7 +45,7 @@ sets the priority and wall budget and lets the normal auto-pause default apply.
 ```
 
 The `effective` section describes the defaults for a new card with no preset label or
-contract overrides. It uses the claim resolver, including the implicit `medium` preset,
+contract overrides. It uses the claim resolver, including the identity default,
 repository fallback order and global budget inheritance. Fallback candidates are shown in
 selection order. Account holds and runner availability are evaluated at claim time. The
 read-only status includes the effective landing mode, whether worktree mode is enabled and
@@ -73,3 +73,38 @@ revision and live defaults. `restart_pending` flags restart-only differences in 
 repo's binding or identity, including an externally edited queue, checkout path or identity
 credential configuration. The editable defaults take effect on the next applicable claim or
 check. The daemon's existing in-flight config-change rules still apply.
+
+## Shared model default
+
+Set `default_preset` under `[identity.<name>]` to the label of a preset already defined
+under that identity. For example, `default_preset = "quick"` under `[identity.sandbox]`
+selects `[identity.sandbox.preset.quick]`. Labels are case-sensitive.
+
+A card's preset label takes precedence, followed by the repository's explicit `preset`.
+When the identity has a `default_preset`, a repository with a raw `model` uses that model,
+and a repository with neither key inherits the identity selection. When the identity omits
+`default_preset`, the legacy resolver picks `medium` if defined and otherwise uses the
+repository's model or the runner default. A queued repository still needs a local model
+or preset if there is no explicit identity default. A card's contract can override the
+model and effort. An explicit runner can bypass an incompatible inherited identity
+preset. The existing runner compatibility checks apply to card and repository preset
+overrides. Repository fallback overrides are validated against the preset that applies.
+
+| Dashboard method | Parameters | Result |
+| --- | --- | --- |
+| `identity.model_default.get` | `identity` | The identity's preset catalog, revision, configured label, effective label and source, reload status and restart flag |
+| `identity.model_default.preview` | `identity`, `revision`, `default_preset` | The proposed configured and effective labels and source, base revision and restart flag |
+| `identity.model_default.apply` | `identity`, `revision`, `default_preset` | The saved revision, reload status and restart flag |
+
+Supply `{"type":"set","value":"quick"}` as `default_preset` to select a preset, or
+`{"type":"inherit"}` to remove the key and restore legacy resolution. Preview and
+apply require the bearer token, exact loopback origin, browser session cookie, JSON content
+type and request ID. Get requires the bearer token and accepts requests without an origin.
+Preview validates the whole resulting configuration without writing. Confirm with the
+same edit and the base revision from preview. A revision belongs to the requested identity
+and covers the whole file. If the revision is stale, read and preview again.
+
+Identity edits use the same guarded replacement and watcher as repository settings.
+`restart_pending` describes restart-only changes to the selected identity's binding.
+The watcher publishes accepted defaults for new claims. In-flight claims keep their
+recorded model settings.

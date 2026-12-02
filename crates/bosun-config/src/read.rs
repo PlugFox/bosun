@@ -74,6 +74,7 @@ pub(crate) struct DraftIdentity {
     pub(crate) remote_allowlist: BTreeSet<String>,
     pub(crate) author_allowlist: BTreeSet<String>,
     pub(crate) presets: BTreeMap<String, Preset>,
+    pub(crate) default_preset: Option<(String, Option<Location>)>,
     pub(crate) sessions: u32,
     pub(crate) reserve_pct: Option<u8>,
 }
@@ -81,9 +82,11 @@ pub(crate) struct DraftIdentity {
 #[derive(Debug)]
 pub(crate) struct DraftRepo {
     pub(crate) name: String,
+    pub(crate) at: Option<Location>,
     pub(crate) path: Option<PathValue>,
     pub(crate) identity: Option<(String, Option<Location>)>,
     pub(crate) queue: Option<Queue>,
+    pub(crate) queue_without_model_keys: bool,
     pub(crate) model: Option<String>,
     pub(crate) preset: Option<(String, Option<Location>)>,
     pub(crate) fallback: Option<(Vec<String>, Option<Location>)>,
@@ -477,6 +480,7 @@ impl Reader<'_> {
             remote_allowlist: BTreeSet::new(),
             author_allowlist: BTreeSet::new(),
             presets: BTreeMap::new(),
+            default_preset: None,
             sessions: 1,
             reserve_pct: None,
         };
@@ -507,6 +511,9 @@ impl Reader<'_> {
                 }
                 "author_allowlist" => {
                     identity.author_allowlist = self.words(item, &what).unwrap_or_default();
+                }
+                "default_preset" => {
+                    identity.default_preset = self.word(item, &what).map(|label| (label, key_at));
                 }
                 "preset" => {
                     let tables = self.named_tables(item, &what, key_at);
@@ -565,9 +572,11 @@ impl Reader<'_> {
         let path = format!("repo.{name}");
         let mut repo = DraftRepo {
             name: name.to_owned(),
+            at,
             path: None,
             identity: None,
             queue: None,
+            queue_without_model_keys: false,
             model: None,
             preset: None,
             fallback: None,
@@ -650,6 +659,13 @@ impl Reader<'_> {
                 _ => self.ignored(key_at, &what),
             }
         }
+        self.target_needs_worktree(&path, &mut repo);
+        self.publish_needs_queue(&path, &mut repo);
+        self.required_repo_keys(table, &path, &mut repo);
+        repo
+    }
+
+    fn target_needs_worktree(&mut self, path: &str, repo: &mut DraftRepo) {
         // E19: the target is the branch an item is claimed from and lands on, which only worktree
         // mode reads; without a worktree, commits stay on the current branch, as before.
         // Mutant (`mutant_config_target_kept_without_worktree`): the target is kept, silently.
@@ -662,33 +678,17 @@ impl Reader<'_> {
                 format!("`{path}.landing.target` takes effect with `{path}.worktree`; ignored"),
             );
         }
-        self.publish_needs_queue(&path, &mut repo);
-        self.required_repo_keys(table, &path, at);
-        repo
     }
 
-    fn required_repo_keys(&mut self, table: &dyn TableLike, path: &str, at: Option<Location>) {
+    fn required_repo_keys(&mut self, table: &dyn TableLike, path: &str, repo: &mut DraftRepo) {
         for key in ["path", "identity"] {
             if table.get(key).is_none() {
-                self.problem(at, format!("`{path}` has no `{key}`"));
+                self.problem(repo.at, format!("`{path}` has no `{key}`"));
             }
         }
-        // Fail closed (#133): a queue needs a model, either directly or through a preset.
-        // An ingest-only repository spawns nothing and needs neither.
-        let unchecked = bosun_mutant::mutant!("mutant_config_queue_without_model");
-        if !unchecked
-            && table.get("queue").is_some()
+        repo.queue_without_model_keys = table.get("queue").is_some()
             && table.get("model").is_none()
-            && table.get("preset").is_none()
-        {
-            self.problem(
-                at,
-                format!(
-                    "`{path}` has a `queue` and no `model` or `preset`: set either key to \
-                     choose the model of its sessions"
-                ),
-            );
-        }
+            && table.get("preset").is_none();
     }
 
     fn item_budget(&mut self, table: &dyn TableLike, path: &str) -> ItemBudget {

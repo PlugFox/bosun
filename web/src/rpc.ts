@@ -1,6 +1,7 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
-export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply" | "cleanup.apply";
+export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply" | "cleanup.apply"
+  | "identity.model_default.preview" | "identity.model_default.apply";
 export type UsageMethod = "tokens.usage" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
@@ -8,6 +9,7 @@ export function readSubject(method: ReadMethod | "hello") {
   if (method === "reflect.get") return "run analysis";
   if (method === "cleanup.inventory") return "workspace cleanup";
   if (method === "repo.settings.get" || method === "repo.settings.preview") return "repository settings";
+  if (method === "identity.model_default.get") return "model defaults";
   if (method === "tokens.by_model" || method === "tokens.usage" || method === "tokens.pace" || method === "status.overview") return "usage";
   return "board";
 }
@@ -180,32 +182,36 @@ export async function boardWrite<Method extends WriteMethod>(
   params: BoardRpc[Method]["params"],
   signal: AbortSignal,
 ): Promise<BoardRpc[Method]["result"]> {
-  const refused = method === "repo.settings.apply" ? "The daemon refused the settings change."
+  const preview = method === "identity.model_default.preview";
+  const settings = method === "repo.settings.apply" || method === "identity.model_default.apply";
+  const refused = preview ? "The daemon refused the model default preview."
+    : settings ? "The daemon refused the settings change."
     : method === "cleanup.apply" ? "The daemon refused the removal." : "The daemon refused the board change.";
   const unknown = new WriteFailure(method === "card.rank"
     ? "The write outcome is unknown. Check the refreshed order before trying again."
     : method === "card.new"
       ? "The write outcome is unknown. Submit this draft again to finish creating the card."
-      : method === "repo.settings.apply"
+      : settings
       ? "The write outcome is unknown. Read the settings before submitting again."
       : method === "cleanup.apply"
       ? "The removal outcome is unknown. Refresh the inventory before submitting again."
       : WRITE_UNKNOWN, [], false, true);
-  const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw unknown; });
+  const failed = preview ? new WriteFailure("Could not preview the model default.") : unknown;
+  const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw failed; });
   if (response.status === 401) {
     if (response.headers.has("WWW-Authenticate")) {
       throw rejectedToken();
     }
     throw new WriteFailure("The browser session expired. Submit again to start a new session.", [], true);
   }
-  if (response.status >= 500) throw unknown;
+  if (response.status >= 500) throw failed;
   if (!response.ok) throw new WriteFailure(refused);
-  const reply: RpcReply<Method> = await response.json().catch(() => { throw unknown; });
-  if (reply?.jsonrpc !== "2.0" || reply.id !== id) throw unknown;
+  const reply: RpcReply<Method> = await response.json().catch(() => { throw failed; });
+  if (reply?.jsonrpc !== "2.0" || reply.id !== id) throw failed;
   if (reply.error) {
     const data = reply.error.data;
     if (method === "card.new" && (reply.error.code === -32002 || reply.error.code === -32603)) throw unknown;
-    if (method === "repo.settings.apply") checkRepoSettingsError(reply.error.code);
+    if (settings || preview) checkRepoSettingsError(reply.error.code);
     if (method === "card.rank" && reply.error.code === -32007) {
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }
@@ -220,12 +226,15 @@ export async function boardWrite<Method extends WriteMethod>(
     }
     throw new WriteFailure(refused);
   }
-  if (reply.result == null || typeof reply.result !== "object") throw unknown;
+  if (reply.result == null || typeof reply.result !== "object") throw failed;
   if ((method === "card.new" || method === "card.place") && (!("card" in reply.result) || !Number.isSafeInteger(reply.result.card)
     || reply.result.card < 1 || !("warnings" in reply.result) || !Array.isArray(reply.result.warnings))) throw unknown;
-  if (method === "repo.settings.apply" && (!("identity" in reply.result) || !("identity" in params)
-    || reply.result.identity !== params.identity || !("repo" in reply.result) || !("repo" in params)
-    || reply.result.repo !== params.repo)) throw unknown;
+  if ((settings || preview) && (!("identity" in reply.result) || !("identity" in params)
+    || reply.result.identity !== params.identity)) throw failed;
+  if (method === "repo.settings.apply" && (!("repo" in reply.result) || !("repo" in params)
+    || reply.result.repo !== params.repo)) throw failed;
+  if (preview && (!("revision" in reply.result) || !("revision" in params)
+    || reply.result.revision !== params.revision)) throw failed;
   if (method === "cleanup.apply" && (!("type" in reply.result) || (reply.result.type === "removed"
     ? typeof reply.result.recorded !== "boolean"
     : reply.result.type !== "refused" || !reply.result.reason || typeof reply.result.reason.type !== "string"))) throw unknown;

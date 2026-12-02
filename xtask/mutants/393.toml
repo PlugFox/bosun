@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_follow_identity_default_overrides_repo"
+breaks = "The shared identity preset displaces an explicit repository model or preset"
+package = "bosun-config"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::identity_default::identity_model_default_keeps_repository_and_card_overrides"]
+
+[[mutant]]
+name = "mutant_follow_identity_default_leaks_other_scope"
+breaks = "The selected identity's catalog contains another identity's presets"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::identity_default::identity_model_default_catalog_and_edits_are_scoped_and_authenticated"]
+
+[[mutant]]
+name = "mutant_follow_identity_default_ignores_revision"
+breaks = "A stale confirmation can update the latest configuration file"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::identity_default::identity_model_default_refuses_a_stale_save_and_preview"]

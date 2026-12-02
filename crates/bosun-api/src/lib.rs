@@ -75,6 +75,9 @@
 //! | `repo.settings.get` (web) | [`RepoSettingsParams`] | [`RepoSettingsView`] |
 //! | `repo.settings.preview` (web) | [`RepoSettingsEditParams`] | [`RepoSettingsPreview`] |
 //! | `repo.settings.apply` (web) | [`RepoSettingsEditParams`] | [`RepoSettingsApplied`] |
+//! | `identity.model_default.get` (web) | [`IdentityModelDefaultParams`] | [`IdentityModelDefaultView`] |
+//! | `identity.model_default.preview` (web) | [`IdentityModelDefaultEditParams`] | [`IdentityModelDefaultPreview`] |
+//! | `identity.model_default.apply` (web) | [`IdentityModelDefaultEditParams`] | [`IdentityModelDefaultApplied`] |
 //! | `item.get` | [`ItemParams`] | [`ItemDetail`] |
 //! | `item.restart` | [`RestartParams`] | [`RestartResult`] |
 //! | `session.get` | [`SessionParams`] | [`SessionInfo`] |
@@ -108,6 +111,7 @@ pub mod doctor;
 mod estimates;
 pub mod event;
 mod heat;
+mod identity_model_default;
 pub mod item;
 mod items;
 pub mod lease;
@@ -159,6 +163,10 @@ pub use heat::{
     DetectorStanding, HeatDismissParams, HeatEvaluateParams, HeatEvaluation, HeatInsufficient,
     HeatLandParams, HeatLastEvaluation, HeatListParams, HeatMetric, HeatMetrics, HeatProposals,
     HeatRepoEvaluation, ProposalView,
+};
+pub use identity_model_default::{
+    IdentityModelDefaultApplied, IdentityModelDefaultEditParams, IdentityModelDefaultParams,
+    IdentityModelDefaultPreview, IdentityModelDefaultView,
 };
 pub use item::{
     AgentCallView, AttemptView, ContextSize, ItemDetail, ItemParams, RestartParams, RestartResult,
@@ -767,6 +775,27 @@ pub mod method {
         "Dashboard HTTP only. Saves typed repository edits if the revision still matches."
     );
     method!(
+        IdentityModelDefaultGet,
+        "identity.model_default.get",
+        crate::IdentityModelDefaultParams,
+        crate::IdentityModelDefaultView,
+        "Dashboard HTTP only. Reads one identity's preset catalog and default selection."
+    );
+    method!(
+        IdentityModelDefaultPreview,
+        "identity.model_default.preview",
+        crate::IdentityModelDefaultEditParams,
+        crate::IdentityModelDefaultPreview,
+        "Dashboard HTTP only. Validates a default selection at the supplied revision."
+    );
+    method!(
+        IdentityModelDefaultApply,
+        "identity.model_default.apply",
+        crate::IdentityModelDefaultEditParams,
+        crate::IdentityModelDefaultApplied,
+        "Dashboard HTTP only. Saves a default selection if the revision still matches."
+    );
+    method!(
         NotifyHook,
         "notify.hook",
         crate::HookParams,
@@ -829,6 +858,9 @@ pub const METHODS: &[&str] = &[
     method::RepoSettingsGet::NAME,
     method::RepoSettingsPreview::NAME,
     method::RepoSettingsApply::NAME,
+    method::IdentityModelDefaultGet::NAME,
+    method::IdentityModelDefaultPreview::NAME,
+    method::IdentityModelDefaultApply::NAME,
     method::ItemGet::NAME,
     method::ItemRestart::NAME,
     method::SessionGet::NAME,
@@ -1238,6 +1270,9 @@ pub fn schema() -> Value {
     add_method::<method::RepoSettingsGet>(&mut generator, &mut methods);
     add_method::<method::RepoSettingsPreview>(&mut generator, &mut methods);
     add_method::<method::RepoSettingsApply>(&mut generator, &mut methods);
+    add_method::<method::IdentityModelDefaultGet>(&mut generator, &mut methods);
+    add_method::<method::IdentityModelDefaultPreview>(&mut generator, &mut methods);
+    add_method::<method::IdentityModelDefaultApply>(&mut generator, &mut methods);
     add_method::<method::ItemGet>(&mut generator, &mut methods);
     add_method::<method::ItemRestart>(&mut generator, &mut methods);
     add_method::<method::SessionGet>(&mut generator, &mut methods);

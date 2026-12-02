@@ -148,6 +148,8 @@ pub(super) enum Write {
     Rank,
     Place,
     RepoSettings,
+    IdentityDefaultPreview,
+    IdentityDefaultApply,
     Cleanup,
 }
 
@@ -160,6 +162,8 @@ impl Write {
             method::CardRank::NAME => Some(Self::Rank),
             method::CardPlace::NAME => Some(Self::Place),
             method::RepoSettingsApply::NAME => Some(Self::RepoSettings),
+            method::IdentityModelDefaultPreview::NAME => Some(Self::IdentityDefaultPreview),
+            method::IdentityModelDefaultApply::NAME => Some(Self::IdentityDefaultApply),
             method::CleanupApply::NAME => Some(Self::Cleanup),
             _ => None,
         }
@@ -176,44 +180,16 @@ impl Write {
             Self::RepoSettings => {
                 return super::repo_settings::apply(state, settings, params).await;
             }
-            Self::Cleanup => return cleanup(state, params).await,
-            Self::New => {
-                let p: New = parse(params)?;
-                let request_key = match p.request_key {
-                    Some(key)
-                        if key.len() == 32
-                            && key.bytes().all(|byte| {
-                                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
-                            }) =>
-                    {
-                        Some(format!("web:{key}"))
-                    }
-                    Some(_) => {
-                        return Err(ErrorObject::new(
-                            code::INVALID_PARAMS,
-                            "invalid create request key",
-                        ));
-                    }
-                    None => None,
-                };
-                let result = crate::cards::create(
-                    state,
-                    CardNewParams {
-                        identity: p.identity,
-                        repo: p.repo,
-                        title: p.title,
-                        body: p.body,
-                        operator: operator.to_owned(),
-                        column: "Backlog".to_owned(),
-                        labels: Vec::new(),
-                        issue: None,
-                        role: CardLinkRole::default(),
-                    },
-                    request_key,
-                )
-                .await?;
-                return api::result(&result);
+            Self::IdentityDefaultPreview => {
+                return super::repo_settings::identity_default::preview(state, settings, params)
+                    .await;
             }
+            Self::IdentityDefaultApply => {
+                return super::repo_settings::identity_default::apply(state, settings, params)
+                    .await;
+            }
+            Self::Cleanup => return cleanup(state, params).await,
+            Self::New => return create(state, operator, params).await,
             Self::Edit => {
                 let p: Edit = parse(params)?;
                 (
@@ -271,6 +247,44 @@ impl Write {
         };
         crate::cards::dispatch(state, method, params).await
     }
+}
+
+async fn create(state: &State, operator: &str, params: Value) -> Result<Value, ErrorObject> {
+    let p: New = parse(params)?;
+    let request_key = match p.request_key {
+        Some(key)
+            if key.len() == 32
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')) =>
+        {
+            Some(format!("web:{key}"))
+        }
+        Some(_) => {
+            return Err(ErrorObject::new(
+                code::INVALID_PARAMS,
+                "invalid create request key",
+            ));
+        }
+        None => None,
+    };
+    let result = crate::cards::create(
+        state,
+        CardNewParams {
+            identity: p.identity,
+            repo: p.repo,
+            title: p.title,
+            body: p.body,
+            operator: operator.to_owned(),
+            column: "Backlog".to_owned(),
+            labels: Vec::new(),
+            issue: None,
+            role: CardLinkRole::default(),
+        },
+        request_key,
+    )
+    .await?;
+    api::result(&result)
 }
 
 async fn cleanup(state: &State, params: Value) -> Result<Value, ErrorObject> {

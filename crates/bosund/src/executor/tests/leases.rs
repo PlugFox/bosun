@@ -683,6 +683,7 @@ async fn a_card_that_needs_a_resource_is_refused_without_worktree_mode() {
                 "demo",
                 repo,
                 &config.identities["test"].presets,
+                config.identities["test"].default_preset.as_deref(),
                 &config.budget,
             ),
             &on_board,

@@ -44,6 +44,26 @@ fn refresh_icon_has_an_accessible_name() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn dirty_dialog_waits_for_discard() {
+    check(
+        "asks before discarding a dirty dialog and keeps the draft and focus",
+        "mutant_run_dialog_discards_dirty",
+        bosun_mutant::mutant!("mutant_run_dialog_discards_dirty"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn direct_card_links_open_the_dialog() {
+    check(
+        "opens a direct card link and keeps its hash when declining navigation",
+        "mutant_run_dialog_loses_card_hash",
+        bosun_mutant::mutant!("mutant_run_dialog_loses_card_hash"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"

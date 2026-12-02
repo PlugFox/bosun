@@ -277,7 +277,7 @@ a {
   }
 }
 
-.connection, .preview {
+.connection, .card-dialog {
   box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 0.65rem;
@@ -459,12 +459,6 @@ a {
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 1rem;
-}
-
-@media (min-width: 86rem) {
-  .board-layout.with-detail:not(.compact) {
-    grid-template-columns: minmax(0, 1fr) minmax(19rem, 23%);
-  }
 }
 
 .status-picker {
@@ -730,7 +724,29 @@ a {
   font-weight: 500;
 }
 
-.preview-header {
+html:has(.card-dialog[open]) {
+  overflow: hidden;
+}
+
+.card-dialog {
+  width: min(46rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  color: var(--ink);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.card-dialog::backdrop {
+  background: rgb(10 17 28 / 65%);
+}
+
+.dialog-content {
+  padding: clamp(0.75rem, 3vw, 1.25rem);
+}
+
+.dialog-header {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -738,12 +754,12 @@ a {
   gap: 0.75rem;
 }
 
-.preview-header > div {
+.dialog-header > :first-child {
   flex: 1 1 12rem;
   min-width: 0;
 }
 
-.preview h2 {
+.card-dialog h2 {
   font-size: 1.25rem;
   line-height: 1.3;
 }
@@ -773,8 +789,16 @@ a {
   font-weight: 650;
 }
 
-.preview > * + * {
+.dialog-content > div > * + *, .preview > * + * {
   margin-top: 0.75rem;
+}
+
+.card-history {
+  padding-inline-start: 1.5rem;
+}
+
+.card-history li + li {
+  margin-top: 0.5rem;
 }
 
 .card-text {

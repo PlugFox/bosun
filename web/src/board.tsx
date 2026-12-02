@@ -1,4 +1,4 @@
-import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type ParentProps } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
 import { boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
@@ -62,7 +62,18 @@ function rememberConnection(connection?: Connection) {
 interface DetailVisit {
   card: number;
   trigger?: HTMLButtonElement;
-  heading?: HTMLHeadingElement;
+}
+
+type RequestRoute = (card: number | undefined, apply: () => void, defer?: () => void) => void;
+
+function cardFromHash(hash: string) {
+  // Mutant (`mutant_run_dialog_loses_card_hash`): treat a direct card link as a plain board route.
+  if (TEST_MUTANT === "mutant_run_dialog_loses_card_hash") return;
+  const match = /^#card-([1-9][0-9]*)$/.exec(hash);
+  if (match) {
+    const card = Number(match[1]);
+    if (Number.isSafeInteger(card)) return card;
+  }
 }
 
 export function BoardApp() {
@@ -70,28 +81,44 @@ export function BoardApp() {
   const [connection, setConnection] = createSignal<Connection | undefined>(restored);
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
   const [hash, setHash] = createSignal(window.location.hash);
-  const route = () => {
+  let requestRoute: RequestRoute | undefined;
+  let pageHeading!: HTMLHeadingElement;
+  const route = createMemo(() => {
     if (hash() === "#usage") return "usage";
     if (hash() === "#run-analysis") return "run-analysis";
     if (hash() === "#cleanup") return "cleanup";
     return "board";
-  };
-  const linkedCard = createMemo(() => {
-    const match = /^#card-([1-9][0-9]*)$/.exec(hash());
-    if (match) {
-      const card = Number(match[1]);
-      if (Number.isSafeInteger(card)) return card;
-    }
   });
-  const clearCardLink = () => {
-    if (linkedCard() === undefined) return;
-    window.history.replaceState(window.history.state, "", "#board");
-    setHash("#board");
-  };
-  const updateRoute = () => setHash(window.location.hash);
   const boardActive = () => route() === "board";
+  function setRouteHash(next: string, mode: "push" | "replace") {
+    if (window.location.hash !== next) {
+      const url = next || `${window.location.pathname}${window.location.search}`;
+      if (mode === "push") window.history.pushState(window.history.state, "", url);
+      else window.history.replaceState(window.history.state, "", url);
+    }
+    setHash(next);
+  }
+  function navigateHash(next: string, external = false) {
+    const current = hash();
+    if (external && next === current) return;
+    const apply = () => setRouteHash(next, external ? "replace" : "push");
+    // A browser Back or hash edit has already moved the URL. Keep its destination in history.
+    const defer = external ? () => setRouteHash(current, "push") : undefined;
+    if (requestRoute) requestRoute(cardFromHash(next), apply, defer);
+    else apply();
+  }
+  function followRoute(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigateHash(event.currentTarget.hash);
+  }
+  const updateRoute = () => navigateHash(window.location.hash, true);
   window.addEventListener("hashchange", updateRoute);
-  onCleanup(() => window.removeEventListener("hashchange", updateRoute));
+  window.addEventListener("popstate", updateRoute);
+  onCleanup(() => {
+    window.removeEventListener("hashchange", updateRoute);
+    window.removeEventListener("popstate", updateRoute);
+  });
 
   return (
     <>
@@ -100,16 +127,16 @@ export function BoardApp() {
           <span class="wordmark">Bosun</span>
           <Show when={connection()}>
             <nav class="dashboard-nav" aria-label="Dashboard">
-              <a href="#board" aria-current={boardActive() ? "page" : undefined}>Board</a>
-              <a href="#usage" aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
-              <a href="#run-analysis" aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
-              <a href="#cleanup" aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
+              <a href="#board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
+              <a href="#usage" onClick={followRoute} aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
+              <a href="#run-analysis" onClick={followRoute} aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
+              <a href="#cleanup" onClick={followRoute} aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
             </nav>
           </Show>
         </div>
       </header>
       <main>
-        <h1>{boardActive() ? "Board" : route() === "usage" ? "Usage"
+        <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : route() === "usage" ? "Usage"
           : route() === "cleanup" ? "Workspace cleanup" : "Run analysis"}</h1>
         <Show when={connection()} keyed fallback={
           <ConnectionForm
@@ -148,7 +175,9 @@ export function BoardApp() {
                 <div hidden={!boardActive()}>
                   <Board {...actions}
                     active={boardActive} visible={() => visible() && boardActive()}
-                    linkedCard={linkedCard} clearCardLink={clearCardLink} />
+                    initialCard={cardFromHash(hash())} setRouteHash={setRouteHash}
+                    registerRoute={(handler) => requestRoute = handler}
+                    focusPage={() => pageHeading.focus()} />
                 </div>
                 <Show when={route() === "usage"}>
                   <Usage {...actions}
@@ -203,101 +232,223 @@ function ConnectionForm(props: {
 function Board(props: ConnectionActions & {
   active: () => boolean;
   visible: ReadScope["visible"];
-  linkedCard: () => number | undefined;
-  clearCardLink: () => void;
+  initialCard?: number;
+  setRouteHash: (hash: string, mode: "push" | "replace") => void;
+  registerRoute: (handler?: RequestRoute) => void;
+  focusPage: () => void;
 }) {
   const { identity, token } = props.connection;
 
   const [revision, setRevision] = createSignal(0);
   const refresh = () => setRevision((value) => value + 1);
-  const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const [repo, setRepo] = createSignal("");
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [query, setQuery] = createSignal("");
   const viewport = window.matchMedia(WIDE_BOARD);
   const [compact, setCompact] = createSignal(!viewport.matches);
   const [status, setStatus] = createSignal(COLUMNS[0]);
-  // Inactive previews retain the exact button that opened the next dependency.
-  const [visits, setVisits] = createSignal<DetailVisit[]>([]);
+  const initialCard = props.initialCard;
+  const [visits, setVisits] = createSignal<DetailVisit[]>(initialCard === undefined ? [] : [{ card: initialCard }]);
   const activeVisit = () => visits().at(-1);
   const selected = () => activeVisit()?.card;
-  const mobileDetail = () => compact() && selected() !== undefined;
-  const [creating, setCreating] = createSignal(false);
+  const [draft, setDraft] = createSignal<CardDraft>();
+  const creating = () => draft()?.kind === "new";
+  const dialogOpen = () => creating() || selected() !== undefined;
+  const [pending, setPending] = createSignal<{ apply: () => void; focus?: HTMLElement }>();
   const [busy, setBusy] = createSignal(false);
-  const [feedback, setFeedback] = createSignal<{ message?: string; error?: string; findings: LintFinding[] }>();
+  const [feedback, setFeedback] = createSignal<WriteNotice>();
+  const [uncertainCreate, setUncertainCreate] = createSignal(false);
+  const [rejectedAccess, setRejectedAccess] = createSignal<string>();
+  const scope: ReadScope = {
+    token, revision, visible: () => props.visible() && !rejectedAccess(),
+    acceptToken: () => { if (!rejectedAccess()) props.acceptToken(); }, rejectToken,
+  };
   const lifetime = new AbortController();
   let hasSession = false;
-  let selectedButton: HTMLButtonElement | undefined;
+  let dialog: HTMLDialogElement | undefined;
+  let lastDialogFocus: HTMLElement | undefined;
+  let rootTrigger: HTMLButtonElement | undefined;
+  let keepButton!: HTMLButtonElement;
   let filter!: HTMLSelectElement;
   let search!: HTMLInputElement;
   let statusControl: HTMLSelectElement | undefined;
   const columnHeadings = new Map<string, HTMLHeadingElement>();
-  onMount(() => { if (props.active()) filter.focus(); });
-  onCleanup(() => lifetime.abort());
-
-  createEffect(on(props.linkedCard, (card, previous) => {
-    if (card !== undefined) {
-      selectedButton = undefined;
-      setFeedback(undefined);
-      setVisits([{ card }]);
-    } else if (previous !== undefined && visits()[0]?.card === previous) {
-      setVisits([]);
+  onMount(() => { if (props.active() && !dialogOpen()) filter.focus(); });
+  props.registerRoute((card, apply, defer) => {
+    if (card !== undefined && card === selected()) {
+      apply();
+      return;
     }
-  }));
+    requestLeave(() => {
+      const wasOpen = dialogOpen();
+      batch(() => {
+        apply();
+        if (card === undefined) closeDialog();
+        else showCard(card);
+      });
+      if (wasOpen && !props.active() && !rejectedAccess()) props.focusPage();
+    }, defer);
+  });
+  onCleanup(() => {
+    props.registerRoute();
+    lifetime.abort();
+  });
+
+  createEffect(() => {
+    if (pending()) keepButton.focus();
+  });
+
+  createEffect(() => {
+    if (!draft()?.dirty() && !(dialogOpen() && busy())) return;
+    const preventLoss = (event: BeforeUnloadEvent) => { event.preventDefault(); };
+    window.addEventListener("beforeunload", preventLoss);
+    onCleanup(() => window.removeEventListener("beforeunload", preventLoss));
+  });
 
   function focusColumn() {
     const control = compact() ? statusControl : columnHeadings.get(status());
     (control?.isConnected ? control : filter).focus();
   }
 
-  function closeDetail() {
-    setVisits([]);
-    props.clearCardLink();
-    if (selectedButton?.isConnected && !selectedButton.closest("[hidden]")) {
-      selectedButton.focus();
-    } else {
-      focusColumn();
+  function rejectToken(message: string) {
+    if (!draft()) {
+      props.rejectToken(message);
+      return;
     }
-    selectedButton = undefined;
+    // A rejected credential cannot authorize another write. Keep the form available until dismissal.
+    rememberConnection();
+    batch(() => {
+      setRejectedAccess(message);
+      setFeedback({ error: message, findings: [] });
+    });
+  }
+
+  function finishRejectedConnection() {
+    const message = rejectedAccess();
+    if (message) props.rejectToken(message);
+  }
+
+  function focusDialog(target?: HTMLElement) {
+    if (!dialog?.open) return;
+    if (target && dialog.contains(target) && !target.closest("[hidden]") && !target.matches(":disabled")) target.focus();
+    else dialog.querySelector<HTMLElement>("[data-dialog-initial]:not([hidden] *)")?.focus();
+  }
+
+  function requestLeave(apply: () => void, defer?: () => void) {
+    if (dialogOpen() && busy()) {
+      defer?.();
+      return;
+    }
+    // Mutant (`mutant_run_dialog_discards_dirty`): take the same path as a clean dialog.
+    if (draft()?.dirty() && TEST_MUTANT !== "mutant_run_dialog_discards_dirty") {
+      defer?.();
+      setPending({ apply, focus: pending()?.focus ?? lastDialogFocus });
+    } else {
+      apply();
+    }
+  }
+
+  function keepEditing() {
+    const focus = pending()?.focus;
+    setPending(undefined);
+    focusDialog(focus ?? dialog?.querySelector<HTMLElement>(".editor input") ?? undefined);
+  }
+
+  function discardChanges() {
+    const transition = pending();
+    if (!transition) return;
+    setPending(undefined);
+    transition.apply();
+  }
+
+  function closeDialog() {
+    if (!dialogOpen()) return;
+    const trigger = rootTrigger;
+    rootTrigger = undefined;
+    batch(() => {
+      setDraft(undefined);
+      setVisits([]);
+      setFeedback(undefined);
+    });
+    finishRejectedConnection();
+    queueMicrotask(() => {
+      if (!filter.isConnected || !props.active() || dialogOpen()) return;
+      if (trigger?.isConnected && !trigger.closest("[hidden]") && !trigger.disabled) trigger.focus();
+      else focusColumn();
+    });
+  }
+
+  function dismissDialog() {
+    if (pending()) {
+      keepEditing();
+      return;
+    }
+    requestLeave(() => {
+      if (selected() !== undefined) props.setRouteHash("#board", "replace");
+      closeDialog();
+    });
   }
 
   function changeRepo(value: string) {
-    batch(() => {
-      setVisits([]);
-      props.clearCardLink();
-      selectedButton = undefined;
+    requestLeave(() => batch(() => {
+      if (selected() !== undefined) props.setRouteHash("#board", "replace");
+      closeDialog();
       setFeedback(undefined);
       setRepo(value);
+    }));
+  }
+
+  function showCard(card: number, trigger?: HTMLButtonElement) {
+    if (rejectedAccess()) {
+      finishRejectedConnection();
+      return;
+    }
+    rootTrigger = trigger;
+    batch(() => {
+      setDraft(undefined);
+      setFeedback(undefined);
+      setVisits([{ card }]);
     });
+  }
+
+  function endEdit() {
+    batch(() => {
+      setDraft(undefined);
+      setFeedback(undefined);
+    });
+    finishRejectedConnection();
+    queueMicrotask(() => focusDialog(dialog?.querySelector<HTMLElement>(".preview:not([hidden]) .edit-card") ?? undefined));
   }
 
   function openDependency(card: number, trigger: HTMLButtonElement) {
     // Mutant (`mutant_web_dependency_visible_only`): refuse IDs outside the visible list.
     if (TEST_MUTANT === "mutant_web_dependency_visible_only"
       && !columns.some((column) => (!compact() || column.name === status()) && column.ids().includes(card))) return;
-    batch(() => {
+    requestLeave(() => batch(() => {
+      setDraft(undefined);
       setFeedback(undefined);
       setVisits((previous) => [...previous, { card, trigger }]);
-    });
+      props.setRouteHash(`#card-${card}`, "replace");
+      finishRejectedConnection();
+    }));
   }
 
   function backToPreviousCard() {
-    const trigger = activeVisit()?.trigger;
-    batch(() => {
+    requestLeave(() => batch(() => {
+      const trigger = activeVisit()?.trigger;
+      setDraft(undefined);
       setFeedback(undefined);
       setVisits((previous) => previous.slice(0, -1));
-    });
-    if (trigger?.isConnected && !trigger.closest("[hidden]")) trigger.focus();
-    else activeVisit()?.heading?.focus();
+      props.setRouteHash(`#card-${selected()}`, "replace");
+      finishRejectedConnection();
+      queueMicrotask(() => focusDialog(trigger));
+    }));
   }
 
   function updateViewport() {
     const focused = document.activeElement;
     setCompact(!viewport.matches);
-    if (focused?.closest("[hidden]")) {
-      if (mobileDetail()) activeVisit()?.heading?.focus();
-      else focusColumn();
-    }
+    if (!dialogOpen() && focused?.closest("[hidden]")) focusColumn();
   }
 
   viewport.addEventListener("change", updateViewport);
@@ -325,11 +476,13 @@ function Board(props: ConnectionActions & {
     } catch (failure) {
       if (lifetime.signal.aborted) return;
       if (failure instanceof RpcFailure && failure.unauthorized) {
-        props.rejectToken(failure.message);
+        rejectToken(failure.message);
       } else if (failure instanceof WriteFailure) {
         if (failure.sessionExpired) hasSession = false;
+        if (method === "card.new" && failure.outcomeUnknown) setUncertainCreate(true);
         setFeedback({ error: failure.message, findings: failure.findings });
       } else {
+        if (method === "card.new") setUncertainCreate(true);
         setFeedback({ error: "The write outcome is unknown. Refresh the board before submitting again.", findings: [] });
       }
     } finally {
@@ -354,7 +507,7 @@ function Board(props: ConnectionActions & {
     if (!pending || !snapshot || pending.snapshot === snapshot) return;
     setRankRefresh(undefined);
     queueMicrotask(() => {
-      if (!pending.trigger || document.activeElement !== document.body || !props.active() || mobileDetail()) return;
+      if (!pending.trigger || document.activeElement !== document.body || !props.active() || dialogOpen()) return;
       if (pending.trigger.isConnected && !pending.trigger.closest("[hidden]")) {
         pending.trigger.focus();
       } else if (compact()) {
@@ -455,12 +608,15 @@ function Board(props: ConnectionActions & {
 
   return (
     <>
-      <div class="toolbar board-toolbar" hidden={mobileDetail()}>
+      <div class="toolbar board-toolbar">
         <div class="board-filters">
           <label>
             Repository
-            <select ref={filter} value={repo()} disabled={busy()}
-              onChange={(event) => changeRepo(event.currentTarget.value)}>
+            <select ref={filter} value={repo()} disabled={busy()} onChange={(event) => {
+              const value = event.currentTarget.value;
+              event.currentTarget.value = repo();
+              changeRepo(value);
+            }}>
               <option value="">All repositories</option>
               <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
             </select>
@@ -472,10 +628,19 @@ function Board(props: ConnectionActions & {
           </label>
         </div>
         <div class="board-actions">
-          <button class="primary-action" type="button" disabled={busy() || creating()} onClick={() => {
-            setFeedback(undefined);
-            setCreating(true);
-          }}>New card</button>
+          <button class="primary-action" type="button" aria-haspopup="dialog" disabled={busy() || creating()}
+            onClick={(event) => {
+              const trigger = event.currentTarget;
+              requestLeave(() => batch(() => {
+                if (rejectedAccess()) { finishRejectedConnection(); return; }
+                if (selected() !== undefined) props.setRouteHash("#board", "replace");
+                rootTrigger = trigger;
+                setVisits([]);
+                setFeedback(undefined);
+                setUncertainCreate(false);
+                setDraft(newDraft("new", { title: "", body: "", repo: repo() }));
+              }));
+            }}>New card</button>
           <span class="refresh-control">
             {/* Mutant (`mutant_run_board_refresh_name`): drop the icon button's accessible name. */}
             <button class="icon-button" type="button" disabled={busy()} onClick={refresh}
@@ -490,41 +655,17 @@ function Board(props: ConnectionActions & {
         </div>
         <div class="board-account">
           <span class="identity">Identity <strong>{identity}</strong></span>
-          <button type="button" disabled={busy()} onClick={props.disconnect}>Change connection</button>
+          <button type="button" disabled={busy()} onClick={() => requestLeave(() => {
+            if (selected() !== undefined) props.setRouteHash("#board", "replace");
+            props.disconnect();
+          })}>Change connection</button>
         </div>
       </div>
 
-      <Show when={feedback()}>
-        {(notice) => (
-          <div class="write-feedback" role={notice().error ? "alert" : "status"}>
-            <Show when={notice().error}>{(message) => <p>{message()}</p>}</Show>
-            <Show when={notice().message}>{(message) => <p>{message()}</p>}</Show>
-            <Show when={notice().findings.length}>
-              <ul>
-                <For each={notice().findings}>{(finding) => (
-                  <li><strong>{finding.severity}</strong>{" "}{finding.message}</li>
-                )}</For>
-              </ul>
-            </Show>
-          </div>
-        )}
-      </Show>
-      <Show when={creating()}>
-        <div hidden={mobileDetail()}>
-          <CardEditor
-            label="Create in Backlog"
-            repo={repo()}
-            busy={busy()}
-            cancel={() => setCreating(false)}
-            save={(title, body, repository) => {
-              void write("card.new", { identity, title, body, repo: repository }, () => setCreating(false));
-            }}
-          />
-        </div>
-      </Show>
+      <Show when={!dialogOpen()}><WriteFeedback notice={feedback()} /></Show>
 
-      <div class="board-layout" classList={{ compact: compact(), "with-detail": selected() !== undefined }}>
-        <div class="board-list" hidden={mobileDetail()}>
+      <div class="board-layout" classList={{ compact: compact() }}>
+        <div class="board-list">
           <Show when={rows()}>
             <label class="status-picker" hidden={!compact()}>
               Status
@@ -602,7 +743,7 @@ function Board(props: ConnectionActions & {
                             event.preventDefault();
                             void reorder(source.card, guard);
                           }}>
-                          <button class="card" type="button" aria-pressed={selected() === card} disabled={busy()}
+                          <button class="card" type="button" aria-haspopup="dialog" aria-pressed={selected() === card} disabled={busy()}
                             aria-labelledby={`card-${card}-heading`} aria-describedby={`card-${card}-context`}
                             draggable={!!rankColumn && column.ids().length > 1 && canRank()}
                             onDragStart={(event) => {
@@ -617,17 +758,15 @@ function Board(props: ConnectionActions & {
                               }
                             }}
                             onDragEnd={clearDrag}
-                            onClick={(event) => batch(() => {
-                              if (selected() !== card) setFeedback(undefined);
-                              selectedButton = event.currentTarget;
-                              setStatus(column.name);
-                              if (selected() !== card || visits().length > 1) {
-                                batch(() => {
-                                  if (props.linkedCard() !== card) props.clearCardLink();
-                                  setVisits([{ card }]);
-                                });
-                              }
-                            })}>
+                            onClick={(event) => {
+                              if (selected() === card) return;
+                              const trigger = event.currentTarget;
+                              requestLeave(() => batch(() => {
+                                props.setRouteHash(`#card-${card}`, dialogOpen() ? "replace" : "push");
+                                setStatus(column.name);
+                                showCard(card, trigger);
+                              }));
+                            }}>
                             <span class="card-heading" id={`card-${card}-heading`}>
                               <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
                             </span>
@@ -665,25 +804,62 @@ function Board(props: ConnectionActions & {
             </div>
           </Show>
         </div>
-        <For each={visits()}>{(visit) => {
-          const active = () => visit === activeVisit();
-          return (
-            <CardPreview
-              scope={{ ...scope, visible: () => scope.visible() && active() }}
-              identity={identity}
-              card={visit.card}
-              active={active()}
-              busy={busy()}
-              write={write}
-              closeLabel={visit.trigger ? "Back to previous card" : compact() ? "Back to board" : "Close detail"}
-              headingRef={(element) => visit.heading = element}
-              close={visit.trigger ? backToPreviousCard : closeDetail}
-              dependencyRow={dependencyRow}
-              openDependency={openDependency}
-            />
-          );
-        }}</For>
       </div>
+      <Show when={dialogOpen()}>
+        <CardDialog element={(value) => dialog = value} dismiss={dismissDialog} focused={(target) => {
+          if (!pending()) lastDialogFocus = target;
+        }}
+          confirming={!!pending()} initialFocus={focusDialog}>
+          <div hidden={!!pending()}>
+            <Show when={creating() && draft()}>
+              {(creation) => (
+                <>
+                  <div class="dialog-header">
+                    <h2 id="card-dialog-heading">New card</h2>
+                    <button type="button" disabled={busy()} onClick={dismissDialog}>Close</button>
+                  </div>
+                  <WriteFeedback notice={feedback()} />
+                  <CardEditor label="Create in Backlog" draft={creation()} busy={busy()} initialFocus
+                    fieldsLocked={uncertainCreate()} saveBlocked={!!rejectedAccess()} cancel={dismissDialog}
+                    save={({ title, body, repo }) => {
+                      void write("card.new", {
+                        identity, title, body, repo: repo?.trim() || undefined, request_key: creation().requestKey,
+                      }, closeDialog);
+                    }} />
+                </>
+              )}
+            </Show>
+            <For each={visits()}>{(visit) => {
+              const active = () => visit === activeVisit();
+              return (
+                <CardPreview
+                  scope={{ ...scope, visible: () => scope.visible() && active() }}
+                  identity={identity} card={visit.card} active={active()} busy={busy()}
+                  draft={active() ? draft() : undefined} feedback={active() ? feedback() : undefined}
+                  saveBlocked={!!rejectedAccess()} write={write}
+                  startEdit={(detail) => {
+                    setFeedback(undefined);
+                    setDraft(newDraft("edit", { title: detail.title, body: detail.body }));
+                  }}
+                  cancelEdit={() => requestLeave(endEdit)} endEdit={endEdit}
+                  close={dismissDialog} back={visit.trigger ? backToPreviousCard : undefined}
+                  dependencyRow={dependencyRow} openDependency={openDependency}
+                />
+              );
+            }}</For>
+          </div>
+          <Show when={pending()}>
+            <div class="discard-prompt">
+              <h2 id="discard-heading">Discard unsaved changes?</h2>
+              <p id="discard-description">Your changes will be lost if you leave this form.</p>
+              <div class="card-actions">
+                <button ref={keepButton} type="button" onClick={keepEditing}>Keep editing</button>
+                <button type="button" onClick={discardChanges}>Discard changes</button>
+              </div>
+            </div>
+          </Show>
+        </CardDialog>
+      </Show>
     </>
   );
 }
@@ -1255,22 +1431,108 @@ function ProviderLimit(props: { provider: string; account?: AccountLimit; now: n
   );
 }
 
+interface WriteNotice {
+  message?: string;
+  error?: string;
+  findings: LintFinding[];
+}
+
+function WriteFeedback(props: { notice?: WriteNotice }) {
+  return (
+    <Show when={props.notice}>
+      {(notice) => (
+        <div class="write-feedback" role={notice().error ? "alert" : "status"}>
+          <Show when={notice().error}>{(message) => <p>{message()}</p>}</Show>
+          <Show when={notice().message}>{(message) => <p>{message()}</p>}</Show>
+          <Show when={notice().findings.length}>
+            <ul>
+              <For each={notice().findings}>{(finding) => (
+                <li><strong>{finding.severity}</strong>{" "}{finding.message}</li>
+              )}</For>
+            </ul>
+          </Show>
+        </div>
+      )}
+    </Show>
+  );
+}
+
+function CardDialog(props: ParentProps<{
+  element: (dialog?: HTMLDialogElement) => void;
+  confirming: boolean;
+  initialFocus: () => void;
+  focused: (target: HTMLElement) => void;
+  dismiss: () => void;
+}>) {
+  let dialog!: HTMLDialogElement;
+  let pointerOnBackdrop = false;
+  onMount(() => {
+    props.element(dialog);
+    dialog.showModal();
+    props.initialFocus();
+  });
+  onCleanup(() => {
+    dialog.close();
+    props.element();
+  });
+
+  function keyDown(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      props.dismiss();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const stops = Array.from(dialog.querySelectorAll<HTMLElement>(
+      "a[href], button, input, textarea, select, summary, [tabindex]",
+    )).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled, input[type=hidden]")
+      && !element.closest("[hidden]"));
+    const index = stops.findIndex((element) => element === document.activeElement);
+    if (index === -1 || (event.shiftKey ? index === 0 : index === stops.length - 1)) {
+      event.preventDefault();
+      (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
+    }
+  }
+
+  return (
+    <dialog ref={dialog} class="card-dialog" aria-modal="true"
+      aria-labelledby={props.confirming ? "discard-heading" : "card-dialog-heading"}
+      aria-describedby={props.confirming ? "discard-description" : undefined}
+      on:keydown={keyDown} on:cancel={(event) => { event.preventDefault(); props.dismiss(); }}
+      on:focusin={(event) => {
+        if (event.target !== dialog && event.target instanceof HTMLElement) props.focused(event.target);
+      }}
+      onPointerDown={(event) => pointerOnBackdrop = event.target === dialog}
+      onClick={(event) => {
+        if (event.target === dialog && (pointerOnBackdrop || event.detail === 0)) props.dismiss();
+        pointerOnBackdrop = false;
+      }}>
+      <div class="dialog-content">{props.children}</div>
+    </dialog>
+  );
+}
+
 function CardPreview(props: {
   scope: ReadScope;
   identity: string;
   card: number;
   active: boolean;
   busy: boolean;
+  draft?: CardDraft;
+  feedback?: WriteNotice;
+  saveBlocked: boolean;
   write: SubmitWrite;
-  closeLabel: string;
-  headingRef: (element: HTMLHeadingElement) => void;
+  startEdit: (detail: CardDetail) => void;
+  cancelEdit: () => void;
+  endEdit: () => void;
   close: () => void;
+  back?: () => void;
   dependencyRow: (card: number) => CardListRow | undefined;
   openDependency: (card: number, trigger: HTMLButtonElement) => void;
 }) {
   const params = { identity: props.identity, card: props.card };
   const preview = createBoardRead(props.scope, "card.show", () => params);
-  const [editing, setEditing] = createSignal(false);
   const [confirmReady, setConfirmReady] = createSignal(false);
   let heading!: HTMLHeadingElement;
   onMount(() => heading.focus());
@@ -1285,19 +1547,22 @@ function CardPreview(props: {
   }
 
   return (
-    <section class="preview" hidden={!props.active} aria-labelledby={props.active ? "preview-heading" : undefined}>
-      <div class="preview-header">
+    <section class="preview" hidden={!props.active}>
+      <div class="dialog-header">
         <div>
-          <h2 id={props.active ? "preview-heading" : undefined} ref={(element) => {
-            heading = element;
-            props.headingRef(element);
-          }} tabindex="-1">
+          <h2 id={props.active ? "card-dialog-heading" : undefined} ref={heading} tabindex="-1" data-dialog-initial>
             #{props.card}{" "}{preview.data()?.title}
           </h2>
           <a class="card-link" href={`#card-${props.card}`}>Card link</a>
         </div>
-        <button type="button" disabled={props.busy} onClick={props.close}>{props.closeLabel}</button>
+        <div class="card-actions">
+          <Show when={props.back}>
+            <button type="button" disabled={props.busy} onClick={() => props.back?.()}>Back to previous card</button>
+          </Show>
+          <button type="button" disabled={props.busy} onClick={props.close}>Close</button>
+        </div>
       </div>
+      <WriteFeedback notice={props.feedback} />
       <ReadStatus updatedAt={preview.updatedAt()} error={preview.error()} retry={preview.retry} />
       <Show when={preview.data()} fallback={
         <Show when={!preview.error()}><p role="status">Loading card…</p></Show>
@@ -1317,9 +1582,9 @@ function CardPreview(props: {
                 </dl>
               )}
             </Show>
-            <Show when={editing()} fallback={
+            <Show when={props.draft} fallback={
               <div class="card-actions">
-                <button type="button" disabled={props.busy || confirmReady()} onClick={() => setEditing(true)}>
+                <button class="edit-card" type="button" disabled={props.busy || confirmReady()} onClick={() => props.startEdit(detail())}>
                   Edit card
                 </button>
                 <Show when={detail().column !== "Ready" && detail().repo}>
@@ -1346,16 +1611,12 @@ function CardPreview(props: {
                 </Show>
               </div>
             }>
-              <CardEditor
-                label="Save changes"
-                title={detail().title}
-                body={detail().body}
-                busy={props.busy}
-                cancel={() => setEditing(false)}
-                save={(title, body) => {
-                  void props.write("card.edit", { ...params, title, body }, () => setEditing(false));
-                }}
-              />
+              {(editing) => (
+                <CardEditor label="Save changes" draft={editing()} busy={props.busy} saveBlocked={props.saveBlocked}
+                  cancel={props.cancelEdit} save={({ title, body }) => {
+                    void props.write("card.edit", { ...params, title, body }, props.endEdit);
+                  }} />
+              )}
             </Show>
             <CardContent card={detail()} busy={props.busy} dependencyRow={props.dependencyRow}
               openDependency={props.openDependency} />
@@ -1366,33 +1627,56 @@ function CardPreview(props: {
   );
 }
 
+interface DraftFields {
+  title: string;
+  body: string;
+  repo?: string;
+}
+
+type CardDraft = ReturnType<typeof newDraft>;
+
+function newDraft(kind: "new" | "edit", initial: DraftFields) {
+  const [fields, setFields] = createSignal(initial);
+  return {
+    kind, fields,
+    requestKey: kind === "new" ? crypto.randomUUID().replaceAll("-", "") : undefined,
+    change: (key: keyof DraftFields, value: string) => setFields((previous) => ({ ...previous, [key]: value })),
+    dirty: () => {
+      const current = fields();
+      return current.title !== initial.title || current.body !== initial.body || current.repo !== initial.repo;
+    },
+  };
+}
+
 function CardEditor(props: {
   label: string;
-  title?: string;
-  body?: string;
-  repo?: string;
+  draft: CardDraft;
   busy: boolean;
+  saveBlocked: boolean;
+  fieldsLocked?: boolean;
+  initialFocus?: boolean;
   cancel: () => void;
-  save: (title: string, body: string, repo?: string) => void;
+  save: (fields: DraftFields) => void;
 }) {
-  // Seed the form once. The inputs keep their draft while the server snapshot updates.
-  const { title, body, repo } = props;
+  const fields = () => props.draft.fields();
+  const readOnly = () => props.busy || !!props.fieldsLocked;
   let titleField!: HTMLInputElement;
-  let bodyField!: HTMLTextAreaElement;
-  let repoField: HTMLInputElement | undefined;
   onMount(() => titleField.focus());
   return (
     <form class="editor" aria-label={props.label} aria-busy={props.busy} onSubmit={(event) => {
       event.preventDefault();
-      if (!props.busy) props.save(titleField.value, bodyField.value, repoField?.value.trim() || undefined);
+      if (!props.busy && !props.saveBlocked) props.save(fields());
     }}>
-      <label>Title <input ref={titleField} value={title ?? ""} required disabled={props.busy} /></label>
-      <label>Body <textarea ref={bodyField} value={body ?? ""} rows={6} disabled={props.busy} /></label>
-      <Show when={repo !== undefined}>
-        <label>Repository (optional) <input ref={repoField} value={repo} disabled={props.busy} /></label>
+      <label>Title <input ref={titleField} value={fields().title} required readOnly={readOnly()}
+        data-dialog-initial={props.initialFocus ? "" : undefined} onInput={(event) => props.draft.change("title", event.currentTarget.value)} /></label>
+      <label>Body <textarea value={fields().body} rows={6} readOnly={readOnly()}
+        onInput={(event) => props.draft.change("body", event.currentTarget.value)} /></label>
+      <Show when={props.draft.kind === "new"}>
+        <label>Repository (optional) <input value={fields().repo} readOnly={readOnly()}
+          onInput={(event) => props.draft.change("repo", event.currentTarget.value)} /></label>
       </Show>
       <div class="card-actions">
-        <button type="submit" disabled={props.busy}>{props.label}</button>
+        <button type="submit" disabled={props.busy || props.saveBlocked}>{props.label}</button>
         <button type="button" disabled={props.busy} onClick={props.cancel}>Cancel</button>
       </div>
     </form>
@@ -1422,6 +1706,12 @@ function CardContent(props: {
       <p class="card-meta">
         {props.card.repo ?? "Inbox"} · <strong>{columnLabel(props.card.column)}</strong>{props.card.archived_ms != null ? " · Archived" : ""}
       </p>
+      <Show when={props.card.item || props.card.migrated_from}>
+        <dl class="run-facts">
+          <Show when={props.card.item}>{(item) => <><dt>Item</dt><dd>{item()}</dd></>}</Show>
+          <Show when={props.card.migrated_from}>{(old) => <><dt>Imported from</dt><dd>{old()}</dd></>}</Show>
+        </dl>
+      </Show>
       <CardLabels labels={props.card.labels} />
       <div class="card-blockers" classList={{ "has-blockers": props.card.blocked_by.length > 0 }}>
         <h3>Blocked by</h3>
@@ -1476,6 +1766,19 @@ function CardContent(props: {
         <For each={props.card.daemon_comments}>{(entry) => (
           <div class="comment"><p class="card-text">{entry.body}</p></div>
         )}</For>
+      </Show>
+      <Show when={props.card.history.length > 0}>
+        <h3>History</h3>
+        <ol class="card-history">
+          <For each={props.card.history}>{(entry) => (
+            <li>
+              <strong>{entry.kind.replaceAll("_", " ")}</strong> · {entry.actor} · <UtcTime ms={entry.at_ms} precise />
+              <Show when={entry.detail_json && entry.detail_json !== "{}"}>
+                <p class="card-text">{entry.detail_json}</p>
+              </Show>
+            </li>
+          )}</For>
+        </ol>
       </Show>
     </>
   );

@@ -31,6 +31,10 @@ let unmount: () => void;
 let token: string;
 let resizeBoard: (wide: boolean) => void;
 
+// jsdom reflects the open attribute but leaves the native modal methods unimplemented.
+HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+HTMLDialogElement.prototype.close = function () { this.open = false; };
+
 beforeEach(() => {
   calls = [];
   sessions = [];
@@ -99,7 +103,8 @@ function find<Element extends HTMLElement>(selector: string): Element {
 
 function button(label: string): HTMLButtonElement {
   const element = Array.from(host.querySelectorAll("button"))
-    .find((candidate) => (candidate.getAttribute("aria-label")
+    .find((candidate) => !(candidate.closest("dialog") && candidate.closest("[hidden]"))
+      && (candidate.getAttribute("aria-label")
       ?? candidate.querySelector(".card-heading")?.textContent?.trim()
       ?? candidate.textContent?.trim()) === label);
   expect(element, label).toBeDefined();
@@ -119,13 +124,41 @@ function call<Name extends Method>(index: number, method: Name, params: BoardRpc
   return request;
 }
 
+function newCardCall(index: number, params: Omit<BoardRpc["card.new"]["params"], "request_key">) {
+  const request = calls[index];
+  if (request?.body.method !== "card.new") throw new Error(`Expected card.new at request ${index}`);
+  const key = request.body.params.request_key;
+  expect(key).toMatch(/^[0-9a-f]{32}$/);
+  return { ...call(index, "card.new", { ...params, request_key: key }), key };
+}
+
 function settle() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function editFields(title: string, body: string) {
-  find<HTMLInputElement>(".editor input").value = title;
-  find<HTMLTextAreaElement>(".editor textarea").value = body;
+  input(".editor input", title);
+  input(".editor textarea", body);
+}
+
+function input(selector: string, value: string) {
+  const field = find<HTMLInputElement | HTMLTextAreaElement>(selector);
+  field.value = value;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  return field;
+}
+
+function dialog() {
+  return find<HTMLDialogElement>("dialog[open]");
+}
+
+function press(key: string, shiftKey = false) {
+  document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+}
+
+function tapBackdrop() {
+  dialog().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  dialog().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
 }
 
 function submitEditor() {
@@ -133,7 +166,78 @@ function submitEditor() {
   form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
 }
 
-test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () => {
+test("focuses and contains the keyboard in a clean creation dialog", async () => {
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  await settle();
+  const trigger = button("New card");
+  const open = () => { trigger.focus(); trigger.click(); };
+  open();
+  expect(dialog().getAttribute("aria-labelledby")).toBe("card-dialog-heading");
+  expect(find("#card-dialog-heading").textContent).toBe("New card");
+  const title = find<HTMLInputElement>(".editor input");
+  expect(document.activeElement).toBe(title);
+  expect(title.labels?.[0]?.textContent).toContain("Title");
+  button("Close").focus();
+  press("Tab", true);
+  expect(document.activeElement).toBe(button("Cancel"));
+  press("Tab");
+  expect(document.activeElement).toBe(button("Close"));
+  press("Escape");
+  await settle();
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+
+  open();
+  find(".dialog-content").click();
+  expect(dialog().open).toBe(true);
+  tapBackdrop();
+  await settle();
+  expect(document.activeElement).toBe(trigger);
+
+  open();
+  expect(dialog().dispatchEvent(new Event("cancel", { cancelable: true }))).toBe(false);
+  await settle();
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+test("asks before discarding a dirty dialog and keeps the draft and focus", async () => {
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  await settle();
+  window.history.replaceState(null, "", "#board");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  button("New card").click();
+  editFields("Synthetic draft", "Keep these details");
+  const repo = input(".editor input:not([required])", "sample");
+  repo.focus();
+  const board = find<HTMLAnchorElement>('nav a[href="#board"]');
+  const blurAndTapBackdrop = () => { repo.blur(); tapBackdrop(); };
+  for (const dismiss of [blurAndTapBackdrop, () => press("Escape"), () => button("Close").click(), () => board.click()]) {
+    dismiss();
+    expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading");
+    expect(find("#discard-heading").textContent).toBe("Discard unsaved changes?");
+    expect(document.activeElement).toBe(button("Keep editing"));
+    button("Keep editing").click();
+    expect(document.activeElement).toBe(repo);
+    expect(find<HTMLInputElement>(".editor input").value).toBe("Synthetic draft");
+    expect(find<HTMLTextAreaElement>(".editor textarea").value).toBe("Keep these details");
+    expect(repo.value).toBe("sample");
+  }
+
+  const usage = find<HTMLAnchorElement>('nav a[href="#usage"]');
+  usage.click();
+  expect(location.hash).toBe("#board");
+  button("Discard changes").click();
+  await settle();
+  expect(location.hash).toBe("#usage");
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(find("h1"));
+  expect(sessions).toHaveLength(0);
+});
+
+test("creates and edits a card then refreshes the board and dialog", async () => {
   connect("alpha");
   call(0, "card.list", { identity: "alpha" }).respond([]);
   await settle();
@@ -141,7 +245,7 @@ test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () =
 
   button("New card").click();
   editFields("Synthetic draft", "Plan the checks");
-  find<HTMLInputElement>(".editor input:last-of-type:not([required])").value = "sample";
+  input(".editor input:not([required])", "sample");
   button("Create in Backlog").click();
   expect(button("Create in Backlog").disabled).toBe(true);
   expect(button("Refresh board").disabled).toBe(true);
@@ -156,7 +260,7 @@ test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () =
   sessions[0].respond();
   await settle();
 
-  const creation = call(1, "card.new", {
+  const creation = newCardCall(1, {
     identity: "alpha", repo: "sample", title: "Synthetic draft", body: "Plan the checks",
   });
   expect(creation.url).toBe("/rpc");
@@ -168,6 +272,8 @@ test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () =
   expect(calls).toHaveLength(2);
   creation.respond({ card: 12, warnings: [] });
   await settle();
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(button("New card"));
   const original = row(12, "Synthetic draft", "Backlog", 1, "sample");
   call(2, "card.list", { identity: "alpha" }).respond([original]);
   await settle();
@@ -194,6 +300,8 @@ test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () =
   expect(columnCards("Backlog")).toEqual(["#12 Edited draft"]);
   expect(find(".preview .card-text").textContent).toBe("Run the checks");
   expect(host.querySelector(".editor")).toBeNull();
+  press("Escape");
+  expect(host.querySelector("dialog")).toBeNull();
 });
 
 test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", async () => {
@@ -235,7 +343,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   call(4, "card.list", { identity: "alpha" }).respond([ready]);
   call(5, "card.show", { identity: "alpha", card: 12 }).respond(detail(ready, "Contract"));
   await settle();
-  expect(find("[role=status]").textContent).toContain("warning Review the reference");
+  expect(find(".write-feedback[role=status]").textContent).toContain("warning Review the reference");
   expect(columnCards("Ready")).toEqual(["#12 Draft card"]);
 
   button("Move to Backlog").click();
@@ -248,7 +356,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   expect(columnCards("Backlog")).toEqual(["#12 Draft card"]);
 });
 
-test("a_lost_write_response_never_replays_the_write", async () => {
+test("reuses the same creation key after a lost response only on explicit retry", async () => {
   vi.useFakeTimers();
   connect("alpha");
   call(0, "card.list", { identity: "alpha" }).respond([]);
@@ -258,18 +366,27 @@ test("a_lost_write_response_never_replays_the_write", async () => {
   button("Create in Backlog").click();
   sessions[0].respond();
   await vi.advanceTimersByTimeAsync(0);
-  call(1, "card.new", { identity: "alpha", title: "Possibly saved", body: "Synthetic body" }).lose();
+  const params = { identity: "alpha", title: "Possibly saved", body: "Synthetic body" };
+  const original = newCardCall(1, params);
+  original.lose();
   await vi.advanceTimersByTimeAsync(0);
   expect(find("[role=alert]").textContent).toContain("The write outcome is unknown.");
-  expect(find<HTMLInputElement>(".editor input").value).toBe("Possibly saved");
+  const title = find<HTMLInputElement>(".editor input");
+  expect(title.value).toBe("Possibly saved");
+  expect(title.readOnly).toBe(true);
   expect(calls).toHaveLength(2);
-  button("Refresh board").click();
+  await vi.advanceTimersByTimeAsync(30_000);
   call(2, "card.list", { identity: "alpha" })
     .respond([row(13, "Possibly saved", "Backlog", 1)]);
   await vi.advanceTimersByTimeAsync(0);
   expect(columnCards("Backlog")).toEqual(["#13 Possibly saved"]);
-  await vi.advanceTimersByTimeAsync(30_000);
   expect(calls.filter(({ body }) => body.method === "card.new")).toHaveLength(1);
+  button("Create in Backlog").click();
+  const retry = newCardCall(3, params);
+  expect(retry.key).toBe(original.key);
+  retry.respond({ card: 13, warnings: [] });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.querySelector("dialog")).toBeNull();
   expect(sessions).toHaveLength(1);
 });
 
@@ -282,21 +399,77 @@ test("an_expired_browser_session_requires_another_user_submission", async () => 
   button("Create in Backlog").click();
   sessions[0].respond();
   await settle();
-  call(1, "card.new", { identity: "alpha", title: "Synthetic draft", body: "" }).fail(401);
+  const params = { identity: "alpha", title: "Synthetic draft", body: "" };
+  const expired = newCardCall(1, params);
+  expired.fail(401);
   await settle();
   expect(find("[role=alert]").textContent).toContain("The browser session expired.");
+  expect(find<HTMLInputElement>(".editor input").value).toBe("Synthetic draft");
   expect(calls).toHaveLength(2);
   expect(sessions).toHaveLength(1);
   button("Create in Backlog").click();
   expect(sessions).toHaveLength(2);
   sessions[1].respond();
   await settle();
-  call(2, "card.new", { identity: "alpha", title: "Synthetic draft", body: "" })
-    .respond({ card: 12, warnings: [] });
+  const refused = newCardCall(2, params);
+  expect(refused.key).toBe(expired.key);
+  refused.refuse(-32602, []);
   await settle();
-  call(3, "card.list", { identity: "alpha" }).respond([row(12, "Synthetic draft", "Backlog", 1)]);
+  expect(find<HTMLInputElement>(".editor input").value).toBe(params.title);
+  input(".editor textarea", "Corrected draft");
+  button("Create in Backlog").click();
+  const accepted = newCardCall(3, { ...params, body: "Corrected draft" });
+  expect(accepted.key).toBe(expired.key);
+  accepted.respond({ card: 12, warnings: [] });
+  await settle();
+  call(4, "card.list", { identity: "alpha" }).respond([row(12, "Synthetic draft", "Backlog", 1)]);
   await settle();
   expect(columnCards("Backlog")).toEqual(["#12 Synthetic draft"]);
+});
+
+test("preserves an edit through validation, an in-flight save and a refused write", async () => {
+  const original = row(12, "Original title", "Backlog", 1);
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  await settle();
+  button("#12 Original title").click();
+  call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Original body"));
+  await settle();
+  button("Edit card").click();
+  editFields("", "Unsaved body");
+  const title = find<HTMLInputElement>(".editor input");
+  const body = find<HTMLTextAreaElement>(".editor textarea");
+  expect(document.activeElement).toBe(title);
+  button("Save changes").click();
+  expect(title.validity.valueMissing).toBe(true);
+  expect(sessions).toHaveLength(0);
+  expect(body.value).toBe("Unsaved body");
+
+  input(".editor input", "Edited title");
+  body.focus();
+  button("Save changes").click();
+  expect(body.readOnly).toBe(true);
+  press("Escape");
+  tapBackdrop();
+  expect(host.querySelector("#discard-heading")).toBeNull();
+  expect(document.activeElement).toBe(body);
+  sessions[0].respond();
+  await settle();
+  const update = { identity: "alpha", card: 12, title: "Edited title", body: "Unsaved body" };
+  call(2, "card.edit", update).refuse(-32602, []);
+  await settle();
+  expect(find("dialog [role=alert]").textContent).toContain("refused the board change");
+  expect(title.value).toBe("Edited title");
+  expect(body.value).toBe("Unsaved body");
+  expect(body.readOnly).toBe(false);
+  button("Save changes").click();
+  call(3, "card.edit", update).respond({ card: 12, edit_pending: false });
+  await settle();
+  expect(sessions).toHaveLength(1);
+  expect(document.activeElement).toBe(button("Edit card"));
+  expect(host.querySelector(".editor, .write-feedback")).toBeNull();
+  tapBackdrop();
+  expect(host.querySelector("dialog")).toBeNull();
 });
 
 test("renders_the_six_kanban_columns", async () => {
@@ -570,11 +743,12 @@ test("restores focus when the responsive detail closes", async () => {
   const trigger = button("#12 Synthetic card");
   trigger.focus();
   trigger.click();
-  expect(document.activeElement).toBe(find("#preview-heading"));
-  expect(trigger.closest("[hidden]")).not.toBeNull();
-  const close = button("Back to board");
+  expect(document.activeElement).toBe(find("#card-dialog-heading"));
+  expect(dialog().getAttribute("aria-modal")).toBe("true");
+  const close = button("Close");
   close.focus();
   close.click();
+  await settle();
   expect(host.querySelector(".preview")).toBeNull();
   expect(status.value).toBe("Verify");
   expect(trigger.closest("[hidden]")).toBeNull();
@@ -591,9 +765,10 @@ test("restores focus when the responsive detail closes", async () => {
   await settle();
   expect(trigger.isConnected).toBe(false);
   resizeBoard(false);
-  const back = button("Back to board");
+  const back = button("Close");
   back.focus();
   back.click();
+  await settle();
   expect(status.value).toBe("Verify");
   expect(status.closest("[hidden]")).toBeNull();
   expect(document.activeElement).toBe(status);
@@ -678,7 +853,6 @@ test("opens a dependency outside the current filter", async () => {
   resizeBoard(false);
   const blocked = row(12, "Blocked outline", "Verify", 1, "sample");
   const dependency = row(123, "Prepare notes", "Ready", 1, "other");
-  const url = location.href;
   connect("alpha");
   call(0, "card.list", { identity: "alpha" }).respond([dependency, blocked]);
   await settle();
@@ -702,25 +876,43 @@ test("opens a dependency outside the current filter", async () => {
   await settle();
 
   const dependencyButton = button("#123 Prepare notes · Ready");
+  button("Edit card").click();
+  const body = input(".editor textarea", "Still editing the blocked card");
+  body.focus();
+  dependencyButton.click();
+  expect(location.hash).toBe("#card-12");
+  expect(calls).toHaveLength(3);
+  button("Keep editing").click();
+  expect(document.activeElement).toBe(body);
+  expect(body.value).toBe("Still editing the blocked card");
   dependencyButton.focus();
   dependencyButton.click();
-  expect(document.activeElement).toBe(find("#preview-heading"));
-  expect(find("#preview-heading").textContent?.trim()).toBe("#123");
+  button("Discard changes").click();
+  expect(document.activeElement).toBe(find("#card-dialog-heading"));
+  expect(find("#card-dialog-heading").textContent?.trim()).toBe("#123");
+  expect(location.hash).toBe("#card-123");
   call(3, "card.show", { identity: "alpha", card: 123 }).respond(detail(dependency, "A prerequisite."));
   await settle();
   expect(find(".preview:not([hidden]) .card-meta").textContent).toBe("other · Ready");
 
+  button("Edit card").click();
+  input(".editor input", "Unsaved dependency title");
   button("Back to previous card").click();
-  expect(find("#preview-heading").textContent).toContain("#12 Blocked outline");
+  expect(location.hash).toBe("#card-123");
+  button("Discard changes").click();
+  await settle();
+  expect(find("#card-dialog-heading").textContent).toContain("#12 Blocked outline");
+  expect(location.hash).toBe("#card-12");
   expect(document.activeElement).toBe(dependencyButton);
-  button("Back to board").click();
+  button("Close").click();
+  await settle();
   expect(document.activeElement).toBe(cardButton);
   expect(repo.value).toBe("sample");
   expect(status.value).toBe("Verify");
   expect(search.value).toBe("blocked");
   expect(host.querySelectorAll(".column:not([hidden]) .card")).toHaveLength(1);
   expect(calls.filter(({ body }) => body.method === "card.list")).toHaveLength(2);
-  expect(location.href).toBe(url);
+  expect(location.hash).toBe("#board");
 });
 
 test("opens unlisted dependencies and reports missing and archived cards", async () => {
@@ -742,6 +934,7 @@ test("opens unlisted dependencies and reports missing and archived cards", async
   expect(find(".preview:not([hidden]) [role=alert]").textContent).toBe("The requested card could not be found.");
   expect(button("Retry").closest("[hidden]")).toBeNull();
   button("Back to previous card").click();
+  await settle();
   expect(document.activeElement).toBe(missing);
 
   button("#21 · Status unavailable").click();
@@ -766,7 +959,7 @@ test("preserves unsaved editor text through background reads and viewport change
   body.focus();
 
   resizeBoard(false);
-  expect(button("Back to board")).toBeDefined();
+  expect(button("Close")).toBeDefined();
   await vi.advanceTimersByTimeAsync(30_000);
   const refreshed = { ...original, title: "Changed on the server" };
   call(2, "card.list", { identity: "alpha" }).respond([refreshed]);
@@ -826,8 +1019,9 @@ test("filters_and_opens_cards_without_showing_late_previews", async () => {
   expect(preview.textContent).toContain("Review examples");
   expect(find<HTMLAnchorElement>(".preview a:not(.card-link)").href).toBe(issue);
   expect(preview.textContent).not.toContain("An obsolete preview");
-  expect(document.activeElement).toBe(find("#preview-heading"));
-  button("Close detail").click();
+  expect(document.activeElement).toBe(find("#card-dialog-heading"));
+  button("Close").click();
+  await settle();
   expect(document.activeElement).toBe(button("#52 Review outline"));
 });
 
@@ -888,25 +1082,54 @@ test("prefills_personal_and_focuses_the_token_on_first_connect", () => {
   call(0, "card.list", { identity: "personal" });
 });
 
-test("opens_a_card_link_after_connecting_and_clears_it_when_closed", async () => {
+test("opens a direct card link and keeps its hash when declining navigation", async () => {
   window.history.replaceState(null, "", "#card-82");
   window.dispatchEvent(new HashChangeEvent("hashchange"));
   expect(calls).toHaveLength(0);
   const linked = row(82, "A linked card", "Done", 1);
   connect("alpha");
   call(0, "card.list", { identity: "alpha" }).respond([]);
+  expect(dialog().getAttribute("aria-labelledby")).toBe("card-dialog-heading");
   call(1, "card.show", { identity: "alpha", card: 82 }).respond({
     ...detail(linked, "A card body."),
+    item: "sample#82", migrated_from: "sample#41",
     run: { attempt: 2, last_verdict: { attempt: 1, result: "fail" }, needs_you_reason: "config_changed" },
+    history: [{ id: 1, actor: "user", kind: "moved", at_ms: 1, detail_json: '{"to":"Done"}' }],
   });
   await settle();
   expect(find(".preview h2").textContent).toBe("#82 A linked card");
   expect(find<HTMLAnchorElement>(".preview a").getAttribute("href")).toBe("#card-82");
   expect(find(".run-facts").textContent).toContain("fail (attempt 1)");
   expect(find(".run-facts").textContent).toContain("config changed");
-  button("Close detail").click();
+  expect(dialog().textContent).toContain("sample#41");
+  expect(find(".card-history").textContent).toContain('{"to":"Done"}');
+
+  button("Edit card").click();
+  const body = input(".editor textarea", "Unsaved body");
+  body.focus();
+  window.history.pushState(null, "", "#card-91");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.hash).toBe("#card-82");
+  expect(calls).toHaveLength(2);
+  button("Keep editing").click();
+  expect(document.activeElement).toBe(body);
+  expect(body.value).toBe("Unsaved body");
+
+  window.history.back();
+  await vi.waitFor(() => expect(find("#discard-heading")).toBeDefined());
+  expect(location.hash).toBe("#card-82");
+  button("Discard changes").click();
+  expect(location.hash).toBe("#card-91");
+  const next = row(91, "Another linked card", "Done", 1);
+  call(2, "card.show", { identity: "alpha", card: 91 }).respond(detail(next, "A second body"));
+  await settle();
+  expect(find("#card-dialog-heading").textContent).toBe("#91 Another linked card");
+  expect(host.querySelector(".editor")).toBeNull();
+  button("Close").click();
+  await settle();
   expect(host.querySelector(".preview")).toBeNull();
   expect(location.hash).toBe("#board");
+  expect(document.activeElement).toBe(find("#column-backlog"));
 });
 
 test("cleanup_summary_excludes_protected_sizes_and_reports_unknown_sizes", async () => {
@@ -975,7 +1198,7 @@ test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async
     expect(String(request.init.body)).not.toContain(bearer);
     expect(host.innerHTML).not.toContain(bearer);
   }
-  expect(location.href).toBe(initialUrl);
+  expect(location.href).toBe(new URL("#card-2", initialUrl).href);
   expect(sessionStorage.length).toBe(0);
   expect(document.cookie).toBe("");
 });
@@ -1043,7 +1266,7 @@ test("refreshes_only_while_visible_and_keeps_the_selected_card", async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(find(".preview").textContent).toContain("Preview two");
   expect(button("#28 Review fixtures").getAttribute("aria-pressed")).toBe("true");
-  expect(document.activeElement).toBe(find("#preview-heading"));
+  expect(document.activeElement).toBe(find("#card-dialog-heading"));
 
   pendingDetail.respond(detail(task, "Obsolete background response"));
   await vi.advanceTimersByTimeAsync(0);
@@ -1207,7 +1430,7 @@ test("cancels scheduled retries when hidden or when a query is removed", async (
   call(5, "card.show", { identity: "alpha", card: 16 }).fail(503);
   await vi.advanceTimersByTimeAsync(0);
 
-  button("Close detail").click();
+  button("Close").click();
   const filter = find<HTMLSelectElement>("select");
   filter.value = "sample";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
@@ -1238,6 +1461,27 @@ test("ends the connection and cancels other retries when a current read is unaut
   expect(host.querySelector(".columns, .preview, time")).toBeNull();
   await vi.advanceTimersByTimeAsync(120_000);
   expect(calls).toHaveLength(3);
+});
+
+test("keeps an open draft available when a background read rejects the connection", async () => {
+  vi.useFakeTimers();
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([]);
+  await vi.advanceTimersByTimeAsync(0);
+  button("New card").click();
+  editFields("Synthetic draft", "Unsaved text");
+  await vi.advanceTimersByTimeAsync(30_000);
+  call(1, "card.list", { identity: "alpha" }).fail(401);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find("dialog [role=alert]").textContent).toContain("token was rejected");
+  expect(find<HTMLTextAreaElement>(".editor textarea").value).toBe("Unsaved text");
+  expect(button("Create in Backlog").disabled).toBe(true);
+  expect(localStorage.length).toBe(0);
+
+  button("Close").click();
+  button("Discard changes").click();
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(document.activeElement).toBe(find("input[type=password]"));
 });
 
 const USAGE_NOW = Date.UTC(2026, 0, 10, 12, 0, 0);

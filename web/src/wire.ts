@@ -128,6 +128,7 @@ export interface BoardRpc {
       repo?: string | null;
       title: string;
       body: string;
+      request_key?: string;
     };
     result: CardPlacement;
   };

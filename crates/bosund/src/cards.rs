@@ -29,13 +29,7 @@ use crate::state::{Served, State};
 #[allow(clippy::too_many_lines, reason = "one arm per card method")]
 pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Value, ErrorObject> {
     match name {
-        method::CardNew::NAME => {
-            call::<method::CardNew, _, _>(p, |p| async move {
-                state.control.authorize(&p.operator)?;
-                create(state, state.identity(&p.identity)?, p).await
-            })
-            .await
-        }
+        method::CardNew::NAME => call::<method::CardNew, _, _>(p, |p| create(state, p, None)).await,
         method::CardEdit::NAME => {
             call::<method::CardEdit, _, _>(p, |p| async move {
                 state.control.authorize(&p.operator)?;
@@ -230,11 +224,24 @@ async fn change(served: &Served, card: u64, batch: Vec<Write>) -> Result<CardCha
     Ok(CardChanged { card })
 }
 
-async fn create(
+/// Browser retries can reuse a namespaced card key. The store serializes concurrent creates.
+pub(crate) async fn create(
     state: &State,
-    served: &Served,
     p: CardNewParams,
+    request_key: Option<String>,
 ) -> Result<CardPlacement, ErrorObject> {
+    state.control.authorize(&p.operator)?;
+    let served = state.identity(&p.identity)?;
+    if let Some(key) = &request_key
+        && let Some(row) = served
+            .store
+            .reader()
+            .card_by_key(key)
+            .await
+            .map_err(failed)?
+    {
+        return Ok(placement(row.id, &row.repo, Vec::new()));
+    }
     let column = Column::from_name(&p.column)
         .filter(|c| matches!(c, Column::Backlog | Column::Ready))
         .ok_or_else(|| ErrorObject::new(code::INVALID_PARAMS, "choose Backlog or Ready"))?;
@@ -262,12 +269,17 @@ async fn create(
     } else {
         Vec::new()
     };
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(failed)?;
-    let mut key = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(key, "{byte:02x}");
-    }
+    let key = if let Some(key) = request_key {
+        key
+    } else {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(failed)?;
+        let mut key = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            let _ = write!(key, "{byte:02x}");
+        }
+        key
+    };
     batch.push(Write::CardCreated(NewCard {
         key: key.clone(),
         id: None,
@@ -301,7 +313,7 @@ async fn create(
         .await
         .map_err(failed)?
         .ok_or_else(|| failed("the created card could not be read"))?;
-    Ok(placement(row.id, &repo, warnings))
+    Ok(placement(row.id, &row.repo, warnings))
 }
 
 async fn edit(

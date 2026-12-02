@@ -22,7 +22,8 @@ function rejectedToken() {
 }
 
 export class WriteFailure extends Error {
-  constructor(message: string, readonly findings: LintFinding[] = [], readonly sessionExpired = false) {
+  constructor(message: string, readonly findings: LintFinding[] = [], readonly sessionExpired = false,
+    readonly outcomeUnknown = false) {
     super(message);
   }
 }
@@ -132,7 +133,9 @@ export async function boardWrite<Method extends WriteMethod>(
 ): Promise<BoardRpc[Method]["result"]> {
   const unknown = new WriteFailure(method === "card.rank"
     ? "The write outcome is unknown. Check the refreshed order before trying again."
-    : WRITE_UNKNOWN);
+    : method === "card.new"
+      ? "The write outcome is unknown. Submit this draft again to finish creating the card."
+      : WRITE_UNKNOWN, [], false, true);
   const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw unknown; });
   if (response.status === 401) {
     if (response.headers.has("WWW-Authenticate")) {
@@ -146,6 +149,7 @@ export async function boardWrite<Method extends WriteMethod>(
   if (reply?.jsonrpc !== "2.0" || reply.id !== id) throw unknown;
   if (reply.error) {
     const data = reply.error.data;
+    if (method === "card.new" && (reply.error.code === -32002 || reply.error.code === -32603)) throw unknown;
     if (method === "card.rank" && reply.error.code === -32007) {
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }
@@ -159,6 +163,8 @@ export async function boardWrite<Method extends WriteMethod>(
     }
     throw new WriteFailure("The daemon refused the board change.");
   }
-  if (reply.result == null) throw unknown;
+  if (reply.result == null || typeof reply.result !== "object") throw unknown;
+  if (method === "card.new" && (!("card" in reply.result) || !Number.isSafeInteger(reply.result.card)
+    || reply.result.card < 1 || !("warnings" in reply.result) || !Array.isArray(reply.result.warnings))) throw unknown;
   return reply.result;
 }

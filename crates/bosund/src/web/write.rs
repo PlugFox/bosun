@@ -111,6 +111,7 @@ struct New {
     repo: Option<String>,
     title: String,
     body: String,
+    request_key: Option<String>,
     #[serde(rename = "column")]
     _column: Option<String>,
 }
@@ -169,9 +170,26 @@ impl Write {
         let (method, params) = match self {
             Self::New => {
                 let p: New = parse(params)?;
-                (
-                    method::CardNew::NAME,
-                    api::result(&CardNewParams {
+                let request_key = match p.request_key {
+                    Some(key)
+                        if key.len() == 32
+                            && key.bytes().all(|byte| {
+                                byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+                            }) =>
+                    {
+                        Some(format!("web:{key}"))
+                    }
+                    Some(_) => {
+                        return Err(ErrorObject::new(
+                            code::INVALID_PARAMS,
+                            "invalid create request key",
+                        ));
+                    }
+                    None => None,
+                };
+                let result = crate::cards::create(
+                    state,
+                    CardNewParams {
                         identity: p.identity,
                         repo: p.repo,
                         title: p.title,
@@ -181,8 +199,11 @@ impl Write {
                         labels: Vec::new(),
                         issue: None,
                         role: CardLinkRole::default(),
-                    })?,
+                    },
+                    request_key,
                 )
+                .await?;
+                return api::result(&result);
             }
             Self::Edit => {
                 let p: Edit = parse(params)?;

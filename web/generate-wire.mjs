@@ -49,6 +49,9 @@ const properties = Object.fromEntries(
         additionalProperties: false,
         properties: Object.fromEntries(fields.map((field) => [field, definition.properties[field]])),
       };
+      if (name === "card.new") {
+        browserParams.properties.request_key = { type: "string" };
+      }
       if (name === "card.move") {
         browserParams.properties.column = { enum: ["Backlog", "Ready"] };
       }

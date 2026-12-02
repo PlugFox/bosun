@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_dialog_discards_dirty"
+breaks = "A dirty card dialog leaves without confirming that its changes may be discarded"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "dirty_dialog_waits_for_discard"]
+
+[[mutant]]
+name = "mutant_run_dialog_loses_card_hash"
+breaks = "A direct card hash is treated as a plain board route"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "direct_card_links_open_the_dialog"]

@@ -60,6 +60,28 @@ async fn web_http_write_requires_cookie_and_bearer() {
 }
 
 #[tokio::test]
+async fn browser_create_retries_return_the_same_card() {
+    with_server(World::with_queue("", true).await, async |addr, token| {
+        let cookie = sign_in(addr, token).await;
+        let headers = format!("{}Cookie: {cookie}\r\n", browser_headers(addr, token));
+        let request = json!({
+            "identity": "a", "title": "Synthetic draft", "body": "",
+            "request_key": "0123456789abcdef0123456789abcdef",
+        });
+        let (first, retry) = tokio::join!(
+            browser_rpc(addr, &headers, "card.new", request.clone()),
+            browser_rpc(addr, &headers, "card.new", request),
+        );
+        let card = first["result"]["card"].as_u64().unwrap();
+        assert_eq!(retry["result"]["card"], card);
+        let rows = rank_board(addr, &headers, "a").await;
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["card"], card);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn web_http_write_requires_same_origin() {
     with_server(World::with_queue("", true).await, async |addr, token| {
         let cookie = sign_in(addr, token).await;

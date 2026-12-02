@@ -99,7 +99,9 @@ function find<Element extends HTMLElement>(selector: string): Element {
 
 function button(label: string): HTMLButtonElement {
   const element = Array.from(host.querySelectorAll("button"))
-    .find((candidate) => candidate.textContent?.trim() === label);
+    .find((candidate) => (candidate.getAttribute("aria-label")
+      ?? candidate.querySelector(".card-heading")?.textContent?.trim()
+      ?? candidate.textContent?.trim()) === label);
   expect(element, label).toBeDefined();
   return element!;
 }
@@ -142,6 +144,7 @@ test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () =
   find<HTMLInputElement>(".editor input:last-of-type:not([required])").value = "sample";
   button("Create in Backlog").click();
   expect(button("Create in Backlog").disabled).toBe(true);
+  expect(button("Refresh board").disabled).toBe(true);
   submitEditor();
   expect(sessions).toHaveLength(1);
   expect(calls).toHaveLength(1);
@@ -168,7 +171,7 @@ test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () =
   const original = row(12, "Synthetic draft", "Backlog", 1, "sample");
   call(2, "card.list", { identity: "alpha" }).respond([original]);
   await settle();
-  find<HTMLButtonElement>("#column-backlog + ul button").click();
+  button("#12 Synthetic draft").click();
   call(3, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Plan the checks"));
   await settle();
 
@@ -188,7 +191,7 @@ test("creates_and_edits_a_card_then_refreshes_the_board_and_preview", async () =
   call(5, "card.list", { identity: "alpha" }).respond([edited]);
   call(6, "card.show", { identity: "alpha", card: 12 }).respond(detail(edited, "Run the checks"));
   await settle();
-  expect(find("#column-backlog + ul").textContent).toContain("Edited draft");
+  expect(columnCards("Backlog")).toEqual(["#12 Edited draft"]);
   expect(find(".preview .card-text").textContent).toBe("Run the checks");
   expect(host.querySelector(".editor")).toBeNull();
 });
@@ -218,8 +221,8 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   await settle();
   expect(find("[role=alert]").textContent).toContain("error Missing contract <example>");
   expect(host.querySelector("example")).toBeNull();
-  expect(find("#column-backlog + ul").textContent).toContain("Draft card");
-  expect(find("#column-ready + ul").textContent).toBe("");
+  expect(columnCards("Backlog")).toEqual(["#12 Draft card"]);
+  expect(columnCards("Ready")).toEqual([]);
   expect(calls).toHaveLength(3);
 
   button("Move to Ready").click();
@@ -233,7 +236,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   call(5, "card.show", { identity: "alpha", card: 12 }).respond(detail(ready, "Contract"));
   await settle();
   expect(find("[role=status]").textContent).toContain("warning Review the reference");
-  expect(find("#column-ready + ul").textContent).toContain("Draft card");
+  expect(columnCards("Ready")).toEqual(["#12 Draft card"]);
 
   button("Move to Backlog").click();
   call(6, "card.move", { identity: "alpha", card: 12, column: "Backlog" })
@@ -242,7 +245,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   call(7, "card.list", { identity: "alpha" }).respond([original]);
   call(8, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Contract"));
   await settle();
-  expect(find("#column-backlog + ul").textContent).toContain("Draft card");
+  expect(columnCards("Backlog")).toEqual(["#12 Draft card"]);
 });
 
 test("a_lost_write_response_never_replays_the_write", async () => {
@@ -264,7 +267,7 @@ test("a_lost_write_response_never_replays_the_write", async () => {
   call(2, "card.list", { identity: "alpha" })
     .respond([row(13, "Possibly saved", "Backlog", 1)]);
   await vi.advanceTimersByTimeAsync(0);
-  expect(find("#column-backlog + ul").textContent).toContain("Possibly saved");
+  expect(columnCards("Backlog")).toEqual(["#13 Possibly saved"]);
   await vi.advanceTimersByTimeAsync(30_000);
   expect(calls.filter(({ body }) => body.method === "card.new")).toHaveLength(1);
   expect(sessions).toHaveLength(1);
@@ -293,7 +296,7 @@ test("an_expired_browser_session_requires_another_user_submission", async () => 
   await settle();
   call(3, "card.list", { identity: "alpha" }).respond([row(12, "Synthetic draft", "Backlog", 1)]);
   await settle();
-  expect(find("#column-backlog + ul").textContent).toContain("Synthetic draft");
+  expect(columnCards("Backlog")).toEqual(["#12 Synthetic draft"]);
 });
 
 test("renders_the_six_kanban_columns", async () => {
@@ -310,17 +313,21 @@ test("renders_the_six_kanban_columns", async () => {
 
   const columns = Array.from(host.querySelectorAll(".columns section"));
   expect(columns.map((column) => column.querySelector("h2")?.textContent)).toEqual([
-    "Backlog", "Ready", "In progress", "Verify", "Done", "Needs you",
+    "Backlog", "Ready", "Attention", "Running", "Verify", "Done",
   ]);
-  expect(columns.map((column) => Array.from(column.querySelectorAll(".card"), (card) => card.textContent)))
+  expect(columns.map((column) => Array.from(column.querySelectorAll(".card-heading"), (card) => card.textContent)))
     .toEqual([
       ["#29 First in the inbox", "#4 Second in the inbox", "#12 In the same rank"],
+      [],
       [],
       ["#9 Draft checks"],
       [],
       ["#17 Already reviewed"],
-      [],
     ]);
+  expect(columns.map((column) => column.querySelector(".column-count")?.textContent)).toEqual([
+    "3", "0", "0", "1", "0", "1",
+  ]);
+  expect(columns[2].querySelector(".column-empty")?.textContent).toBe("No cards");
 });
 
 function orderButton(card: number, label: "Move up" | "Move down") {
@@ -331,7 +338,7 @@ function orderButton(card: number, label: "Move up" | "Move down") {
 }
 
 function columnCards(column: string) {
-  return Array.from(host.querySelectorAll(`[aria-labelledby="column-${column.toLowerCase()}"] .card`),
+  return Array.from(host.querySelectorAll(`[aria-labelledby="column-${column.toLowerCase()}"] .card-heading`),
     (card) => card.textContent);
 }
 
@@ -458,40 +465,96 @@ test.each(["Backlog", "Ready"] as const)("drops cards only within %s", async (co
   expect(columnCards(otherColumn)).toEqual(["#3 Separate card"]);
 });
 
-test("switches between six columns and one status list with counts", async () => {
-  const states = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
+test("shows the dashboard column order on desktop and in the status picker", async () => {
+  const states = [
+    ["Backlog", "Backlog"], ["Ready", "Ready"], ["Needs you", "Attention"],
+    ["In progress", "Running"], ["Verify", "Verify"], ["Done", "Done"],
+  ];
+  const labels = states.map(([, label]) => label);
   connect("alpha");
   call(0, "card.list", { identity: "alpha" }).respond(
-    states.map((state, index) => row(index + 1, `Sample ${state}`, state, 1)),
+    states.map(([state], index) => row(index + 1, `Sample ${state}`, state, 1)),
   );
   await settle();
 
   const visibleColumns = () => Array.from(host.querySelectorAll(".column:not([hidden]) h2"),
     (heading) => heading.textContent);
   const status = find<HTMLSelectElement>(".status-picker select");
-  expect(visibleColumns()).toEqual(states);
+  expect(visibleColumns()).toEqual(labels);
   expect(status.closest("[hidden]")).not.toBeNull();
 
   resizeBoard(false);
   expect(status.closest("[hidden]")).toBeNull();
-  expect(Array.from(status.options, (option) => option.textContent)).toEqual(states.map((state) => `${state} (1)`));
+  expect(Array.from(status.options, (option) => [option.value, option.textContent]))
+    .toEqual(states.map(([state, label]) => [state, `${label} (1)`]));
   expect(visibleColumns()).toEqual(["Backlog"]);
   expect(button("New card").closest("[hidden]")).toBeNull();
-  for (const state of states) {
+  for (const [state, label] of states) {
     status.value = state;
     status.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(visibleColumns()).toEqual([state]);
-    expect(find(".column:not([hidden]) .card").textContent).toContain(`Sample ${state}`);
+    expect(visibleColumns()).toEqual([label]);
+    expect(find(".column.selected-column h2").textContent).toBe(label);
+    expect(find(".column:not([hidden]) .card-heading").textContent).toContain(`Sample ${state}`);
   }
 
+  status.value = "Needs you";
+  status.dispatchEvent(new Event("change", { bubbles: true }));
   status.focus();
   resizeBoard(true);
   expect(document.activeElement).toBe(find("#column-needs-you"));
-  expect(visibleColumns()).toEqual(states);
+  expect(visibleColumns()).toEqual(labels);
   resizeBoard(false);
   expect(status.value).toBe("Needs you");
-  expect(visibleColumns()).toEqual(["Needs you"]);
+  expect(visibleColumns()).toEqual(["Attention"]);
   expect(calls).toHaveLength(1);
+});
+
+test("names the refresh icon and retains the active filters on refresh and retry", async () => {
+  resizeBoard(false);
+  const title = "Review a long synthetic title with details that wrap across several lines";
+  const card = { ...row(12, title, "In progress", 1, "sample"), labels: ["frontend", "ready for review"] };
+  const excluded = row(13, "Draft notes", "In progress", 2, "sample");
+  connect("alpha");
+  call(0, "card.list", { identity: "alpha" }).respond([card, excluded]);
+  await settle();
+
+  const repo = find<HTMLSelectElement>(".toolbar select");
+  repo.value = "sample";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  const params = { identity: "alpha", repo: "sample" };
+  call(1, "card.list", params).respond([card, excluded]);
+  await settle();
+
+  const search = find<HTMLInputElement>("input[type=search]");
+  search.value = "Review";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  const status = find<HTMLSelectElement>(".status-picker select");
+  status.value = "In progress";
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+  const refresh = find<HTMLButtonElement>(".icon-button");
+  expect(refresh.getAttribute("aria-label")).toBe("Refresh board");
+  expect(refresh.textContent?.trim()).toBe("");
+  expect(find(".refresh-tooltip").textContent).toBe("Refresh board");
+  refresh.focus();
+  expect(document.activeElement).toBe(refresh);
+  refresh.click();
+  call(2, "card.list", params).fail(503);
+  await settle();
+  expect(find(".read-error [role=alert]").textContent).toContain("Showing stale data.");
+  button("Retry").click();
+  call(3, "card.list", params).respond([card, excluded]);
+  await settle();
+
+  expect(repo.value).toBe("sample");
+  expect(search.value).toBe("Review");
+  expect(status.value).toBe("In progress");
+  expect(find(".column.selected-column h2").textContent).toBe("Running");
+  const visibleCards = host.querySelectorAll(".column:not([hidden]) .card");
+  expect(visibleCards).toHaveLength(1);
+  expect(visibleCards[0].querySelector(".card-heading")?.textContent).toBe(`#12 ${title}`);
+  expect(visibleCards[0].querySelector(".card-context")?.textContent).toContain("sample");
+  expect(Array.from(visibleCards[0].querySelectorAll(".card-label"), (label) => label.textContent)).toEqual(card.labels);
+  expect(host.querySelector(".read-error")).toBeNull();
 });
 
 test("restores focus when the responsive detail closes", async () => {
@@ -551,7 +614,7 @@ test("searches imported cards locally by title or exact ID in board order", asyn
     search.value = value;
     search.dispatchEvent(new Event("input", { bubbles: true }));
   };
-  const shownCards = () => Array.from(host.querySelectorAll(".column:not([hidden]) .card"),
+  const shownCards = () => Array.from(host.querySelectorAll(".column:not([hidden]) .card-heading"),
     (card) => card.textContent);
 
   connect("alpha");

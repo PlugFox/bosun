@@ -24,6 +24,26 @@ fn dependencies_open_outside_filters() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn dashboard_columns_follow_the_display_order() {
+    check(
+        "shows the dashboard column order on desktop and in the status picker",
+        "mutant_run_board_column_order",
+        bosun_mutant::mutant!("mutant_run_board_column_order"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn refresh_icon_has_an_accessible_name() {
+    check(
+        "names the refresh icon and retains the active filters on refresh and retry",
+        "mutant_run_board_refresh_name",
+        bosun_mutant::mutant!("mutant_run_board_refresh_name"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"

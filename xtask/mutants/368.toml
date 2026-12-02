@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_board_column_order"
+breaks = "Attention moves behind Done in the dashboard column order"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "dashboard_columns_follow_the_display_order"]
+
+[[mutant]]
+name = "mutant_run_board_refresh_name"
+breaks = "The refresh icon button loses its accessible name"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "refresh_icon_has_an_accessible_name"]

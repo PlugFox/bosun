@@ -6,11 +6,20 @@ import type {
   DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery, ReflectGroup, TokensByModel, TokenSums,
 } from "./wire";
 
-const COLUMNS = ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"];
+const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
+// Mutant (`mutant_run_board_column_order`): restore the old order with Attention last.
+const COLUMNS = TEST_MUTANT === "mutant_run_board_column_order"
+  ? ["Backlog", "Ready", "In progress", "Verify", "Done", "Needs you"]
+  : ["Backlog", "Ready", "Needs you", "In progress", "Verify", "Done"];
 const WIDE_BOARD = "(min-width: 72rem)";
 const WRITE_TIMEOUT_MS = 10_000;
 const CONNECTION_KEY = "bosun.dashboard.connection";
-const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
+
+function columnLabel(column: string) {
+  if (column === "Needs you") return "Attention";
+  if (column === "In progress") return "Running";
+  return column;
+}
 
 type SubmitWrite = <Method extends WriteMethod>(
   method: Method, params: BoardRpc[Method]["params"], saved?: () => void,
@@ -85,69 +94,78 @@ export function BoardApp() {
   onCleanup(() => window.removeEventListener("hashchange", updateRoute));
 
   return (
-    <main>
-      <h1>{boardActive() ? "Bosun board" : route() === "usage" ? "Bosun usage"
-        : route() === "cleanup" ? "Workspace cleanup" : "Run analysis"}</h1>
-      <Show when={connection()} keyed fallback={
-        <ConnectionForm
-          rejected={rejected()}
-          connect={(value) => batch(() => {
-            setRejected(undefined);
-            setConnection(value);
-          })}
-        />
-      }>
-        {(current) => {
-          const [visible, setVisible] = createSignal(document.visibilityState === "visible");
-          const updateVisibility = () => setVisible(document.visibilityState === "visible");
-          document.addEventListener("visibilitychange", updateVisibility);
-          onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility));
+    <>
+      <header class="dashboard-header">
+        <div class="dashboard-header-inner">
+          <span class="wordmark">Bosun</span>
+          <Show when={connection()}>
+            <nav class="dashboard-nav" aria-label="Dashboard">
+              <a href="#board" aria-current={boardActive() ? "page" : undefined}>Board</a>
+              <a href="#usage" aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
+              <a href="#run-analysis" aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
+              <a href="#cleanup" aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
+            </nav>
+          </Show>
+        </div>
+      </header>
+      <main>
+        <h1>{boardActive() ? "Board" : route() === "usage" ? "Usage"
+          : route() === "cleanup" ? "Workspace cleanup" : "Run analysis"}</h1>
+        <Show when={connection()} keyed fallback={
+          <ConnectionForm
+            rejected={rejected()}
+            connect={(value) => batch(() => {
+              setRejected(undefined);
+              setConnection(value);
+            })}
+          />
+        }>
+          {(current) => {
+            const [visible, setVisible] = createSignal(document.visibilityState === "visible");
+            const updateVisibility = () => setVisible(document.visibilityState === "visible");
+            document.addEventListener("visibilitychange", updateVisibility);
+            onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility));
 
-          let remembered = current === restored;
-          const acceptToken = () => {
-            if (!remembered) {
-              rememberConnection(current);
-              remembered = true;
-            }
-          };
-          const disconnect = () => {
-            rememberConnection();
-            setConnection(undefined);
-          };
-          const rejectToken = (message: string) => batch(() => {
-            setRejected({ identity: current.identity, message });
-            disconnect();
-          });
-          const actions = { connection: current, disconnect, acceptToken, rejectToken };
-          const [range, setRange] = createSignal<AnalyticsRange>("24h");
-          return (
-            <>
-              <nav class="dashboard-nav" aria-label="Dashboard">
-                <a href="#board" aria-current={boardActive() ? "page" : undefined}>Board</a>
-                <a href="#usage" aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
-                <a href="#run-analysis" aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
-                <a href="#cleanup" aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
-              </nav>
-              <div hidden={!boardActive()}>
-                <Board {...actions}
-                  active={boardActive} visible={() => visible() && boardActive()}
-                  linkedCard={linkedCard} clearCardLink={clearCardLink} />
-              </div>
-              <Show when={route() === "usage"}>
-                <Usage {...actions}
-                  visible={visible} range={range()} setRange={setRange} />
-              </Show>
-              <Show when={route() === "run-analysis"}>
-                <RunAnalysis {...actions} visible={visible} />
-              </Show>
-              <Show when={route() === "cleanup"}>
-                <Cleanup {...actions} visible={visible} />
-              </Show>
-            </>
-          );
-        }}
-      </Show>
-    </main>
+            let remembered = current === restored;
+            const acceptToken = () => {
+              if (!remembered) {
+                rememberConnection(current);
+                remembered = true;
+              }
+            };
+            const disconnect = () => {
+              rememberConnection();
+              setConnection(undefined);
+            };
+            const rejectToken = (message: string) => batch(() => {
+              setRejected({ identity: current.identity, message });
+              disconnect();
+            });
+            const actions = { connection: current, disconnect, acceptToken, rejectToken };
+            const [range, setRange] = createSignal<AnalyticsRange>("24h");
+            return (
+              <>
+                <div hidden={!boardActive()}>
+                  <Board {...actions}
+                    active={boardActive} visible={() => visible() && boardActive()}
+                    linkedCard={linkedCard} clearCardLink={clearCardLink} />
+                </div>
+                <Show when={route() === "usage"}>
+                  <Usage {...actions}
+                    visible={visible} range={range()} setRange={setRange} />
+                </Show>
+                <Show when={route() === "run-analysis"}>
+                  <RunAnalysis {...actions} visible={visible} />
+                </Show>
+                <Show when={route() === "cleanup"}>
+                  <Cleanup {...actions} visible={visible} />
+                </Show>
+              </>
+            );
+          }}
+        </Show>
+      </main>
+    </>
   );
 }
 
@@ -437,27 +455,43 @@ function Board(props: ConnectionActions & {
 
   return (
     <>
-      <div class="toolbar" hidden={mobileDetail()}>
-        <label>
-          Repository
-          <select ref={filter} value={repo()} disabled={busy()}
-            onChange={(event) => changeRepo(event.currentTarget.value)}>
-            <option value="">All repositories</option>
-            <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
-          </select>
-        </label>
-        <label>
-          Search cards
-          <input ref={search} type="search" placeholder="Title, C-12, or 12" value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)} />
-        </label>
-        <button type="button" disabled={busy() || creating()} onClick={() => {
-          setFeedback(undefined);
-          setCreating(true);
-        }}>New card</button>
-        <button type="button" disabled={busy()} onClick={refresh}>Refresh board</button>
-        <span class="identity">Identity <strong>{identity}</strong></span>
-        <button type="button" disabled={busy()} onClick={props.disconnect}>Change connection</button>
+      <div class="toolbar board-toolbar" hidden={mobileDetail()}>
+        <div class="board-filters">
+          <label>
+            Repository
+            <select ref={filter} value={repo()} disabled={busy()}
+              onChange={(event) => changeRepo(event.currentTarget.value)}>
+              <option value="">All repositories</option>
+              <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
+            </select>
+          </label>
+          <label>
+            Search cards
+            <input ref={search} type="search" placeholder="Title, C-12, or 12" value={query()}
+              onInput={(event) => setQuery(event.currentTarget.value)} />
+          </label>
+        </div>
+        <div class="board-actions">
+          <button class="primary-action" type="button" disabled={busy() || creating()} onClick={() => {
+            setFeedback(undefined);
+            setCreating(true);
+          }}>New card</button>
+          <span class="refresh-control">
+            {/* Mutant (`mutant_run_board_refresh_name`): drop the icon button's accessible name. */}
+            <button class="icon-button" type="button" disabled={busy()} onClick={refresh}
+              aria-label={TEST_MUTANT === "mutant_run_board_refresh_name" ? undefined : "Refresh board"}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 10a8 8 0 0 0-13.7-4.7L4 8m0-5v5h5m-5 6a8 8 0 0 0 13.7 4.7L20 16m0 5v-5h-5" />
+              </svg>
+            </button>
+            <span class="refresh-tooltip" aria-hidden="true">Refresh board</span>
+          </span>
+        </div>
+        <div class="board-account">
+          <span class="identity">Identity <strong>{identity}</strong></span>
+          <button type="button" disabled={busy()} onClick={props.disconnect}>Change connection</button>
+        </div>
       </div>
 
       <Show when={feedback()}>
@@ -491,19 +525,25 @@ function Board(props: ConnectionActions & {
 
       <div class="board-layout" classList={{ compact: compact(), "with-detail": selected() !== undefined }}>
         <div class="board-list" hidden={mobileDetail()}>
-          <ReadStatus updatedAt={list.updatedAt()} error={list.error()} retry={list.retry} />
-          <Show when={rows()} fallback={
-            <Show when={!list.error()}><p role="status">Loading board…</p></Show>
-          }>
+          <Show when={rows()}>
             <label class="status-picker" hidden={!compact()}>
               Status
               <select ref={statusControl} value={status()} onChange={(event) => setStatus(event.currentTarget.value)}>
                 <For each={columns}>{(column) => (
-                  <option value={column.name}>{column.name} ({column.ids().length})</option>
+                  <option value={column.name}>{columnLabel(column.name)} ({column.ids().length})</option>
                 )}</For>
               </select>
             </label>
-            <p class="shown-count" role="status">Showing {shown()} of {available()} {available() === 1 ? "card" : "cards"}</p>
+          </Show>
+          <div class="board-summary">
+            <Show when={rows()}>
+              <p class="shown-count" role="status">Showing {shown()} of {available()} {available() === 1 ? "card" : "cards"}</p>
+            </Show>
+            <ReadStatus updatedAt={list.updatedAt()} error={list.error()} retry={list.retry} />
+          </div>
+          <Show when={rows()} fallback={
+            <Show when={!list.error()}><p role="status">Loading board…</p></Show>
+          }>
             <Show when={shown() === 0}>
               <div class="empty-results">
                 <p>{term() ? "No matching cards." : "No cards to show."}</p>
@@ -516,19 +556,27 @@ function Board(props: ConnectionActions & {
             </Show>
             <div class="columns" role="region" aria-label="Board columns">
               <For each={columns}>{(column) => {
-                const heading = `column-${column.name.toLowerCase().replaceAll(" ", "-")}`;
+                const slug = column.name.toLowerCase().replaceAll(" ", "-");
+                const heading = `column-${slug}`;
                 const rankColumn = column.name === "Backlog" || column.name === "Ready" ? column.name : undefined;
                 return (
-                  <section class="column" aria-labelledby={heading} hidden={compact() && status() !== column.name}>
-                    <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
-                      {column.name}
-                    </h2>
+                  <section class="column" aria-labelledby={heading} data-column={slug}
+                    classList={{ "selected-column": status() === column.name }} hidden={compact() && status() !== column.name}>
+                    <div class="column-header">
+                      <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
+                        {columnLabel(column.name)}
+                      </h2>
+                      <span class="column-count" aria-hidden="true">{column.ids().length}</span>
+                    </div>
                     <Show when={rankColumn && (repo() || term()) && column.ids().length === 1}>
                       <p class="order-hint">Show more cards in this column to reorder.</p>
                     </Show>
-                    <ul>
+                    <Show when={!compact() && !column.ids().length}>
+                      <p class="column-empty">No cards</p>
+                    </Show>
+                    <ul class="column-cards" hidden={!column.ids().length}>
                       <For each={column.ids()}>{(card, index) => (
-                        <li classList={{
+                        <li class="card-item" classList={{
                           "drop-before": dropTarget()?.card === card && dropTarget()?.position === "before",
                           "drop-after": dropTarget()?.card === card && dropTarget()?.position === "after",
                         }}
@@ -555,6 +603,7 @@ function Board(props: ConnectionActions & {
                             void reorder(source.card, guard);
                           }}>
                           <button class="card" type="button" aria-pressed={selected() === card} disabled={busy()}
+                            aria-labelledby={`card-${card}-heading`} aria-describedby={`card-${card}-context`}
                             draggable={!!rankColumn && column.ids().length > 1 && canRank()}
                             onDragStart={(event) => {
                               if (!rankColumn || !canRank() || column.ids().length < 2) {
@@ -579,7 +628,13 @@ function Board(props: ConnectionActions & {
                                 });
                               }
                             })}>
-                            <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
+                            <span class="card-heading" id={`card-${card}-heading`}>
+                              <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
+                            </span>
+                            <span class="card-context" id={`card-${card}-context`}>
+                              {cards().get(card)?.repo ?? "Inbox"}
+                              <CardLabels labels={cards().get(card)?.labels ?? []} />
+                            </span>
                           </button>
                           {rankColumn && (
                             <div class="rank-actions" role="group" aria-label={`Order C-${card}`}>
@@ -630,6 +685,16 @@ function Board(props: ConnectionActions & {
         }}</For>
       </div>
     </>
+  );
+}
+
+function CardLabels(props: { labels: string[] }) {
+  return (
+    <Show when={props.labels.length}>
+      <span class="card-labels">
+        <For each={props.labels}>{(label) => <span class="card-label">{label}</span>}</For>
+      </span>
+    </Show>
   );
 }
 
@@ -694,7 +759,7 @@ function ReadStatus(props: { updatedAt?: Date; error?: string; retry: () => void
   return (
     <>
       <Show when={props.updatedAt}>{(updatedAt) => (
-        <p>Last updated <time datetime={updatedAt().toISOString()}>{updatedAt().toLocaleString()}</time></p>
+        <p class="read-updated">Last updated <time datetime={updatedAt().toISOString()}>{updatedAt().toLocaleString()}</time></p>
       )}</Show>
       <Show when={props.error}>{(message) => (
         <div class="read-error">
@@ -1247,7 +1312,7 @@ function CardPreview(props: {
                     {(verdict) => <><dt>Last verdict</dt><dd>{verdict().result} (attempt {verdict().attempt})</dd></>}
                   </Show>
                   <Show when={run().needs_you_reason}>
-                    {(reason) => <><dt>Needs you</dt><dd>{reason().replaceAll("_", " ")}</dd></>}
+                    {(reason) => <><dt>Attention</dt><dd>{reason().replaceAll("_", " ")}</dd></>}
                   </Show>
                 </dl>
               )}
@@ -1354,27 +1419,32 @@ function CardContent(props: {
 
   return (
     <>
-      <p class="card-meta">{props.card.repo ?? "Inbox"} · {props.card.column}{props.card.archived_ms != null ? " · Archived" : ""}</p>
+      <p class="card-meta">
+        {props.card.repo ?? "Inbox"} · <strong>{columnLabel(props.card.column)}</strong>{props.card.archived_ms != null ? " · Archived" : ""}
+      </p>
+      <CardLabels labels={props.card.labels} />
+      <div class="card-blockers" classList={{ "has-blockers": props.card.blocked_by.length > 0 }}>
+        <h3>Blocked by</h3>
+        <Show when={props.card.blocked_by.length > 0} fallback={<p>None recorded</p>}>
+          <ul class="dependencies">
+            <For each={props.card.blocked_by}>{(card) => {
+              const label = () => {
+                const row = props.dependencyRow(card);
+                return row ? `#${card} ${row.title} · ${columnLabel(row.column)}` : `#${card} · Status unavailable`;
+              };
+              return (
+                <li>
+                  <button type="button" disabled={props.busy} onClick={(event) => props.openDependency(card, event.currentTarget)}>
+                    {label()}
+                  </button>
+                </li>
+              );
+            }}</For>
+          </ul>
+        </Show>
+      </div>
       <p class="card-text">{props.card.body}</p>
       <Show when={props.card.note}>{(note) => <p class="card-text">{note()}</p>}</Show>
-      <h3>Blocked by</h3>
-      <Show when={props.card.blocked_by.length > 0} fallback={<p>None recorded</p>}>
-        <ul class="dependencies">
-          <For each={props.card.blocked_by}>{(card) => {
-            const label = () => {
-              const row = props.dependencyRow(card);
-              return row ? `#${card} ${row.title} · ${row.column}` : `#${card} · Status unavailable`;
-            };
-            return (
-              <li>
-                <button type="button" disabled={props.busy} onClick={(event) => props.openDependency(card, event.currentTarget)}>
-                  {label()}
-                </button>
-              </li>
-            );
-          }}</For>
-        </ul>
-      </Show>
       <Show when={issue()}>
         {(reference) => (
           <>

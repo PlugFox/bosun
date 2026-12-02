@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_repo_ui_uses_stale_repo"
+breaks = "A late settings reply for a previous repository overwrites the selected repository's snapshot"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "repo_settings_stay_with_the_selected_repository"]
+
+[[mutant]]
+name = "mutant_run_repo_ui_saves_implicit_order"
+breaks = "Saving a reviewed repository fallback order inherits the preset order instead"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "repo_settings_save_the_reviewed_order"]

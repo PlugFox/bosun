@@ -2,7 +2,7 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
-import type { BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, LintFinding, Overview, Pace, Reflect, TokensByModel } from "../src/wire";
+import type { BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, LintFinding, Overview, Pace, Reflect, RepoSettingsView, TokensByModel } from "../src/wire";
 
 type TestRpc = BoardRpc & {
   board: { params: Pick<CardPageParams, "identity" | "repo" | "search">; result: CardPageRow[] };
@@ -2240,7 +2240,7 @@ const USAGE_STATUS: Overview = {
   ],
 };
 
-async function navigate(route: "board" | "usage" | "run-analysis") {
+async function navigate(route: "board" | "usage" | "run-analysis" | "repositories") {
   const link = find<HTMLAnchorElement>(`nav a[href="#${route}"]`);
   link.focus();
   link.click();
@@ -2498,4 +2498,278 @@ test("clears run analysis and its selection on range or repository changes", asy
   await settle();
   expect(find(".run-analysis").textContent).toContain("No attempts with a recorded run started in this range.");
   expect(repo.value).toBe("standby");
+});
+
+const MEDIUM = { preset: "medium", provider: "codex", model: "fixture-primary", effort: "medium" };
+const QUICK = { preset: "quick", provider: "claude", model: "fixture-quick", effort: "low" };
+const DEEP = { preset: "deep", provider: "codex", model: "fixture-deep", effort: "high" };
+const RESERVE = { preset: "reserve", provider: "claude", model: "fixture-reserve" };
+
+function repoSettings(repo: string): RepoSettingsView {
+  const standby = repo === "standby";
+  const presetSource = "`identity.alpha.preset.medium`";
+  const source = "the default";
+  return {
+    identity: "alpha", repo, revision: `revision-${repo}`, reload: { type: "effective" }, restart_pending: false,
+    configured: standby ? { fallback: [] } : {}, presets: [MEDIUM, QUICK, DEEP, RESERVE],
+    effective: {
+      preset: { source: presetSource, value: "medium" }, provider: { source: presetSource, value: MEDIUM.provider },
+      model: { source: presetSource, value: standby ? "fixture-standby" : MEDIUM.model },
+      effort: { source: presetSource, value: "medium" },
+      fallback: standby ? { source: "`repo.standby.fallback`", value: [] }
+        : { source: `${presetSource}.fallback`, value: [QUICK, DEEP, RESERVE] },
+      priority: { source, value: 0 }, auto_pause: { source, value: true }, budget_eqv: { source, value: null },
+      budget_wall_s: { source, value: "60" }, verdict_timeout_s: { source, value: "1800" },
+    },
+    landing: { type: standby ? "pr" : "local" }, worktree_enabled: standby, notification_channels_configured: true,
+  };
+}
+
+function lastRepoCall<Name extends "repo.settings.get" | "repo.settings.preview" | "repo.settings.apply">(
+  method: Name, params: BoardRpc[Name]["params"],
+) {
+  return call(calls.map((request) => request.body.method).lastIndexOf(method), method, params);
+}
+
+async function openRepositories() {
+  window.history.replaceState(null, "", "#board");
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  connect("alpha");
+  await navigate("repositories");
+  lastUsageCall("status.overview", { identity: "alpha" }).respond({
+    ...USAGE_STATUS,
+    repos: ["sample", "standby"].map((repo) => ({ repo, path: "/fixture/private-checkout", queue: "none", state: "idle", waiting: [] })),
+  });
+  await settle();
+  return lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" });
+}
+
+function changeSelect(field: HTMLSelectElement, value: string) {
+  field.value = value;
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+  return field;
+}
+
+function repoField(label: string) {
+  const field = [...host.querySelectorAll<HTMLSelectElement>(".repo-form select")]
+    .find((select) => select.labels?.[0].firstChild?.textContent?.trim() === label);
+  expect(field, label).toBeDefined();
+  return field!;
+}
+
+test("keeps settings and preview scoped to the selected repository", async () => {
+  const late = await openRepositories();
+  const picker = find<HTMLSelectElement>(".repo-picker-narrow select");
+  expect(picker.value).toBe("sample");
+  changeSelect(picker, "standby");
+  expect(late.init.signal?.aborted).toBe(true);
+  const standby = repoSettings("standby");
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "standby" }).respond(standby);
+  await settle();
+  late.respond(repoSettings("sample"));
+  await settle();
+  expect(find("#repository-heading").textContent).toBe("standby");
+  expect(find('[aria-labelledby="current-repo-policy"]').textContent).toContain("fixture-standby");
+  expect(find('[aria-labelledby="current-repo-policy"]').textContent).toContain("None (explicit)");
+  expect(find('[aria-labelledby="current-repo-policy"]').textContent).toContain("repo.standby.fallback");
+  expect(find(".repositories").textContent).not.toContain("/fixture/private-checkout");
+
+  changeSelect(repoField("Effort"), "high");
+  changeSelect(repoField("Fallback policy"), "inherit");
+  button("Preview changes").click();
+  const preview = lastRepoCall("repo.settings.preview", {
+    identity: "alpha", repo: "standby", revision: standby.revision,
+    edits: { effort: { type: "set", value: "high" }, fallback: { type: "inherit" } },
+  });
+  button("sample").click();
+  button("Discard changes").click();
+  expect(preview.init.signal?.aborted).toBe(true);
+  const sample = repoSettings("sample");
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" }).respond(sample);
+  preview.respond({ ...standby, configured: { fallback: [], effort: "high" } });
+  await settle();
+  expect(find('[aria-labelledby="current-repo-policy"]').textContent).toContain("fixture-primary");
+  expect(find('[aria-labelledby="current-repo-policy"]').textContent).toContain("Configured · Inherited");
+  expect(host.querySelector(".repo-preview")).toBeNull();
+  expect(repoField("Effort").value).toBe("");
+  expect(button("Save changes").disabled).toBe(true);
+});
+
+function fallbackOrder() {
+  return [...host.querySelectorAll<HTMLElement>("[data-fallback-preset]")].map((row) => row.dataset.fallbackPreset);
+}
+
+test("saves the fallback order reviewed after keyboard and pointer sorting", async () => {
+  const sample = repoSettings("sample");
+  (await openRepositories()).respond(sample);
+  await settle();
+  changeSelect(repoField("Fallback policy"), "custom");
+  expect(fallbackOrder()).toEqual(["quick", "deep", "reserve"]);
+  expect(button("Save changes").disabled).toBe(true);
+  const grip = button("Reorder quick");
+  grip.focus();
+  press(" ");
+  press("ArrowDown");
+  expect(find('[data-fallback-preset="deep"]').dataset.dropEdge).toBe("after");
+  press("Escape");
+  await settle();
+  expect(document.activeElement).toBe(grip);
+  expect(fallbackOrder()).toEqual(["quick", "deep", "reserve"]);
+  press(" ");
+  press("ArrowDown");
+  press("Enter");
+  await settle();
+  expect(document.activeElement).toBe(grip);
+  expect(fallbackOrder()).toEqual(["deep", "quick", "reserve"]);
+
+  const pointer = pointerGesture("touch");
+  const reserveGrip = button("Reorder reserve");
+  const deep = find('[data-fallback-preset="deep"]');
+  vi.spyOn(deep, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 20, 200, 50));
+  try {
+    pointer.down(reserveGrip, 90);
+    pointer.move(deep, 25);
+    expect(deep.dataset.dropEdge).toBe("before");
+    pointer.cancel(deep);
+    await settle();
+    expect(fallbackOrder()).toEqual(["deep", "quick", "reserve"]);
+    expect(document.activeElement).toBe(reserveGrip);
+    pointer.down(reserveGrip, 90);
+    pointer.move(deep, 25);
+    pointer.up(deep, 25);
+    await settle();
+  } finally {
+    pointer.restore();
+  }
+  expect(document.activeElement).toBe(reserveGrip);
+  const order = ["reserve", "deep", "quick"];
+  expect(fallbackOrder()).toEqual(order);
+  button("Preview changes").click();
+  const request = { repo: "sample", identity: "alpha", revision: sample.revision,
+    edits: { fallback: { type: "set" as const, value: order } } };
+  const configured = { fallback: order };
+  const effective = { ...sample.effective, fallback: { source: "`repo.sample.fallback`", value: [RESERVE, DEEP, QUICK] } };
+  lastRepoCall("repo.settings.preview", request).respond({ ...sample, configured, effective });
+  await settle();
+  expect(find("#repo-preview-heading").textContent).toBe("Preview for sample");
+  expect([...host.querySelectorAll(".repo-preview .repo-candidates li")].map((item) => item.firstChild?.textContent?.trim())).toEqual(order);
+  expect(sessions).toHaveLength(0);
+  expect(calls.some(({ body }) => body.method === "repo.settings.apply")).toBe(false);
+  button("Save changes").click();
+  sessions[0].respond();
+  await settle();
+  const apply = lastRepoCall("repo.settings.apply", request);
+  expect(apply.init.credentials).toBe("same-origin");
+  apply.respond({ identity: "alpha", repo: "sample", revision: "saved", reload: { type: "pending" }, restart_pending: true });
+  await settle();
+  expect(find(".repo-feedback").textContent).toContain("Settings saved for sample.");
+  expect(find('[aria-labelledby="current-repo-policy"]').textContent).toContain("daemon restart");
+  const read = lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" });
+  read.respond({ ...sample, configured, revision: "saved", reload: { type: "pending" }, restart_pending: true });
+  await settle();
+  expect(find('[aria-labelledby="current-repo-policy"]').textContent).toContain("Daemon reload pending.");
+  expect(fallbackOrder()).toEqual(order);
+  expect(find(".repo-form").textContent).not.toContain("Unsaved changes");
+});
+
+test("previews an empty fallback override and restores inheritance independently", async () => {
+  const sample = repoSettings("sample");
+  (await openRepositories()).respond(sample);
+  await settle();
+  const policy = changeSelect(repoField("Fallback policy"), "custom");
+  for (const preset of ["quick", "deep", "reserve"]) button(`Remove ${preset}`).click();
+  expect(fallbackOrder()).toEqual([]);
+  expect(find(".repo-form").textContent).toContain("explicitly disables fallback");
+  button("Preview changes").click();
+  const pending = lastRepoCall("repo.settings.preview", {
+    identity: "alpha", repo: "sample", revision: sample.revision, edits: { fallback: { type: "set", value: [] } },
+  });
+  changeSelect(policy, "inherit");
+  expect(pending.init.signal?.aborted).toBe(true);
+  expect(find(".repo-form").textContent).not.toContain("Unsaved changes");
+  expect(button("Save changes").disabled).toBe(true);
+});
+
+test("keeps a dirty repository form across declined repository and browser navigation", async () => {
+  (await openRepositories()).respond(repoSettings("sample"));
+  await settle();
+  changeSelect(repoField("Auto-pause"), "false").focus();
+  const field = repoField("Auto-pause");
+  const unload = new Event("beforeunload", { cancelable: true });
+  expect(window.dispatchEvent(unload)).toBe(false);
+  const picker = find<HTMLSelectElement>(".repo-picker-narrow select");
+  changeSelect(picker, "standby");
+  expect(picker.value).toBe("sample");
+  expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading");
+  expect(document.activeElement).toBe(button("Keep editing"));
+  press("Escape");
+  await settle();
+  expect(document.activeElement).toBe(field);
+  expect(field.value).toBe("false");
+  expect(lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" }).init.signal?.aborted).toBe(false);
+
+  window.history.back();
+  await vi.waitFor(() => expect(host.querySelector("dialog[open]")).not.toBeNull());
+  expect(location.hash).toBe("#repositories");
+  button("Keep editing").click();
+  await settle();
+  expect(field.value).toBe("false");
+  expect(document.activeElement).toBe(field);
+  window.history.back();
+  await vi.waitFor(() => expect(host.querySelector("dialog[open]")).not.toBeNull());
+  button("Discard changes").click();
+  expect(location.hash).toBe("#board");
+  expect(find("h1").textContent).toBe("Board");
+  expect(sessions).toHaveLength(0);
+});
+
+test("labels invalid fields and keeps draft edits through validation and a save conflict", async () => {
+  const sample = repoSettings("sample");
+  (await openRepositories()).respond(sample);
+  await settle();
+  find<HTMLInputElement>('input[aria-label="Override Token budget (eqv)"]').click();
+  const selector = '.repo-form input[inputmode="numeric"]';
+  const budget = input(selector, "0");
+  button("Preview changes").click();
+  expect(budget.getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(budget);
+  expect(budget.getAttribute("aria-describedby")).toBeTruthy();
+  expect(calls.some(({ body }) => body.method === "repo.settings.preview")).toBe(false);
+
+  const count = "9007199254740993";
+  input(selector, count);
+  changeSelect(repoField("Auto-pause"), "false");
+  changeSelect(repoField("Primary preset"), "deep");
+  const request: BoardRpc["repo.settings.preview"]["params"] = { identity: "alpha", repo: "sample", revision: sample.revision,
+    edits: { budget_eqv: { type: "set", value: count }, auto_pause: { type: "set", value: false }, preset: { type: "set", value: "deep" } } };
+  const preview = () => lastRepoCall("repo.settings.preview", request);
+  button("Preview changes").click();
+  preview().refuse(-32602);
+  await settle();
+  expect(find('.repo-feedback [role="alert"]').textContent).toContain("daemon rejected these settings");
+  expect(budget.value).toBe(count);
+
+  button("Preview changes").click();
+  preview().respond({ ...sample, configured: { budget_eqv: count, auto_pause: false, preset: "deep" } });
+  await settle();
+  button("Save changes").click();
+  sessions[0].respond();
+  await settle();
+  lastRepoCall("repo.settings.apply", request).refuse(-32009);
+  await settle();
+  expect(find('.repo-feedback [role="alert"]').textContent).toContain("configuration changed");
+  expect(button("Save changes").disabled).toBe(true);
+  expect(button("Preview changes").disabled).toBe(true);
+  expect(budget.value).toBe(count);
+  expect(repoField("Auto-pause").value).toBe("false");
+
+  button("Refresh settings").click();
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" }).respond({
+    ...sample, configured: { priority: 4 }, revision: "new-config",
+  });
+  await settle();
+  expect(budget.value).toBe(count);
+  expect(repoField("Primary preset").value).toBe("deep");
+  button("Preview changes").click();
+  lastRepoCall("repo.settings.preview", { ...request, revision: "new-config" });
 });

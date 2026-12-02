@@ -1,10 +1,9 @@
 import { batch, createEffect, createSignal, onCleanup, onMount, untrack } from "solid-js";
+import { isDragPickupKey, passedDragThreshold, scrollDragViewport, startsPointerDrag, verticalDragStep, verticalDropSide } from "./drag";
 import type { BoardRpc, CardPageRow, CardPlaceSource, CardRankColumn } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 const PLANNING = ["Backlog", "Ready"] as const;
-const DRAG_DISTANCE = 6;
-const SCROLL_EDGE = 64;
 
 function planningColumn(column: string): column is CardRankColumn {
   return column === "Backlog" || column === "Ready";
@@ -180,8 +179,7 @@ export function createBoardDrag(options: BoardDragOptions) {
     const item = hit?.closest<HTMLElement>("[data-drop-card]");
     if (item) {
       const row = rows.find(({ card }) => card === Number(item.dataset.dropCard));
-      const bounds = item.getBoundingClientRect();
-      showTarget(row && edge(column, row, y < bounds.top + bounds.height / 2 ? "before" : "after"));
+      showTarget(row && edge(column, row, verticalDropSide(item, y)));
       return;
     }
     // Gaps and column padding use the nearest insertion edge, including below the loaded page.
@@ -195,15 +193,7 @@ export function createBoardDrag(options: BoardDragOptions) {
   function scroll() {
     if (!point) return;
     const { x, y } = point;
-    const height = window.innerHeight;
-    if (x >= 0 && x <= window.innerWidth && y >= 0 && y <= height && !targetTabAt(x, y)) {
-      const edge = Math.min(SCROLL_EDGE, height / 4);
-      const distance = Math.max(0, y - height + edge) - Math.max(0, edge - y);
-      if (distance) {
-        window.scrollBy(0, Math.sign(distance) * Math.ceil(Math.abs(distance) / 4));
-        hitTest(x, y);
-      }
-    }
+    if (!targetTabAt(x, y) && scrollDragViewport(x, y)) hitTest(x, y);
     scrollFrame = window.requestAnimationFrame(scroll);
   }
 
@@ -213,7 +203,7 @@ export function createBoardDrag(options: BoardDragOptions) {
 
   function pointerDown(event: PointerEvent & { currentTarget: HTMLButtonElement }, row?: CardPageRow) {
     if (!row || !placementSource(row.column) || !canPickUp(row) || operation || candidate
-      || !event.isPrimary || event.button !== 0) return;
+      || !startsPointerDrag(event)) return;
     // The grip owns touch gestures. The rest of the card can still start a vertical scroll.
     if (event.pointerType === "touch" && !(event.target as Element).closest(".drag-grip")) return;
     candidate = { id: event.pointerId, x: event.clientX, y: event.clientY, trigger: event.currentTarget,
@@ -224,7 +214,7 @@ export function createBoardDrag(options: BoardDragOptions) {
     const start = candidate;
     if (!start || start.id !== event.pointerId) return;
     if (!active()) {
-      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG_DISTANCE) return;
+      if (!passedDragThreshold(start, event)) return;
       if (!canPickUp(start.source) || !samePlacementRow(start.source, options.row(start.source.card))) {
         stopGesture();
         return;
@@ -261,8 +251,7 @@ export function createBoardDrag(options: BoardDragOptions) {
   }
 
   function pickUpKey(event: KeyboardEvent & { currentTarget: HTMLButtonElement }, row?: CardPageRow) {
-    if (event.key !== " " || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-      || !row || !placementSource(row.column) || !canPickUp(row) || operation || candidate) return;
+    if (!isDragPickupKey(event) || !row || !placementSource(row.column) || !canPickUp(row) || operation || candidate) return;
     event.preventDefault();
     if (!event.repeat) pickUp({ ...row, column: row.column }, event.currentTarget, true);
   }
@@ -302,16 +291,16 @@ export function createBoardDrag(options: BoardDragOptions) {
       }
       return;
     }
-    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && planningColumn(column)) {
+    const step = verticalDragStep(event.key);
+    if (step && planningColumn(column)) {
       event.preventDefault();
       const rows = peers(column, drag.source);
       const index = current
         ? current.type === "top" ? 0
           : rows.findIndex(({ card }) => card === current.anchor.card) + (current.type === "after" ? 1 : 0)
         : options.rows(column).findIndex(({ card }) => card === drag.source.card);
-      const up = event.key === "ArrowUp";
-      const anchor = rows[up ? index - 1 : index];
-      if (anchor) moveKeyboardTarget(edge(column, anchor, up ? "before" : "after"));
+      const anchor = rows[step < 0 ? index - 1 : index];
+      if (anchor) moveKeyboardTarget(edge(column, anchor, step < 0 ? "before" : "after"));
     }
   }
 

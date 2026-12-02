@@ -104,6 +104,26 @@ fn drag_requires_ready_intent() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn repo_settings_stay_with_the_selected_repository() {
+    check(
+        "keeps settings and preview scoped to the selected repository",
+        "mutant_run_repo_ui_uses_stale_repo",
+        bosun_mutant::mutant!("mutant_run_repo_ui_uses_stale_repo"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn repo_settings_save_the_reviewed_order() {
+    check(
+        "saves the fallback order reviewed after keyboard and pointer sorting",
+        "mutant_run_repo_ui_saves_implicit_order",
+        bosun_mutant::mutant!("mutant_run_repo_ui_saves_implicit_order"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"
@@ -120,6 +140,11 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "src/board-drag.ts",
         "src/board-read.ts",
         "src/board.tsx",
+        "src/dialog.tsx",
+        "src/drag.ts",
+        "src/fallback-order.tsx",
+        "src/repo-policy.tsx",
+        "src/repositories.tsx",
         "src/rpc.ts",
         "src/wire.ts",
         "tests/board.test.tsx",

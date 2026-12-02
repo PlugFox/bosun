@@ -169,6 +169,164 @@ a {
   font-size: 1.25rem;
 }
 
+.repositories, .repo-detail, .repo-form fieldset {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.repo-layout {
+  display: grid;
+  grid-template-columns: minmax(10rem, 16rem) minmax(0, 1fr);
+  align-items: start;
+  gap: 1.25rem;
+}
+
+.repo-picker-wide ul {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.repo-picker-wide button {
+  width: 100%;
+  text-align: start;
+}
+
+.repo-control {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.repo-picker-narrow {
+  display: none;
+}
+
+.repo-panel-heading, .repo-override {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+}
+
+.repo-panel-heading {
+  justify-content: space-between;
+}
+
+.repo-override input {
+  margin: 0;
+  min-height: 1.1rem;
+  width: 1.1rem;
+}
+
+.repo-policy, .repo-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+}
+
+.repo-policy > div {
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.6rem 0.75rem;
+}
+
+.repo-policy dt {
+  margin-bottom: 0.3rem;
+  font-weight: 650;
+}
+
+.repo-policy dd {
+  margin: 0;
+}
+
+.repo-source, .repo-configured {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.repo-candidates {
+  margin: 0.25rem 0;
+  padding-inline-start: 1.5rem;
+}
+
+.repo-error {
+  color: var(--danger);
+}
+
+.repo-form fieldset {
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+}
+
+.repo-form legend {
+  padding-inline: 0.3rem;
+  font-weight: 650;
+}
+
+.repo-feedback:not(:empty), .repo-preview {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.repo-feedback:empty {
+  display: none;
+}
+
+.fallback-order {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding-inline-start: 1.5rem;
+}
+
+.fallback-order li {
+  position: relative;
+  padding: 0.25rem 0.5rem;
+  background: var(--well);
+  border-radius: 0.45rem;
+}
+
+.fallback-order li > span {
+  display: inline-block;
+  vertical-align: middle;
+  margin-inline: 0.5rem;
+}
+
+.fallback-order li[data-drop-edge]::before {
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--accent);
+  content: "";
+}
+
+.fallback-order li[data-drop-edge="before"]::before { top: -0.25rem; }
+.fallback-order li[data-drop-edge="after"]::before { bottom: -0.25rem; }
+
+.fallback-grip {
+  touch-action: none;
+  cursor: grab;
+}
+
+.fallback-grip[aria-pressed="true"] {
+  cursor: grabbing;
+}
+
+@media (max-width: 46rem) {
+  .repo-layout { grid-template-columns: minmax(0, 1fr); }
+  .repo-picker-wide { display: none; }
+  .repo-picker-narrow { display: grid; }
+}
+
 .usage-chart {
   margin: 0;
   padding: 0.75rem;

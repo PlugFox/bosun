@@ -94,7 +94,8 @@ function createRead<Query, Result>(
       }, REQUEST_TIMEOUT_MS);
       try {
         const result = await untrack(() => load(query, controller.signal, snapshot()?.result));
-        if (!finish(controller)) return;
+        // Mutant (`mutant_run_repo_ui_uses_stale_repo`): let a superseded repository read replace the current snapshot.
+        if (!finish(controller) && !(subject === "repository settings" && TEST_MUTANT === "mutant_run_repo_ui_uses_stale_repo")) return;
         scope.acceptToken();
         retryDelay = FIRST_RETRY_MS;
         if (scope.poll !== false) poll = window.setTimeout(read, REFRESH_MS);

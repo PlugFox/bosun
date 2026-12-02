@@ -1,6 +1,8 @@
-import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type ParentProps } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
+import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
+import { Repositories, type RequestLeave } from "./repositories";
 import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
@@ -87,12 +89,14 @@ export function BoardApp() {
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
   const [hash, setHash] = createSignal(window.location.hash);
   let requestRoute: RequestRoute | undefined;
+  let leaveRepositories: RequestLeave | undefined;
   let pageHeading!: HTMLHeadingElement;
   const route = createMemo(() => {
     if (hash() === "#history" || hash().startsWith("#history/card-")) return "history";
     if (hash() === "#usage") return "usage";
     if (hash() === "#run-analysis") return "run-analysis";
     if (hash() === "#cleanup") return "cleanup";
+    if (hash() === "#repositories") return "repositories";
     return "board";
   });
   const boardActive = () => route() === "board";
@@ -108,12 +112,17 @@ export function BoardApp() {
   }
   function navigateHash(next: string, external = false) {
     const current = hash();
-    if (external && next === current) return;
+    if (next === current && (external || current === "#repositories")) return;
     const apply = () => setRouteHash(next, external ? "replace" : "push");
     // A browser Back or hash edit has already moved the URL. Keep its destination in history.
     const defer = external ? () => setRouteHash(current, "push") : undefined;
-    if (requestRoute) requestRoute(cardFromHash(next), apply, defer);
-    else apply();
+    const proceed = () => requestRoute ? requestRoute(cardFromHash(next), apply, defer) : apply();
+    if (leaveRepositories) {
+      leaveRepositories(() => {
+        proceed();
+        if (route() !== "repositories" && cardFromHash(next) === undefined) pageHeading.focus();
+      }, defer);
+    } else proceed();
   }
   function followRoute(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -137,6 +146,7 @@ export function BoardApp() {
             <nav class="dashboard-nav" aria-label="Dashboard">
               <a href="#board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
               <a href="#history" onClick={followRoute} aria-current={historyActive() ? "page" : undefined}>History</a>
+              <a href="#repositories" onClick={followRoute} aria-current={route() === "repositories" ? "page" : undefined}>Repositories</a>
               <a href="#usage" onClick={followRoute} aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
               <a href="#run-analysis" onClick={followRoute} aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
               <a href="#cleanup" onClick={followRoute} aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
@@ -146,7 +156,7 @@ export function BoardApp() {
       </header>
       <main>
         <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
-          : route() === "cleanup" ? "Workspace cleanup" : "Run analysis"}</h1>
+          : route() === "cleanup" ? "Workspace cleanup" : route() === "repositories" ? "Repositories" : "Run analysis"}</h1>
         <Show when={connection()} keyed fallback={
           <ConnectionForm
             rejected={rejected()}
@@ -189,6 +199,10 @@ export function BoardApp() {
                     registerRoute={(handler) => requestRoute = handler}
                     focusPage={() => pageHeading.focus()} />
                 </div>
+                <Show when={route() === "repositories"}>
+                  <Repositories {...actions} visible={visible} followRoute={followRoute}
+                    registerLeave={(handler) => leaveRepositories = handler} />
+                </Show>
                 <Show when={route() === "usage"}>
                   <Usage {...actions}
                     visible={visible} range={range()} setRange={setRange} />
@@ -318,10 +332,7 @@ function Board(props: ConnectionActions & {
   });
 
   createEffect(() => {
-    if (!draft()?.dirty() && !(dialogOpen() && busy())) return;
-    const preventLoss = (event: BeforeUnloadEvent) => { event.preventDefault(); };
-    window.addEventListener("beforeunload", preventLoss);
-    onCleanup(() => window.removeEventListener("beforeunload", preventLoss));
+    if (draft()?.dirty() || (dialogOpen() && busy())) preventUnload();
   });
 
   function focusColumn() {
@@ -1004,14 +1015,7 @@ function Board(props: ConnectionActions & {
             }}</For>
           </div>
           <Show when={pending()}>
-            <div class="discard-prompt">
-              <h2 id="discard-heading">Discard unsaved changes?</h2>
-              <p id="discard-description">Your changes will be lost if you leave this form.</p>
-              <div class="card-actions">
-                <button ref={keepButton} type="button" onClick={keepEditing}>Keep editing</button>
-                <button type="button" onClick={discardChanges}>Discard changes</button>
-              </div>
-            </div>
+            <DiscardPrompt keepButton={(button) => keepButton = button} keep={keepEditing} discard={discardChanges} />
           </Show>
         </CardDialog>
       </Show>
@@ -1632,62 +1636,6 @@ function WriteFeedback(props: { notice?: WriteNotice }) {
         </div>
       )}
     </Show>
-  );
-}
-
-function CardDialog(props: ParentProps<{
-  element?: (dialog?: HTMLDialogElement) => void;
-  label: string;
-  description?: string;
-  initialFocus: () => void;
-  focused?: (target: HTMLElement) => void;
-  dismiss: () => void;
-}>) {
-  let dialog!: HTMLDialogElement;
-  let pointerOnBackdrop = false;
-  onMount(() => {
-    props.element?.(dialog);
-    dialog.showModal();
-    props.initialFocus();
-  });
-  onCleanup(() => {
-    dialog.close();
-    props.element?.();
-  });
-
-  function keyDown(event: KeyboardEvent) {
-    if (event.defaultPrevented) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      props.dismiss();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const stops = Array.from(dialog.querySelectorAll<HTMLElement>(
-      "a[href], button, input, textarea, select, summary, [tabindex]",
-    )).filter((element) => element.tabIndex >= 0 && !element.matches(":disabled, input[type=hidden]")
-      && !element.closest("[hidden]"));
-    const index = stops.findIndex((element) => element === document.activeElement);
-    if (index === -1 || (event.shiftKey ? index === 0 : index === stops.length - 1)) {
-      event.preventDefault();
-      (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
-    }
-  }
-
-  return (
-    <dialog ref={dialog} class="card-dialog" aria-modal="true"
-      aria-labelledby={props.label} aria-describedby={props.description}
-      on:keydown={keyDown} on:cancel={(event) => { event.preventDefault(); props.dismiss(); }}
-      on:focusin={(event) => {
-        if (event.target !== dialog && event.target instanceof HTMLElement) props.focused?.(event.target);
-      }}
-      onPointerDown={(event) => pointerOnBackdrop = event.target === dialog}
-      onClick={(event) => {
-        if (event.target === dialog && (pointerOnBackdrop || event.detail === 0)) props.dismiss();
-        pointerOnBackdrop = false;
-      }}>
-      <div class="dialog-content">{props.children}</div>
-    </dialog>
   );
 }
 

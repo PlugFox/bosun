@@ -24,6 +24,18 @@ export class PageChanged extends RpcFailure {
   }
 }
 
+export class RepoSettingsFailure extends RpcFailure {
+  constructor(readonly kind: "changed" | "invalid" | "configuration", message: string) {
+    super(message);
+  }
+}
+
+function checkRepoSettingsError(code: unknown) {
+  if (code === -32009) throw new RepoSettingsFailure("changed", "The configuration changed. Read settings again and review your edits.");
+  if (code === -32010) throw new RepoSettingsFailure("configuration", "The configuration file failed validation.");
+  if (code === -32602) throw new RepoSettingsFailure("invalid", "The daemon rejected these settings. Review the proposed values.");
+}
+
 function rejectedToken() {
   return new RpcFailure("The web token was rejected. Enter a valid token and retry.", true);
 }
@@ -111,9 +123,7 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
     if (reply.error?.code === -32005) {
       throw new RpcFailure(subject === "repository settings" ? "The repository is unavailable in this identity." : "The requested card could not be found.");
     }
-    if (method === "repo.settings.preview" && reply.error?.code === -32009) {
-      throw new RpcFailure("The configuration changed. Read settings again.");
-    }
+    if (method === "repo.settings.preview") checkRepoSettingsError(reply.error?.code);
     if (!reply.error && reply.result != null) {
       if (subject !== "board" && "identity" in params) {
         const result = reply.result;
@@ -136,6 +146,10 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
         if ((method === "repo.settings.get" || method === "repo.settings.preview")
             && (!("repo" in result) || !("repo" in params) || result.repo !== params.repo)) {
           throw new RpcFailure("The daemon returned settings for a different repository.");
+        }
+        if (method === "repo.settings.preview" && (!("revision" in result) || !("revision" in params)
+            || result.revision !== params.revision)) {
+          throw new RpcFailure("The daemon returned a preview for a different revision.");
         }
       }
       return reply.result;
@@ -172,9 +186,7 @@ export async function boardWrite<Method extends WriteMethod>(
   if (reply.error) {
     const data = reply.error.data;
     if (method === "card.new" && (reply.error.code === -32002 || reply.error.code === -32603)) throw unknown;
-    if (method === "repo.settings.apply" && reply.error.code === -32009) {
-      throw new WriteFailure("The configuration changed. Read settings again.");
-    }
+    if (method === "repo.settings.apply") checkRepoSettingsError(reply.error.code);
     if (method === "card.rank" && reply.error.code === -32007) {
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }

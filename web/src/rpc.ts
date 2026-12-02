@@ -1,5 +1,7 @@
 import type { BoardRpc, LintFinding } from "./wire";
 
+const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
+
 export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply" | "cleanup.apply"
   | "identity.model_default.preview" | "identity.model_default.apply";
 export type UsageMethod = "tokens.usage" | "tokens.pace" | "status.overview";
@@ -10,6 +12,8 @@ export function readSubject(method: ReadMethod | "hello") {
   if (method === "cleanup.inventory") return "workspace cleanup";
   if (method === "repo.settings.get" || method === "repo.settings.preview") return "repository settings";
   if (method === "identity.model_default.get") return "model defaults";
+  if (method === "notify.channel.status") return "outbound notifications";
+  if (method === "notify.telegram.health") return "Telegram command health";
   if (method === "tokens.by_model" || method === "tokens.usage" || method === "tokens.pace" || method === "status.overview") return "usage";
   return "board";
 }
@@ -138,10 +142,15 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
     }
     if (method === "repo.settings.preview") checkRepoSettingsError(reply.error?.code);
     if (!reply.error && reply.result != null) {
-      if (subject !== "board" && "identity" in params) {
+      // Telegram health is scoped by the request and does not echo identity in its projection.
+      if (subject !== "board" && method !== "notify.telegram.health" && "identity" in params) {
         const result = reply.result;
         const identity = "summary" in result ? result.summary.identity : "identity" in result ? result.identity : undefined;
-        if (identity !== params.identity) throw new RpcFailure(`The daemon returned ${subject} for a different identity.`);
+        // Mutant (`mutant_follow_notify_displays_stale_identity`): accept a notification snapshot for a previous identity.
+        if (identity !== params.identity
+          && !(method === "notify.channel.status" && TEST_MUTANT === "mutant_follow_notify_displays_stale_identity")) {
+          throw new RpcFailure(`The daemon returned ${subject} for a different identity.`);
+        }
         if ("summary" in result && "from_ms" in params && "to_ms" in params
             && (result.summary.from_ms !== params.from_ms || result.summary.to_ms !== params.to_ms)) {
           throw new RpcFailure("The daemon returned usage for a different time range.");
@@ -175,6 +184,9 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
         if (method === "cleanup.inventory" && (!("entries" in result) || !Array.isArray(result.entries)
           || ("repo" in params && result.entries.some((entry) => entry.repo !== params.repo)))) {
           throw new RpcFailure("The daemon returned inventory outside the selected repository.");
+        }
+        if (method === "notify.channel.status" && (!("channels" in result) || !Array.isArray(result.channels))) {
+          throw new RpcFailure(failed);
         }
         if (method === "repo.settings.preview" && (!("revision" in result) || !("revision" in params)
             || result.revision !== params.revision)) {

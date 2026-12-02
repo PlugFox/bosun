@@ -39,12 +39,19 @@ interface ProgressObservation {
   board?: ProgressBoard;
 }
 
+export interface ObservedRepository {
+  repo: string;
+  state: "working" | "idle";
+  at: number;
+}
+
 export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | "visible"> & {
   connection: { identity: string; token: string };
   repo?: string;
   chooseRepo: (repo: string, replace?: boolean) => void;
   disconnect: () => void;
   followRoute: FollowRoute;
+  observeRepo: (observation?: ObservedRepository) => void;
 }) {
   const { identity, token } = props.connection;
   const { followRoute } = props;
@@ -108,6 +115,17 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
     const names = data.repos.map(({ repo }) => repo);
     setRepositories(names);
     if (!props.repo && names.length) props.chooseRepo(names[0], true);
+  });
+
+  createEffect(() => {
+    const repository = repo();
+    const at = overview()?.now_ms;
+    if (repository && repository.repo === props.repo && at != null
+      && (repository.state === "working" || repository.state === "idle")) {
+      props.observeRepo({ repo: repository.repo, state: repository.state, at });
+    } else {
+      props.observeRepo();
+    }
   });
 
   createEffect(() => {
@@ -261,14 +279,14 @@ function label(value?: string | null) {
   return value ? value[0].toUpperCase() + value.slice(1).replaceAll("_", " ") : "";
 }
 
-function dateOf(ms?: number | null) {
+export function dateOf(ms?: number | null) {
   if (ms == null || ms <= 0) return;
   const date = new Date(ms);
   if (Number.isFinite(date.getTime())) return date;
 }
 
-function ObservedTime(props: { date?: Date }) {
-  return <Show when={props.date} fallback={UNAVAILABLE}>{(date) => (
+export function ObservedTime(props: { date?: Date; fallback?: string }) {
+  return <Show when={props.date} fallback={props.fallback ?? UNAVAILABLE}>{(date) => (
     <time datetime={date().toISOString()}>{date().toLocaleString()}</time>
   )}</Show>;
 }

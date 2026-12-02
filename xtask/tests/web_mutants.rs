@@ -166,6 +166,26 @@ fn progress_ignores_superseded_snapshots() {
 
 #[test]
 #[ignore = "requires the pinned web toolchain"]
+fn notification_reply_counts_are_independent_of_outbound_delivery() {
+    check(
+        "reports Telegram poll and reply health independently of outbound delivery",
+        "mutant_follow_notify_inbound_equals_outbox",
+        bosun_mutant::mutant!("mutant_follow_notify_inbound_equals_outbox"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn notifications_refuse_superseded_identity_snapshots() {
+    check(
+        "keeps notification observations scoped across routes and connections",
+        "mutant_follow_notify_displays_stale_identity",
+        bosun_mutant::mutant!("mutant_follow_notify_displays_stale_identity"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
 fn filter_scope_survives_opening_a_card() {
     check(
         "keeps the board scope and loaded pages when opening a card",
@@ -205,6 +225,7 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "src/drag.ts",
         "src/fallback-order.tsx",
         "src/model-defaults.tsx",
+        "src/notifications.tsx",
         "src/progress.tsx",
         "src/repo-policy.tsx",
         "src/repositories.tsx",

@@ -203,6 +203,37 @@ a {
   }
 }
 
+.notifications-view, .notifications-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.notifications-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  align-items: start;
+}
+
+.notifications-view :is(.toolbar, .read-updated, .read-error, .notification-state) {
+  margin: 0;
+}
+
+.notification-state {
+  font-weight: 650;
+}
+
+.notification-channel {
+  border-top: 1px solid var(--border);
+  padding-block-start: 0.6rem;
+}
+
+.notification-channel summary {
+  cursor: pointer;
+}
+
+.notification-channel[open] dl {
+  margin-block-start: 0.6rem;
+}
+
 .usage {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

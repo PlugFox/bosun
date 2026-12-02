@@ -238,6 +238,10 @@ export interface BoardRpc {
     params: CleanupApplyParams;
     result: CleanupApplyOutcome;
   };
+  "notify.channel.status": {
+    params: IdentityParams;
+    result: NotifyStatus;
+  };
   "notify.telegram.health": {
     params: IdentityParams;
     result: TelegramHealth;
@@ -1466,6 +1470,40 @@ export interface IdentityParams {
    * The identity's name in the configuration.
    */
   identity: string;
+}
+/**
+ * Result of `notify.channel.status`.
+ */
+export interface NotifyStatus {
+  /**
+   * Its live channels, by name. An empty list means no channel is configured.
+   */
+  channels: ChannelStatus[];
+  identity: string;
+}
+/**
+ * A live channel and its outbox summary.
+ */
+export interface ChannelStatus {
+  dropped: number;
+  kind: string;
+  /**
+   * Most recent recorded failure category: `rate_limited`, `transient`, `expired`,
+   * or `terminal`. It can describe a retry on a notice that has since been sent.
+   */
+  last_failure?: string | null;
+  name: string;
+  /**
+   * Earliest stored retry deadline among pending notices, in Unix milliseconds.
+   */
+  next_retry_at_ms?: number | null;
+  /**
+   * Age in milliseconds of the oldest pending notice, if any.
+   */
+  oldest_pending_age_ms?: number | null;
+  pending: number;
+  secret_present: boolean;
+  sent: number;
 }
 /**
  * In-memory observations of the identity's Telegram command worker.

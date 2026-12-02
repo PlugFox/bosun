@@ -24,6 +24,7 @@ export function cleanupHash(repo: string) {
 
 export function Repositories(props: {
   connection: { identity: string; token: string };
+  preferredRepo?: string;
   showModelDefaults: boolean;
   visible: Accessor<boolean>;
   acceptToken: () => void;
@@ -53,7 +54,11 @@ export function Repositories(props: {
     "repo.settings.get", query);
 
   createEffect(() => {
-    if (!repo() && repositories().length) setRepo(repositories()[0]);
+    const names = repositories();
+    if (!repo() && names.length) {
+      const preferred = props.preferredRepo;
+      setRepo(preferred && names.includes(preferred) ? preferred : names[0]);
+    }
   });
   createEffect(() => {
     if (editor()?.dirty() || editor()?.saving()) preventUnload();

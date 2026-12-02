@@ -3,7 +3,8 @@ import { DeliveryTrends, formatEqv, ModelChart, usageEqv, UsageTrends } from "./
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
-import { parseProgressHash, Progress, progressHash } from "./progress";
+import { Notifications } from "./notifications";
+import { parseProgressHash, Progress, progressHash, type ObservedRepository } from "./progress";
 import { cleanupHash, modelDefaultsHash, Repositories, type RequestLeave } from "./repositories";
 import {
   dashboardHash, filterHash, parseFilterHash, scopeName, type AnalyticsRange, type DeferRoute, type FilterRoute, type FilterView, type ViewFilters,
@@ -153,6 +154,7 @@ export function BoardApp() {
     const filtered = scopedRoute();
     if (filtered) return filtered.view;
     if (progressRoute()) return "progress";
+    if (hash() === "#notifications") return "notifications";
     if (hash() === "#cleanup" || hash().startsWith("#cleanup/")) return "cleanup";
     if (hash() === "#repositories" || showModelDefaults()) return "repositories";
     return "board";
@@ -263,6 +265,7 @@ export function BoardApp() {
             <nav class="dashboard-nav" aria-label="Dashboard">
               <a href={viewHref("board")} data-view="board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
               <a href={progressHash(lastProgressRepo())} onClick={followRoute} aria-current={progressRoute() ? "page" : undefined}>Progress</a>
+              <a href="#notifications" onClick={followRoute} aria-current={route() === "notifications" ? "page" : undefined}>Notifications</a>
               <a href={viewHref("history")} data-view="history" onClick={followRoute} aria-current={historyActive() ? "page" : undefined}>History</a>
               <a href="#repositories" onClick={followRoute} aria-current={route() === "repositories" ? "page" : undefined}>Repositories</a>
               <a href={viewHref("usage")} data-view="usage" onClick={followRoute} aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
@@ -274,7 +277,8 @@ export function BoardApp() {
       </header>
       <main>
         <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : progressRoute() ? "Progress" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
-          : route() === "cleanup" ? "Workspace cleanup" : showModelDefaults() ? "Model defaults" : route() === "repositories" ? "Repositories" : "Run analysis"}</h1>
+          : route() === "notifications" ? "Notifications" : route() === "cleanup" ? "Workspace cleanup"
+          : showModelDefaults() ? "Model defaults" : route() === "repositories" ? "Repositories" : "Run analysis"}</h1>
         <Show when={connection()} keyed fallback={
           <ConnectionForm
             rejected={rejected()}
@@ -286,6 +290,7 @@ export function BoardApp() {
         }>
           {(current) => {
             const [visible, setVisible] = createSignal(document.visibilityState === "visible");
+            const [observedRepo, setObservedRepo] = createSignal<ObservedRepository>();
             const updateVisibility = () => setVisible(document.visibilityState === "visible");
             document.addEventListener("visibilitychange", updateVisibility);
             onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility));
@@ -301,6 +306,7 @@ export function BoardApp() {
               rememberConnection();
               batch(() => {
                 setVisitedViews(rememberView({}, scopedRoute()));
+                setLastProgressRepo(undefined);
                 setConnection(undefined);
               });
             };
@@ -324,15 +330,18 @@ export function BoardApp() {
                 </div>
                 <Show when={progressRoute()}>
                   <Progress {...actions} visible={() => visible() && !progressCardActive()}
-                    repo={progressRepo()} followRoute={followRoute}
+                    repo={progressRepo()} followRoute={followRoute} observeRepo={setObservedRepo}
                     chooseRepo={(repo, replace) => {
                       if (replace) setRouteHash(progressHash(repo), "replace");
                       else navigateHash(progressHash(repo));
                     }} />
                 </Show>
+                <Show when={route() === "notifications"}>
+                  <Notifications {...actions} visible={visible} observedRepo={observedRepo()} followRoute={followRoute} />
+                </Show>
                 <Show when={route() === "repositories"}>
                   <Repositories {...actions} showModelDefaults={showModelDefaults()} visible={visible} followRoute={followRoute}
-                    registerLeave={(handler) => leaveRepositories = handler} />
+                    preferredRepo={observedRepo()?.repo} registerLeave={(handler) => leaveRepositories = handler} />
                 </Show>
                 <Show when={route() === "usage"}>
                   <Usage {...actions} filters={analytics} visible={visible} />

@@ -46,6 +46,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "src/fallback-order.tsx",
         "src/main.tsx",
         "src/model-defaults.tsx",
+        "src/notifications.tsx",
         "src/progress.tsx",
         "src/repo-policy.tsx",
         "src/repositories.tsx",

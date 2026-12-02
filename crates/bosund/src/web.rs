@@ -377,6 +377,7 @@ async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorOb
         | method::CardPage::NAME
         | method::CardShow::NAME
         | method::TokensUsage::NAME
+        | method::NotifyChannelStatus::NAME
         | method::NotifyTelegramHealth::NAME
         | method::CleanupInventory::NAME => api::dispatch(state, name, params).await,
         method::ReflectGet::NAME => reflect::get(state, params).await,

@@ -199,6 +199,110 @@ async fn telegram_follow_health_web_requires_authentication_and_scopes_identity(
 }
 
 #[tokio::test]
+async fn notification_outbox_web_requires_authentication_and_returns_only_scoped_status() {
+    use std::collections::BTreeMap;
+
+    use bosun_store::{NewNotice, Write};
+
+    let world = World::with_queue("", true).await;
+    let served = &world.state.identities["a"];
+    served.notify.stop().await;
+    world
+        .ok(
+            method::NotifyChannelAdd::NAME,
+            json!({
+                "operator": TOKEN, "identity": "a", "name": "fixture-hook", "kind": "webhook",
+                "params": {"url": "https://example.invalid/hook/private-fixture"},
+                "secret": "synthetic-signing-key", "events": ["needs_you"], "min_gap_s": 5
+            }),
+        )
+        .await;
+    let now = crate::overview::now_ms();
+    let retry = now + 120_000;
+    let writer = served.store.writer();
+    writer
+        .write(vec![Write::NoticeQueued(NewNotice {
+            key: "private-fixture-notice".to_owned(),
+            event: "needs_you".to_owned(),
+            repo: "alpha".to_owned(),
+            item: None,
+            facts: BTreeMap::new(),
+            at_ms: now,
+        })])
+        .await
+        .unwrap();
+    let pending = served
+        .store
+        .reader()
+        .pending_notices("fixture-hook")
+        .await
+        .unwrap();
+    writer
+        .write(vec![Write::NoticesFailed {
+            ids: vec![pending[0].id],
+            error: "POST https://example.invalid/hook/private-fixture: 429 private error"
+                .to_owned(),
+            at_ms: now,
+            retry_at_ms: retry,
+        }])
+        .await
+        .unwrap();
+
+    with_server(world, async |addr, token| {
+        let method = method::NotifyChannelStatus::NAME;
+        let request = call(method, json!({"identity": "a"}));
+        for headers in [format!("Host: {addr}\r\n"), auth(addr, TOKEN)] {
+            status(&post(addr, "/rpc", &headers, &request).await, 401);
+        }
+        let headers = auth(addr, token);
+        let foreign = format!("{headers}Origin: https://example.invalid\r\n");
+        status(&post(addr, "/rpc", &foreign, &request).await, 403);
+        let read = async |body: &str| rpc_response(&post(addr, "/rpc", &headers, body).await);
+
+        let a = read(&request).await;
+        let age = a["result"]["channels"][0]["oldest_pending_age_ms"]
+            .as_i64()
+            .unwrap();
+        assert!(age >= 0);
+        assert_eq!(
+            a["result"],
+            json!({"identity": "a", "channels": [{
+                "name": "fixture-hook", "kind": "webhook", "secret_present": true,
+                "pending": 1, "sent": 0, "dropped": 0, "oldest_pending_age_ms": age,
+                "next_retry_at_ms": retry, "last_failure": "rate_limited"
+            }]}),
+        );
+        assert_eq!(
+            read(&call(method, json!({"identity": "b"}))).await["result"],
+            json!({"identity": "b", "channels": []})
+        );
+        assert_eq!(
+            read(&call(method, json!({"identity": "unserved"}))).await["error"]["code"],
+            code::UNKNOWN_IDENTITY
+        );
+
+        for restricted in [
+            method::NotifyChannelList::NAME,
+            method::NotifyChannelAdd::NAME,
+            method::NotifyChannelRemove::NAME,
+            method::NotifyChannelTest::NAME,
+        ] {
+            let response = read(&call(
+                restricted,
+                json!({"identity": "a", "name": "fixture-hook"}),
+            ))
+            .await;
+            assert_eq!(
+                response["error"]["code"],
+                code::METHOD_NOT_FOUND,
+                "{restricted}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn web_http_refuses_non_board_methods() {
     with_server(World::with_queue("", true).await, async |addr, token| {
         let headers = auth(addr, token);

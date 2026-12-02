@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_notify_inbound_equals_outbox"
+breaks = "Telegram reply counters display the outbound delivery totals"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "notification_reply_counts_are_independent_of_outbound_delivery"]
+
+[[mutant]]
+name = "mutant_follow_notify_displays_stale_identity"
+breaks = "The Notifications view accepts a snapshot for the previous identity"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "notifications_refuse_superseded_identity_snapshots"]

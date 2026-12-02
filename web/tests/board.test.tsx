@@ -3,9 +3,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
 import type {
-  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CleanupEntry, IdentityModelDefaultEditParams,
+  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, ChannelStatus, CleanupEntry, IdentityModelDefaultEditParams,
   IdentityModelDefaultPreview, IdentityModelDefaultView, LintFinding, Overview, Pace, Reflect,
-  RepoOverview, RepoSettingsView, UsageReport,
+  RepoOverview, RepoSettingsView, TelegramHealth, UsageReport,
 } from "../src/wire";
 
 type TestRpc = BoardRpc & {
@@ -3887,4 +3887,192 @@ test("opens Progress for the selected repository and preserves its scope", async
   expect(find<HTMLSelectElement>(".progress-toolbar select").value).toBe("standby");
   expect(progressFact("Attention").textContent).toBe("Unavailable");
   expect(calls.at(-1)?.body.method).toBe("status.overview");
+});
+
+function notificationCalls(identity = "alpha") {
+  const last = (method: "notify.telegram.health" | "notify.channel.status") =>
+    call(calls.map(({ body }) => body.method).lastIndexOf(method), method, { identity });
+  return { telegram: last("notify.telegram.health"), outbound: last("notify.channel.status") };
+}
+
+function worker(state: TelegramHealth["state"], fields: Partial<TelegramHealth> = {}): TelegramHealth {
+  return { state, daemon_started_ms: USAGE_NOW - DAY_MS, reply_successes: 0, reply_failures: 0, rate_limits: 0, ...fields };
+}
+
+function channel(name: string, fields: Partial<ChannelStatus> = {}): ChannelStatus {
+  return { name, kind: "telegram", secret_present: true, pending: 0, sent: 0, dropped: 0, ...fields };
+}
+
+function notificationFact(section: string, name: string) {
+  const term = [...host.querySelectorAll(`[aria-labelledby="notifications-${section}"] dt`)]
+    .find((term) => term.textContent === name);
+  expect(term, name).toBeDefined();
+  return term!.nextElementSibling!;
+}
+
+async function showNotifications(health: TelegramHealth, channels: ChannelStatus[]) {
+  const pending = notificationCalls();
+  pending.telegram.respond(health);
+  pending.outbound.respond({ identity: "alpha", channels });
+  await settle();
+}
+
+test("reports Telegram poll and reply health independently of outbound delivery", async () => {
+  progressPath("#notifications?identity=ignored");
+  resizeBoard(false);
+  connect("alpha");
+  expect(window.location.hash).toBe("#notifications");
+  expect(find('nav a[aria-current="page"]').textContent).toBe("Notifications");
+  expect(find(".notifications-view [role=status]").textContent).toContain("Loading");
+  await showNotifications(worker("disabled"), []);
+  expect(find("#notifications-telegram + .read-updated time")).toBeDefined();
+  expect(find('[aria-labelledby="notifications-telegram"] [role=status]').textContent).toContain("Disabled");
+  expect(find('[aria-labelledby="notifications-outbound"] [role=status]').textContent)
+    .toContain("No outbound channels configured");
+
+  const refresh = () => button("Refresh notifications").click();
+  const telegramState = () => find('[aria-labelledby="notifications-telegram"] [role=status]').textContent;
+  const outbound = () => find('[aria-labelledby="notifications-outbound"]');
+  refresh();
+  await showNotifications(worker("starting"), [channel("new-channel"), channel("missing-key", { secret_present: false })]);
+  expect(telegramState()).toContain("Awaiting first poll");
+  expect(outbound().textContent).toContain("new-channel · Awaiting first event");
+  expect(outbound().textContent).toContain("missing-key · Blocked · Missing credential");
+
+  refresh();
+  await showNotifications(worker("unavailable", { last_error: "startup" }), []);
+  expect(telegramState()).toContain("Blocked");
+  expect(notificationFact("telegram", "Most recent error").textContent).toContain("The worker could not start");
+
+  refresh();
+  await showNotifications(worker("healthy", { last_poll_ok_ms: USAGE_NOW }), [channel("new-channel")]);
+  expect(telegramState()).toBe("Polling healthy");
+  expect(notificationFact("telegram", "Last successful poll").querySelector("time")?.dateTime)
+    .toBe(new Date(USAGE_NOW).toISOString());
+  expect(notificationFact("telegram", "Last successful reply").textContent).toBe("Awaiting first reply");
+  expect(notificationFact("outbound", "Pending notices").textContent).toBe("0");
+
+  refresh();
+  await showNotifications(worker("healthy", {
+    last_poll_ok_ms: USAGE_NOW, reply_failures: 1, last_error: "rejected",
+  }), [channel("idle-delivery", { sent: 8, dropped: 3 })]);
+  expect(telegramState()).toContain("Reply failures observed");
+  expect(notificationFact("telegram", "Last successful reply").textContent).toBe("None observed");
+  expect(notificationFact("telegram", "Successful reply attempts").textContent).toBe("0");
+  expect(notificationFact("telegram", "Failed reply attempts").textContent).toBe("1");
+  expect(notificationFact("outbound", "Dropped notices").textContent).toBe("3");
+  expect(outbound().textContent).toContain("idle-delivery · Idle");
+
+  const retrying = channel("retry-delivery", {
+    sent: 8, dropped: 3, pending: 6, last_failure: "rate_limited",
+    next_retry_at_ms: USAGE_NOW + 12_000, oldest_pending_age_ms: 27_000,
+  });
+  const backoff = { last_poll_ok_ms: USAGE_NOW, last_reply_ok_ms: USAGE_NOW - 1, reply_successes: 2, reply_failures: 1 };
+  refresh();
+  await showNotifications(worker("backoff", { ...backoff, rate_limits: 4, last_error: "rate_limited" }),
+    [retrying, channel("waiting", { pending: 1, dropped: 2, last_failure: "private-fixture-error" })]);
+  expect(telegramState()).toContain("Retrying");
+  expect(notificationFact("telegram", "Rate limits").textContent).toBe("4");
+  expect(notificationFact("telegram", "Most recent error").textContent).toContain("Telegram requested a delay");
+  expect(notificationFact("outbound", "Pending notices").textContent).toBe("7");
+  expect(notificationFact("outbound", "Dropped notices").textContent).toBe("5");
+  expect(outbound().textContent).toContain("retry-delivery · Retrying");
+  expect(outbound().textContent).toContain("The destination rate-limited delivery.");
+  expect(outbound().textContent).not.toContain("private-fixture-error");
+  const summary = find<HTMLElement>(".notification-channel summary");
+  summary.focus();
+  expect(document.activeElement).toBe(summary);
+  summary.click();
+  expect(summary.closest("details")?.open).toBe(true);
+  expect(notificationFact("outbound", "Next retry").querySelector("time")?.dateTime)
+    .toBe(new Date(USAGE_NOW + 12_000).toISOString());
+
+  refresh();
+  await showNotifications(worker("backoff", { ...backoff, rate_limits: 4, last_error: "conflict" }), [retrying]);
+  expect(telegramState()).toContain("Blocked · Polling conflict");
+  expect(notificationFact("telegram", "Most recent error").textContent).toContain("Another poller or a webhook");
+  expect(notificationFact("telegram", "Last successful reply").querySelector("time")?.dateTime)
+    .toBe(new Date(USAGE_NOW - 1).toISOString());
+  expect(notificationFact("telegram", "Successful reply attempts").textContent).toBe("2");
+  expect(button("Refresh notifications").parentElement?.querySelectorAll("button")).toHaveLength(2);
+  expect(sessions).toHaveLength(0);
+});
+
+test("keeps notification observations scoped across routes and connections", async () => {
+  progressPath("#notifications");
+  connect("alpha");
+  const switched = notificationCalls();
+  find<HTMLAnchorElement>('.dashboard-nav a[href="#progress"]').click();
+  expect(switched.telegram.init.signal?.aborted).toBe(true);
+  expect(switched.outbound.init.signal?.aborted).toBe(true);
+  const nav = find<HTMLAnchorElement>('.dashboard-nav a[href="#notifications"]');
+  nav.focus();
+  nav.click();
+  await showNotifications(worker("healthy", { last_poll_ok_ms: USAGE_NOW }), [channel("current-channel")]);
+  expect(document.activeElement).toBe(find("h1"));
+  switched.telegram.respond(worker("backoff", { last_error: "conflict" }));
+  switched.outbound.respond({ identity: "alpha", channels: [channel("hidden-route-channel")] });
+  await settle();
+  expect(find(".notifications-view").textContent).toContain("current-channel");
+  expect(find(".notifications-view").textContent).not.toMatch(/hidden-route-channel|Polling conflict/);
+
+  button("Refresh notifications").click();
+  const failed = notificationCalls();
+  failed.telegram.respond(worker("healthy", { last_poll_ok_ms: USAGE_NOW }));
+  failed.outbound.fail(503);
+  await settle();
+  expect(find('.notifications-view [role=alert]').textContent).toContain("Could not read outbound notifications");
+  expect(find('[aria-labelledby="notifications-outbound"] .read-updated').textContent).toContain("Stale");
+  expect(find('[aria-labelledby="notifications-telegram"] .read-updated').textContent).not.toContain("Stale");
+  expect(find(".notifications-view").textContent).toContain("current-channel");
+
+  button("Refresh notifications").click();
+  const disconnected = notificationCalls();
+  button("Change connection").click();
+  expect(disconnected.telegram.init.signal?.aborted).toBe(true);
+  expect(disconnected.outbound.init.signal?.aborted).toBe(true);
+  expect(host.querySelector(".notifications-view")).toBeNull();
+  connect("beta");
+  const beta = notificationCalls("beta");
+  beta.telegram.respond(worker("disabled"));
+  beta.outbound.respond({ identity: "alpha", channels: [channel("previous-identity-channel")] });
+  disconnected.telegram.respond(worker("backoff", { last_error: "conflict" }));
+  disconnected.outbound.respond({ identity: "alpha", channels: [channel("disconnected-channel")] });
+  await settle();
+  expect(find(".notifications-view .identity").textContent).toBe("Identity beta");
+  expect(find(".notifications-view").textContent).not.toMatch(/current-channel|previous-identity-channel|disconnected-channel|Polling conflict/);
+  expect(find('.notifications-view [role=alert]').textContent)
+    .toContain("The daemon returned outbound notifications for a different identity.");
+  button("Refresh notifications").click();
+  notificationCalls("beta").outbound.fail(401);
+  await settle();
+  expect(host.querySelector(".notifications-view")).toBeNull();
+  expect(find('[role=alert]').textContent).toContain("token");
+});
+
+test("uses the observed Progress repository for notification context and settings", async () => {
+  progressPath("#progress/standby");
+  connect("alpha");
+  const observed = progressStatus(progressRepo("standby", { queue: "local_file", state: "working" }));
+  progressCall("standby").respond(observed);
+  await settle();
+  find<HTMLAnchorElement>('.dashboard-nav a[href="#notifications"]').click();
+  await showNotifications(worker("disabled"), []);
+  expect(notificationFact("repository", "Last state from Progress").textContent).toBe("standby · Working");
+  expect(notificationFact("repository", "Observed on").querySelector("time")?.dateTime)
+    .toBe(new Date(observed.now_ms).toISOString());
+  expect(find<HTMLAnchorElement>('[aria-labelledby="notifications-repository"] a[href^="#progress"]').hash)
+    .toBe("#progress/standby");
+  find<HTMLAnchorElement>('.notifications-view a[href="#repositories"]').click();
+  call(calls.length - 1, "status.overview", { identity: "alpha" })
+    .respond({ ...USAGE_STATUS, repos: [progressRepo("sample"), progressRepo("standby")] });
+  await settle();
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "standby" }).respond(repoSettings("standby"));
+  await settle();
+  expect(find("#repository-heading").textContent).toBe("standby");
+  find<HTMLAnchorElement>('.dashboard-nav a[href="#notifications"]').click();
+  button("Change connection").click();
+  connect("beta");
+  expect(find(".notifications-view").textContent).not.toContain("standby");
+  expect(host.querySelector('.dashboard-nav a[href="#progress/standby"]')).toBeNull();
 });

@@ -290,6 +290,9 @@ pub struct CardListParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardPageParams {
     pub identity: String,
+    /// Include the identity's card repository names on the first page, independent of filters.
+    #[serde(default)]
+    pub include_repositories: bool,
     /// Filter by repository name. Omit for all repositories and the inbox.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
@@ -467,6 +470,9 @@ pub struct CardPageRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardPage {
     pub rows: Vec<CardPageRow>,
+    /// Repository names across visible and archived cards. Only returned when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repositories: Option<Vec<String>>,
     /// Number of cards matching the filters, including those before this page.
     pub total: u64,
     /// Omitted on the last page.

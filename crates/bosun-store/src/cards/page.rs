@@ -145,6 +145,19 @@ fn matching(
 }
 
 impl Reader {
+    /// The repository names represented by cards, including archived cards.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn card_repositories(&self) -> Result<Vec<String>, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT DISTINCT repo FROM card WHERE repo <> '' ORDER BY repo")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
     /// A bounded page of visible or archived cards. The limit must be between 1 and 100.
     ///
     /// # Errors

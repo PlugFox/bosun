@@ -1,8 +1,8 @@
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type ParentProps } from "solid-js";
-import { createBoardRead, type ReadScope } from "./board-read";
+import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
-  AccountLimit, BoardRpc, CardDetail, CardListRow, CardRankColumn, CardRankGuard, CardRankPosition,
+  AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow, CardRankColumn, CardRankGuard, CardRankPosition,
   DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery, ReflectGroup, TokensByModel, TokenSums,
 } from "./wire";
 
@@ -14,6 +14,10 @@ const COLUMNS = TEST_MUTANT === "mutant_run_board_column_order"
 const WIDE_BOARD = "(min-width: 72rem)";
 const WRITE_TIMEOUT_MS = 10_000;
 const CONNECTION_KEY = "bosun.dashboard.connection";
+const PAGE_SIZE = 50;
+// Mutant (`mutant_run_board_done_unbounded`): let the board exceed the recent completion limit.
+const RECENT_DONE = TEST_MUTANT === "mutant_run_board_done_unbounded" ? 100 : 50;
+const MATCHING_DONE = "matching Done";
 
 function columnLabel(column: string) {
   if (column === "Needs you") return "Attention";
@@ -69,7 +73,7 @@ type RequestRoute = (card: number | undefined, apply: () => void, defer?: () => 
 function cardFromHash(hash: string) {
   // Mutant (`mutant_run_dialog_loses_card_hash`): treat a direct card link as a plain board route.
   if (TEST_MUTANT === "mutant_run_dialog_loses_card_hash") return;
-  const match = /^#card-([1-9][0-9]*)$/.exec(hash);
+  const match = /^#(?:history\/)?card-([1-9][0-9]*)$/.exec(hash);
   if (match) {
     const card = Number(match[1]);
     if (Number.isSafeInteger(card)) return card;
@@ -84,12 +88,15 @@ export function BoardApp() {
   let requestRoute: RequestRoute | undefined;
   let pageHeading!: HTMLHeadingElement;
   const route = createMemo(() => {
+    if (hash() === "#history" || hash().startsWith("#history/card-")) return "history";
     if (hash() === "#usage") return "usage";
     if (hash() === "#run-analysis") return "run-analysis";
     if (hash() === "#cleanup") return "cleanup";
     return "board";
   });
   const boardActive = () => route() === "board";
+  const historyActive = () => route() === "history";
+  const workspaceActive = () => boardActive() || historyActive();
   function setRouteHash(next: string, mode: "push" | "replace") {
     if (window.location.hash !== next) {
       const url = next || `${window.location.pathname}${window.location.search}`;
@@ -128,6 +135,7 @@ export function BoardApp() {
           <Show when={connection()}>
             <nav class="dashboard-nav" aria-label="Dashboard">
               <a href="#board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
+              <a href="#history" onClick={followRoute} aria-current={historyActive() ? "page" : undefined}>History</a>
               <a href="#usage" onClick={followRoute} aria-current={route() === "usage" ? "page" : undefined}>Usage</a>
               <a href="#run-analysis" onClick={followRoute} aria-current={route() === "run-analysis" ? "page" : undefined}>Run analysis</a>
               <a href="#cleanup" onClick={followRoute} aria-current={route() === "cleanup" ? "page" : undefined}>Cleanup</a>
@@ -136,7 +144,7 @@ export function BoardApp() {
         </div>
       </header>
       <main>
-        <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : route() === "usage" ? "Usage"
+        <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
           : route() === "cleanup" ? "Workspace cleanup" : "Run analysis"}</h1>
         <Show when={connection()} keyed fallback={
           <ConnectionForm
@@ -172,10 +180,11 @@ export function BoardApp() {
             const [range, setRange] = createSignal<AnalyticsRange>("24h");
             return (
               <>
-                <div hidden={!boardActive()}>
+                <div hidden={!workspaceActive()}>
                   <Board {...actions}
-                    active={boardActive} visible={() => visible() && boardActive()}
+                    active={workspaceActive} visible={() => visible() && workspaceActive()} history={historyActive}
                     initialCard={cardFromHash(hash())} setRouteHash={setRouteHash}
+                    followRoute={followRoute}
                     registerRoute={(handler) => requestRoute = handler}
                     focusPage={() => pageHeading.focus()} />
                 </div>
@@ -232,8 +241,10 @@ function ConnectionForm(props: {
 function Board(props: ConnectionActions & {
   active: () => boolean;
   visible: ReadScope["visible"];
+  history: () => boolean;
   initialCard?: number;
   setRouteHash: (hash: string, mode: "push" | "replace") => void;
+  followRoute: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
   registerRoute: (handler?: RequestRoute) => void;
   focusPage: () => void;
 }) {
@@ -244,6 +255,10 @@ function Board(props: ConnectionActions & {
   const [repo, setRepo] = createSignal("");
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [query, setQuery] = createSignal("");
+  const [historyQuery, setHistoryQuery] = createSignal("");
+  const [archived, setArchived] = createSignal(false);
+  const returnHash = () => props.history() ? "#history" : "#board";
+  const detailHash = (card: number) => props.history() ? `#history/card-${card}` : `#card-${card}`;
   const viewport = window.matchMedia(WIDE_BOARD);
   const [compact, setCompact] = createSignal(!viewport.matches);
   const [status, setStatus] = createSignal(COLUMNS[0]);
@@ -271,6 +286,7 @@ function Board(props: ConnectionActions & {
   let keepButton!: HTMLButtonElement;
   let filter!: HTMLSelectElement;
   let search!: HTMLInputElement;
+  let historySearch!: HTMLInputElement;
   let statusControl: HTMLSelectElement | undefined;
   const columnHeadings = new Map<string, HTMLHeadingElement>();
   onMount(() => { if (props.active() && !dialogOpen()) filter.focus(); });
@@ -281,12 +297,14 @@ function Board(props: ConnectionActions & {
     }
     requestLeave(() => {
       const wasOpen = dialogOpen();
+      const wasHistory = props.history();
       batch(() => {
         apply();
         if (card === undefined) closeDialog();
         else showCard(card);
       });
-      if (wasOpen && !props.active() && !rejectedAccess()) props.focusPage();
+      if (((wasOpen && !props.active()) || (wasHistory !== props.history() && !dialogOpen()))
+        && !rejectedAccess()) props.focusPage();
     }, defer);
   });
   onCleanup(() => {
@@ -306,6 +324,10 @@ function Board(props: ConnectionActions & {
   });
 
   function focusColumn() {
+    if (props.history()) {
+      historySearch.focus();
+      return;
+    }
     const control = compact() ? statusControl : columnHeadings.get(status());
     (control?.isConnected ? control : filter).focus();
   }
@@ -384,14 +406,14 @@ function Board(props: ConnectionActions & {
       return;
     }
     requestLeave(() => {
-      if (selected() !== undefined) props.setRouteHash("#board", "replace");
+      if (selected() !== undefined) props.setRouteHash(returnHash(), "replace");
       closeDialog();
     });
   }
 
   function changeRepo(value: string) {
     requestLeave(() => batch(() => {
-      if (selected() !== undefined) props.setRouteHash("#board", "replace");
+      if (selected() !== undefined) props.setRouteHash(returnHash(), "replace");
       closeDialog();
       setFeedback(undefined);
       setRepo(value);
@@ -411,6 +433,15 @@ function Board(props: ConnectionActions & {
     });
   }
 
+  function openCard(card: number, trigger: HTMLButtonElement, column?: string) {
+    if (selected() === card) return;
+    requestLeave(() => batch(() => {
+      props.setRouteHash(detailHash(card), dialogOpen() ? "replace" : "push");
+      if (column) setStatus(column);
+      showCard(card, trigger);
+    }));
+  }
+
   function endEdit() {
     batch(() => {
       setDraft(undefined);
@@ -428,7 +459,7 @@ function Board(props: ConnectionActions & {
       setDraft(undefined);
       setFeedback(undefined);
       setVisits((previous) => [...previous, { card, trigger }]);
-      props.setRouteHash(`#card-${card}`, "replace");
+      props.setRouteHash(detailHash(card), "replace");
       finishRejectedConnection();
     }));
   }
@@ -439,7 +470,8 @@ function Board(props: ConnectionActions & {
       setDraft(undefined);
       setFeedback(undefined);
       setVisits((previous) => previous.slice(0, -1));
-      props.setRouteHash(`#card-${selected()}`, "replace");
+      const card = selected();
+      if (card !== undefined) props.setRouteHash(detailHash(card), "replace");
       finishRejectedConnection();
       queueMicrotask(() => focusDialog(trigger));
     }));
@@ -490,8 +522,32 @@ function Board(props: ConnectionActions & {
     }
   };
 
-  const params = createMemo(() => ({ identity, repo: repo() || undefined }));
-  const list = createBoardRead(scope, "card.list", params);
+  const term = createMemo(() => query().trim());
+  const historyTerm = createMemo(() => historyQuery().trim());
+  // Mutant (`mutant_web_search_partial_id`): fetch candidates for a partial numeric match.
+  const partialId = createMemo(() => TEST_MUTANT === "mutant_web_search_partial_id"
+    ? /^(?:c-)?(\d+)$/i.exec(term())?.[1] : undefined);
+  const boardQueries = createMemo(() => {
+    const filters = { identity, repo: repo() || undefined, search: partialId() ? undefined : term() || undefined };
+    const queries: PageQuery[] = COLUMNS.map((column) => column === "Done"
+      ? { key: column, params: { identity, column, limit: RECENT_DONE, include_repositories: true }, paged: false }
+      : { key: column, params: { ...filters, column, limit: PAGE_SIZE } });
+    // The server matches the filters, then the board intersects them with the recent window.
+    if (filters.repo || filters.search) {
+      queries.push({ key: MATCHING_DONE, params: { ...filters, column: "Done", limit: RECENT_DONE }, paged: false });
+    }
+    return queries;
+  });
+  const list = createBoardPages({ ...scope, visible: () => scope.visible() && !props.history() }, boardQueries);
+  const history = createBoardPages({ ...scope, visible: () => scope.visible() && props.history() }, createMemo(() => [{
+    key: "history", params: {
+      identity, column: archived() ? undefined : "Done", archived: archived() || undefined,
+      repo: repo() || undefined, search: historyTerm() || undefined, limit: PAGE_SIZE, include_repositories: true,
+    },
+  }]));
+  const historyPage = () => history.page("history");
+  const historyIds = createMemo(() => historyPage()?.rows.map((row) => row.card) ?? []);
+  const historyCards = createMemo(() => new Map(historyPage()?.rows.map((row) => [row.card, row])));
   const [rankRefresh, setRankRefresh] = createSignal<{
     snapshot?: Date;
     column: CardRankColumn;
@@ -546,48 +602,43 @@ function Board(props: ConnectionActions & {
     return { column, anchor, position } satisfies CardRankGuard;
   }
 
-  const rows = createMemo(() => {
-    const result = list.data();
-    return Array.isArray(result) ? result : result?.cards;
-  });
-  const cards = createMemo(() => new Map(rows()?.map((row) => [row.card, row])));
-  const [allCards, setAllCards] = createSignal<ReadonlyMap<number, CardListRow>>(new Map());
-  const term = createMemo(() => query().trim().toLowerCase());
-  const matchingRows = createMemo(() => {
-    const text = term();
-    const id = /^(?:c-)?(\d+)$/.exec(text)?.[1];
-    const current = rows() ?? [];
-    if (id !== undefined) {
-      // Mutant (`mutant_web_search_partial_id`): C-12 also matches C-123.
-      if (TEST_MUTANT === "mutant_web_search_partial_id") {
-        return current.filter((row) => String(row.card).includes(id));
+  const cards = createMemo(() => {
+    const matching = list.page(MATCHING_DONE);
+    const matchedIds = matching ? new Set(matching.rows.map((row) => row.card)) : undefined;
+    const current = new Map<number, CardPageRow>();
+    for (const name of COLUMNS) {
+      const page = list.page(name);
+      if (!page) continue;
+      for (const row of name === "Done" ? page.rows.slice(0, RECENT_DONE) : page.rows) {
+        if (name !== "Done" || !matchedIds || matchedIds.has(row.card)) current.set(row.card, row);
       }
-      return current.filter((row) => String(row.card) === id);
     }
-    return text ? current.filter((row) => row.title.toLowerCase().includes(text)) : current;
+    return current;
   });
+  const [allCards, setAllCards] = createSignal<ReadonlyMap<number, CardListRow>>(new Map());
   const columns = COLUMNS.map((name) => ({
     name,
-    ids: createMemo(() => matchingRows().filter((row) => row.column === name).map((row) => row.card)),
+    // A card can move between two independent column reads. Render its chosen row once.
+    ids: createMemo(() => (list.page(name)?.rows ?? [])
+      .filter((row) => cards().get(row.card) === row && (!partialId() || String(row.card).includes(partialId()!)))
+      .map((row) => row.card)),
+    total: () => (name === "Done" ? list.page(MATCHING_DONE) : undefined)?.total ?? list.page(name)?.total ?? 0,
   }));
   const shown = createMemo(() => columns.reduce((count, column) =>
     compact() && column.name !== status() ? count : count + column.ids().length, 0));
-  const available = createMemo(() => {
-    const current = rows() ?? [];
-    return compact() ? current.filter((row) => row.column === status()).length : current.length;
-  });
+  const available = createMemo(() => columns.reduce((count, column) =>
+    compact() && column.name !== status() ? count : count + column.total(), 0));
 
   createEffect(() => {
-    if (repo()) return;
-    const all = rows();
-    if (!all) return;
-    setAllCards(cards());
-    const names = all.flatMap((row) => row.repo ? [row.repo] : []);
-    setRepositories([...new Set(names)].sort((a, b) => a.localeCompare(b)));
+    const names = (props.history() ? historyPage() : list.page("Done"))?.repositories;
+    if (names) setRepositories(names);
+  });
+  createEffect(() => {
+    if (!repo() && !term() && list.data()) setAllCards(cards());
   });
 
   function dependencyRow(card: number) {
-    const current = cards().get(card);
+    const current = props.history() ? historyCards().get(card) : cards().get(card);
     if (current || !repo()) return current;
     // Only use the last board-wide snapshot for rows outside the current repository.
     const known = allCards().get(card);
@@ -621,19 +672,30 @@ function Board(props: ConnectionActions & {
               <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
             </select>
           </label>
-          <label>
+          <label hidden={props.history()}>
             Search cards
             <input ref={search} type="search" placeholder="Title, C-12, or 12" value={query()}
               onInput={(event) => setQuery(event.currentTarget.value)} />
           </label>
+          <Show when={props.history()}>
+            <label>
+              Search history
+              <input ref={historySearch} type="search" placeholder="Title, C-12, or 12" value={historyQuery()}
+                onInput={(event) => setHistoryQuery(event.currentTarget.value)} />
+            </label>
+            <label class="archive-filter">
+              <input type="checkbox" checked={archived()} onChange={(event) => setArchived(event.currentTarget.checked)} />
+              Archived
+            </label>
+          </Show>
         </div>
         <div class="board-actions">
-          <button class="primary-action" type="button" aria-haspopup="dialog" disabled={busy() || creating()}
+          <button class="primary-action" type="button" aria-haspopup="dialog" hidden={props.history()} disabled={busy() || creating()}
             onClick={(event) => {
               const trigger = event.currentTarget;
               requestLeave(() => batch(() => {
                 if (rejectedAccess()) { finishRejectedConnection(); return; }
-                if (selected() !== undefined) props.setRouteHash("#board", "replace");
+                if (selected() !== undefined) props.setRouteHash(returnHash(), "replace");
                 rootTrigger = trigger;
                 setVisits([]);
                 setFeedback(undefined);
@@ -644,19 +706,20 @@ function Board(props: ConnectionActions & {
           <span class="refresh-control">
             {/* Mutant (`mutant_run_board_refresh_name`): drop the icon button's accessible name. */}
             <button class="icon-button" type="button" disabled={busy()} onClick={refresh}
-              aria-label={TEST_MUTANT === "mutant_run_board_refresh_name" ? undefined : "Refresh board"}>
+              aria-label={TEST_MUTANT === "mutant_run_board_refresh_name" ? undefined
+                : props.history() ? "Refresh history" : "Refresh board"}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M20 10a8 8 0 0 0-13.7-4.7L4 8m0-5v5h5m-5 6a8 8 0 0 0 13.7 4.7L20 16m0 5v-5h-5" />
               </svg>
             </button>
-            <span class="refresh-tooltip" aria-hidden="true">Refresh board</span>
+            <span class="refresh-tooltip" aria-hidden="true">{props.history() ? "Refresh history" : "Refresh board"}</span>
           </span>
         </div>
         <div class="board-account">
           <span class="identity">Identity <strong>{identity}</strong></span>
           <button type="button" disabled={busy()} onClick={() => requestLeave(() => {
-            if (selected() !== undefined) props.setRouteHash("#board", "replace");
+            if (selected() !== undefined) props.setRouteHash(returnHash(), "replace");
             props.disconnect();
           })}>Change connection</button>
         </div>
@@ -664,25 +727,24 @@ function Board(props: ConnectionActions & {
 
       <Show when={!dialogOpen()}><WriteFeedback notice={feedback()} /></Show>
 
-      <div class="board-layout" classList={{ compact: compact() }}>
+      <div class="board-layout" classList={{ compact: compact() }} hidden={props.history()}>
         <div class="board-list">
-          <Show when={rows()}>
-            <label class="status-picker" hidden={!compact()}>
-              Status
-              <select ref={statusControl} value={status()} onChange={(event) => setStatus(event.currentTarget.value)}>
-                <For each={columns}>{(column) => (
-                  <option value={column.name}>{columnLabel(column.name)} ({column.ids().length})</option>
-                )}</For>
-              </select>
-            </label>
-          </Show>
+          <label class="status-picker" hidden={!compact()}>
+            Status
+            <select ref={statusControl} value={status()} onChange={(event) => setStatus(event.currentTarget.value)}>
+              <For each={columns}>{(column) => (
+                <option value={column.name}>{columnLabel(column.name)}{list.data() ? ` (${column.total()})` : ""}</option>
+              )}</For>
+            </select>
+          </label>
           <div class="board-summary">
-            <Show when={rows()}>
+            <Show when={list.data()}>
               <p class="shown-count" role="status">Showing {shown()} of {available()} {available() === 1 ? "card" : "cards"}</p>
             </Show>
             <ReadStatus updatedAt={list.updatedAt()} error={list.error()} retry={list.retry} />
+            <PageRestart state={list.restart()} loading={list.loading()} />
           </div>
-          <Show when={rows()} fallback={
+          <Show when={list.data()} fallback={
             <Show when={!list.error()}><p role="status">Loading board…</p></Show>
           }>
             <Show when={shown() === 0}>
@@ -693,6 +755,7 @@ function Board(props: ConnectionActions & {
                     {term() ? "Clear search" : "Reset filters"}
                   </button>
                 </Show>
+                <a href="#history" onClick={props.followRoute}>Search history</a>
               </div>
             </Show>
             <div class="columns" role="region" aria-label="Board columns">
@@ -707,7 +770,7 @@ function Board(props: ConnectionActions & {
                       <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
                         {columnLabel(column.name)}
                       </h2>
-                      <span class="column-count" aria-hidden="true">{column.ids().length}</span>
+                      <span class="column-count">{column.ids().length} of {column.total()}</span>
                     </div>
                     <Show when={rankColumn && (repo() || term()) && column.ids().length === 1}>
                       <p class="order-hint">Show more cards in this column to reorder.</p>
@@ -758,15 +821,7 @@ function Board(props: ConnectionActions & {
                               }
                             }}
                             onDragEnd={clearDrag}
-                            onClick={(event) => {
-                              if (selected() === card) return;
-                              const trigger = event.currentTarget;
-                              requestLeave(() => batch(() => {
-                                props.setRouteHash(`#card-${card}`, dialogOpen() ? "replace" : "push");
-                                setStatus(column.name);
-                                showCard(card, trigger);
-                              }));
-                            }}>
+                            onClick={(event) => openCard(card, event.currentTarget, column.name)}>
                             <span class="card-heading" id={`card-${card}-heading`}>
                               <span class="card-id">#{card}</span>{" "}{cards().get(card)?.title}
                             </span>
@@ -798,6 +853,11 @@ function Board(props: ConnectionActions & {
                         </li>
                       )}</For>
                     </ul>
+                    {column.name === "Done" ? (
+                      <a class="history-link" href="#history" onClick={props.followRoute}>View Done history</a>
+                    ) : (
+                      <PageActions label={columnLabel(column.name)} pages={list} pageKey={column.name} />
+                    )}
                   </section>
                 );
               }}</For>
@@ -805,6 +865,59 @@ function Board(props: ConnectionActions & {
           </Show>
         </div>
       </div>
+      <Show when={props.history()}>
+        <section class="done-history" aria-label="History results">
+          <div class="board-summary">
+            <Show when={historyPage()}>{(page) => (
+              <p class="shown-count" role="status">Showing {historyIds().length} of {page().total} {page().total === 1 ? "card" : "cards"}</p>
+            )}</Show>
+            <ReadStatus updatedAt={history.updatedAt()} error={history.error()} retry={history.retry} />
+            <PageRestart state={history.restart()} loading={history.loading()} />
+          </div>
+          <Show when={historyPage()} fallback={
+            <Show when={!history.error()}><p role="status">Loading history…</p></Show>
+          }>
+            <Show when={historyIds().length} fallback={
+              <div class="empty-results">
+                <p>{historyTerm() ? "No matching cards." : archived() ? "No archived cards." : "No completed cards."}</p>
+                <Show when={historyTerm() || archived() || repo()}>
+                  <button type="button" onClick={() => {
+                    batch(() => {
+                      setHistoryQuery("");
+                      setArchived(false);
+                      changeRepo("");
+                    });
+                    historySearch.focus();
+                  }}>Reset history filters</button>
+                </Show>
+                <a href="#board" onClick={props.followRoute}>Back to board</a>
+              </div>
+            }>
+              <ul class="column-cards">
+                <For each={historyIds()}>{(card) => {
+                  const row = () => historyCards().get(card)!;
+                  return (
+                    <li class="card-item">
+                      <button class="card" type="button" aria-haspopup="dialog" aria-pressed={selected() === card} disabled={busy()}
+                        aria-labelledby={`history-card-${card}-heading`} aria-describedby={`history-card-${card}-context`}
+                        onClick={(event) => openCard(card, event.currentTarget)}>
+                        <span class="card-heading" id={`history-card-${card}-heading`}>
+                          <span class="card-id">#{card}</span>{" "}{row().title}
+                        </span>
+                        <span class="card-context" id={`history-card-${card}-context`}>
+                          {row().repo ?? "Inbox"}{archived() ? ` · ${columnLabel(row().column)} · Archived` : ""}
+                          <CardLabels labels={row().labels} />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                }}</For>
+              </ul>
+            </Show>
+            <PageActions label="history" pages={history} pageKey="history" />
+          </Show>
+        </section>
+      </Show>
       <Show when={dialogOpen()}>
         <CardDialog element={(value) => dialog = value} dismiss={dismissDialog} focused={(target) => {
           if (!pending()) lastDialogFocus = target;
@@ -834,7 +947,7 @@ function Board(props: ConnectionActions & {
               return (
                 <CardPreview
                   scope={{ ...scope, visible: () => scope.visible() && active() }}
-                  identity={identity} card={visit.card} active={active()} busy={busy()}
+                  identity={identity} card={visit.card} href={detailHash(visit.card)} active={active()} busy={busy()}
                   draft={active() ? draft() : undefined} feedback={active() ? feedback() : undefined}
                   saveBlocked={!!rejectedAccess()} write={write}
                   startEdit={(detail) => {
@@ -861,6 +974,29 @@ function Board(props: ConnectionActions & {
         </CardDialog>
       </Show>
     </>
+  );
+}
+
+function PageRestart(props: { state?: "pending" | "complete"; loading: boolean }) {
+  return <Show when={props.state === "complete" || (props.state === "pending" && props.loading)}>
+    <p role="status">{props.state === "pending" ? "The board changed. Reloading the first pages…" : "The board changed. Pagination restarted."}</p>
+  </Show>;
+}
+
+function PageActions(props: { label: string; pages: ReturnType<typeof createBoardPages>; pageKey: string }) {
+  const page = () => props.pages.page(props.pageKey);
+  const loading = () => props.pages.loadingMore(props.pageKey);
+  return (
+    <Show when={page()?.next_cursor || (page()?.pageCount ?? 0) > 1}>
+      <div class="page-actions">
+        <Show when={props.pages.pageError(props.pageKey)}>{(error) => <p role="alert">{error()}</p>}</Show>
+        <button type="button" aria-label={page()?.next_cursor ? `Load more ${props.label}` : `All ${props.label} cards shown`}
+          aria-disabled={!props.pages.canLoadMore(props.pageKey)}
+          onClick={() => void props.pages.loadMore(props.pageKey)}>
+          {loading() ? "Loading…" : !page()?.next_cursor ? "All cards shown" : "Load more"}
+        </button>
+      </div>
+    </Show>
   );
 }
 
@@ -1517,6 +1653,7 @@ function CardPreview(props: {
   scope: ReadScope;
   identity: string;
   card: number;
+  href: string;
   active: boolean;
   busy: boolean;
   draft?: CardDraft;
@@ -1553,7 +1690,7 @@ function CardPreview(props: {
           <h2 id={props.active ? "card-dialog-heading" : undefined} ref={heading} tabindex="-1" data-dialog-initial>
             #{props.card}{" "}{preview.data()?.title}
           </h2>
-          <a class="card-link" href={`#card-${props.card}`}>Card link</a>
+          <a class="card-link" href={props.href}>Card link</a>
         </div>
         <div class="card-actions">
           <Show when={props.back}>

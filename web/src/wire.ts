@@ -255,6 +255,10 @@ export interface CardPageParams {
   cursor?: string | null;
   identity: string;
   /**
+   * Include the identity's card repository names on the first page, independent of filters.
+   */
+  include_repositories?: boolean;
+  /**
    * Rows per page, from 1 to 100. Defaults to 50.
    */
   limit?: number;
@@ -277,6 +281,10 @@ export interface CardPage {
    * Omitted on the last page.
    */
   next_cursor?: string | null;
+  /**
+   * Repository names across visible and archived cards. Only returned when requested.
+   */
+  repositories?: string[] | null;
   rows: CardPageRow[];
   /**
    * Number of cards matching the filters, including those before this page.

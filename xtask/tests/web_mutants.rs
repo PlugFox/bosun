@@ -8,7 +8,7 @@ use std::process::Command;
 #[ignore = "requires the pinned web toolchain"]
 fn ids_match_exactly() {
     check(
-        "searches imported cards locally by title or exact ID in board order",
+        "searches imported cards by title or exact ID in board order",
         "mutant_web_search_partial_id",
         bosun_mutant::mutant!("mutant_web_search_partial_id"),
     );
@@ -61,6 +61,26 @@ fn direct_card_links_open_the_dialog() {
         "opens a direct card link and keeps its hash when declining navigation",
         "mutant_run_dialog_loses_card_hash",
         bosun_mutant::mutant!("mutant_run_dialog_loses_card_hash"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn done_is_capped_and_history_is_paged() {
+    check(
+        "caps Done at fifty and finds older and archived cards in paged history",
+        "mutant_run_board_done_unbounded",
+        bosun_mutant::mutant!("mutant_run_board_done_unbounded"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn stale_continuations_are_ignored() {
+    check(
+        "ignores a late continuation after repository and search changes",
+        "mutant_run_board_accepts_stale_page",
+        bosun_mutant::mutant!("mutant_run_board_accepts_stale_page"),
     );
 }
 

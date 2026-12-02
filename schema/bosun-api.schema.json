@@ -1483,6 +1483,16 @@
             "null"
           ]
         },
+        "repositories": {
+          "description": "Repository names across visible and archived cards. Only returned when requested.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "rows": {
           "items": {
             "$ref": "#/$defs/CardPageRow"
@@ -1526,6 +1536,11 @@
         },
         "identity": {
           "type": "string"
+        },
+        "include_repositories": {
+          "default": false,
+          "description": "Include the identity's card repository names on the first page, independent of filters.",
+          "type": "boolean"
         },
         "limit": {
           "default": 50,

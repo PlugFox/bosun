@@ -2,19 +2,22 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
-import type { BoardRpc, CardDetail, CardListRow, LintFinding, Overview, Pace, Reflect, TokensByModel } from "../src/wire";
+import type { BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, LintFinding, Overview, Pace, Reflect, TokensByModel } from "../src/wire";
 
-type Method = Exclude<keyof BoardRpc, "hello">;
+type TestRpc = BoardRpc & {
+  board: { params: Pick<CardPageParams, "identity" | "repo" | "search">; result: CardPageRow[] };
+};
+type Method = Exclude<keyof TestRpc, "hello">;
 type RequestBody = {
-  [Name in Method]: { jsonrpc: string; id: number; method: Name; params: BoardRpc[Name]["params"] };
+  [Name in Method]: { jsonrpc: string; id: number; method: Name; params: TestRpc[Name]["params"] };
 }[Method];
 
 interface Call {
   url: RequestInfo | URL;
   init: RequestInit;
   body: RequestBody;
-  respond: (result: BoardRpc[Method]["result"]) => void;
-  refuse: (code: number, data: LintFinding[]) => void;
+  respond: (result: TestRpc[Method]["result"]) => void;
+  refuse: (code: number, data?: LintFinding[]) => void;
   fail: (status: number) => void;
   lose: () => void;
 }
@@ -30,6 +33,9 @@ let host: HTMLDivElement;
 let unmount: () => void;
 let token: string;
 let resizeBoard: (wide: boolean) => void;
+let rawPages: boolean;
+let boardRequests: Call[];
+let fixtureRepositories: Map<string, Set<string>>;
 
 // jsdom reflects the open attribute but leaves the native modal methods unimplemented.
 HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -38,6 +44,9 @@ HTMLDialogElement.prototype.close = function () { this.open = false; };
 beforeEach(() => {
   calls = [];
   sessions = [];
+  rawPages = false;
+  boardRequests = [];
+  fixtureRepositories = new Map();
   token = crypto.randomUUID();
   const viewport = Object.assign(new EventTarget(), { matches: true });
   vi.stubGlobal("matchMedia", () => viewport);
@@ -53,7 +62,7 @@ beforeEach(() => {
     }
     const body: RequestBody = JSON.parse(String(init.body));
     return new Promise<Response>((resolve, reject) => {
-      calls.push({
+      const call: Call = {
         url,
         init,
         body,
@@ -65,13 +74,54 @@ beforeEach(() => {
         }))),
         fail: (status) => resolve(new Response(null, { status })),
         lose: () => reject(new TypeError("Synthetic network error")),
-      });
+      };
+      if (body.method === "card.page" && !rawPages) recordBoardPage(call, body.params);
+      else calls.push(call);
     });
   });
   host = document.createElement("div");
   document.body.append(host);
   unmount = render(() => <BoardApp />, host);
 });
+
+// Existing dialog, write and polling tests drive each first-page refresh as one fixture.
+// Paging tests below use the individual RPC requests and supply their own continuations.
+function recordBoardPage(request: Call, params: CardPageParams) {
+  expect(params.cursor).toBeUndefined();
+  if (params.column === "Backlog") {
+    const pages: Call[] = [];
+    boardRequests = pages;
+    const { identity, repo, search } = params;
+    calls.push({
+      ...request,
+      body: { ...request.body, method: "board", params: { identity, repo, search } },
+      respond: (result) => {
+        const rows = result as CardPageRow[];
+        const names = fixtureRepositories.get(identity) ?? new Set<string>();
+        for (const row of rows) if (row.repo) names.add(row.repo);
+        fixtureRepositories.set(identity, names);
+        for (const page of pages) {
+          if (page.body.method !== "card.page") throw new Error("Expected a page request");
+          const { column, repo, search, limit, include_repositories } = page.body.params;
+          const matches = rows.filter((row) => row.column === column && (!repo || row.repo === repo) && matchesSearch(row, search));
+          page.respond({
+            rows: matches.slice(0, limit), total: matches.length,
+            repositories: include_repositories ? [...names].sort() : undefined,
+          });
+        }
+      },
+      fail: (status) => pages.forEach((page) => page.fail(status)),
+      lose: () => pages.forEach((page) => page.lose()),
+    });
+  }
+  boardRequests.push(request);
+}
+
+function matchesSearch(row: CardPageRow, search?: string | null) {
+  const term = search?.toLowerCase() ?? "";
+  const id = /^(?:c-)?(\d+)$/.exec(term)?.[1];
+  return id !== undefined ? row.card === Number(id) : row.title.toLowerCase().includes(term);
+}
 
 afterEach(() => {
   unmount();
@@ -117,7 +167,7 @@ function connect(identity: string, bearer = token) {
   find<HTMLFormElement>("form").requestSubmit();
 }
 
-function call<Name extends Method>(index: number, method: Name, params: BoardRpc[Name]["params"]): Call {
+function call<Name extends Method>(index: number, method: Name, params: TestRpc[Name]["params"]): Call {
   const request = calls[index];
   expect(request?.body).toMatchObject({ jsonrpc: "2.0", method, params });
   expect(request.body.params).toEqual(params);
@@ -168,7 +218,7 @@ function submitEditor() {
 
 test("focuses and contains the keyboard in a clean creation dialog", async () => {
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   await settle();
   const trigger = button("New card");
   const open = () => { trigger.focus(); trigger.click(); };
@@ -204,7 +254,7 @@ test("focuses and contains the keyboard in a clean creation dialog", async () =>
 
 test("asks before discarding a dirty dialog and keeps the draft and focus", async () => {
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   await settle();
   window.history.replaceState(null, "", "#board");
   window.dispatchEvent(new HashChangeEvent("hashchange"));
@@ -239,7 +289,7 @@ test("asks before discarding a dirty dialog and keeps the draft and focus", asyn
 
 test("creates and edits a card then refreshes the board and dialog", async () => {
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   await settle();
   expect(sessions).toHaveLength(0);
 
@@ -275,7 +325,7 @@ test("creates and edits a card then refreshes the board and dialog", async () =>
   expect(host.querySelector("dialog")).toBeNull();
   expect(document.activeElement).toBe(button("New card"));
   const original = row(12, "Synthetic draft", "Backlog", 1, "sample");
-  call(2, "card.list", { identity: "alpha" }).respond([original]);
+  call(2, "board", { identity: "alpha" }).respond([original]);
   await settle();
   button("#12 Synthetic draft").click();
   call(3, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Plan the checks"));
@@ -294,7 +344,7 @@ test("creates and edits a card then refreshes the board and dialog", async () =>
   update.respond({ card: 12, edit_pending: false });
   await settle();
   const edited = { ...original, title: "Edited draft" };
-  call(5, "card.list", { identity: "alpha" }).respond([edited]);
+  call(5, "board", { identity: "alpha" }).respond([edited]);
   call(6, "card.show", { identity: "alpha", card: 12 }).respond(detail(edited, "Run the checks"));
   await settle();
   expect(columnCards("Backlog")).toEqual(["#12 Edited draft"]);
@@ -307,7 +357,7 @@ test("creates and edits a card then refreshes the board and dialog", async () =>
 test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", async () => {
   const original = row(12, "Draft card", "Backlog", 1, "sample");
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  call(0, "board", { identity: "alpha" }).respond([original]);
   await settle();
   find<HTMLButtonElement>(".card").click();
   call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Missing contract"));
@@ -340,7 +390,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
     .respond({ card: 12, warnings: [{ severity: "warning", message: "Review the reference" }] });
   await settle();
   const ready = { ...original, column: "Ready" };
-  call(4, "card.list", { identity: "alpha" }).respond([ready]);
+  call(4, "board", { identity: "alpha" }).respond([ready]);
   call(5, "card.show", { identity: "alpha", card: 12 }).respond(detail(ready, "Contract"));
   await settle();
   expect(find(".write-feedback[role=status]").textContent).toContain("warning Review the reference");
@@ -350,7 +400,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
   call(6, "card.move", { identity: "alpha", card: 12, column: "Backlog" })
     .respond({ card: 12, warnings: [] });
   await settle();
-  call(7, "card.list", { identity: "alpha" }).respond([original]);
+  call(7, "board", { identity: "alpha" }).respond([original]);
   call(8, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Contract"));
   await settle();
   expect(columnCards("Backlog")).toEqual(["#12 Draft card"]);
@@ -359,7 +409,7 @@ test("requires_separate_ready_confirmation_and_keeps_the_card_on_lint_refusal", 
 test("reuses the same creation key after a lost response only on explicit retry", async () => {
   vi.useFakeTimers();
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   await vi.advanceTimersByTimeAsync(0);
   button("New card").click();
   editFields("Possibly saved", "Synthetic body");
@@ -376,7 +426,7 @@ test("reuses the same creation key after a lost response only on explicit retry"
   expect(title.readOnly).toBe(true);
   expect(calls).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(30_000);
-  call(2, "card.list", { identity: "alpha" })
+  call(2, "board", { identity: "alpha" })
     .respond([row(13, "Possibly saved", "Backlog", 1)]);
   await vi.advanceTimersByTimeAsync(0);
   expect(columnCards("Backlog")).toEqual(["#13 Possibly saved"]);
@@ -392,7 +442,7 @@ test("reuses the same creation key after a lost response only on explicit retry"
 
 test("an_expired_browser_session_requires_another_user_submission", async () => {
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   await settle();
   button("New card").click();
   editFields("Synthetic draft", "");
@@ -422,7 +472,7 @@ test("an_expired_browser_session_requires_another_user_submission", async () => 
   expect(accepted.key).toBe(expired.key);
   accepted.respond({ card: 12, warnings: [] });
   await settle();
-  call(4, "card.list", { identity: "alpha" }).respond([row(12, "Synthetic draft", "Backlog", 1)]);
+  call(4, "board", { identity: "alpha" }).respond([row(12, "Synthetic draft", "Backlog", 1)]);
   await settle();
   expect(columnCards("Backlog")).toEqual(["#12 Synthetic draft"]);
 });
@@ -430,7 +480,7 @@ test("an_expired_browser_session_requires_another_user_submission", async () => 
 test("preserves an edit through validation, an in-flight save and a refused write", async () => {
   const original = row(12, "Original title", "Backlog", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  call(0, "board", { identity: "alpha" }).respond([original]);
   await settle();
   button("#12 Original title").click();
   call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Original body"));
@@ -475,7 +525,7 @@ test("preserves an edit through validation, an in-flight save and a refused writ
 test("renders_the_six_kanban_columns", async () => {
   expect(calls).toHaveLength(0);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([
+  call(0, "board", { identity: "alpha" }).respond([
     row(29, "First in the inbox", "Backlog", 2),
     row(4, "Second in the inbox", "Backlog", 5),
     row(12, "In the same rank", "Backlog", 5),
@@ -498,7 +548,7 @@ test("renders_the_six_kanban_columns", async () => {
       ["#17 Already reviewed"],
     ]);
   expect(columns.map((column) => column.querySelector(".column-count")?.textContent)).toEqual([
-    "3", "0", "0", "1", "0", "1",
+    "3 of 3", "0 of 0", "0 of 0", "1 of 1", "0 of 0", "1 of 1",
   ]);
   expect(columns[2].querySelector(".column-empty")?.textContent).toBe("No cards");
 });
@@ -511,16 +561,333 @@ function orderButton(card: number, label: "Move up" | "Move down") {
 }
 
 function columnCards(column: string) {
-  return Array.from(host.querySelectorAll(`[aria-labelledby="column-${column.toLowerCase()}"] .card-heading`),
+  const slug = column.toLowerCase().replaceAll(" ", "-");
+  return Array.from(host.querySelectorAll(`[aria-labelledby="column-${slug}"] .card-heading`),
     (card) => card.textContent);
 }
+
+function answerPages(from: number, rows: CardPageRow[]) {
+  for (const request of calls.slice(from)) {
+    if (request.body.method !== "card.page") continue;
+    const { archived, column, cursor, include_repositories, limit = 50, repo, search } = request.body.params;
+    const offset = cursor ? Number(cursor.split("-").at(-1)) : 0;
+    const matching = rows.filter((row) => !!archived === (row.archived_ms != null)
+      && (!column || row.column === column) && (!repo || row.repo === repo) && matchesSearch(row, search));
+    matching.sort((a, b) => {
+      if (a.column === "Done" && b.column === "Done") {
+        return (b.completed_ms ?? -1) - (a.completed_ms ?? -1) || b.card - a.card;
+      }
+      if (a.column !== b.column && (a.column === "Done" || b.column === "Done")) return a.column === "Done" ? 1 : -1;
+      return a.rank - b.rank || a.card - b.card;
+    });
+    const end = offset + limit;
+    request.respond({
+      rows: matching.slice(offset, end), total: matching.length,
+      next_cursor: end < matching.length ? `fixture-${end}` : undefined,
+      repositories: include_repositories && !cursor ? [...new Set(rows.flatMap((row) => row.repo ? [row.repo] : []))].sort() : undefined,
+    });
+  }
+}
+
+test("caps Done at fifty and finds older and archived cards in paged history", async () => {
+  rawPages = true;
+  const done = Array.from({ length: 282 }, (_, index) => ({
+    ...row(index + 1, `Completion ${index + 1}`, "Done", index, "sample"),
+    completed_ms: index + 1, updated_ms: index + 1,
+  }));
+  const oldest = done[0];
+  const archived = { ...row(400, "Archived outline", "Backlog", 1, "retired"), archived_ms: 500 };
+  let fixture: CardPageRow[] = [...done, archived];
+  const base = { identity: "alpha", limit: 50 };
+  connect("alpha");
+  expect(find(".board-list [role=status]").textContent).toContain("Loading board");
+  answerPages(0, fixture);
+  await settle();
+
+  const expected = done.slice(-50).reverse().map((row) => `#${row.card} ${row.title}`);
+  expect(columnCards("Done")).toEqual(expected);
+  expect(find('[data-column="done"] .column-count').textContent).toBe("50 of 282");
+  expect(host.querySelector('[data-column="done"] .page-actions')).toBeNull();
+  expect(Array.from(find<HTMLSelectElement>(".board-filters select").options, (option) => option.value))
+    .toEqual(["", "retired", "sample"]);
+
+  let next = calls.length;
+  button("Refresh board").click();
+  fixture = [{ ...oldest, title: "Edited oldest completion", updated_ms: 900 }, ...done.slice(1), archived];
+  answerPages(next, fixture);
+  await settle();
+  expect(columnCards("Done")).toEqual(expected);
+
+  next = calls.length;
+  input('input[type="search"]', "C-1");
+  answerPages(next, fixture);
+  await settle();
+  expect(columnCards("Done")).toEqual([]);
+  expect(find('[data-column="done"] .column-count').textContent).toBe("0 of 1");
+
+  next = calls.length;
+  find<HTMLAnchorElement>('[data-column="done"] a').click();
+  const historyParams = { ...base, column: "Done", include_repositories: true };
+  call(next, "card.page", historyParams);
+  answerPages(next, fixture);
+  await settle();
+  expect(find("h1").textContent).toBe("Done history");
+  expect(find(".done-history .shown-count").textContent).toBe("Showing 50 of 282 cards");
+  next = calls.length;
+  button("Load more history").click();
+  call(next, "card.page", { ...historyParams, cursor: "fixture-50" });
+  answerPages(next, fixture);
+  await settle();
+  expect(find(".done-history .shown-count").textContent).toBe("Showing 100 of 282 cards");
+
+  next = calls.length;
+  const historySearch = 'label:not([hidden]) input[type="search"]';
+  input(historySearch, "C-1");
+  call(next, "card.page", { ...historyParams, search: "C-1" });
+  answerPages(next, fixture);
+  await settle();
+  expect(find(".done-history .shown-count").textContent).toBe("Showing 1 of 1 card");
+  expect(sessions).toHaveLength(0);
+  const trigger = button("#1 Edited oldest completion");
+  trigger.click();
+  expect(location.hash).toBe("#history/card-1");
+  const reopened = row(1, "Edited oldest completion", "Backlog", 1, "sample");
+  call(next + 1, "card.show", { identity: "alpha", card: 1 })
+    .respond(detail({ ...reopened, column: "Done" }, "Old completion"));
+  await settle();
+  expect(find<HTMLAnchorElement>(".card-link").hash).toBe("#history/card-1");
+  button("Close").click();
+  await settle();
+  expect(location.hash).toBe("#history");
+  expect(document.activeElement).toBe(trigger);
+
+  next = calls.length;
+  trigger.click();
+  call(next++, "card.show", { identity: "alpha", card: 1 })
+    .respond(detail({ ...reopened, column: "Done" }, "Old completion"));
+  await settle();
+  button("Move to Backlog").click();
+  sessions[0].respond();
+  await settle();
+  call(next++, "card.move", { identity: "alpha", card: 1, column: "Backlog" }).respond({ card: 1, warnings: [] });
+  await settle();
+  fixture = [reopened, ...fixture.slice(1)];
+  answerPages(next, fixture);
+  call(next + 1, "card.show", { identity: "alpha", card: 1 }).respond(detail(reopened, "Reopened completion"));
+  await settle();
+  expect(dialog().textContent).toContain("Reopened completion");
+  button("Close").click();
+  await settle();
+  expect(document.activeElement).toBe(find(historySearch));
+  expect(find(".done-history").textContent).toContain("No matching cards.");
+  expect(find<HTMLAnchorElement>(".done-history a").hash).toBe("#board");
+
+  next = calls.length;
+  input(historySearch, "400");
+  const checkbox = find<HTMLInputElement>(".archive-filter input");
+  checkbox.click();
+  expect(calls[next].init.signal?.aborted).toBe(true);
+  call(next + 1, "card.page", { ...base, archived: true, search: "400", include_repositories: true });
+  answerPages(next, fixture);
+  await settle();
+  button("#400 Archived outline").click();
+  call(next + 2, "card.show", { identity: "alpha", card: 400 })
+    .respond({ ...detail(archived, "Archived body"), archived_ms: archived.archived_ms });
+  await settle();
+  expect(dialog().textContent).toContain("Archived body");
+  expect(dialog().textContent).toContain("Backlog · Archived");
+  expect(location.hash).toBe("#history/card-400");
+  expect(calls.filter(({ body }) => !["card.page", "card.show"].includes(body.method)).map(({ body }) => body.method))
+    .toEqual(["card.move"]);
+});
+
+test("extends each active column with stable rows, focus and scroll", async () => {
+  rawPages = true;
+  const columns = [["Backlog", "Backlog"], ["Ready", "Ready"], ["Needs you", "Attention"],
+    ["In progress", "Running"], ["Verify", "Verify"]];
+  const fixture = columns.flatMap(([column], lane) => Array.from({ length: 51 }, (_, index) =>
+    row(lane * 100 + index + 1, `${column} fixture ${index + 1}`, column, index, "sample")));
+  connect("alpha");
+  answerPages(0, fixture);
+  await settle();
+
+  for (const [column, label] of columns) {
+    const next = calls.length;
+    const section = find(`[data-column="${column.toLowerCase().replaceAll(" ", "-")}"]`);
+    const first = section.querySelector(".card");
+    const count = section.querySelector(".column-count");
+    expect(count?.textContent).toBe("50 of 51");
+    const load = button(`Load more ${label}`);
+    const list = section.querySelector(".column-cards")!;
+    list.scrollTop = 128;
+    load.focus();
+    load.click();
+    load.click();
+    expect(calls).toHaveLength(next + 1);
+    expect(load.textContent).toBe("Loading…");
+    const request = call(next, "card.page", { identity: "alpha", column, limit: 50, cursor: "fixture-50" });
+    const rows = fixture.filter((row) => row.column === column);
+    request.respond({ rows: rows.slice(-2), total: 51 });
+    await settle();
+    expect(section.querySelector(".card")).toBe(first);
+    expect(columnCards(column)).toHaveLength(51);
+    expect(count?.textContent).toBe("51 of 51");
+    expect(load.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(load);
+    expect(list.scrollTop).toBe(128);
+  }
+});
+
+test("ignores a late continuation after repository and search changes", async () => {
+  rawPages = true;
+  resizeBoard(false);
+  const original = Array.from({ length: 54 }, (_, index) =>
+    row(index + 1, `Original ${index + 1}`, "Verify", index, "sample"));
+  const replacement = Array.from({ length: 52 }, (_, index) =>
+    row(index + 100, `Replacement ${index + 1}`, "Verify", index, "other"));
+  const fixture = [...original, ...replacement];
+  const base = { identity: "alpha", column: "Verify", limit: 50 };
+  connect("alpha");
+  answerPages(0, fixture);
+  await settle();
+
+  let next = calls.length;
+  const repo = find<HTMLSelectElement>(".board-filters select");
+  const search = 'input[type="search"]';
+  const status = find<HTMLSelectElement>(".status-picker select");
+  status.value = "Verify";
+  status.dispatchEvent(new Event("change", { bubbles: true }));
+  repo.value = "sample";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  input(search, "Original");
+  answerPages(next, fixture);
+  await settle();
+  next = calls.length;
+  button("Load more Verify").click();
+  const late = call(next, "card.page", { ...base, repo: "sample", search: "Original", cursor: "fixture-50" });
+
+  next = calls.length;
+  repo.value = "other";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  const superseded = call(next + 4, "card.page", { ...base, repo: "other", search: "Original" });
+  next = calls.length;
+  const inputElement = input(search, "Replacement");
+  const current = call(next + 4, "card.page", { ...base, repo: "other", search: "Replacement" });
+  expect(late.init.signal?.aborted).toBe(true);
+  expect(superseded.init.signal?.aborted).toBe(true);
+  answerPages(next, fixture);
+  await settle();
+  const first = find('[data-column="verify"] .card');
+  expect(columnCards("Verify")).toHaveLength(50);
+  expect(current.init.signal?.aborted).toBe(false);
+
+  next = calls.length;
+  const load = button("Load more Verify");
+  load.focus();
+  load.click();
+  call(next, "card.page", { ...base, repo: "other", search: "Replacement", cursor: "fixture-50" });
+  answerPages(next, fixture);
+  await settle();
+  late.respond({ rows: original.slice(50), total: 54 });
+  superseded.respond({ rows: original, total: 54 });
+  await settle();
+  expect(columnCards("Verify")).toEqual(replacement.map((row) => `#${row.card} ${row.title}`));
+  expect(find('[data-column="verify"] .card')).toBe(first);
+  expect(find(".shown-count").textContent).toBe("Showing 52 of 52 cards");
+  expect(document.activeElement).toBe(load);
+  expect(inputElement.value).toBe("Replacement");
+  expect(repo.value).toBe("other");
+  expect(status.value).toBe("Verify");
+});
+
+test("restarts a stale background cursor and keeps the moved card's draft and focus", async () => {
+  vi.useFakeTimers();
+  rawPages = true;
+  const fixture = Array.from({ length: 52 }, (_, index) => row(index + 1, `Fixture ${index + 1}`, "Backlog", index));
+  const moving = fixture[50];
+  const moved = { ...moving, column: "Ready" };
+  const updated = fixture.map((row) => row.card === moved.card ? moved : row);
+  const pageParams = { identity: "alpha", column: "Backlog", limit: 50 };
+  const detailParams = { identity: "alpha", card: moving.card };
+  connect("alpha");
+  answerPages(0, fixture);
+  await vi.advanceTimersByTimeAsync(0);
+
+  let next = calls.length;
+  button("Load more Backlog").click();
+  answerPages(next, fixture);
+  await vi.advanceTimersByTimeAsync(0);
+  next = calls.length;
+  button("#51 Fixture 51").click();
+  call(next, "card.show", detailParams).respond(detail(moving, "Stored body"));
+  await vi.advanceTimersByTimeAsync(0);
+  button("Edit card").click();
+  const draft = input(".editor textarea", "Unsaved draft");
+  draft.focus();
+
+  next = calls.length;
+  await vi.advanceTimersByTimeAsync(30_000);
+  answerPages(next, updated);
+  call(next + 6, "card.show", detailParams).respond(detail(moved, "Stored body"));
+  await vi.advanceTimersByTimeAsync(0);
+  const stale = call(next + 7, "card.page", { ...pageParams, cursor: "fixture-50" });
+  expect(columnCards("Backlog")).toContain("#51 Fixture 51");
+  expect(columnCards("Ready")).toEqual([]);
+  next = calls.length;
+  stale.refuse(-32008);
+  await vi.advanceTimersByTimeAsync(0);
+  call(next, "card.page", pageParams);
+  expect(find(".board-summary").textContent).toContain("Reloading the first pages");
+  answerPages(next, updated);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(columnCards("Backlog")).not.toContain("#51 Fixture 51");
+  expect(columnCards("Backlog")).toHaveLength(50);
+  expect(columnCards("Ready")).toEqual(["#51 Fixture 51"]);
+  expect(find(".board-summary").textContent).toContain("Pagination restarted");
+  expect(dialog().open).toBe(true);
+  expect(find(".editor textarea")).toBe(draft);
+  expect(draft.value).toBe("Unsaved draft");
+  expect(document.activeElement).toBe(draft);
+  expect(sessions).toHaveLength(0);
+});
+
+test("retries a failed extension and reloads when the daemon rejects its cursor", async () => {
+  rawPages = true;
+  const fixture = Array.from({ length: 52 }, (_, index) => row(index + 1, `Fixture ${index + 1}`, "Backlog", index));
+  const params = { identity: "alpha", column: "Backlog", limit: 50 };
+  connect("alpha");
+  answerPages(0, fixture);
+  await settle();
+
+  const load = button("Load more Backlog");
+  const first = find('[data-column="backlog"] .card');
+  load.focus();
+  let next = calls.length;
+  load.click();
+  call(next++, "card.page", { ...params, cursor: "fixture-50" }).fail(503);
+  await settle();
+  expect(find(".page-actions [role=alert]").textContent).toContain("Could not read");
+  expect(document.activeElement).toBe(load);
+  expect(columnCards("Backlog")).toHaveLength(50);
+
+  load.click();
+  call(next++, "card.page", { ...params, cursor: "fixture-50" }).refuse(-32602);
+  await settle();
+  call(next, "card.page", params);
+  answerPages(next, fixture);
+  await settle();
+  expect(find('[data-column="backlog"] .card')).toBe(first);
+  expect(document.activeElement).toBe(load);
+  expect(find(".board-summary").textContent).toContain("Pagination restarted");
+  expect(host.querySelector(".page-actions [role=alert]")).toBeNull();
+});
 
 test.each(["Backlog", "Ready"] as const)("reorders %s with keyboard controls and the nearest visible card", async (column) => {
   const first = row(1, "Visible first", column, 1);
   const hidden = row(2, "Hidden draft", column, 2);
   const last = row(3, "Visible last", column, 3);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([first, hidden, last]);
+  call(0, "board", { identity: "alpha" }).respond([first, hidden, last]);
   await settle();
   resizeBoard(false);
   const status = find<HTMLSelectElement>(".status-picker select");
@@ -529,6 +896,9 @@ test.each(["Backlog", "Ready"] as const)("reorders %s with keyboard controls and
   const search = find<HTMLInputElement>("input[type=search]");
   search.value = "visible";
   search.dispatchEvent(new Event("input", { bubbles: true }));
+  const filters = { identity: "alpha", search: "visible" };
+  call(1, "board", filters).respond([first, hidden, last]);
+  await settle();
   expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
 
   const moveDown = orderButton(1, "Move down");
@@ -539,34 +909,36 @@ test.each(["Backlog", "Ready"] as const)("reorders %s with keyboard controls and
   expect(sessions).toHaveLength(1);
   sessions[0].respond();
   await settle();
-  call(1, "card.rank", {
+  call(2, "card.rank", {
     identity: "alpha", card: 1, guard: { column, anchor: 3, position: "after" },
   }).respond({ card: 1 });
   await settle();
   expect(moveDown.getAttribute("aria-disabled")).toBe("true");
   expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
-  call(2, "card.list", { identity: "alpha" }).respond([{ ...hidden, rank: 1 }, { ...last, rank: 2 }, { ...first, rank: 3 }]);
+  call(3, "board", filters).respond([{ ...hidden, rank: 1 }, { ...last, rank: 2 }, { ...first, rank: 3 }]);
   await settle();
   expect(columnCards(column)).toEqual(["#3 Visible last", "#1 Visible first"]);
   expect(document.activeElement).toBe(orderButton(1, "Move down"));
   expect(find(".write-feedback").textContent).toBe(`Moved C-1 in ${column}.`);
 
   orderButton(1, "Move up").click();
-  call(3, "card.rank", {
+  call(4, "card.rank", {
     identity: "alpha", card: 1, guard: { column, anchor: 3, position: "before" },
   }).respond({ card: 1 });
   await settle();
-  call(4, "card.list", { identity: "alpha" }).respond([{ ...hidden, rank: 1 }, { ...first, rank: 2 }, last]);
+  call(5, "board", filters).respond([{ ...hidden, rank: 1 }, { ...first, rank: 2 }, last]);
   await settle();
   expect(columnCards(column)).toEqual(["#1 Visible first", "#3 Visible last"]);
 
   search.value = "C-1";
   search.dispatchEvent(new Event("input", { bubbles: true }));
+  call(6, "board", { identity: "alpha", search: "C-1" }).respond([first, hidden, last]);
+  await settle();
   expect(find(".order-hint").textContent).toContain("Show more cards");
   const unavailable = orderButton(1, "Move down");
   expect(unavailable.getAttribute("aria-disabled")).toBe("true");
   unavailable.click();
-  expect(calls).toHaveLength(5);
+  expect(calls).toHaveLength(7);
 });
 
 test.each(["conflict", "lost response"] as const)("refreshes order after a %s without replay", async (failure) => {
@@ -574,7 +946,7 @@ test.each(["conflict", "lost response"] as const)("refreshes order after a %s wi
   const first = row(1, "First draft", "Backlog", 1);
   const last = row(2, "Second draft", "Backlog", 2);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([first, last]);
+  call(0, "board", { identity: "alpha" }).respond([first, last]);
   await vi.advanceTimersByTimeAsync(0);
   const moveDown = orderButton(1, "Move down");
   moveDown.focus();
@@ -593,7 +965,7 @@ test.each(["conflict", "lost response"] as const)("refreshes order after a %s wi
   moveDown.click();
   expect(calls).toHaveLength(3);
   expect(columnCards("Backlog")).toEqual(["#1 First draft", "#2 Second draft"]);
-  call(2, "card.list", { identity: "alpha" }).respond(
+  call(2, "board", { identity: "alpha" }).respond(
     failure === "conflict" ? [first, { ...last, column: "Ready" }] : [{ ...last, rank: 1 }, { ...first, rank: 2 }],
   );
   await vi.advanceTimersByTimeAsync(30_000);
@@ -610,7 +982,7 @@ test.each(["Backlog", "Ready"] as const)("drops cards only within %s", async (co
   const last = row(2, "Second draft", column, 2);
   const other = row(3, "Separate card", otherColumn, 3);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([first, last, other]);
+  call(0, "board", { identity: "alpha" }).respond([first, last, other]);
   await settle();
   const start = () => button("#2 Second draft").dispatchEvent(new MouseEvent("dragstart", { bubbles: true }));
   const drop = (target: HTMLButtonElement, clientY = -1) =>
@@ -632,7 +1004,7 @@ test.each(["Backlog", "Ready"] as const)("drops cards only within %s", async (co
     identity: "alpha", card: 2, guard: { column, anchor: 1, position: "before" },
   }).respond({ card: 2 });
   await settle();
-  call(2, "card.list", { identity: "alpha" }).respond([{ ...last, rank: 1 }, { ...first, rank: 2 }, other]);
+  call(2, "board", { identity: "alpha" }).respond([{ ...last, rank: 1 }, { ...first, rank: 2 }, other]);
   await settle();
   expect(columnCards(column)).toEqual(["#2 Second draft", "#1 First draft"]);
   expect(columnCards(otherColumn)).toEqual(["#3 Separate card"]);
@@ -645,7 +1017,7 @@ test("shows the dashboard column order on desktop and in the status picker", asy
   ];
   const labels = states.map(([, label]) => label);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond(
+  call(0, "board", { identity: "alpha" }).respond(
     states.map(([state], index) => row(index + 1, `Sample ${state}`, state, 1)),
   );
   await settle();
@@ -688,19 +1060,22 @@ test("names the refresh icon and retains the active filters on refresh and retry
   const card = { ...row(12, title, "In progress", 1, "sample"), labels: ["frontend", "ready for review"] };
   const excluded = row(13, "Draft notes", "In progress", 2, "sample");
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([card, excluded]);
+  call(0, "board", { identity: "alpha" }).respond([card, excluded]);
   await settle();
 
   const repo = find<HTMLSelectElement>(".toolbar select");
   repo.value = "sample";
   repo.dispatchEvent(new Event("change", { bubbles: true }));
   const params = { identity: "alpha", repo: "sample" };
-  call(1, "card.list", params).respond([card, excluded]);
+  call(1, "board", params).respond([card, excluded]);
   await settle();
 
   const search = find<HTMLInputElement>("input[type=search]");
   search.value = "Review";
   search.dispatchEvent(new Event("input", { bubbles: true }));
+  const filtered = { ...params, search: "Review" };
+  call(2, "board", filtered).respond([card, excluded]);
+  await settle();
   const status = find<HTMLSelectElement>(".status-picker select");
   status.value = "In progress";
   status.dispatchEvent(new Event("change", { bubbles: true }));
@@ -711,11 +1086,11 @@ test("names the refresh icon and retains the active filters on refresh and retry
   refresh.focus();
   expect(document.activeElement).toBe(refresh);
   refresh.click();
-  call(2, "card.list", params).fail(503);
+  call(3, "board", filtered).fail(503);
   await settle();
   expect(find(".read-error [role=alert]").textContent).toContain("Showing stale data.");
   button("Retry").click();
-  call(3, "card.list", params).respond([card, excluded]);
+  call(4, "board", filtered).respond([card, excluded]);
   await settle();
 
   expect(repo.value).toBe("sample");
@@ -734,7 +1109,7 @@ test("restores focus when the responsive detail closes", async () => {
   resizeBoard(false);
   const original = row(12, "Synthetic card", "Verify", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  call(0, "board", { identity: "alpha" }).respond([original]);
   await settle();
 
   const status = find<HTMLSelectElement>(".status-picker select");
@@ -760,7 +1135,7 @@ test("restores focus when the responsive detail closes", async () => {
   resizeBoard(true);
   button("Refresh board").click();
   const moved = { ...original, column: "Done" };
-  call(3, "card.list", { identity: "alpha" }).respond([moved]);
+  call(3, "board", { identity: "alpha" }).respond([moved]);
   call(4, "card.show", { identity: "alpha", card: 12 }).respond(detail(moved, "Synthetic body"));
   await settle();
   expect(trigger.isConnected).toBe(false);
@@ -774,7 +1149,7 @@ test("restores focus when the responsive detail closes", async () => {
   expect(document.activeElement).toBe(status);
 });
 
-test("searches imported cards locally by title or exact ID in board order", async () => {
+test("searches imported cards by title or exact ID in board order", async () => {
   const ranked = [
     row(47, "Draft outline", "Verify", 2, "sample"),
     row(12, "Review outline", "Verify", 5, "sample"),
@@ -785,30 +1160,32 @@ test("searches imported cards locally by title or exact ID in board order", asyn
   const imported = Array.from({ length: 480 }, (_, index) =>
     row(index + 200, `Imported card ${index + 1}`, "Verify", index + 6, "sample"));
   const url = location.href;
-  const searchFor = (value: string) => {
-    search.value = value;
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-  };
+  const fixture = [otherStatus, otherRepo, ...ranked, ...imported];
   const shownCards = () => Array.from(host.querySelectorAll(".column:not([hidden]) .card-heading"),
     (card) => card.textContent);
 
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([otherStatus, otherRepo, ...ranked, ...imported]);
+  call(0, "board", { identity: "alpha" }).respond(fixture);
   await settle();
   const search = find<HTMLInputElement>("input[type=search]");
   expect(search.labels?.[0]?.textContent).toContain("Search cards");
   search.focus();
-  searchFor("  OuTLiNe  ");
+  const searchFor = async (value: string) => {
+    input("input[type=search]", value);
+    calls.at(-1)!.respond(fixture);
+    await settle();
+  };
+  await searchFor("  OuTLiNe  ");
   expect(shownCards()).toEqual([
     "#48 Sketch outline", "#49 Translate outline", "#47 Draft outline", "#12 Review outline", "#123 Publish outline",
   ]);
   expect(document.activeElement).toBe(search);
-  expect(calls).toHaveLength(1);
+  expect(calls).toHaveLength(2);
 
   const repo = find<HTMLSelectElement>(".toolbar select");
   repo.value = "sample";
   repo.dispatchEvent(new Event("change", { bubbles: true }));
-  call(1, "card.list", { identity: "alpha", repo: "sample" }).respond([otherStatus, ...ranked, ...imported]);
+  call(2, "board", { identity: "alpha", repo: "sample", search: "OuTLiNe" }).respond(fixture);
   await settle();
   resizeBoard(false);
   const status = find<HTMLSelectElement>(".status-picker select");
@@ -816,31 +1193,33 @@ test("searches imported cards locally by title or exact ID in board order", asyn
   status.value = "Verify";
   status.dispatchEvent(new Event("change", { bubbles: true }));
   expect(shownCards()).toEqual(["#47 Draft outline", "#12 Review outline", "#123 Publish outline"]);
-  expect(find(".shown-count").textContent).toBe("Showing 3 of 483 cards");
+  expect(find(".shown-count").textContent).toBe("Showing 3 of 3 cards");
   expect(Array.from(status.options).find((option) => option.value === "Verify")?.textContent).toBe("Verify (3)");
 
-  searchFor("c-12");
+  await searchFor("c-12");
   expect(shownCards()).toEqual(["#12 Review outline"]);
-  searchFor("12");
+  await searchFor("12");
   expect(shownCards()).toEqual(["#12 Review outline"]);
-  searchFor("C-123");
+  await searchFor("C-123");
   expect(shownCards()).toEqual(["#123 Publish outline"]);
-  searchFor("C-9999");
+  await searchFor("C-9999");
   expect(shownCards()).toEqual([]);
-  expect(find(".shown-count").textContent).toBe("Showing 0 of 483 cards");
+  expect(find(".shown-count").textContent).toBe("Showing 0 of 0 cards");
   button("Clear search").click();
+  call(7, "board", { identity: "alpha", repo: "sample" }).respond(fixture);
+  await settle();
   expect(document.activeElement).toBe(search);
   expect(search.value).toBe("");
   expect(repo.value).toBe("sample");
   expect(status.value).toBe("Verify");
-  expect(shownCards()).toHaveLength(483);
-  expect(calls).toHaveLength(2);
+  expect(shownCards()).toHaveLength(50);
+  expect(find(".shown-count").textContent).toBe("Showing 50 of 483 cards");
 
   status.value = "Done";
   status.dispatchEvent(new Event("change", { bubbles: true }));
   expect(shownCards()).toEqual([]);
   button("Reset filters").click();
-  call(2, "card.list", { identity: "alpha" }).respond([otherStatus, otherRepo, ...ranked, ...imported]);
+  call(8, "board", { identity: "alpha" }).respond(fixture);
   await settle();
   expect(repo.value).toBe("");
   expect(status.value).toBe("Backlog");
@@ -854,12 +1233,12 @@ test("opens a dependency outside the current filter", async () => {
   const blocked = row(12, "Blocked outline", "Verify", 1, "sample");
   const dependency = row(123, "Prepare notes", "Ready", 1, "other");
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([dependency, blocked]);
+  call(0, "board", { identity: "alpha" }).respond([dependency, blocked]);
   await settle();
   const repo = find<HTMLSelectElement>(".toolbar select");
   repo.value = "sample";
   repo.dispatchEvent(new Event("change", { bubbles: true }));
-  call(1, "card.list", { identity: "alpha", repo: "sample" }).respond([blocked]);
+  call(1, "board", { identity: "alpha", repo: "sample" }).respond([blocked]);
   await settle();
   const status = find<HTMLSelectElement>(".status-picker select");
   status.value = "Verify";
@@ -867,10 +1246,12 @@ test("opens a dependency outside the current filter", async () => {
   const search = find<HTMLInputElement>("input[type=search]");
   search.value = "blocked";
   search.dispatchEvent(new Event("input", { bubbles: true }));
+  call(2, "board", { identity: "alpha", repo: "sample", search: "blocked" }).respond([blocked, dependency]);
+  await settle();
   const cardButton = button("#12 Blocked outline");
   cardButton.focus();
   cardButton.click();
-  call(2, "card.show", { identity: "alpha", card: 12 }).respond({
+  call(3, "card.show", { identity: "alpha", card: 12 }).respond({
     ...detail(blocked, "A blocked card."), blocked_by: [123],
   });
   await settle();
@@ -881,7 +1262,7 @@ test("opens a dependency outside the current filter", async () => {
   body.focus();
   dependencyButton.click();
   expect(location.hash).toBe("#card-12");
-  expect(calls).toHaveLength(3);
+  expect(calls).toHaveLength(4);
   button("Keep editing").click();
   expect(document.activeElement).toBe(body);
   expect(body.value).toBe("Still editing the blocked card");
@@ -891,7 +1272,7 @@ test("opens a dependency outside the current filter", async () => {
   expect(document.activeElement).toBe(find("#card-dialog-heading"));
   expect(find("#card-dialog-heading").textContent?.trim()).toBe("#123");
   expect(location.hash).toBe("#card-123");
-  call(3, "card.show", { identity: "alpha", card: 123 }).respond(detail(dependency, "A prerequisite."));
+  call(4, "card.show", { identity: "alpha", card: 123 }).respond(detail(dependency, "A prerequisite."));
   await settle();
   expect(find(".preview:not([hidden]) .card-meta").textContent).toBe("other · Ready");
 
@@ -911,7 +1292,7 @@ test("opens a dependency outside the current filter", async () => {
   expect(status.value).toBe("Verify");
   expect(search.value).toBe("blocked");
   expect(host.querySelectorAll(".column:not([hidden]) .card")).toHaveLength(1);
-  expect(calls.filter(({ body }) => body.method === "card.list")).toHaveLength(2);
+  expect(calls.filter(({ body }) => body.method === "board")).toHaveLength(3);
   expect(location.hash).toBe("#board");
 });
 
@@ -919,7 +1300,7 @@ test("opens unlisted dependencies and reports missing and archived cards", async
   const blocked = row(12, "Blocked outline", "Backlog", 1);
   const archived = row(21, "Prior notes", "Done", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([blocked]);
+  call(0, "board", { identity: "alpha" }).respond([blocked]);
   await settle();
   button("#12 Blocked outline").click();
   call(1, "card.show", { identity: "alpha", card: 12 }).respond({
@@ -947,7 +1328,7 @@ test("preserves unsaved editor text through background reads and viewport change
   vi.useFakeTimers();
   const original = row(12, "Synthetic card", "Verify", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([original]);
+  call(0, "board", { identity: "alpha" }).respond([original]);
   await vi.advanceTimersByTimeAsync(0);
   button("#12 Synthetic card").click();
   call(1, "card.show", { identity: "alpha", card: 12 }).respond(detail(original, "Original body"));
@@ -962,7 +1343,7 @@ test("preserves unsaved editor text through background reads and viewport change
   expect(button("Close")).toBeDefined();
   await vi.advanceTimersByTimeAsync(30_000);
   const refreshed = { ...original, title: "Changed on the server" };
-  call(2, "card.list", { identity: "alpha" }).respond([refreshed]);
+  call(2, "board", { identity: "alpha" }).respond([refreshed]);
   call(3, "card.show", { identity: "alpha", card: 12 }).respond(detail(refreshed, "New body from server"));
   await vi.advanceTimersByTimeAsync(0);
   expect(find(".preview h2").textContent).toContain("Changed on the server");
@@ -981,7 +1362,7 @@ test("filters_and_opens_cards_without_showing_late_previews", async () => {
   const other = row(53, "Revise summary", "Verify", 1, "other");
   const issue = new URL("/issues/18", location.href).href;
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([first, second, other]);
+  call(0, "board", { identity: "alpha" }).respond([first, second, other]);
   await settle();
 
   const filter = find<HTMLSelectElement>("select");
@@ -989,7 +1370,7 @@ test("filters_and_opens_cards_without_showing_late_previews", async () => {
   expect(Array.from(filter.options, (option) => option.value)).toEqual(["", "other", "sample"]);
   filter.value = "sample";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
-  call(1, "card.list", { identity: "alpha", repo: "sample" }).respond([first, second]);
+  call(1, "board", { identity: "alpha", repo: "sample" }).respond([first, second]);
   await settle();
   expect(host.textContent).not.toContain(other.title);
   expect(document.activeElement).toBe(filter);
@@ -1030,7 +1411,7 @@ test("discards_late_lists_and_details_when_the_scope_changes", async () => {
   const old = row(8, "Old identity card", "Backlog", 1, "sample");
   const current = row(8, "Current identity card", "Ready", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([old]);
+  call(0, "board", { identity: "alpha" }).respond([old]);
   await vi.advanceTimersByTimeAsync(0);
   button("#8 Old identity card").click();
   const oldSelection = call(1, "card.show", { identity: "alpha", card: 8 });
@@ -1038,12 +1419,12 @@ test("discards_late_lists_and_details_when_the_scope_changes", async () => {
   const filter = find<HTMLSelectElement>("select");
   filter.value = "sample";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
-  const oldFilter = call(2, "card.list", { identity: "alpha", repo: "sample" });
+  const oldFilter = call(2, "board", { identity: "alpha", repo: "sample" });
   expect(host.textContent).not.toContain(old.title);
   expect(host.querySelector("time")).toBeNull();
   filter.value = "";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
-  call(3, "card.list", { identity: "alpha" }).respond([old]);
+  call(3, "board", { identity: "alpha" }).respond([old]);
   await vi.advanceTimersByTimeAsync(0);
   expect(oldFilter.init.signal?.aborted).toBe(true);
   oldFilter.respond([row(80, "Obsolete filter result", "Backlog", 1)]);
@@ -1057,7 +1438,7 @@ test("discards_late_lists_and_details_when_the_scope_changes", async () => {
   expect(host.textContent).not.toContain(old.title);
   expect(host.querySelector(".preview")).toBeNull();
   connect("beta");
-  call(5, "card.list", { identity: "beta" }).respond([current]);
+  call(5, "board", { identity: "beta" }).respond([current]);
   await vi.advanceTimersByTimeAsync(0);
   expect(Array.from(find<HTMLSelectElement>("select").options, (option) => option.value)).toEqual([""]);
   button("#8 Current identity card").click();
@@ -1079,7 +1460,7 @@ test("prefills_personal_and_focuses_the_token_on_first_connect", () => {
   expect(document.activeElement).toBe(password);
   password.value = token;
   button("Connect").click();
-  call(0, "card.list", { identity: "personal" });
+  call(0, "board", { identity: "personal" });
 });
 
 test("opens a direct card link and keeps its hash when declining navigation", async () => {
@@ -1088,7 +1469,7 @@ test("opens a direct card link and keeps its hash when declining navigation", as
   expect(calls).toHaveLength(0);
   const linked = row(82, "A linked card", "Done", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   expect(dialog().getAttribute("aria-labelledby")).toBe("card-dialog-heading");
   call(1, "card.show", { identity: "alpha", card: 82 }).respond({
     ...detail(linked, "A card body."),
@@ -1155,7 +1536,7 @@ test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async
   const replacement = crypto.randomUUID();
   const task = row(2, "Read the issue", "Verify", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).fail(401);
+  call(0, "board", { identity: "alpha" }).fail(401);
   await settle();
 
   expect(find("[role=alert]").textContent).toContain("token was rejected");
@@ -1166,7 +1547,7 @@ test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async
   expect(document.activeElement).toBe(password);
   password.value = replacement;
   button("Retry").click();
-  call(1, "card.list", { identity: "alpha" }).respond([task]);
+  call(1, "board", { identity: "alpha" }).respond([task]);
   await settle();
   button("#2 Read the issue").click();
 
@@ -1206,11 +1587,11 @@ test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async
 test("remembers_only_a_valid_connection_and_forgets_it_on_disconnect_or_rejection", async () => {
   connect("alpha");
   expect(localStorage.length).toBe(0);
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   await settle();
   unmount();
   unmount = render(() => <BoardApp />, host);
-  const restored = call(1, "card.list", { identity: "alpha" });
+  const restored = call(1, "board", { identity: "alpha" });
   expect(new Headers(restored.init.headers).get("Authorization")).toBe(`Bearer ${token}`);
   restored.fail(401);
   await settle();
@@ -1219,7 +1600,7 @@ test("remembers_only_a_valid_connection_and_forgets_it_on_disconnect_or_rejectio
 
   find<HTMLInputElement>("input[type=password]").value = token;
   button("Retry").click();
-  call(2, "card.list", { identity: "alpha" }).respond([]);
+  call(2, "board", { identity: "alpha" }).respond([]);
   await settle();
   expect(localStorage.length).toBe(1);
   button("Change connection").click();
@@ -1243,7 +1624,7 @@ test("refreshes_only_while_visible_and_keeps_the_selected_card", async () => {
   await vi.advanceTimersByTimeAsync(90_000);
   expect(calls).toHaveLength(0);
   changeVisibility("visible");
-  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  call(0, "board", { identity: "alpha" }).respond([task]);
   await vi.advanceTimersByTimeAsync(0);
   button("#28 Review fixtures").click();
   call(1, "card.show", { identity: "alpha", card: 28 }).respond(detail(task, "Preview one"));
@@ -1252,7 +1633,7 @@ test("refreshes_only_while_visible_and_keeps_the_selected_card", async () => {
   await vi.advanceTimersByTimeAsync(29_999);
   expect(calls).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(1);
-  const pendingList = call(2, "card.list", { identity: "alpha" });
+  const pendingList = call(2, "board", { identity: "alpha" });
   const pendingDetail = call(3, "card.show", { identity: "alpha", card: 28 });
   changeVisibility("hidden");
   expect(pendingList.init.signal?.aborted).toBe(true);
@@ -1261,7 +1642,7 @@ test("refreshes_only_while_visible_and_keeps_the_selected_card", async () => {
   expect(calls).toHaveLength(4);
 
   changeVisibility("visible");
-  call(4, "card.list", { identity: "alpha" }).respond([{ ...task }]);
+  call(4, "board", { identity: "alpha" }).respond([{ ...task }]);
   call(5, "card.show", { identity: "alpha", card: 28 }).respond(detail(task, "Preview two"));
   await vi.advanceTimersByTimeAsync(0);
   expect(find(".preview").textContent).toContain("Preview two");
@@ -1277,12 +1658,12 @@ test("retries_failed_reads_and_rejects_a_timed_out_response", async () => {
   vi.useFakeTimers();
   const task = row(16, "Prepare notes", "Ready", 1);
   connect("alpha");
-  const stalled = call(0, "card.list", { identity: "alpha" });
+  const stalled = call(0, "board", { identity: "alpha" });
   await vi.advanceTimersByTimeAsync(10_000);
   expect(stalled.init.signal?.aborted).toBe(true);
   expect(find("[role=alert]").textContent).toContain("timed out");
   button("Retry").click();
-  call(1, "card.list", { identity: "alpha" }).respond([task]);
+  call(1, "board", { identity: "alpha" }).respond([task]);
   stalled.respond([row(27, "Timed out list", "Done", 1)]);
   await vi.advanceTimersByTimeAsync(0);
   expect(host.textContent).not.toContain("Timed out list");
@@ -1301,12 +1682,12 @@ test("recovers automatically after a failed board read", async () => {
   vi.useFakeTimers();
   const task = row(16, "Prepare notes", "Ready", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  call(0, "board", { identity: "alpha" }).respond([task]);
   await vi.advanceTimersByTimeAsync(0);
   const firstUpdate = new Date().toISOString();
 
   await vi.advanceTimersByTimeAsync(30_000);
-  call(1, "card.list", { identity: "alpha" }).lose();
+  call(1, "board", { identity: "alpha" }).lose();
   await vi.advanceTimersByTimeAsync(0);
   expect(host.textContent).toContain("Prepare notes");
   expect(find("[role=alert]").textContent).toContain("stale");
@@ -1316,7 +1697,7 @@ test("recovers automatically after a failed board read", async () => {
   await vi.advanceTimersByTimeAsync(4_999);
   expect(calls).toHaveLength(2);
   await vi.advanceTimersByTimeAsync(1);
-  call(2, "card.list", { identity: "alpha" }).respond([{ ...task, title: "Review notes" }]);
+  call(2, "board", { identity: "alpha" }).respond([{ ...task, title: "Review notes" }]);
   await vi.advanceTimersByTimeAsync(0);
   expect(host.textContent).toContain("Review notes");
   expect(host.textContent).not.toContain("Prepare notes");
@@ -1328,12 +1709,12 @@ test("recovers automatically after a board read times out", async () => {
   vi.useFakeTimers();
   const task = row(16, "Prepare notes", "Ready", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  call(0, "board", { identity: "alpha" }).respond([task]);
   await vi.advanceTimersByTimeAsync(0);
   const firstUpdate = new Date().toISOString();
 
   await vi.advanceTimersByTimeAsync(30_000);
-  const stalled = call(1, "card.list", { identity: "alpha" });
+  const stalled = call(1, "board", { identity: "alpha" });
   await vi.advanceTimersByTimeAsync(9_999);
   expect(stalled.init.signal?.aborted).toBe(false);
   expect(calls).toHaveLength(2);
@@ -1345,7 +1726,7 @@ test("recovers automatically after a board read times out", async () => {
   expect(find<HTMLTimeElement>("time").dateTime).toBe(firstUpdate);
 
   await vi.advanceTimersByTimeAsync(5_000);
-  const recovery = call(2, "card.list", { identity: "alpha" });
+  const recovery = call(2, "board", { identity: "alpha" });
   stalled.fail(401);
   await vi.advanceTimersByTimeAsync(0);
   expect(find("[role=alert]").textContent).toContain("timed out");
@@ -1361,7 +1742,7 @@ test("caps the retry delay and resets it after manual refresh and recovery", asy
   vi.useFakeTimers();
   connect("alpha");
   const query = { identity: "alpha" };
-  call(0, "card.list", query).fail(503);
+  call(0, "board", query).fail(503);
   await vi.advanceTimersByTimeAsync(0);
 
   let next = 1;
@@ -1369,34 +1750,34 @@ test("caps the retry delay and resets it after manual refresh and recovery", asy
     await vi.advanceTimersByTimeAsync(delay - 1);
     expect(calls).toHaveLength(next);
     await vi.advanceTimersByTimeAsync(1);
-    call(next++, "card.list", query).fail(503);
+    call(next++, "board", query).fail(503);
     await vi.advanceTimersByTimeAsync(0);
   }
 
   button("Refresh board").click();
-  const replaced = call(next++, "card.list", query);
+  const replaced = call(next++, "board", query);
   button("Refresh board").click();
   expect(replaced.init.signal?.aborted).toBe(true);
-  call(next++, "card.list", query).fail(503);
+  call(next++, "board", query).fail(503);
   replaced.fail(401);
   await vi.advanceTimersByTimeAsync(0);
 
   await vi.advanceTimersByTimeAsync(4_999);
   expect(calls).toHaveLength(next);
   await vi.advanceTimersByTimeAsync(1);
-  call(next++, "card.list", query).fail(503);
+  call(next++, "board", query).fail(503);
   await vi.advanceTimersByTimeAsync(0);
   await vi.advanceTimersByTimeAsync(10_000);
-  call(next++, "card.list", query).respond([]);
+  call(next++, "board", query).respond([]);
   await vi.advanceTimersByTimeAsync(0);
 
   await vi.advanceTimersByTimeAsync(29_999);
   expect(calls).toHaveLength(next);
   await vi.advanceTimersByTimeAsync(1);
-  call(next++, "card.list", query).fail(503);
+  call(next++, "board", query).fail(503);
   await vi.advanceTimersByTimeAsync(0);
   await vi.advanceTimersByTimeAsync(5_000);
-  call(next++, "card.list", query).respond([]);
+  call(next++, "board", query).respond([]);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(calls).toHaveLength(next);
   expect(host.querySelector("[role=alert]")).toBeNull();
@@ -1407,14 +1788,14 @@ test("cancels scheduled retries when hidden or when a query is removed", async (
   const visibility = vi.spyOn(document, "visibilityState", "get");
   const task = row(16, "Prepare notes", "Ready", 1, "sample");
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  call(0, "board", { identity: "alpha" }).respond([task]);
   await vi.advanceTimersByTimeAsync(0);
   button("#16 Prepare notes").click();
   call(1, "card.show", { identity: "alpha", card: 16 }).respond(detail(task, "Keep these details"));
   await vi.advanceTimersByTimeAsync(0);
 
   await vi.advanceTimersByTimeAsync(30_000);
-  call(2, "card.list", { identity: "alpha" }).fail(503);
+  call(2, "board", { identity: "alpha" }).fail(503);
   call(3, "card.show", { identity: "alpha", card: 16 }).fail(503);
   await vi.advanceTimersByTimeAsync(0);
   expect(find(".preview").textContent).toContain("Keep these details");
@@ -1426,7 +1807,7 @@ test("cancels scheduled retries when hidden or when a query is removed", async (
   expect(calls).toHaveLength(4);
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
-  call(4, "card.list", { identity: "alpha" }).fail(503);
+  call(4, "board", { identity: "alpha" }).fail(503);
   call(5, "card.show", { identity: "alpha", card: 16 }).fail(503);
   await vi.advanceTimersByTimeAsync(0);
 
@@ -1434,7 +1815,7 @@ test("cancels scheduled retries when hidden or when a query is removed", async (
   const filter = find<HTMLSelectElement>("select");
   filter.value = "sample";
   filter.dispatchEvent(new Event("change", { bubbles: true }));
-  const filtered = call(6, "card.list", { identity: "alpha", repo: "sample" });
+  const filtered = call(6, "board", { identity: "alpha", repo: "sample" });
   expect(host.textContent).not.toContain(task.title);
   expect(host.querySelector("[role=alert], time, .preview")).toBeNull();
   await vi.advanceTimersByTimeAsync(5_000);
@@ -1448,11 +1829,11 @@ test("ends the connection and cancels other retries when a current read is unaut
   vi.useFakeTimers();
   const task = row(16, "Prepare notes", "Ready", 1);
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([task]);
+  call(0, "board", { identity: "alpha" }).respond([task]);
   await vi.advanceTimersByTimeAsync(0);
 
   await vi.advanceTimersByTimeAsync(30_000);
-  call(1, "card.list", { identity: "alpha" }).fail(503);
+  call(1, "board", { identity: "alpha" }).fail(503);
   await vi.advanceTimersByTimeAsync(0);
   button("#16 Prepare notes").click();
   call(2, "card.show", { identity: "alpha", card: 16 }).fail(401);
@@ -1466,12 +1847,12 @@ test("ends the connection and cancels other retries when a current read is unaut
 test("keeps an open draft available when a background read rejects the connection", async () => {
   vi.useFakeTimers();
   connect("alpha");
-  call(0, "card.list", { identity: "alpha" }).respond([]);
+  call(0, "board", { identity: "alpha" }).respond([]);
   await vi.advanceTimersByTimeAsync(0);
   button("New card").click();
   editFields("Synthetic draft", "Unsaved text");
   await vi.advanceTimersByTimeAsync(30_000);
-  call(1, "card.list", { identity: "alpha" }).fail(401);
+  call(1, "board", { identity: "alpha" }).fail(401);
   await vi.advanceTimersByTimeAsync(0);
   expect(find("dialog [role=alert]").textContent).toContain("token was rejected");
   expect(find<HTMLTextAreaElement>(".editor textarea").value).toBe("Unsaved text");
@@ -1556,7 +1937,7 @@ async function openUsage() {
   vi.spyOn(Date, "now").mockReturnValue(USAGE_NOW);
   resizeBoard(false);
   connect("alpha");
-  const board = call(0, "card.list", { identity: "alpha" });
+  const board = call(0, "board", { identity: "alpha" });
   await navigate("usage");
   expect(board.init.signal?.aborted).toBe(true);
   expect(find(".board-layout").closest("[hidden]")).not.toBeNull();
@@ -1643,7 +2024,7 @@ test("cancels stale usage reads when range or route changes and retains the conn
   expect(first.pace.init.signal?.aborted).toBe(true);
   expect(first.status.init.signal?.aborted).toBe(true);
   expect(host.querySelector(".usage")).toBeNull();
-  call(calls.length - 1, "card.list", { identity: "alpha" }).respond([]);
+  call(calls.length - 1, "board", { identity: "alpha" }).respond([]);
   pending.fail(401);
   await settle();
   expect(host.querySelector(".connection")).toBeNull();
@@ -1711,7 +2092,7 @@ async function openRunAnalysis() {
   vi.spyOn(Date, "now").mockReturnValue(USAGE_NOW);
   resizeBoard(false);
   connect("alpha");
-  const board = call(0, "card.list", { identity: "alpha" });
+  const board = call(0, "board", { identity: "alpha" });
   await navigate("run-analysis");
   expect(board.init.signal?.aborted).toBe(true);
   expect(find(".board-layout").closest("[hidden]")).not.toBeNull();

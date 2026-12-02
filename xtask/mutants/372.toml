@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_board_done_unbounded"
+breaks = "The board displays more than fifty recent completions"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "done_is_capped_and_history_is_paged"]
+
+[[mutant]]
+name = "mutant_run_board_accepts_stale_page"
+breaks = "A continuation for obsolete filters appends cards to the current column"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "stale_continuations_are_ignored"]

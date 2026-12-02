@@ -62,9 +62,8 @@ pub(super) async fn read(served: &Served, p: &CardPageParams) -> Result<CardPage
         })
         .transpose()?;
 
-    let page = served
-        .store
-        .reader()
+    let reader = served.store.reader();
+    let page = reader
         .board_page(BoardPageQuery {
             column,
             repo: p.repo.as_deref(),
@@ -80,6 +79,11 @@ pub(super) async fn read(served: &Served, p: &CardPageParams) -> Result<CardPage
             }
             _ => failed(error),
         })?;
+    let repositories = if p.include_repositories && after.is_none() {
+        Some(reader.card_repositories().await.map_err(failed)?)
+    } else {
+        None
+    };
     Ok(CardPage {
         rows: page
             .rows
@@ -99,6 +103,7 @@ pub(super) async fn read(served: &Served, p: &CardPageParams) -> Result<CardPage
             })
             .collect(),
         total: page.total,
+        repositories,
         next_cursor: page.next.map(|next| encode_cursor(mac, next)),
     })
 }

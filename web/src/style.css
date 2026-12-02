@@ -389,6 +389,12 @@ a {
   font-weight: 500;
 }
 
+.board-filters .archive-filter {
+  display: flex;
+  align-items: center;
+  grid-column: 1 / -1;
+}
+
 .board-actions, .board-account {
   display: flex;
   align-items: center;
@@ -482,6 +488,23 @@ a {
 
 .board-summary .read-error {
   flex-basis: 100%;
+}
+
+.page-actions, .history-link {
+  display: block;
+  margin-top: 0.65rem;
+}
+
+.page-actions {
+  overflow-anchor: none;
+}
+
+.page-actions [aria-disabled="true"] {
+  color: var(--muted);
+}
+
+.done-history .column-cards {
+  max-width: 44rem;
 }
 
 .shown-count {

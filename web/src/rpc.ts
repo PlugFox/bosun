@@ -17,6 +17,12 @@ export class RpcFailure extends Error {
   }
 }
 
+export class PageChanged extends RpcFailure {
+  constructor() {
+    super("The board changed while loading more cards.");
+  }
+}
+
 function rejectedToken() {
   return new RpcFailure("The web token was rejected. Enter a valid token and retry.", true);
 }
@@ -93,6 +99,11 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
 
   const reply: RpcReply<Method> = await response.json();
   if (reply?.jsonrpc === "2.0" && reply.id === id) {
+    // A cursor signed by a previous daemon instance is invalid after a restart.
+    if (method === "card.page" && "cursor" in params && params.cursor
+      && (reply.error?.code === -32008 || reply.error?.code === -32602)) {
+      throw new PageChanged();
+    }
     if (reply.error?.code === -32001) {
       throw new RpcFailure("The daemon does not serve this identity.");
     }

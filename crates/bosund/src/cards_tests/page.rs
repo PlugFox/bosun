@@ -87,6 +87,34 @@ async fn link_issue(world: &World, cards: [u64; 2]) -> String {
 }
 
 #[tokio::test]
+async fn board_page_can_list_card_repositories_independently_of_the_page() {
+    let world = world().await;
+    let mut archived = image(4, 4, "retired", CardColumn::Done, "Archived card");
+    archived.card.archived_ms = Some(200);
+    write(
+        &world,
+        vec![
+            Write::CardRestored(image(1, 1, "", CardColumn::Backlog, "Inbox card")),
+            Write::CardRestored(image(2, 2, "alpha", CardColumn::Backlog, "First card")),
+            Write::CardRestored(image(3, 3, "alpha", CardColumn::Backlog, "Second card")),
+            Write::CardRestored(archived),
+        ],
+    )
+    .await;
+
+    let mut params = json!({"identity": "a", "column": "Backlog", "repo": "alpha", "limit": 1});
+    assert!(page(&world, params.clone()).await.repositories.is_none());
+    params["include_repositories"] = json!(true);
+    let first = page(&world, params.clone()).await;
+    assert_eq!((first.total, ids(&first)), (2, vec![2]));
+    assert_eq!(first.repositories.unwrap(), ["alpha", "retired"]);
+    params["cursor"] = json!(first.next_cursor.unwrap());
+    let next = page(&world, params).await;
+    assert_eq!(ids(&next), [3]);
+    assert!(next.repositories.is_none());
+}
+
+#[tokio::test]
 async fn board_page_applies_filters_and_resumes_after_the_rank_and_id() {
     let world = World::with_repos("", true, &[("alpha", "a"), ("gamma", "a"), ("beta", "b")]).await;
     let mut expected = Vec::new();

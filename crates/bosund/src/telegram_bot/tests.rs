@@ -59,11 +59,64 @@ impl FakeApi {
     }
 
     async fn request(&self, method: &str) -> Request {
-        let (stream, body, line) = tokio::time::timeout(DEADLINE, async {
+        let (raw, content_type) = self.raw_request(method).await;
+        assert_eq!(content_type, "application/json");
+        Request {
+            stream: raw.stream,
+            body: serde_json::from_str(&raw.body).unwrap(),
+        }
+    }
+
+    async fn document(&self) -> Request<ChartDocument> {
+        let (raw, content_type) = self.raw_request("sendDocument").await;
+        let boundary = content_type
+            .strip_prefix("multipart/form-data; boundary=")
+            .unwrap();
+        let delimiter = format!("--{boundary}");
+        let mut parts = raw.body.split(&delimiter);
+        assert_eq!(parts.next(), Some(""));
+        let mut part = |header| {
+            parts
+                .next()
+                .unwrap()
+                .strip_prefix(header)
+                .unwrap()
+                .strip_suffix("\r\n")
+                .unwrap()
+        };
+        assert_eq!(
+            part("\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n"),
+            CHAT.to_string()
+        );
+        let caption = part("\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n");
+        assert_eq!(
+            part(
+                "\r\nContent-Disposition: form-data; name=\"disable_content_type_detection\"\r\n\r\n"
+            ),
+            "true"
+        );
+        let svg = part(
+            "\r\nContent-Disposition: form-data; name=\"document\"; filename=\"usage.svg\"\r\n\
+             Content-Type: image/svg+xml\r\n\r\n",
+        );
+        assert_eq!(parts.next(), Some("--\r\n"));
+        assert_eq!(parts.next(), None);
+        Request {
+            stream: raw.stream,
+            body: ChartDocument {
+                caption: caption.to_owned(),
+                svg: svg.to_owned(),
+            },
+        }
+    }
+
+    async fn raw_request(&self, method: &str) -> (Request<String>, String) {
+        let (stream, body, line, content_type) = tokio::time::timeout(DEADLINE, async {
             let mut io = BufReader::new(self.0.accept().await.unwrap().0);
             let mut line = String::new();
             io.read_line(&mut line).await.unwrap();
             let mut length = None;
+            let mut content_type = None;
             loop {
                 let mut header = String::new();
                 assert!(io.read_line(&mut header).await.unwrap() > 0);
@@ -71,26 +124,33 @@ impl FakeApi {
                 if header.is_empty() {
                     break;
                 }
-                if let Some((name, value)) = header.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = Some(value.trim().parse::<usize>().unwrap());
+                if let Some((name, value)) = header.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                    if name.eq_ignore_ascii_case("content-type") {
+                        content_type = Some(value.trim().to_owned());
+                    }
                 }
             }
             let mut body = vec![0; length.unwrap()];
             io.read_exact(&mut body).await.unwrap();
             (
                 io.into_inner(),
-                serde_json::from_slice::<Value>(&body).unwrap(),
+                String::from_utf8(body).unwrap(),
                 line,
+                content_type.unwrap(),
             )
         })
         .await
         .unwrap_or_else(|_| panic!("timed out waiting for {method}"));
         let path = line.split_whitespace().nth(1).unwrap();
-        assert_eq!(path.rsplit('/').next(), Some(method), "{body}");
-        assert_eq!(path, format!("/bot{}/{method}", token()));
-        Request { stream, body }
+        assert_eq!(path.rsplit('/').next(), Some(method));
+        assert!(
+            path == format!("/bot{}/{method}", token()),
+            "wrong Bot API path"
+        );
+        (Request { stream, body }, content_type)
     }
 
     async fn poll(&self, offset: i64) -> Request {
@@ -118,9 +178,21 @@ impl FakeApi {
     }
 }
 
-struct Request {
+struct Request<T = Value> {
     stream: TcpStream,
-    body: Value,
+    body: T,
+}
+
+impl<T> Request<T> {
+    async fn send(mut self, status: u16, body: Value) {
+        let body = body.to_string();
+        let wire = format!(
+            "HTTP/1.1 {status} Fake\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        self.stream.write_all(wire.as_bytes()).await.unwrap();
+    }
 }
 
 impl Request {
@@ -131,16 +203,6 @@ impl Request {
         );
     }
 
-    async fn send(mut self, status: u16, body: Value) {
-        let body = body.to_string();
-        let wire = format!(
-            "HTTP/1.1 {status} Fake\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len(),
-        );
-        self.stream.write_all(wire.as_bytes()).await.unwrap();
-    }
-
     async fn updates(self, updates: Vec<Value>) {
         self.send(200, json!({"ok": true, "result": updates})).await;
     }
@@ -149,6 +211,22 @@ impl Request {
         bot.stop.send(true).unwrap();
         self.updates(Vec::new()).await;
         bot.stop().await;
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ChartDocument {
+    caption: String,
+    svg: String,
+}
+
+impl ChartDocument {
+    fn samples(&self) -> Vec<u128> {
+        self.svg
+            .split("<title>")
+            .skip(1)
+            .map(|part| part.split_once("</title>").unwrap().0.parse().unwrap())
+            .collect()
     }
 }
 
@@ -257,7 +335,8 @@ async fn telegram_bot_restart_deduplicates_updates() {
     let offset = resumed.body["offset"].clone();
     // Replay despite the offset to check that the local copy rejects the update too.
     resumed.updates(vec![message(41, "/help"), update]).await;
-    api.reply("/help /queue /status /tokens").await;
+    api.reply("/help /queue /status /tokens\n/chart 1h or /chart 24h")
+        .await;
     assert_eq!(
         offset, 41,
         "the first request after restart must acknowledge update 40"
@@ -329,7 +408,8 @@ async fn telegram_bot_reports_only_one_identitys_read_only_numbers() {
             message(5, "/tokens"),
         ])
         .await;
-    api.reply("/help /queue /status /tokens").await;
+    api.reply("/help /queue /status /tokens\n/chart 1h or /chart 24h")
+        .await;
     api.reply(
         "Queue: 1 repositories\nalpha: Backlog 0 Ready 1 In progress 0 Verify 0 Done 0 Needs you 0",
     )
@@ -399,4 +479,190 @@ async fn telegram_bot_backs_off_conflicts_and_never_retries_an_ambiguous_send() 
     drop(reply);
     api.poll(11).await.stop(bot).await;
     world.close().await;
+}
+
+fn chart_sample(id: u64, ts_ms: i64, input: u64, cached: u64) -> Vec<Write> {
+    crate::view_tests::message(id, "private-chart-session", ts_ms, input, cached)
+}
+
+#[tokio::test]
+async fn telegram_chart_bounds_the_attachment() {
+    let world = World::new().await;
+    let now = crate::overview::now_ms();
+    let writes = (0..60)
+        .flat_map(|i| {
+            chart_sample(
+                i,
+                now - 30_000 - i64::try_from(i).unwrap() * 60_000,
+                321,
+                17,
+            )
+        })
+        .collect();
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(writes)
+        .await
+        .unwrap();
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&config())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![message(1, "/tokens"), message(2, "/chart 1h")])
+        .await;
+    api.reply(
+        "Recorded usage: 60 messages\nInput: 19260\nOutput: 0\nCache read: 1020\n\
+         Cache write (5m): 0\nCache write (1h): 0",
+    )
+    .await;
+    let doc = api.document().await;
+    let samples = doc.body.samples();
+    assert_eq!(samples.len(), 24, "chart has one bar per bounded interval");
+    assert_eq!(samples.iter().sum::<u128>(), 19_260 + 1_020);
+    assert_eq!(
+        doc.body.caption,
+        "Recorded usage (last hour): 60 messages, 20280 tokens. Local coverage may be incomplete."
+    );
+    let svg = &doc.body.svg;
+    assert!(svg.len() < 4 * 1024);
+    assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+    assert!(svg.ends_with("</svg>"));
+    for forbidden in ["private-chart-session", "<script", "<a ", "href="] {
+        assert!(!svg.contains(forbidden));
+    }
+    doc.send(200, json!({"ok": true})).await;
+    api.poll(3).await.stop(bot).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_chart_labels_missing_data() {
+    let world = World::new().await;
+    let now = crate::overview::now_ms();
+    for (identity, at, input) in [("a", now - 7_200_000, 0), ("b", now - 30_000, 9_999)] {
+        world.state.identities[identity]
+            .store
+            .writer()
+            .write(chart_sample(1, at, input, 0))
+            .await
+            .unwrap();
+    }
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&config())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![
+            message(1, "/chart 1h"),
+            message(2, "/chart 24h"),
+            message(3, "/chart 30d"),
+            message(4, "/chart"),
+        ])
+        .await;
+    api.reply("Usage unavailable (last hour): no recorded samples.")
+        .await;
+    let doc = api.document().await;
+    assert_eq!(doc.body.samples(), [0]);
+    assert!(doc.body.svg.contains("Gaps have no recorded samples."));
+    assert_eq!(
+        doc.body.caption,
+        "Recorded usage (last 24 hours): 1 message, 0 tokens. Local coverage may be incomplete."
+    );
+    doc.send(200, json!({"ok": true})).await;
+    for _ in 0..2 {
+        api.reply("Usage: /chart 1h or /chart 24h.").await;
+    }
+    api.poll(5).await.stop(bot).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_chart_requires_authorized_updates() {
+    let world = World::new().await;
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(chart_sample(1, crate::overview::now_ms(), 312, 0))
+        .await
+        .unwrap();
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&config())).await.unwrap();
+    let mut group = message(1, "/chart 1h");
+    group["message"]["chat"]["type"] = json!("group");
+    let mut foreign_sender = message(2, "/chart 1h");
+    foreign_sender["message"]["from"]["id"] = json!(SENDER + 1);
+    let mut foreign_chat = message(3, "/chart 1h");
+    foreign_chat["message"]["chat"]["id"] = json!(CHAT + 1);
+    api.poll(-32)
+        .await
+        .updates(vec![group, foreign_sender, foreign_chat])
+        .await;
+    let next = api.poll(4).await;
+    assert_eq!(bot.query_count.load(Ordering::SeqCst), 0);
+    next.stop(bot).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_chart_retries_only_explicit_rate_limits() {
+    let world = World::new().await;
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(chart_sample(1, crate::overview::now_ms(), 312, 0))
+        .await
+        .unwrap();
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&config())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![message(1, "/chart 1h")])
+        .await;
+    let limited = json!({
+        "ok": false, "description": token(), "parameters": {"retry_after": 1},
+    });
+    let doc = api.document().await;
+    let body = ChartDocument {
+        caption: doc.body.caption.clone(),
+        svg: doc.body.svg.clone(),
+    };
+    let at = Instant::now();
+    doc.send(429, limited.clone()).await;
+    let retry = api.document().await;
+    assert!(at.elapsed() >= Duration::from_secs(1));
+    assert_eq!(retry.body, body);
+    retry.send(429, limited).await;
+    api.poll(2)
+        .await
+        .updates(vec![message(2, "/chart 1h")])
+        .await;
+    drop(api.document().await);
+    assert_eq!(bot.query_count.load(Ordering::SeqCst), 2);
+    api.poll(3).await.stop(bot).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_chart_api_errors_discard_remote_details() {
+    let api = FakeApi::new().await;
+    let bot = Telegram::loopback_for_test(
+        api.0.local_addr().unwrap().port(),
+        &[("chat".to_owned(), CHAT.to_string())].into(),
+        Some(&token()),
+    )
+    .unwrap();
+    let send = blocking(move || bot.reply_chart("Recorded usage", "<svg/>"));
+    let (result, ()) = tokio::join!(send, async {
+        api.document()
+            .await
+            .send(400, json!({"ok": false, "description": token()}))
+            .await;
+    });
+    let error = result.unwrap_err();
+    assert_eq!(error, BotError::Rejected(400));
+    assert!(!format!("{error:?}").contains(&token()));
 }

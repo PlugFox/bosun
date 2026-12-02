@@ -27,10 +27,22 @@ channel. Add the replacement before restarting. A reply already in flight can fi
 | `/queue` | Board column counts for up to 20 repositories of the configured identity |
 | `/status` | Counts by the recorded state of items in the identity database |
 | `/tokens` | Token counts for recorded messages in that database, or usage unavailable |
+| `/chart 1h` | Recorded token usage over the last hour |
+| `/chart 24h` | Recorded token usage over the last 24 hours |
 
-Send a command by itself. The replies are capped plain text. Usage covers local records, so
-it can be partial when ingestion or a provider's usage reporting is incomplete. The worker
-uses its typed read paths directly and has no daemon operator credential.
+Send one command per message. Text replies are capped. Usage covers local records, so it can
+be partial when ingestion or a provider's usage reporting is incomplete. The worker uses its
+typed read paths directly and has no daemon operator credential.
+
+The chart sums the same five token categories as `/tokens` for the selected rolling range.
+It has up to 24 bars over equal time intervals, oldest first. An interval without records
+leaves a gap. A range without records gets a plain-text usage-unavailable reply.
+
+Telegram receives a standalone SVG document named `usage.svg` (`image/svg+xml`) and a short
+plain-text caption with the number of messages and total tokens. Open the downloaded SVG
+in a browser or SVG viewer. The daemon generates the SVG in memory using the Rust standard
+library and uploads it as multipart form data with the existing `ureq` HTTPS client.
+[Telegram Bot API `sendDocument` documentation](https://core.telegram.org/bots/api#senddocument)
 
 ## Polling and acknowledgement
 

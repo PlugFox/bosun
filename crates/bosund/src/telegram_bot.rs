@@ -17,6 +17,8 @@ use crate::executor::blocking;
 use crate::repo_set::RepoSet;
 use crate::state::{Served, State};
 
+mod chart;
+
 /// Telegram keeps queued updates for at most 24h and may reassign IDs after a week of idle.
 const CURSOR_LIFETIME_S: i64 = 48 * 60 * 60;
 const MAX_AGE_S: i64 = 5 * 60;
@@ -272,17 +274,17 @@ impl Poller {
     }
 
     async fn respond(&self, command: Command, stop: &mut watch::Receiver<bool>) {
-        let text = tokio::time::timeout(QUERY_TIMEOUT, self.queries.answer(command))
+        let reply = tokio::time::timeout(QUERY_TIMEOUT, self.queries.answer(command))
             .await
-            .unwrap_or_else(|_| command.unavailable().to_owned());
+            .unwrap_or_else(|_| Reply::Text(command.unavailable().to_owned()));
         // Only an explicit 429 is safe to retry. A transport failure can hide a delivery.
         for attempt in 0..2 {
             if *stop.borrow() || !self.channel_is_current().await {
                 return;
             }
             let bot = self.bot.clone();
-            let text = text.clone();
-            let Err(error) = blocking(move || bot.reply(&text)).await else {
+            let reply = reply.clone();
+            let Err(error) = blocking(move || reply.send(&bot)).await else {
                 return;
             };
             if let BotError::RateLimited(_) = error {
@@ -342,15 +344,32 @@ enum Command {
     Queue,
     Status,
     Tokens,
+    Chart(chart::Range),
+    ChartHelp,
 }
 
 impl Command {
     fn unavailable(self) -> &'static str {
         match self {
-            Self::Help => "Commands unavailable.",
+            Self::Help | Self::ChartHelp => "Commands unavailable.",
             Self::Queue => "Queue unavailable.",
             Self::Status => "Status unavailable.",
-            Self::Tokens => "Usage unavailable.",
+            Self::Tokens | Self::Chart(_) => "Usage unavailable.",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Reply {
+    Text(String),
+    Chart { caption: String, svg: String },
+}
+
+impl Reply {
+    fn send(&self, bot: &Telegram) -> Result<(), BotError> {
+        match self {
+            Self::Text(text) => bot.reply(text),
+            Self::Chart { caption, svg } => bot.reply_chart(caption, svg),
         }
     }
 }
@@ -367,11 +386,15 @@ fn command(config: &TelegramBot, update: &Update, now: i64) -> Option<Command> {
     {
         return None;
     }
-    match message.text.trim() {
-        "/help" => Some(Command::Help),
-        "/queue" => Some(Command::Queue),
-        "/status" => Some(Command::Status),
-        "/tokens" => Some(Command::Tokens),
+    let mut words = message.text.split_whitespace();
+    match (words.next()?, words.next(), words.next()) {
+        ("/help", None, None) => Some(Command::Help),
+        ("/queue", None, None) => Some(Command::Queue),
+        ("/status", None, None) => Some(Command::Status),
+        ("/tokens", None, None) => Some(Command::Tokens),
+        ("/chart", Some("1h"), None) => Some(Command::Chart(chart::Range::Hour)),
+        ("/chart", Some("24h"), None) => Some(Command::Chart(chart::Range::Day)),
+        ("/chart", _, _) => Some(Command::ChartHelp),
         _ => None,
     }
 }
@@ -384,18 +407,20 @@ struct Queries {
 }
 
 impl Queries {
-    async fn answer(&self, command: Command) -> String {
-        if matches!(command, Command::Help) {
-            return "/help /queue /status /tokens".to_owned();
-        }
+    async fn answer(&self, command: Command) -> Reply {
         #[cfg(test)]
-        self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        match command {
+        if !matches!(command, Command::Help | Command::ChartHelp) {
+            self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let text = match command {
             Command::Queue => self.queue().await,
             Command::Status => self.status().await,
             Command::Tokens => self.tokens().await,
-            Command::Help => unreachable!("help needs no reads"),
-        }
+            Command::Chart(range) => return chart::answer(&self.reader, range).await,
+            Command::Help => "/help /queue /status /tokens\n/chart 1h or /chart 24h".to_owned(),
+            Command::ChartHelp => "Usage: /chart 1h or /chart 24h.".to_owned(),
+        };
+        Reply::Text(text)
     }
 
     async fn queue(&self) -> String {

@@ -60,6 +60,11 @@ const BASE: &str = "https://api.telegram.org";
 /// The longest text a message carries, in characters (Telegram's cap is 4,096).
 pub const TEXT_CAP: usize = 4_000;
 
+/// The Bot API allows up to 1,024 characters in a document caption.
+const CAPTION_CAP: usize = 1_000;
+
+const JSON: &str = "application/json";
+
 /// What a cut text ends with.
 const CUT_MARK: &str = "...";
 
@@ -292,13 +297,19 @@ impl Telegram {
         }
     }
 
-    fn post(&self, method: &str, body: &Value, cap: u64) -> Result<(u16, String), SendError> {
+    fn post(
+        &self,
+        method: &str,
+        content_type: &str,
+        body: &str,
+        cap: u64,
+    ) -> Result<(u16, String), SendError> {
         let url = format!("{}/bot{}/{method}", self.base, self.token);
         let mut response = self
             .agent
             .post(&url)
-            .header("Content-Type", "application/json")
-            .send(body.to_string().as_str())
+            .header("Content-Type", content_type)
+            .send(body)
             .map_err(|e| SendError::Retry {
                 after: None,
                 error: format!("{}: {}", self.request(method), self.clean(&e.to_string())),
@@ -352,7 +363,7 @@ impl Telegram {
         if let Some(offset) = offset {
             body["offset"] = json!(offset);
         }
-        let data = self.bot_request("getUpdates", &body, UPDATES_CAP)?;
+        let data = self.bot_request("getUpdates", JSON, &body.to_string(), UPDATES_CAP)?;
         let updates = data["result"].as_array().ok_or(BotError::Unavailable)?;
         if updates.len() > usize::from(UPDATE_BATCH) {
             return Err(BotError::Unavailable);
@@ -378,13 +389,50 @@ impl Telegram {
     ///
     /// The request failed or Telegram rejected the message.
     pub fn reply(&self, text: &str) -> Result<(), BotError> {
-        self.bot_request("sendMessage", &self.message_body(text), ANSWER_CAP)?;
+        self.bot_request(
+            "sendMessage",
+            JSON,
+            &self.message_body(text).to_string(),
+            ANSWER_CAP,
+        )?;
         Ok(())
     }
 
-    fn bot_request(&self, method: &str, body: &Value, cap: u64) -> Result<Value, BotError> {
+    /// Uploads a generated SVG chart as a document to the channel's numeric chat ID.
+    ///
+    /// # Errors
+    ///
+    /// The upload could not be prepared or sent, or Telegram rejected it.
+    pub fn reply_chart(&self, caption: &str, svg: &str) -> Result<(), BotError> {
+        const BOUNDARY: &str = "bosun-usage-chart-boundary";
+        let Chat::Id(chat_id) = self.chat else {
+            return Err(BotError::Unavailable);
+        };
+        let caption = message(caption, CAPTION_CAP);
+        if caption.contains(BOUNDARY) || svg.contains(BOUNDARY) {
+            return Err(BotError::Unavailable);
+        }
+        let body = format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n\
+             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n\
+             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"disable_content_type_detection\"\r\n\r\ntrue\r\n\
+             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"usage.svg\"\r\n\
+             Content-Type: image/svg+xml\r\n\r\n{svg}\r\n--{BOUNDARY}--\r\n"
+        );
+        let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
+        self.bot_request("sendDocument", &content_type, &body, ANSWER_CAP)?;
+        Ok(())
+    }
+
+    fn bot_request(
+        &self,
+        method: &str,
+        content_type: &str,
+        body: &str,
+        cap: u64,
+    ) -> Result<Value, BotError> {
         let (status, body) = self
-            .post(method, body, cap)
+            .post(method, content_type, body, cap)
             .map_err(|_| BotError::Unavailable)?;
         let answer = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
         match status {
@@ -399,7 +447,7 @@ impl Telegram {
     fn message_body(&self, text: &str) -> Value {
         let mut body = json!({
             "chat_id": self.chat.json(),
-            "text": message(text),
+            "text": message(text, TEXT_CAP),
             "link_preview_options": {"is_disabled": true},
         });
         // Mutant (`mutant_telegram_parse_mode`): the request asks for a markup mode.
@@ -437,28 +485,30 @@ fn incoming(update: &Value) -> Option<IncomingMessage> {
     })
 }
 
-/// `text` as a message carries it: scrubbed and redacted, then cut to [`TEXT_CAP`] characters
+/// `text` as a reply carries it: scrubbed and redacted, then cut to `cap` characters
 /// on a character boundary, ending in `...`.
-fn message(text: &str) -> String {
+fn message(text: &str, cap: usize) -> String {
     // Mutant (`mutant_telegram_no_cap`): the text is posted uncut and unscrubbed.
     if bosun_mutant::mutant!("mutant_telegram_no_cap") {
         return text.to_owned();
     }
     let clean = bosun_core::publish::scrub(text);
-    if clean.chars().count() <= TEXT_CAP {
+    if clean.chars().count() <= cap {
         return clean;
     }
-    let mut cut = clean
-        .chars()
-        .take(TEXT_CAP - CUT_MARK.len())
-        .collect::<String>();
+    let mut cut = clean.chars().take(cap - CUT_MARK.len()).collect::<String>();
     cut.push_str(CUT_MARK);
     cut
 }
 
 impl Notifier for Telegram {
     fn send(&self, text: &str) -> Result<(), SendError> {
-        let (status, answer) = self.post("sendMessage", &self.message_body(text), ANSWER_CAP)?;
+        let (status, answer) = self.post(
+            "sendMessage",
+            JSON,
+            &self.message_body(text).to_string(),
+            ANSWER_CAP,
+        )?;
         self.answer(status, &answer)
     }
 }

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_night_tg_chart_ignores_cap"
+breaks = "renders a chart point for each minute without bounding the count"
+package = "bosund"
+test = "telegram_bot::tests::telegram_chart_bounds_the_attachment"
+
+[[mutant]]
+name = "mutant_night_tg_chart_missing_is_zero"
+breaks = "sends a zero usage chart for a range with no recorded samples"
+package = "bosund"
+test = "telegram_bot::tests::telegram_chart_labels_missing_data"

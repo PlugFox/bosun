@@ -370,7 +370,7 @@ impl Access {
     }
 }
 
-async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorObject> {
+pub(super) async fn read(state: &State, name: &str, params: Value) -> Result<Value, ErrorObject> {
     match name {
         method::Hello::NAME
         | method::CardList::NAME

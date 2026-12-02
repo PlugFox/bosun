@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_follow_tg_chart_mixes_repos"
+breaks = "Telegram delivery bins include completions from other repositories"
+package = "bosund"
+test = "telegram_bot::tests::chart_tests::telegram_follow_chart_scopes_weekly_delivery_and_usage"
+
+[[mutant]]
+name = "mutant_follow_tg_chart_sends_document"
+breaks = "Telegram charts are sent as documents instead of inline photos"
+package = "bosund"
+test = "telegram_bot::tests::chart_tests::telegram_follow_chart_scopes_weekly_delivery_and_usage"
+
+[[mutant]]
+name = "mutant_follow_tg_chart_zeroes_missing"
+breaks = "Telegram delivery charts show unmeasured durations as zero"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "telegram_bot::tests::chart_tests::telegram_follow_chart_preserves_unknowns_in_the_dashboard_bins", "--exact"]

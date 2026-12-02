@@ -121,8 +121,8 @@ fn category(error: BotError) -> Error {
     match error {
         BotError::Conflict => Error::Conflict,
         BotError::RateLimited(_) => Error::RateLimited,
-        BotError::Rejected(_) => Error::Rejected,
-        BotError::Unavailable => Error::Unavailable,
+        BotError::Rejected(_) | BotError::PhotoFormatRejected => Error::Rejected,
+        BotError::Unavailable | BotError::PhotoPreparation => Error::Unavailable,
     }
 }
 

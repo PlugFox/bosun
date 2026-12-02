@@ -15,6 +15,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::executor::blocking;
+use crate::repo_set::RepoSet;
 use crate::state::{Served, State};
 
 mod chart;
@@ -34,8 +35,10 @@ const POLL_GAP: Duration = Duration::from_millis(250);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_mins(1);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
-const HELP: &str = "/help /menu /status /tokens\n/chart 1h or /chart 24h\n\
+const HELP: &str = "/help /menu /status /tokens\n/chart 1h|24h|7d [repo]\n\
                     /card C-ID [repo]\n/attention [repo]\n/queue [repo]";
+const CHART_HELP: &str =
+    "Usage: /chart 1h, /chart 24h or /chart 7d. Add an optional repository name.";
 
 pub(crate) struct Running {
     stop: watch::Sender<bool>,
@@ -123,6 +126,7 @@ async fn launch(
             }),
             queries: Queries {
                 reader,
+                repos: served.repos.clone(),
                 board: report::BoardReports::new(
                     board_reader,
                     served.repos.clone(),
@@ -354,10 +358,26 @@ impl Poller {
                 None => draft::UNAVAILABLE.to_owned(),
             }),
         };
-        self.call_bot(stop, Operation::Reply("command reply"), move |bot| {
-            reply.send(bot, chat_id)
-        })
-        .await;
+        let fallback = match &reply {
+            Reply::Chart { caption, .. } => Some(caption.clone()),
+            _ => None,
+        };
+        let result = self
+            .call_bot(stop, Operation::Reply("command reply"), move |bot| {
+                reply.send(bot, chat_id)
+            })
+            .await;
+        if matches!(
+            result,
+            Err(BotError::PhotoFormatRejected | BotError::PhotoPreparation)
+        ) && let Some(summary) = fallback
+        {
+            let _ = self
+                .call_bot(stop, Operation::Reply("chart summary"), move |bot| {
+                    bot.reply(chat_id, &summary)
+                })
+                .await;
+        }
     }
 
     async fn query(&self, command: Command<'_>, paging: report::Pagination) -> Reply {
@@ -374,7 +394,7 @@ impl Poller {
             return;
         };
         let outgoing = keyboard.clone();
-        if let Some(message_id) = self
+        if let Ok(message_id) = self
             .call_bot(stop, Operation::Reply("menu reply"), move |bot| {
                 bot.send_menu(owner.chat_id, "Choose a report.", &outgoing.markup(None))
             })
@@ -409,7 +429,7 @@ impl Poller {
                     bot.answer_callback(&id, notice)
                 })
                 .await
-                .is_none()
+                .is_err()
         {
             return;
         }
@@ -432,7 +452,7 @@ impl Poller {
                 bot.edit_menu(owner.chat_id, message_id, &text, &keyboard.markup(selected))
             })
             .await
-            .is_some()
+            .is_ok()
         {
             self.menus.entry(index).selected = selected;
         }
@@ -443,11 +463,12 @@ impl Poller {
         stop: &mut watch::Receiver<bool>,
         operation: Operation,
         call: impl FnOnce(&Telegram) -> Result<T, BotError> + Clone + Send + 'static,
-    ) -> Option<T> {
+    ) -> Result<T, BotError> {
         // Only an explicit 429 is safe to retry. A transport failure can hide a delivery.
-        for attempt in 0..2 {
+        let mut can_retry = true;
+        loop {
             if *stop.borrow() || !self.channel_is_current().await {
-                return None;
+                return Err(BotError::Unavailable);
             }
             let bot = self.bot.clone();
             let call = call.clone();
@@ -457,14 +478,15 @@ impl Poller {
                 result.as_ref().err().copied(),
             );
             let error = match result {
-                Ok(result) => return Some(result),
+                Ok(result) => return Ok(result),
                 Err(error) => error,
             };
             if let BotError::RateLimited(_) = error {
                 if wait(wait_after(error, INITIAL_BACKOFF), stop).await {
-                    return None;
+                    return Err(error);
                 }
-                if attempt == 0 {
+                if can_retry {
+                    can_retry = false;
                     continue;
                 }
             }
@@ -473,9 +495,8 @@ impl Poller {
                 self.log,
                 operation.name()
             );
-            break;
+            return Err(error);
         }
-        None
     }
 
     fn report_poll_error(&self, error: BotError) {
@@ -549,7 +570,7 @@ enum Command<'a> {
     Board(report::Command<'a>),
     Status,
     Tokens,
-    Chart(chart::Range),
+    Chart(chart::Range, Option<&'a str>),
     ChartHelp,
 }
 
@@ -559,7 +580,8 @@ impl Command<'_> {
             Self::Help | Self::ChartHelp => "Commands unavailable.",
             Self::Board(query) => query.unavailable(),
             Self::Status => "Status unavailable.",
-            Self::Tokens | Self::Chart(_) => "Usage unavailable.",
+            Self::Chart(chart::Range::Week, _) => "Delivery unavailable.",
+            Self::Tokens | Self::Chart(..) => "Usage unavailable.",
         }
     }
 }
@@ -623,8 +645,12 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
         ("/menu", None, None) => return Some((message.chat_id, Inbound::Menu(owner))),
         ("/status", None, None) => Command::Status,
         ("/tokens", None, None) => Command::Tokens,
-        ("/chart", Some("1h"), None) => Command::Chart(chart::Range::Hour),
-        ("/chart", Some("24h"), None) => Command::Chart(chart::Range::Day),
+        ("/chart", Some(range), repo) if words.next().is_none() => match range {
+            "1h" => Command::Chart(chart::Range::Hour, repo),
+            "24h" => Command::Chart(chart::Range::Day, repo),
+            "7d" => Command::Chart(chart::Range::Week, repo),
+            _ => Command::ChartHelp,
+        },
         ("/chart", _, _) => Command::ChartHelp,
         (name, first, second) => Command::Board(report::Command::parse(
             name,
@@ -638,6 +664,7 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
 
 struct Queries {
     reader: Reader,
+    repos: RepoSet,
     board: report::BoardReports,
     #[cfg(test)]
     count: Arc<std::sync::atomic::AtomicUsize>,
@@ -661,7 +688,20 @@ impl Queries {
             Command::Board(query) => return Reply::Report(self.board.answer(query, paging).await),
             Command::Status => self.status().await,
             Command::Tokens => self.tokens().await,
-            Command::Chart(range) => return chart::answer(&self.reader, range).await,
+            Command::Chart(range, name) => {
+                let snapshot = self.repos.snapshot();
+                let repo = if let Some(name) = name {
+                    let Some((_, repo)) = snapshot.list.iter().find(|(n, _)| n == name) else {
+                        return Reply::Text(
+                            "Unknown repository. Use its exact configured name.".to_owned(),
+                        );
+                    };
+                    Some((name, repo.key.as_str()))
+                } else {
+                    None
+                };
+                return chart::answer(&self.reader, range, repo).await;
+            }
             Command::Help => {
                 let mut help = HELP.to_owned();
                 if drafts_available {
@@ -669,7 +709,7 @@ impl Queries {
                 }
                 help
             }
-            Command::ChartHelp => "Usage: /chart 1h or /chart 24h.".to_owned(),
+            Command::ChartHelp => CHART_HELP.to_owned(),
         };
         Reply::Text(text)
     }

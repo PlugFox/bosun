@@ -12,6 +12,8 @@ use tokio::net::{TcpListener, TcpStream};
 use super::*;
 use crate::notify_tests::{TOKEN, World};
 
+#[path = "chart_tests.rs"]
+mod chart_tests;
 #[path = "draft_tests.rs"]
 mod draft_tests;
 #[path = "health_tests.rs"]
@@ -259,6 +261,10 @@ struct ChartPhoto {
 
 impl ChartPhoto {
     fn heights(&self) -> Vec<usize> {
+        self.bar_heights(24, 696, 246)
+    }
+
+    fn bar_heights(&self, left: usize, right: usize, baseline: usize) -> Vec<usize> {
         let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(&self.webp)).unwrap();
         assert_eq!(decoder.dimensions(), (720, 300));
         assert!(!decoder.has_alpha());
@@ -268,9 +274,9 @@ impl ChartPhoto {
             let start = (y * 720 + x) * 3;
             pixels[start..start + 3] == [26, 99, 150]
         };
-        (24..696)
-            .filter(|&x| is_bar(x, 245) && !is_bar(x - 1, 245))
-            .map(|x| (0..=245).rev().take_while(|&y| is_bar(x, y)).count())
+        (left..right)
+            .filter(|&x| is_bar(x, baseline - 1) && !is_bar(x - 1, baseline - 1))
+            .map(|x| (0..baseline).rev().take_while(|&y| is_bar(x, y)).count())
             .collect()
     }
 }
@@ -324,7 +330,7 @@ async fn telegram_bot_routes_allowlisted_private_users_to_their_own_chats() {
     }
     let doc = api.photo_to(202).await;
     assert_eq!(doc.body.heights(), [152]);
-    assert!(doc.body.caption.contains("338 tokens"));
+    assert!(doc.body.caption.contains("338 raw tokens"));
     doc.send(200, json!({"ok": true})).await;
     api.poll(6).await.stop(bot).await;
     world.close().await;
@@ -615,11 +621,15 @@ async fn telegram_chart_bounds_the_attachment() {
     .await;
     let doc = api.photo().await;
     let heights = doc.body.heights();
-    assert_eq!(heights.len(), 24, "chart has one bar per bounded interval");
+    assert!(
+        (1..=2).contains(&heights.len()),
+        "range spans at most two UTC hours"
+    );
     assert_eq!(heights.iter().copied().max(), Some(152));
     assert_eq!(
         doc.body.caption,
-        "Recorded usage (last hour): 60 messages, 20280 tokens. Local coverage may be incomplete."
+        "Recorded usage (last hour): 60 messages, 20280 raw tokens.\n\
+         Recorded raw tokens by provider: Claude 20280. Local coverage may be incomplete."
     );
     assert!(doc.body.webp.len() < 16 * 1024);
     assert!(!doc.body.caption.contains("private-chart-session"));
@@ -658,11 +668,12 @@ async fn telegram_chart_labels_missing_data() {
     assert_eq!(doc.body.heights(), [2]);
     assert_eq!(
         doc.body.caption,
-        "Recorded usage (last 24 hours): 1 message, 0 tokens. Local coverage may be incomplete."
+        "Recorded usage (last 24 hours): 1 message, 0 raw tokens.\n\
+         Recorded raw tokens by provider: Claude 0. Local coverage may be incomplete."
     );
     doc.send(200, json!({"ok": true})).await;
     for _ in 0..2 {
-        api.reply("Usage: /chart 1h or /chart 24h.").await;
+        api.reply(CHART_HELP).await;
     }
     api.poll(5).await.stop(bot).await;
     world.close().await;

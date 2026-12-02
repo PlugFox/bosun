@@ -1,13 +1,10 @@
 //! The bounded web projection of `reflect.get`; the local API also ranks tool command heads.
 
-use std::collections::BTreeMap;
-
 use bosun_api::rpc::{ErrorObject, code};
-use bosun_api::{DeliveryBucket, DeliverySample, ReflectDelivery, ReflectGroup, method};
-use bosun_store::CompletionSample;
+use bosun_api::{ReflectGroup, method};
 use serde_json::{Value, json};
 
-use crate::{api, state::State};
+use crate::{api, delivery, state::State};
 
 pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObject> {
     let p = api::params::<method::ReflectGet>(params)?;
@@ -36,28 +33,15 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
     } else {
         repo_key
     };
-    let reader = served.store.reader();
-    let completion_samples = reader
-        .completion_samples(p.from_ms, p.to_ms, completion_repo)
-        .await
-        .map_err(api::failed)?;
     let scope = bosun_heat::Scope {
         from_ms: p.from_ms,
         to_ms: p.to_ms,
         repo: repo_key,
     };
-    let card_costs = bosun_heat::card_costs(reader, scope, bosun_queue::lint::acceptance_size)
-        .await
-        .map_err(api::failed)?;
-    let costs = card_costs
-        .iter()
-        .map(|sample| {
-            (
-                (sample.item.as_str(), sample.completed_ms),
-                sample.eqv_per_acceptance_item,
-            )
-        })
-        .collect();
+    let (delivery, delivery_buckets) =
+        delivery::read(served.store.reader(), scope, completion_repo, bounded)
+            .await
+            .map_err(api::failed)?;
     let repositories: Vec<_> = snapshot.list.iter().map(|(name, _)| name).collect();
     let groups: Vec<_> = report.groups.iter().map(project_group).collect();
     Ok(json!({
@@ -67,75 +51,9 @@ pub(super) async fn get(state: &State, params: Value) -> Result<Value, ErrorObje
         "repo": report.repo,
         "repositories": repositories,
         "groups": groups,
-        "delivery": delivery(&completion_samples, &costs),
-        "delivery_buckets": bounded.then(|| delivery_buckets(&completion_samples, &costs, p.from_ms, p.to_ms)),
+        "delivery": delivery,
+        "delivery_buckets": delivery_buckets,
     }))
-}
-
-fn delivery_buckets(
-    mut rows: &[CompletionSample],
-    costs: &BTreeMap<(&str, i64), u64>,
-    from_ms: i64,
-    to_ms: i64,
-) -> Vec<DeliveryBucket> {
-    api::chart_bins(from_ms, to_ms)
-        .into_iter()
-        .map(|bin| {
-            let end = rows.partition_point(|row| row.completed_ms < bin.end);
-            let (completions, rest) = rows.split_at(end);
-            rows = rest;
-            DeliveryBucket {
-                from_ms: bin.start,
-                to_ms: bin.end,
-                delivery: delivery(completions, costs),
-            }
-        })
-        .collect()
-}
-
-fn delivery(rows: &[CompletionSample], costs: &BTreeMap<(&str, i64), u64>) -> ReflectDelivery {
-    ReflectDelivery {
-        completed: rows.len(),
-        retried: rows.iter().filter(|row| row.attempts > 1).count(),
-        queue_ms: median_sample(rows, |row| row.queue_ms),
-        agent_ms: median_sample(rows, |row| row.agent_ms),
-        checks_ms: median_sample(rows, |row| row.checks_ms),
-        tokens: median_sample(rows, |row| row.tokens),
-        eqv_per_acceptance_item: median(
-            rows.iter()
-                .filter_map(|row| costs.get(&(row.item.as_str(), row.completed_ms)).copied())
-                .collect(),
-        ),
-    }
-}
-
-fn median_sample(
-    rows: &[CompletionSample],
-    pick: impl Fn(&CompletionSample) -> Option<i64>,
-) -> DeliverySample {
-    let values = rows
-        .iter()
-        .filter_map(|row| {
-            // Mutant (`mutant_run_charts_missing_as_zero`): an unrecorded phase is measured as zero.
-            let value = pick(row);
-            if bosun_mutant::mutant!("mutant_run_charts_missing_as_zero") {
-                Some(value.unwrap_or(0))
-            } else {
-                value
-            }
-        })
-        .filter_map(|value| u64::try_from(value).ok())
-        .collect();
-    median(values)
-}
-
-fn median(mut values: Vec<u64>) -> DeliverySample {
-    values.sort_unstable();
-    let samples = values.len();
-    DeliverySample {
-        median: (samples > 0).then(|| values[(samples - 1) / 2].midpoint(values[samples / 2])),
-        samples,
-    }
 }
 
 fn project_group(group: &ReflectGroup) -> Value {
@@ -211,7 +129,12 @@ fn project_group(group: &ReflectGroup) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::BTreeMap;
+
+    use bosun_api::DeliverySample;
+    use bosun_store::CompletionSample;
+
+    use crate::delivery::{delivery, delivery_buckets};
 
     #[test]
     fn delivery_bins_keep_missing_phase_samples_out_of_the_median() {

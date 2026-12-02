@@ -40,8 +40,9 @@ and reset at restart. Outbound alert delivery remains available through `bosun n
 | `/queue [repo]` | Ready cards on the local board. With no argument, also shows the existing board column counts for up to 20 repositories |
 | `/status` | Item counts by recorded state and observed provider limits |
 | `/tokens` | Token counts for recorded messages in that database, or usage unavailable |
-| `/chart 1h` | Recorded token usage over the last hour |
-| `/chart 24h` | Recorded token usage over the last 24 hours |
+| `/chart 1h [repo]` | Recorded token usage over the last hour |
+| `/chart 24h [repo]` | Recorded token usage over the last 24 hours |
+| `/chart 7d [repo]` | Successful card delivery over the last seven days |
 
 Send one command per message. Text replies are capped. Usage covers local records, so it can
 be partial when ingestion or a provider's usage reporting is incomplete. The worker uses its
@@ -65,13 +66,24 @@ whether its window has expired. If Codex omitted the reset time, the bot uses th
 observation's age and window length to determine freshness. The bot reports unavailable
 when it has no relevant observations or the data cannot be read.
 
-The chart sums the same five token categories as `/tokens` for the selected rolling range.
-It has up to 24 bars over equal time intervals, oldest first. An interval without records
-leaves a gap. A range without records gets a plain-text usage-unavailable reply.
+Charts use the dashboard's UTC intervals over rolling ranges, oldest first. The endpoints
+can fall within an interval, giving up to 25 hourly bins on the usage charts and up to eight
+daily bins on the delivery chart. An optional repository must belong to the bot's identity.
+Omit it for the same identity-wide scope as the dashboard.
 
-The daemon renders an opaque 720 × 300 lossless WebP in memory and uploads it as a photo
-(`image/webp`) with a short caption showing message and token counts. The photo appears
-in the Telegram chat. Telegram can re-encode the photo for delivery.
+The usage charts sum all five raw token categories from `/tokens`. An interval without
+records leaves a gap. The delivery chart counts each card once at its latest successful
+Done transition in the range. It excludes manual closes and historical imports. Retried
+cards had more than one attempt. Queue, agent and checks medians use recorded durations
+in milliseconds. Unknown medians appear as `unknown`, and measured zero appears as `0`.
+The caption includes recorded raw token totals for Claude, Codex, Agy and other providers
+when available.
+
+The daemon renders a 720 × 300 lossless WebP in memory and uploads it inline through
+multipart `sendPhoto` (`image/webp`). Unavailable chart data, a local chart preparation
+failure or an explicit Bot API photo-format rejection produces a short text summary.
+If the photo's delivery is uncertain, the bot records the error category and moves on.
+[Telegram Bot API `sendPhoto` documentation](https://core.telegram.org/bots/api#sendphoto)
 [Telegram Bot API `sendPhoto` documentation](https://core.telegram.org/bots/api#sendphoto)
 
 ## Draft pilot

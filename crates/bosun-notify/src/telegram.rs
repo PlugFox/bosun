@@ -133,6 +133,8 @@ pub struct Update {
 pub enum BotError {
     Conflict,
     RateLimited(Option<Duration>),
+    PhotoPreparation,
+    PhotoFormatRejected,
     Rejected(u16),
     Unavailable,
 }
@@ -498,18 +500,24 @@ impl Telegram {
                 .windows(BOUNDARY.len())
                 .any(|window| window == BOUNDARY.as_bytes())
         {
-            return Err(BotError::Unavailable);
+            return Err(BotError::PhotoPreparation);
         }
+        // Mutant (`mutant_follow_tg_chart_sends_document`): upload outside the inline photo path.
+        let (method, field) = if bosun_mutant::mutant!("mutant_follow_tg_chart_sends_document") {
+            ("sendDocument", "document")
+        } else {
+            ("sendPhoto", "photo")
+        };
         let mut body = format!(
             "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat_id}\r\n\
              --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n\
-             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"usage.webp\"\r\n\
+             --{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"usage.webp\"\r\n\
              Content-Type: image/webp\r\n\r\n"
         ).into_bytes();
         body.extend_from_slice(webp);
         body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
         let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
-        self.bot_request("sendPhoto", &content_type, body, ANSWER_CAP)?;
+        self.bot_request(method, &content_type, body, ANSWER_CAP)?;
         Ok(())
     }
 
@@ -535,6 +543,20 @@ impl Telegram {
                 }) =>
             {
                 Ok(answer)
+            }
+            400 if method == "sendPhoto"
+                && answer["ok"] == false
+                && answer["error_code"] == 400
+                && matches!(
+                    answer["description"].as_str(),
+                    Some(
+                        "Bad Request: IMAGE_PROCESS_FAILED"
+                            | "Bad Request: PHOTO_EXT_INVALID"
+                            | "Bad Request: PHOTO_INVALID_DIMENSIONS"
+                    )
+                ) =>
+            {
+                Err(BotError::PhotoFormatRejected)
             }
             409 => Err(BotError::Conflict),
             429 => Err(BotError::RateLimited(retry_after(&answer))),

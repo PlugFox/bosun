@@ -298,7 +298,6 @@ test("an_expired_browser_session_requires_another_user_submission", async () => 
 
 test("renders_the_six_kanban_columns", async () => {
   expect(calls).toHaveLength(0);
-  expect(find<HTMLInputElement>("input:not([type])").value).toBe("");
   connect("alpha");
   call(0, "card.list", { identity: "alpha" }).respond([
     row(29, "First in the inbox", "Backlog", 2),
@@ -816,6 +815,16 @@ test("discards_late_lists_and_details_when_the_scope_changes", async () => {
   expect(find(".preview").textContent).toContain("Current details");
 });
 
+test("prefills_personal_and_focuses_the_token_on_first_connect", () => {
+  const identity = find<HTMLInputElement>("input:not([type])");
+  const password = find<HTMLInputElement>("input[type=password]");
+  expect(identity.value).toBe("personal");
+  expect(document.activeElement).toBe(password);
+  password.value = token;
+  button("Connect").click();
+  call(0, "card.list", { identity: "personal" });
+});
+
 test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async () => {
   const initialUrl = location.href;
   const replacement = crypto.randomUUID();
@@ -827,6 +836,7 @@ test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async
   expect(find("[role=alert]").textContent).toContain("token was rejected");
   expect(host.querySelector(".columns")).toBeNull();
   const password = find<HTMLInputElement>("input[type=password]");
+  expect(find<HTMLInputElement>("input:not([type])").value).toBe("alpha");
   expect(password.value).toBe("");
   expect(document.activeElement).toBe(password);
   password.value = replacement;

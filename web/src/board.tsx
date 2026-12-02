@@ -138,7 +138,7 @@ function ConnectionForm(props: {
 }) {
   let identityField!: HTMLInputElement;
   let tokenField!: HTMLInputElement;
-  onMount(() => (props.rejected ? tokenField : identityField).focus());
+  onMount(() => tokenField.focus());
 
   return (
     <form class="connection" autocomplete="off" onSubmit={(event) => {
@@ -152,7 +152,7 @@ function ConnectionForm(props: {
       <Show when={props.rejected}>{(rejected) => <p role="alert">{rejected().message}</p>}</Show>
       <label>
         Identity
-        <input ref={identityField} value={props.rejected?.identity ?? ""} required />
+        <input ref={identityField} value={props.rejected?.identity ?? "personal"} required />
       </label>
       <label>
         Web bearer token

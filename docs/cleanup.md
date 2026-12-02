@@ -44,11 +44,17 @@ worktrees remain visible in inventory. This command applies only to empty quaran
 directories. On other platforms, inventory remains available and apply is refused.
 
 In the dashboard, open **Workspace cleanup** from the selected repository, or use
-**Cleanup** and choose a repository. The view counts protected entries and shows
-recorded candidate sizes separately from the size of candidates that can be removed
-in this release. Both summaries count unknown sizes separately. Recorded sizes are
-ledger observations and can predate quarantine. Removing an empty directory frees
-only its filesystem allocation.
+**Cleanup** and choose a repository. Select eligible entries to add them to a read-only
+plan. The summary totals the recorded bytes of the selected entries and counts selected
+entries with unknown sizes separately. The inventory still shows every entry and groups
+the exclusions by reason. Recorded sizes are ledger observations and can predate
+quarantine. Removing an empty directory frees only its filesystem allocation.
+
+Use **View plan preview** to review the selection and **Copy plan** to copy the text.
+The dashboard shows when it last refreshed the inventory. Switching repositories clears
+the plan. If a refresh fails or a selected candidate changes, the plan expires and the
+selection is cleared. A successful refresh preserves selections whose path and candidate ID
+still match.
 
 On a Windows daemon, **Preview removal** shows the path, age and recorded size of a
 verified empty quarantine directory. **Confirm removal** submits that observation's

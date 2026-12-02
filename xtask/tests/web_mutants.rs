@@ -204,6 +204,26 @@ fn card_urls_keep_sensitive_scope_in_the_tab() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn cleanup_only_offers_eligible_plan_selections() {
+    check(
+        "cleanup shows protected and unsupported entries but only offers eligible plan selections",
+        "mutant_follow_cleanup_includes_protected",
+        bosun_mutant::mutant!("mutant_follow_cleanup_includes_protected"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn cleanup_counts_unknown_sizes_separately() {
+    check(
+        "cleanup totals only selected known bytes and counts unknown sizes separately",
+        "mutant_follow_cleanup_sums_unknown",
+        bosun_mutant::mutant!("mutant_follow_cleanup_sums_unknown"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_cleanup_includes_protected"
+breaks = "a protected inventory entry can be selected for the cleanup plan"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "cleanup_only_offers_eligible_plan_selections"]
+
+[[mutant]]
+name = "mutant_follow_cleanup_sums_unknown"
+breaks = "the cleanup plan includes unknown sizes in the known byte total"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "cleanup_counts_unknown_sizes_separately"]

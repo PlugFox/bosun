@@ -339,6 +339,48 @@ a {
   overflow-wrap: anywhere;
 }
 
+.cleanup-selection {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.cleanup-selection input {
+  flex: none;
+  width: 1.2rem;
+  min-height: 1.2rem;
+  margin: 0;
+  padding: 0;
+}
+
+.cleanup .usage-scroll th[scope="row"] {
+  min-width: 10rem;
+}
+
+.cleanup .usage-scroll th[scope="row"], .cleanup-exclusion li {
+  overflow-wrap: anywhere;
+}
+
+.cleanup-exclusion summary {
+  padding-block: 0.5rem;
+}
+
+.cleanup-plan-preview {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+
+.cleanup-plan-preview textarea {
+  width: 100%;
+}
+
+.cleanup-plan-preview [role="status"] {
+  margin: 0;
+}
+
 .repo-source, .repo-configured {
   display: block;
   color: var(--muted);

@@ -48,7 +48,8 @@ the daemon's release binary; its API types are generated from `bosun-api`. A pla
 `cargo build` needs only the pinned Rust toolchain.
 
 Use `bosun queue` and `bosun item` to inspect work, `bosun restart-item` to restart an item in
-flight, and `bosun card` to create, edit and inspect cards on an identity's board.
+flight, and `bosun card` to create, edit and inspect cards on an identity's board. Use
+`bosun cleanup` to [inventory worktree leftovers](docs/cleanup.md).
 
 ### Local board HTTP
 

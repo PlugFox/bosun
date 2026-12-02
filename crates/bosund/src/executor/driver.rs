@@ -8,7 +8,17 @@ use super::{
 };
 
 impl Loop {
+    #[cfg(test)]
     pub(crate) fn new(options: Options, deps: Deps, config: watch::Receiver<Arc<Config>>) -> Self {
+        Self::with_worktrees(options, deps, config, Arc::default())
+    }
+
+    pub(crate) fn with_worktrees(
+        options: Options,
+        deps: Deps,
+        config: watch::Receiver<Arc<Config>>,
+        worktrees: Arc<workspace::Registry>,
+    ) -> Self {
         let (done_tx, done_rx) = mpsc::unbounded_channel();
         let gaps = park::Gaps::new(options.poll);
         let control = deps.control.subscribe();
@@ -55,7 +65,7 @@ impl Loop {
             shared: Arc::new(Shared {
                 options,
                 deps,
-                worktrees: workspace::Registry::default(),
+                worktrees,
                 presets_at_start,
             }),
             config,

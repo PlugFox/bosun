@@ -211,7 +211,7 @@ mod sweep;
 mod tests;
 pub(crate) mod timing;
 mod verdict;
-mod workspace;
+pub(crate) mod workspace;
 
 pub(crate) use claim::static_lint;
 pub(crate) use provider::DEFAULT_PROVIDER;
@@ -460,7 +460,7 @@ pub(crate) struct Shared {
     pub(crate) options: Options,
     pub(crate) deps: Deps,
     /// The worktrees and setup children of this loop's own, for the sweep (#8).
-    pub(crate) worktrees: workspace::Registry,
+    pub(crate) worktrees: Arc<workspace::Registry>,
     /// A startup snapshot held only by the mutant that ignores preset reloads.
     presets_at_start: Option<BTreeMap<String, bosun_config::Preset>>,
 }

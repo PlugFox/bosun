@@ -44,6 +44,7 @@ pub(crate) struct Served {
     /// and shared by its loop and the API (#111). The commit reader and heat share the set: a
     /// reader takes a snapshot at each use (#10).
     pub(crate) repos: RepoSet,
+    worktrees: Mutex<BTreeMap<String, Arc<executor::workspace::Registry>>>,
     /// The logins whose card text the snapshot inlines (`author_allowlist`), lowercased: what
     /// `queue.get` needs to tell an edit waiting for the next claim (#70).
     pub(crate) author_allowlist: Vec<String>,
@@ -84,6 +85,34 @@ struct ServedConfig {
 }
 
 impl Served {
+    /// The configuration in force, including paths reserved by other identities.
+    pub(crate) fn config_snapshot(&self) -> Arc<Config> {
+        self.config
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .current
+            .clone()
+    }
+
+    pub(crate) fn worktrees(&self, repo: &str) -> Arc<executor::workspace::Registry> {
+        self.worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(repo)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Each loop starts with its own registry, which the inventory can also read.
+    pub(crate) fn start_worktrees(&self, repo: &str) -> Arc<executor::workspace::Registry> {
+        let registry = Arc::new(executor::workspace::Registry::default());
+        self.worktrees
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(repo.to_owned(), registry.clone());
+        registry
+    }
+
     pub(crate) fn ingests(&self) -> impl Iterator<Item = (&'static str, &Handle)> {
         std::iter::once((claude::PROVIDER, &self.ingest)).chain(
             self.codex_ingest
@@ -599,6 +628,7 @@ pub(crate) async fn open(
                 database: plan.database,
                 transcripts: plan.claude_projects,
                 repos,
+                worktrees: Mutex::default(),
                 author_allowlist,
                 issue_writes: tokio::sync::Mutex::new(()),
                 #[cfg(test)]

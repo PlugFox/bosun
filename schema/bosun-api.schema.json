@@ -2017,6 +2017,115 @@
       ],
       "type": "object"
     },
+    "CleanupEntry": {
+      "description": "One observed path and the inventory's assessment at the time of the read.",
+      "properties": {
+        "age_ms": {
+          "description": "Time since the recorded end or creation, or since the last modification when unrecorded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "bytes": {
+          "description": "The last size recorded by Bosun, when known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/CleanupKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "protected": {
+          "type": "boolean"
+        },
+        "reason": {
+          "$ref": "#/$defs/CleanupReason"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "path",
+        "kind",
+        "protected",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "CleanupInventory": {
+      "description": "Result of `cleanup.inventory`, ordered by repository and path.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/CleanupEntry"
+          },
+          "type": "array"
+        },
+        "identity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "CleanupKind": {
+      "enum": [
+        "worktree",
+        "verdict_checkout",
+        "quarantined_directory",
+        "git_admin",
+        "directory"
+      ],
+      "type": "string"
+    },
+    "CleanupParams": {
+      "description": "Params of `cleanup.inventory`.",
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "description": "A configured repository name. With no name, inspect this identity's repositories.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "identity"
+      ],
+      "type": "object"
+    },
+    "CleanupReason": {
+      "enum": [
+        "clean_merged",
+        "stale_admin",
+        "empty_quarantine",
+        "active",
+        "retained",
+        "leased",
+        "dirty",
+        "unmerged",
+        "outside_root",
+        "unresolved"
+      ],
+      "type": "string"
+    },
     "ClearParams": {
       "description": "Params of `lease.clear`.",
       "properties": {
@@ -8748,6 +8857,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "cleanup.inventory": {
+      "description": "Read the workspace cleanup inventory of one identity, optionally for one repository.",
+      "params": {
+        "$ref": "#/$defs/CleanupParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CleanupInventory"
       }
     },
     "control.kill": {

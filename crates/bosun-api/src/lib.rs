@@ -34,6 +34,7 @@
 //! | `report.estimates` | [`ReportParams`] | [`Estimates`] |
 //! | `heat.metrics` | [`ReportParams`] | [`HeatMetrics`] |
 //! | `reflect.get` | [`ReportParams`] | [`Reflect`] |
+//! | `cleanup.inventory` | [`CleanupParams`] | [`CleanupInventory`] |
 //! | `heat.evaluate` | [`HeatEvaluateParams`] | [`HeatEvaluation`] |
 //! | `heat.list` | [`HeatListParams`] | [`HeatProposals`] |
 //! | `heat.dismiss` | [`HeatDismissParams`] | [`ProposalView`] |
@@ -93,6 +94,7 @@
 
 pub mod agent;
 pub mod card;
+mod cleanup;
 pub mod control;
 pub mod doctor;
 mod estimates;
@@ -128,6 +130,7 @@ pub use card::{
     CardMoveParams, CardNewParams, CardPlacement, CardRankParams, CardRestore, CardRestoreParams,
     CardShowParams, CardSync, CardSyncParams, CardSyncStatus, CardUnlinkParams, IssueLocator,
 };
+pub use cleanup::{CleanupEntry, CleanupInventory, CleanupKind, CleanupParams, CleanupReason};
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
 pub use doctor::ProbeResult;
 pub use estimates::{
@@ -305,6 +308,13 @@ pub mod method {
         crate::Reflect,
         "Ranks attempt steps by wall time and reports token costs per repository and provider. \
          The range selects attempts by their start. Parked time is reported separately."
+    );
+    method!(
+        CleanupInventory,
+        "cleanup.inventory",
+        crate::CleanupParams,
+        crate::CleanupInventory,
+        "Read the workspace cleanup inventory of one identity, optionally for one repository."
     );
     method!(
         HeatEvaluate,
@@ -701,6 +711,7 @@ pub const METHODS: &[&str] = &[
     method::ReportEstimates::NAME,
     method::HeatMetrics::NAME,
     method::ReflectGet::NAME,
+    method::CleanupInventory::NAME,
     method::HeatEvaluate::NAME,
     method::HeatList::NAME,
     method::HeatDismiss::NAME,
@@ -1071,6 +1082,7 @@ pub fn schema() -> Value {
     add_method::<method::ReportEstimates>(&mut generator, &mut methods);
     add_method::<method::HeatMetrics>(&mut generator, &mut methods);
     add_method::<method::ReflectGet>(&mut generator, &mut methods);
+    add_method::<method::CleanupInventory>(&mut generator, &mut methods);
     add_method::<method::HeatEvaluate>(&mut generator, &mut methods);
     add_method::<method::HeatList>(&mut generator, &mut methods);
     add_method::<method::HeatDismiss>(&mut generator, &mut methods);

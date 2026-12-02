@@ -682,7 +682,7 @@ impl Scene {
         Shared {
             options,
             deps,
-            worktrees: workspace::Registry::default(),
+            worktrees: Arc::default(),
             presets_at_start: None,
         }
     }

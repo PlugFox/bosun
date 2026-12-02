@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_night_cleanup_ignores_active"
+breaks = "The inventory treats a live worktree as idle"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--", "executor::workspace::cleanup::tests::cleanup_inventory_protects_live_worktrees", "--exact"]
+
+[[mutant]]
+name = "mutant_night_cleanup_skips_boundary"
+breaks = "The inventory accepts paths redirected outside the workspace"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--", "executor::workspace::cleanup::tests::cleanup_inventory_refuses_an_escaped_path", "--exact"]

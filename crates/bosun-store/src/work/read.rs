@@ -982,6 +982,15 @@ impl Reader {
             .await
     }
 
+    /// The worktree ownership ledger, including ended rows whose Git admin may still exist.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn worktree_ledger(&self) -> Result<Vec<WorktreeRow>, Error> {
+        self.worktrees_where(None, None).await
+    }
+
     async fn worktrees_where(
         &self,
         item: Option<&ItemId>,

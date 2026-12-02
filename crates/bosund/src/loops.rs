@@ -345,6 +345,7 @@ pub(crate) type Spawn = Box<
             executor::Options,
             executor::Deps,
             watch::Receiver<Arc<Config>>,
+            Arc<executor::workspace::Registry>,
         ) -> JoinHandle<executor::End>
         + Send
         + Sync,
@@ -382,8 +383,10 @@ impl Loops {
         Self::with_spawn(
             make,
             config,
-            Box::new(|options, deps, config| {
-                tokio::spawn(executor::Loop::new(options, deps, config).run_to_end())
+            Box::new(|options, deps, config, worktrees| {
+                tokio::spawn(
+                    executor::Loop::with_worktrees(options, deps, config, worktrees).run_to_end(),
+                )
             }),
         )
     }
@@ -433,7 +436,12 @@ impl Loops {
         };
         let (options, deps) = self.make.parts(name, served, &board);
         crate::log::log!("bosund: repository {name}: the loop runs");
-        let inner = (self.spawn)(options, deps, self.config.clone());
+        let inner = (self.spawn)(
+            options,
+            deps,
+            self.config.clone(),
+            served.start_worktrees(name),
+        );
         let (ended, ended_name) = (self.ended_tx.clone(), name.to_owned());
         let handle = tokio::spawn(async move {
             // Ended, aborted or panicked: the loop runs no more.
@@ -720,7 +728,7 @@ mod tests {
 
     /// A spawn that starts nothing: a task that never ends.
     fn pending() -> Spawn {
-        Box::new(|_, _, _| tokio::spawn(std::future::pending()))
+        Box::new(|_, _, _, _| tokio::spawn(std::future::pending()))
     }
 
     /// Identity `test` with `demo` and `beta` (local-file queues, a board file each) and
@@ -903,7 +911,7 @@ mod tests {
         });
         let make: Arc<dyn Make> = recording.clone();
         let spawned = Arc::new(Mutex::new(BTreeSet::<String>::new()));
-        let spawn: Spawn = Box::new(move |options, _, _| {
+        let spawn: Spawn = Box::new(move |options, _, _, _| {
             let first = spawned.lock().unwrap().insert(options.repo.clone());
             match (options.repo.as_str(), first) {
                 ("demo", true) => tokio::spawn(async { executor::End::Removed }),

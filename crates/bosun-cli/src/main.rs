@@ -75,6 +75,8 @@
 //!   and provider. It shows the ranked steps, time inside sessions, token categories and
 //!   the five slowest attempts. The range selects attempts by start time. `--until` defaults
 //!   to now and `--since` to 14 days before `--until`. `--repo` works as for `report`.
+//! - `cleanup`: the dry-run inventory of one identity's workspace leftovers
+//!   (`cleanup.inventory`). `--repo` works as for `report`.
 //! - `heat`: heat's proposals of each identity (`heat.list`, #11 D), active ones (open,
 //!   published, landed) or every state with `--all`, one Markdown table per identity: each
 //!   proposal's key, repository, provider, detector, subject, metric and unit, current value,
@@ -252,6 +254,7 @@
 mod admin;
 mod artefact;
 mod card;
+mod cleanup;
 mod control;
 mod doctor;
 mod heat;
@@ -378,6 +381,9 @@ enum Command {
     /// Where attempts spent time and tokens, by repository and provider.
     #[command(after_help = EXIT_CODES)]
     Reflect(ReflectArgs),
+    /// Inventory workspace leftovers for one identity (dry run).
+    #[command(after_help = EXIT_CODES)]
+    Cleanup(cleanup::CleanupArgs),
     /// Heat's proposals of each identity, each with its metric, value, threshold, target and
     /// window; `heat dismiss` dismisses one; `heat land` records that one landed; `heat
     /// metrics` prints the generic metrics.
@@ -879,6 +885,7 @@ async fn own_terms(global: &Global, command: &Command) -> Option<Result<String, 
         Command::Install(args) => admin::install(global, args).await,
         Command::Uninstall(args) => admin::uninstall(global, args).await,
         Command::Doctor(args) => admin::doctor(global, args).await,
+        Command::Cleanup(args) => cleanup::run(global, args).await,
         Command::Pause(args) => control::pause(global, args, true).await,
         Command::Resume(args) => control::pause(global, args, false).await,
         Command::Kill(args) => control::kill(global, args).await,

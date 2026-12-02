@@ -1244,6 +1244,29 @@ impl Leases {
         self.lock().readings.insert(instance.to_owned(), reading);
     }
 
+    /// The items that hold a granted lease or are waiting for one.
+    pub(crate) fn cleanup_items(&self, identity: &str) -> BTreeSet<ItemId> {
+        let state = self.lock();
+        state
+            .granted
+            .iter()
+            .filter(|entry| {
+                entry
+                    .identity
+                    .as_deref()
+                    .is_none_or(|name| name == identity)
+            })
+            .filter_map(|entry| entry.holder.item())
+            .chain(
+                state
+                    .waiting
+                    .iter()
+                    .filter(|request| request.identity == identity)
+                    .filter_map(|request| request.holder.item()),
+            )
+            .collect()
+    }
+
     /// The resource instances `holder` holds by a granted lease.
     #[cfg(test)]
     pub(crate) fn holds(&self, holder: &Holder) -> Vec<String> {

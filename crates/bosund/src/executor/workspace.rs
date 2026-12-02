@@ -91,6 +91,8 @@ use tokio::sync::{oneshot, watch};
 
 use super::{Shared, Signal, blocking, identity, now_ms, timing::Step};
 
+pub(crate) mod cleanup;
+
 /// The name of the daemon's clone under the worktree root.
 pub(crate) const CLONE: &str = ".clone";
 
@@ -499,6 +501,23 @@ impl Workspace {
 
     /// `path` is the daemon's clone of the user's checkout.
     fn check_clone(&self, path: &Path) -> Result<Git, Error> {
+        let git = self.read_clone(path)?;
+        // A clone made before the setting was: it gets it now.
+        if long_paths()
+            && git
+                .optional(&["config", "--local", "--get", "core.longpaths"])?
+                .is_none_or(|v| v.trim() != "true")
+        {
+            git.run(&["config", "core.longpaths", "true"], None)?;
+        }
+        // A clone made before the pin was: it gets it now, once.
+        pin_eol(&git)?;
+        pin_lfs(&git)?;
+        Ok(git)
+    }
+
+    /// Checks the clone's identity without updating its configuration.
+    fn read_clone(&self, path: &Path) -> Result<Git, Error> {
         let not = |reason: String| Error::NotTheClone {
             path: path.to_owned(),
             reason,
@@ -542,17 +561,6 @@ impl Workspace {
         if canonical_path(&origin, style) != canonical_path(&user, style) {
             return Err(not(format!("its origin is {origin}, not {user}")));
         }
-        // A clone made before the setting was: it gets it now.
-        if long_paths()
-            && git
-                .optional(&["config", "--local", "--get", "core.longpaths"])?
-                .is_none_or(|v| v.trim() != "true")
-        {
-            git.run(&["config", "core.longpaths", "true"], None)?;
-        }
-        // A clone made before the pin was: it gets it now, once.
-        pin_eol(&git)?;
-        pin_lfs(&git)?;
         Ok(git)
     }
 
@@ -1760,7 +1768,7 @@ mod tests {
                 shared: Shared {
                     options,
                     deps,
-                    worktrees: Registry::default(),
+                    worktrees: Arc::default(),
                     presets_at_start: None,
                 },
                 _store: store,

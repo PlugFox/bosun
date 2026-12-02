@@ -1,8 +1,11 @@
-//! The dry-run workspace cleanup inventory.
+//! Preview and explicit selection of one workspace cleanup candidate.
 
 use std::fmt::Write as _;
 
-use bosun_api::{CleanupInventory, CleanupParams, CleanupReason, method};
+use bosun_api::{
+    CleanupApplyOutcome, CleanupApplyParams, CleanupInventory, CleanupParams, CleanupReason,
+    CleanupRefusal, method,
+};
 use clap::Args;
 
 use crate::{Failure, Global, Section, connect, exit, identities, output};
@@ -12,6 +15,12 @@ pub(crate) struct CleanupArgs {
     /// Limit the inventory to this configured repository.
     #[arg(long, value_name = "NAME")]
     repo: Option<String>,
+    /// Select one candidate ID from the inventory.
+    #[arg(long, value_name = "ID", requires = "repo")]
+    candidate: Option<String>,
+    /// Confirm removal of the selected candidate, subject to a fresh daemon check.
+    #[arg(long, requires = "candidate")]
+    apply: bool,
 }
 
 pub(crate) async fn run(global: &Global, args: &CleanupArgs) -> Result<String, Failure> {
@@ -23,6 +32,22 @@ pub(crate) async fn run(global: &Global, args: &CleanupArgs) -> Result<String, F
         ));
     };
     let mut client = connect(global).await?;
+    if let (Some(repo), Some(candidate_id)) = (&args.repo, &args.candidate) {
+        let outcome = client
+            .call::<method::CleanupApply>(&CleanupApplyParams {
+                identity: identity.clone(),
+                repo: repo.clone(),
+                candidate_id: candidate_id.clone(),
+                confirm: args.apply,
+            })
+            .await?;
+        return Ok(output(
+            global,
+            vec![Section::of(identity, &outcome, |outcome, out| {
+                render_outcome(*outcome, out);
+            })?],
+        ));
+    }
     let inventory = client
         .call::<method::CleanupInventory>(&CleanupParams {
             identity: identity.clone(),
@@ -31,6 +56,47 @@ pub(crate) async fn run(global: &Global, args: &CleanupArgs) -> Result<String, F
         .await?;
     let section = Section::of(&inventory.identity, &inventory, render)?;
     Ok(output(global, vec![section]))
+}
+
+fn reason_text(reason: CleanupReason) -> &'static str {
+    match reason {
+        CleanupReason::CleanMerged => "clean checkout, commits reachable from target",
+        CleanupReason::StaleAdmin => "stale Git admin entry",
+        CleanupReason::EmptyQuarantine => "empty quarantined directory",
+        CleanupReason::Active => "active worktree",
+        CleanupReason::Retained => "retained worktree or registered process",
+        CleanupReason::Leased => "item holds or awaits a lease",
+        CleanupReason::Dirty => "local changes or extra files",
+        CleanupReason::Unmerged => "commits outside target history",
+        CleanupReason::OutsideRoot => "path escapes the workspace boundary",
+        CleanupReason::Unresolved => "ownership or safety could not be verified",
+    }
+}
+
+fn render_outcome(outcome: CleanupApplyOutcome, out: &mut String) {
+    match outcome {
+        CleanupApplyOutcome::Removed { recorded: true } => {
+            let _ = writeln!(out, "Removed one empty workspace directory.");
+        }
+        CleanupApplyOutcome::Removed { recorded: false } => {
+            let _ = writeln!(
+                out,
+                "Removed one empty workspace directory. The ledger update failed."
+            );
+        }
+        CleanupApplyOutcome::Refused { reason } => {
+            let reason = match reason {
+                CleanupRefusal::ConfirmationRequired => "pass --apply to confirm removal",
+                CleanupRefusal::CandidateChanged => "candidate is unknown or changed since preview",
+                CleanupRefusal::Protected { reason } => reason_text(reason),
+                CleanupRefusal::UnsupportedPlatform => {
+                    "safe removal is unavailable on this platform"
+                }
+                CleanupRefusal::Unavailable => "safety checks or directory removal failed",
+            };
+            let _ = writeln!(out, "Cleanup refused ({reason}).");
+        }
+    }
 }
 
 fn render(inventory: &CleanupInventory, out: &mut String) {
@@ -44,18 +110,7 @@ fn render(inventory: &CleanupInventory, out: &mut String) {
         } else {
             "candidate"
         };
-        let reason = match entry.reason {
-            CleanupReason::CleanMerged => "clean checkout, commits reachable from target",
-            CleanupReason::StaleAdmin => "stale Git admin entry",
-            CleanupReason::EmptyQuarantine => "empty quarantined directory",
-            CleanupReason::Active => "active worktree",
-            CleanupReason::Retained => "retained worktree",
-            CleanupReason::Leased => "item holds or awaits a lease",
-            CleanupReason::Dirty => "local changes or extra files",
-            CleanupReason::Unmerged => "commits outside target history",
-            CleanupReason::OutsideRoot => "path escapes the workspace boundary",
-            CleanupReason::Unresolved => "ownership or safety could not be verified",
-        };
+        let reason = reason_text(entry.reason);
         let age = entry.age_ms.map_or_else(
             || "unknown age".to_owned(),
             |ms| format!("{} s old", ms / 1_000),
@@ -68,7 +123,11 @@ fn render(inventory: &CleanupInventory, out: &mut String) {
         if let Some(bytes) = entry.bytes {
             let _ = write!(out, ", {bytes} bytes recorded");
         }
-        let _ = writeln!(out, ")");
+        let _ = write!(out, ")");
+        if let Some(id) = &entry.candidate_id {
+            let _ = write!(out, "  ID {id}");
+        }
+        out.push('\n');
     }
 }
 
@@ -89,6 +148,41 @@ mod tests {
             panic!("expected cleanup")
         };
         assert_eq!(args.repo.as_deref(), Some("demo"));
+        assert!(!args.apply);
+    }
+
+    #[test]
+    fn cleanup_apply_requires_a_single_candidate_and_repo() {
+        for args in [
+            vec!["--apply"],
+            vec!["--candidate", "selected"],
+            vec![
+                "--repo",
+                "demo",
+                "--candidate",
+                "one",
+                "--candidate",
+                "two",
+                "--apply",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(["bosun", "cleanup"].into_iter().chain(args)).is_err());
+        }
+        let cli = Cli::try_parse_from([
+            "bosun",
+            "cleanup",
+            "--repo",
+            "demo",
+            "--candidate",
+            "selected",
+            "--apply",
+        ])
+        .unwrap();
+        let Command::Cleanup(args) = cli.command else {
+            panic!("expected cleanup")
+        };
+        assert!(args.apply);
+        assert_eq!(args.candidate.as_deref(), Some("selected"));
     }
 
     #[test]
@@ -105,6 +199,7 @@ mod tests {
                     bytes: Some(512),
                     protected: true,
                     reason: CleanupReason::Dirty,
+                    candidate_id: None,
                 }],
             },
             &mut out,

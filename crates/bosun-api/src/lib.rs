@@ -35,6 +35,7 @@
 //! | `heat.metrics` | [`ReportParams`] | [`HeatMetrics`] |
 //! | `reflect.get` | [`ReportParams`] | [`Reflect`] |
 //! | `cleanup.inventory` | [`CleanupParams`] | [`CleanupInventory`] |
+//! | `cleanup.apply` | [`CleanupApplyParams`] | [`CleanupApplyOutcome`] |
 //! | `heat.evaluate` | [`HeatEvaluateParams`] | [`HeatEvaluation`] |
 //! | `heat.list` | [`HeatListParams`] | [`HeatProposals`] |
 //! | `heat.dismiss` | [`HeatDismissParams`] | [`ProposalView`] |
@@ -132,7 +133,10 @@ pub use card::{
     CardRankPosition, CardRestore, CardRestoreParams, CardShowParams, CardSync, CardSyncParams,
     CardSyncStatus, CardUnlinkParams, IssueLocator,
 };
-pub use cleanup::{CleanupEntry, CleanupInventory, CleanupKind, CleanupParams, CleanupReason};
+pub use cleanup::{
+    CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind,
+    CleanupParams, CleanupReason, CleanupRefusal,
+};
 pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
 pub use doctor::ProbeResult;
 pub use estimates::{
@@ -317,6 +321,13 @@ pub mod method {
         crate::CleanupParams,
         crate::CleanupInventory,
         "Read the workspace cleanup inventory of one identity, optionally for one repository."
+    );
+    method!(
+        CleanupApply,
+        "cleanup.apply",
+        crate::CleanupApplyParams,
+        crate::CleanupApplyOutcome,
+        "With explicit confirmation, recheck and remove one workspace artifact from a preview."
     );
     method!(
         HeatEvaluate,
@@ -722,6 +733,7 @@ pub const METHODS: &[&str] = &[
     method::HeatMetrics::NAME,
     method::ReflectGet::NAME,
     method::CleanupInventory::NAME,
+    method::CleanupApply::NAME,
     method::HeatEvaluate::NAME,
     method::HeatList::NAME,
     method::HeatDismiss::NAME,
@@ -1094,6 +1106,7 @@ pub fn schema() -> Value {
     add_method::<method::HeatMetrics>(&mut generator, &mut methods);
     add_method::<method::ReflectGet>(&mut generator, &mut methods);
     add_method::<method::CleanupInventory>(&mut generator, &mut methods);
+    add_method::<method::CleanupApply>(&mut generator, &mut methods);
     add_method::<method::HeatEvaluate>(&mut generator, &mut methods);
     add_method::<method::HeatList>(&mut generator, &mut methods);
     add_method::<method::HeatDismiss>(&mut generator, &mut methods);

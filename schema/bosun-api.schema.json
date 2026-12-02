@@ -2125,6 +2125,68 @@
       ],
       "type": "object"
     },
+    "CleanupApplyOutcome": {
+      "description": "The outcome for the one selected artifact.",
+      "oneOf": [
+        {
+          "properties": {
+            "recorded": {
+              "description": "Whether the ledger also recorded the completed removal.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "recorded"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/CleanupRefusal"
+            },
+            "type": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CleanupApplyParams": {
+      "description": "Params of `cleanup.apply`. A missing confirmation defaults to refusal.",
+      "properties": {
+        "candidate_id": {
+          "type": "string"
+        },
+        "confirm": {
+          "default": false,
+          "type": "boolean"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "candidate_id"
+      ],
+      "type": "object"
+    },
     "CleanupEntry": {
       "description": "One observed path and the inventory's assessment at the time of the read.",
       "properties": {
@@ -2143,6 +2205,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "candidate_id": {
+          "description": "Selects this exact observation for `cleanup.apply`, when supported.",
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -2233,6 +2302,74 @@
         "unresolved"
       ],
       "type": "string"
+    },
+    "CleanupRefusal": {
+      "oneOf": [
+        {
+          "properties": {
+            "type": {
+              "const": "confirmation_required",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "candidate_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/CleanupReason"
+            },
+            "type": {
+              "const": "protected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "unsupported_platform",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ClearParams": {
       "description": "Params of `lease.clear`.",
@@ -9018,6 +9155,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "cleanup.apply": {
+      "description": "With explicit confirmation, recheck and remove one workspace artifact from a preview.",
+      "params": {
+        "$ref": "#/$defs/CleanupApplyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CleanupApplyOutcome"
       }
     },
     "cleanup.inventory": {

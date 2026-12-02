@@ -11,6 +11,9 @@ mod windows;
 pub(crate) use windows::*;
 
 #[cfg(windows)]
+pub mod directory;
+
+#[cfg(windows)]
 mod security;
 #[cfg(windows)]
 pub(crate) use security::*;

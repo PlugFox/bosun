@@ -248,6 +248,12 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             })
             .await
         }
+        method::CleanupApply::NAME => {
+            call::<method::CleanupApply, _, _>(p, |p| async move {
+                crate::executor::workspace::cleanup::apply(state, &p).await
+            })
+            .await
+        }
         name if name.starts_with("heat.") => crate::heat::dispatch(state, name, p).await,
         method::TokensPace::NAME => crate::pace::dispatch(state, name, p).await,
         method::LeaseList::NAME => lease_list(state, p).await,

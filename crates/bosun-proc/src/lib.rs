@@ -80,3 +80,5 @@ pub use power::{FakePower, Power, PowerGuard, SystemPower};
 pub use spawn::{
     ChildSpec, ContainerId, NativeSpawner, Output, Spawned, Spawner, Tree, WaitFuture,
 };
+#[cfg(windows)]
+pub use sys::directory;

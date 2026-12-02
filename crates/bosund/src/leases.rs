@@ -124,8 +124,12 @@ impl Holder {
     }
 
     fn item(&self) -> Option<ItemId> {
+        self.item_ref().cloned()
+    }
+
+    fn item_ref(&self) -> Option<&ItemId> {
         match self {
-            Self::Item(item) => Some(item.clone()),
+            Self::Item(item) => Some(item),
             Self::Command(_) => None,
         }
     }
@@ -1246,25 +1250,41 @@ impl Leases {
 
     /// The items that hold a granted lease or are waiting for one.
     pub(crate) fn cleanup_items(&self, identity: &str) -> BTreeSet<ItemId> {
+        Self::cleanup_holders(&self.lock(), identity)
+            .cloned()
+            .collect()
+    }
+
+    /// Prevent a request or a grant for this item from crossing the cleanup removal.
+    #[cfg(windows)]
+    pub(crate) fn with_cleanup_unleased<T>(
+        &self,
+        identity: &str,
+        item: &ItemId,
+        remove: impl FnOnce() -> T,
+    ) -> Option<T> {
         let state = self.lock();
+        (!Self::cleanup_holders(&state, identity).any(|holder| holder == item)).then(remove)
+    }
+
+    fn cleanup_holders<'a>(state: &'a Inner, identity: &str) -> impl Iterator<Item = &'a ItemId> {
         state
             .granted
             .iter()
-            .filter(|entry| {
+            .filter(move |entry| {
                 entry
                     .identity
                     .as_deref()
                     .is_none_or(|name| name == identity)
             })
-            .filter_map(|entry| entry.holder.item())
+            .filter_map(|entry| entry.holder.item_ref())
             .chain(
                 state
                     .waiting
                     .iter()
-                    .filter(|request| request.identity == identity)
-                    .filter_map(|request| request.holder.item()),
+                    .filter(move |request| request.identity == identity)
+                    .filter_map(|request| request.holder.item_ref()),
             )
-            .collect()
     }
 
     /// The resource instances `holder` holds by a granted lease.

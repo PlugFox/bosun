@@ -77,7 +77,8 @@
 //!   the five slowest attempts. The range selects attempts by start time. `--until` defaults
 //!   to now and `--since` to 14 days before `--until`. `--repo` works as for `report`.
 //! - `cleanup`: the dry-run inventory of one identity's workspace leftovers
-//!   (`cleanup.inventory`). `--repo` works as for `report`.
+//!   (`cleanup.inventory`). `--repo` works as for `report`. Use `--repo NAME --candidate ID
+//!   --apply` to confirm selective removal through `cleanup.apply`.
 //! - `heat`: heat's proposals of each identity (`heat.list`, #11 D), active ones (open,
 //!   published, landed) or every state with `--all`, one Markdown table per identity: each
 //!   proposal's key, repository, provider, detector, subject, metric and unit, current value,
@@ -382,7 +383,7 @@ enum Command {
     /// Where attempts spent time and tokens, by repository and provider.
     #[command(after_help = EXIT_CODES)]
     Reflect(ReflectArgs),
-    /// Inventory workspace leftovers for one identity (dry run).
+    /// Preview workspace leftovers or explicitly remove one eligible candidate.
     #[command(after_help = EXIT_CODES)]
     Cleanup(cleanup::CleanupArgs),
     /// Heat's proposals of each identity, each with its metric, value, threshold, target and

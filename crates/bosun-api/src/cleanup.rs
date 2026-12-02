@@ -1,4 +1,4 @@
-//! The read-only inventory of one identity's workspace leftovers.
+//! Preview and selective cleanup of one identity's workspace leftovers.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,42 @@ pub struct CleanupEntry {
     pub bytes: Option<u64>,
     pub protected: bool,
     pub reason: CleanupReason,
+    /// Selects this exact observation for `cleanup.apply`, when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_id: Option<String>,
+}
+
+/// Params of `cleanup.apply`. A missing confirmation defaults to refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupApplyParams {
+    pub identity: String,
+    pub repo: String,
+    pub candidate_id: String,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+/// The outcome for the one selected artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CleanupApplyOutcome {
+    Removed {
+        /// Whether the ledger also recorded the completed removal.
+        recorded: bool,
+    },
+    Refused {
+        reason: CleanupRefusal,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CleanupRefusal {
+    ConfirmationRequired,
+    CandidateChanged,
+    Protected { reason: CleanupReason },
+    UnsupportedPlatform,
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

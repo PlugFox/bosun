@@ -98,9 +98,27 @@ impl Served {
         self.worktrees
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(repo)
-            .cloned()
-            .unwrap_or_default()
+            .entry(repo.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// Prevent a config reload or a new loop registry from crossing the cleanup removal.
+    #[cfg(windows)]
+    pub(crate) fn with_cleanup_registry<T>(
+        &self,
+        expected_config: &Arc<Config>,
+        repo: &str,
+        expected_registry: &Arc<executor::workspace::Registry>,
+        remove: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let config = self.config.lock().ok()?;
+        let registries = self.worktrees.lock().ok()?;
+        (Arc::ptr_eq(&config.current, expected_config)
+            && registries
+                .get(repo)
+                .is_some_and(|registry| Arc::ptr_eq(registry, expected_registry)))
+        .then(remove)
     }
 
     /// Each loop starts with its own registry, which the inventory can also read.

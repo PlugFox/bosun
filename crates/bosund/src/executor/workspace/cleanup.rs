@@ -1,27 +1,31 @@
-//! The read-only counterpart to workspace recovery. The inventory uses the ownership ledger,
-//! the running loop's registry and Git metadata inside the configured workspace. It never
-//! calls recovery or measures a directory recursively.
+//! Selective cleanup of workspace leftovers. The inventory uses the ownership ledger, the
+//! running loop's registry and Git metadata inside the configured workspace.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, Metadata};
 use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    CleanupEntry, CleanupInventory, CleanupKind as Kind, CleanupParams, CleanupReason,
+    CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind as Kind,
+    CleanupParams, CleanupReason, CleanupRefusal,
 };
-use bosun_config::Repo;
+use bosun_config::{Config, Repo};
 use bosun_core::{ItemId, PathStyle, State as ItemState, canonical_path};
 use bosun_git::{Git, worktree};
 use bosun_store::{StoredItem, WorktreeKind, WorktreeRow, WorktreeState};
 
 use super::super::{blocking, now_ms, of_repo};
-use super::{CLONE, Workspace};
+use super::{CLONE, Registry, Workspace};
 use crate::api::failed;
-use crate::state::State;
+use crate::state::{Served, State};
+
+#[cfg(windows)]
+mod apply;
 
 use CleanupReason::{
     Active, CleanMerged, Dirty, EmptyQuarantine, Leased, OutsideRoot, Retained, StaleAdmin,
@@ -45,26 +49,8 @@ pub(crate) async fn inventory(
             format!("identity {} has no repository named {name:?}", served.name),
         ));
     }
-    // Include the configured paths as well as the served ones (a repository can be draining
-    // after removal or waiting for a reload to admit it).
-    let configured = served.config_snapshot();
-    let served_repos: Vec<_> = state
-        .identities
-        .values()
-        .map(|identity| identity.repos.snapshot())
-        .collect();
-    let reserved = blocking(move || {
-        reservations(
-            configured.repos.iter().chain(
-                served_repos
-                    .iter()
-                    .flat_map(|snapshot| snapshot.list.iter().map(|(name, repo)| (name, repo))),
-            ),
-        )
-    })
-    .await;
+    let reserved = reserved_paths(state, served.config_snapshot()).await;
     let mut entries = Vec::new();
-    let reader = served.store.reader();
     for (name, repo) in &repos.list {
         if repo.identity != served.name || params.repo.as_ref().is_some_and(|n| n != name) {
             continue;
@@ -74,51 +60,21 @@ pub(crate) async fn inventory(
         };
         let registry = served.worktrees(name);
         let sweeps = registry.lock.lock().await;
-        let open = registry.open_paths().iter().map(|p| key(p)).collect();
-        let items = reader.items(false).await.map_err(failed)?;
-        let items = items
-            .into_iter()
-            .map(|item| (item.item.id.clone(), item))
-            .collect();
-        let rows = reader.worktree_ledger().await.map_err(failed)?;
-        let mut children: BTreeSet<_> = reader
-            .processes()
-            .await
-            .map_err(failed)?
-            .into_iter()
-            .map(|process| process.item)
-            .collect();
-        children.extend(
-            reader
-                .children()
-                .await
-                .map_err(failed)?
-                .into_iter()
-                .map(|child| child.item),
-        );
-        let leased = state.leases.cleanup_items(&served.name);
+        let (scan, rows) = Scan::snapshot(
+            state,
+            served,
+            name,
+            repo,
+            workspace,
+            reserved.clone(),
+            &registry,
+        )
+        .await
+        .map_err(failed)?;
         // The ledger and live registry are read together. Filesystem inspection is advisory
         // and can take longer, so it does not hold up claims or recovery.
         drop(sweeps);
-        let repo = repo.clone();
-        let name = name.clone();
-        let reserved = reserved.clone();
-        let mut report = blocking(move || {
-            Scan {
-                name,
-                repo,
-                workspace,
-                reserved,
-                items,
-                open,
-                children,
-                leased,
-                now: now_ms(),
-            }
-            .run(&rows)
-        })
-        .await
-        .map_err(failed)?;
+        let mut report = blocking(move || scan.run(&rows)).await.map_err(failed)?;
         entries.append(&mut report);
     }
     entries.sort_by(|a, b| (&a.repo, &a.path).cmp(&(&b.repo, &b.path)));
@@ -126,6 +82,49 @@ pub(crate) async fn inventory(
         identity: served.name.clone(),
         entries,
     })
+}
+
+pub(crate) async fn apply(
+    state: &State,
+    params: &CleanupApplyParams,
+) -> Result<CleanupApplyOutcome, ErrorObject> {
+    let served = state.identity(&params.identity)?;
+    // Mutant (`mutant_night_cleanup_apply_defaults_to_delete`): selection alone confirms apply.
+    if !params.confirm && !bosun_mutant::mutant!("mutant_night_cleanup_apply_defaults_to_delete") {
+        return Ok(CleanupApplyOutcome::Refused {
+            reason: CleanupRefusal::ConfirmationRequired,
+        });
+    }
+    #[cfg(windows)]
+    return Ok(apply::confirmed(state, served, params)
+        .await
+        .unwrap_or_else(|reason| CleanupApplyOutcome::Refused { reason }));
+    #[cfg(not(windows))]
+    {
+        let _ = served;
+        Ok(CleanupApplyOutcome::Refused {
+            reason: CleanupRefusal::UnsupportedPlatform,
+        })
+    }
+}
+
+async fn reserved_paths(state: &State, configured: Arc<Config>) -> Vec<Reservation> {
+    // A repository can be draining after removal or waiting for a reload to admit it.
+    let served_repos: Vec<_> = state
+        .identities
+        .values()
+        .map(|identity| identity.repos.snapshot())
+        .collect();
+    blocking(move || {
+        reservations(
+            configured.repos.iter().chain(
+                served_repos
+                    .iter()
+                    .flat_map(|snapshot| snapshot.list.iter().map(|(name, repo)| (name, repo))),
+            ),
+        )
+    })
+    .await
 }
 
 /// Normalizes the two Windows spellings Git and the filesystem use, and resolves lexical
@@ -226,6 +225,58 @@ struct Scan {
 }
 
 impl Scan {
+    async fn snapshot(
+        state: &State,
+        served: &Served,
+        name: &str,
+        repo: &Repo,
+        workspace: Workspace,
+        reserved: Vec<Reservation>,
+        registry: &Registry,
+    ) -> Result<(Self, Vec<WorktreeRow>), bosun_store::Error> {
+        let reader = served.store.reader();
+        let items = reader
+            .items(false)
+            .await?
+            .into_iter()
+            .map(|item| (item.item.id.clone(), item))
+            .collect();
+        let rows = reader.worktree_ledger().await?;
+        let mut children: BTreeSet<_> = reader
+            .processes()
+            .await?
+            .into_iter()
+            .map(|process| process.item)
+            .collect();
+        children.extend(reader.children().await?.into_iter().map(|child| child.item));
+        Ok((
+            Self {
+                name: name.to_owned(),
+                repo: repo.clone(),
+                workspace,
+                reserved,
+                items,
+                open: registry.open_paths().iter().map(|p| key(p)).collect(),
+                children,
+                leased: state.leases.cleanup_items(&served.name),
+                now: now_ms(),
+            },
+            rows,
+        ))
+    }
+
+    fn ledger<'a>(&self, rows: &'a [WorktreeRow]) -> BTreeMap<PathBuf, &'a WorktreeRow> {
+        let root = key(self.workspace.root());
+        rows.iter()
+            .filter_map(|row| {
+                let path = key(Path::new(&row.path));
+                let owner = self.items.get(&row.item)?;
+                (path.parent() == Some(root.as_path()) && of_repo(owner, &self.name, &self.repo))
+                    .then_some((path, row))
+            })
+            .collect()
+    }
+
     fn reserved(&self, path: &Path, contains: bool) -> bool {
         let path = key(path);
         let root = key(self.workspace.root());
@@ -270,6 +321,7 @@ impl Scan {
                 .and_then(|row| row.bytes),
             protected: reason.protected(),
             reason,
+            candidate_id: None,
         }
     }
 
@@ -326,21 +378,14 @@ impl Scan {
                 Unresolved,
             )]);
         }
-        let ledger: BTreeMap<_, _> = rows
-            .iter()
-            .filter_map(|row| {
-                let path = key(Path::new(&row.path));
-                let owner = self.items.get(&row.item)?;
-                (path.parent() == Some(key(root).as_path())
-                    && of_repo(owner, &self.name, &self.repo))
-                .then_some((path, row))
-            })
-            .collect();
+        let ledger = self.ledger(rows);
         let mut report = Vec::new();
         let git = self.read_clone(&mut report);
         let admins = git
             .as_ref()
             .map_or_else(BTreeMap::new, |git| self.admins(git, &ledger, &mut report));
+        #[cfg(windows)]
+        let admins_resolved = report.is_empty();
         let target = git.as_ref().and_then(|_| target(&self.repo));
         for child in fs::read_dir(root)? {
             let child = child?;
@@ -369,7 +414,11 @@ impl Scan {
                 Ok(_) => continue,
                 Err(reason) => (None, reason),
             };
-            report.push(self.entry(&path, kind, row, meta.as_ref(), reason));
+            let entry = self.entry(&path, kind, row, meta.as_ref(), reason);
+            #[cfg(windows)]
+            let entry =
+                apply::with_preview(self, rows, row.filter(|_| admins_resolved), &path, entry);
+            report.push(entry);
         }
         for (checkout, paths) in admins {
             let row = ledger[&checkout];
@@ -518,26 +567,34 @@ impl Scan {
             Ok(Some(Ok(_))) => return Dirty,
             _ => return Unresolved,
         }
-        let branch = format!("refs/heads/{}", row.branch);
-        let head = match git_text(
-            git,
-            &[
-                "for-each-ref",
-                "--format=%(refname) %(objectname)",
-                "--",
-                &branch,
-            ],
-        ) {
-            Ok(refs) => refs
-                .lines()
-                .filter_map(|line| line.split_once(' '))
-                .find_map(|(name, oid)| (name == branch).then_some(oid))
-                .unwrap_or(&row.base_sha)
-                .to_owned(),
-            Err(_) => return Unresolved,
-        };
-        merged(git, &head, target).err().unwrap_or(EmptyQuarantine)
+        quarantine_history(git, row, target)
+            .err()
+            .unwrap_or(EmptyQuarantine)
     }
+}
+
+fn quarantine_history(
+    git: &Git,
+    row: &WorktreeRow,
+    target: Option<&str>,
+) -> Result<(), CleanupReason> {
+    let branch = format!("refs/heads/{}", row.branch);
+    let refs = git_text(
+        git,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "--",
+            &branch,
+        ],
+    )
+    .map_err(|_| Unresolved)?;
+    let head = refs
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find_map(|(name, oid)| (name == branch).then_some(oid))
+        .unwrap_or(&row.base_sha);
+    merged(git, head, target)
 }
 
 fn plain_file(path: &Path) -> bool {
@@ -545,16 +602,16 @@ fn plain_file(path: &Path) -> bool {
 }
 
 fn read_git_file(path: &Path) -> Option<String> {
-    const LIMIT: u64 = 16 * 1024;
     if !plain_file(path) {
         return None;
     }
+    read_git_text(fs::File::open(path).ok()?)
+}
+
+fn read_git_text(file: impl io::Read) -> Option<String> {
+    const LIMIT: u64 = 16 * 1024;
     let mut text = String::new();
-    fs::File::open(path)
-        .ok()?
-        .take(LIMIT + 1)
-        .read_to_string(&mut text)
-        .ok()?;
+    file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
     (text.len() as u64 <= LIMIT && text.ends_with('\n'))
         .then(|| text.trim_end_matches(['\r', '\n']).to_owned())
 }
@@ -753,18 +810,24 @@ fn clean_checkout(path: &Path) -> Result<(), CleanupReason> {
     }
 }
 
-fn quarantine_marker(path: &Path, row: &WorktreeRow) -> bool {
+fn quarantine_marker_path(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(worktree::QUARANTINE_SUFFIX);
-    read_git_file(&path.with_file_name(name)).is_some_and(|text| {
-        text.starts_with("This worktree could not be removed and is quarantined:")
-            && text
-                .lines()
-                .any(|line| line.strip_prefix("branch: ") == Some(&row.branch))
-            && text
-                .lines()
-                .any(|line| line.strip_prefix("base: ") == Some(&row.base_sha))
-    })
+    path.with_file_name(name)
+}
+
+fn quarantine_marker(path: &Path, row: &WorktreeRow) -> bool {
+    read_git_file(&quarantine_marker_path(path)).is_some_and(|text| matches_marker(&text, row))
+}
+
+fn matches_marker(text: &str, row: &WorktreeRow) -> bool {
+    text.starts_with("This worktree could not be removed and is quarantined:")
+        && text
+            .lines()
+            .any(|line| line.strip_prefix("branch: ") == Some(&row.branch))
+        && text
+            .lines()
+            .any(|line| line.strip_prefix("base: ") == Some(&row.base_sha))
 }
 
 /// Resolve the configured user's target ref without listing its checkout or fetching.

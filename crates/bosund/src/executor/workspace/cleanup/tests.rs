@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use bosun_api::{CleanupEntry, CleanupInventory, CleanupKind, CleanupReason, Method, method};
+use bosun_api::{
+    CleanupApplyOutcome, CleanupEntry, CleanupInventory, CleanupKind, CleanupReason,
+    CleanupRefusal, Method, method,
+};
 use bosun_core::{Ctx, Event, Item, ItemId, step};
 use bosun_git::Git;
 use bosun_store::{NewItem, NewWorktree, WorktreeKind, WorktreeState, Write};
@@ -16,6 +19,7 @@ const THEN: i64 = 1_700_000_000_000;
 
 struct Fixture {
     world: World,
+    _workspace: tempfile::TempDir,
     repo: bosun_config::Repo,
     root: PathBuf,
     clone: PathBuf,
@@ -31,7 +35,10 @@ impl Fixture {
         )
         .await;
         let user = world.config().repos["alpha"].path.clone();
-        let root = user.with_file_name("worktrees");
+        // Pinning ancestors needs directory access all the way to the drive root. The
+        // unattended sandbox can restrict access to ancestors of the system temp directory.
+        let workspace = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = workspace.path().join("worktrees");
         // On macOS the temporary directory path may start at /var through /private.
         #[cfg(unix)]
         let root = root
@@ -96,6 +103,7 @@ impl Fixture {
         fs::create_dir_all(root.join("shared-target").join("private")).unwrap();
         Self {
             world,
+            _workspace: workspace,
             repo,
             root,
             clone,
@@ -213,6 +221,14 @@ impl Fixture {
             .worktree_ledger()
             .await
             .unwrap()
+    }
+
+    async fn apply(&self, id: &str, confirm: Option<bool>) -> CleanupApplyOutcome {
+        let mut params = json!({"identity": "a", "repo": "alpha", "candidate_id": id});
+        if let Some(confirm) = confirm {
+            params["confirm"] = json!(confirm);
+        }
+        serde_json::from_value(self.world.ok(method::CleanupApply::NAME, params).await).unwrap()
     }
 }
 
@@ -427,4 +443,236 @@ async fn cleanup_inventory_refuses_an_escaped_path() {
         [&fixture.root, &outside, &outside_src].map(|path| snapshot(path)),
         before
     );
+}
+
+fn refused(reason: CleanupRefusal) -> CleanupApplyOutcome {
+    CleanupApplyOutcome::Refused { reason }
+}
+
+#[tokio::test]
+async fn cleanup_apply_requires_explicit_confirmation() {
+    let fixture = Fixture::new().await;
+    let (_, stale) = fixture.add(1, WorktreeKind::Item, false).await;
+    fixture.quarantine(&stale).await;
+    let before = snapshot(&fixture.root);
+    let ledger = fixture.ledger().await;
+    let preview = fixture.inventory(Some("alpha")).await;
+    let candidate = entry(&preview, &stale.path);
+    #[cfg(windows)]
+    let id = candidate.candidate_id.as_deref().expect("eligible preview");
+    #[cfg(not(windows))]
+    let id = {
+        assert!(candidate.candidate_id.is_none());
+        "unavailable"
+    };
+    for confirm in [None, Some(false)] {
+        assert_eq!(
+            fixture.apply(id, confirm).await,
+            refused(CleanupRefusal::ConfirmationRequired)
+        );
+        assert_eq!(snapshot(&fixture.root), before);
+        assert_eq!(fixture.ledger().await, ledger);
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cleanup_apply_refuses_a_changed_candidate() {
+    let fixture = Fixture::new().await;
+    let (item, stale) = fixture.add(1, WorktreeKind::Item, false).await;
+    fixture.quarantine(&stale).await;
+    let preview = fixture.inventory(Some("alpha")).await;
+    let id = entry(&preview, &stale.path)
+        .candidate_id
+        .as_deref()
+        .unwrap();
+    // A provisional shim registration is already enough to protect a previously idle item.
+    fixture
+        .write(vec![Write::Process(bosun_store::NewProcess {
+            item,
+            attempt: 1,
+            spawn: 1,
+            session_key: "synthetic-session".to_owned(),
+            pid: 0,
+            pid_started_ms: 0,
+            record_path: fixture
+                .root
+                .with_file_name("shim.json")
+                .display()
+                .to_string(),
+            credential_digest: None,
+            started_ms: THEN + 30,
+        })])
+        .await;
+    let before = snapshot(&fixture.root);
+    assert_eq!(
+        fixture.apply(id, Some(true)).await,
+        refused(CleanupRefusal::Protected {
+            reason: CleanupReason::Retained
+        })
+    );
+    assert_eq!(snapshot(&fixture.root), before);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cleanup_apply_removes_one_directory_and_refuses_replay() {
+    let fixture = Fixture::new().await;
+    let (_, selected) = fixture.add(1, WorktreeKind::Item, false).await;
+    let (_, other) = fixture.add(2, WorktreeKind::Verdict, false).await;
+    fixture.quarantine(&selected).await;
+    fixture.quarantine(&other).await;
+    let preview = fixture.inventory(Some("alpha")).await;
+    let id = entry(&preview, &selected.path)
+        .candidate_id
+        .as_deref()
+        .unwrap();
+    let repeated = fixture.inventory(Some("alpha")).await;
+    assert_eq!(
+        entry(&repeated, &selected.path).candidate_id.as_deref(),
+        Some(id)
+    );
+    assert_ne!(
+        entry(&repeated, &other.path).candidate_id.as_deref(),
+        Some(id)
+    );
+
+    let mut expected = snapshot(&fixture.root);
+    assert_eq!(expected.remove(&selected.path), Some(Snapshot::Directory));
+    // Concurrent apply requests must consume the same candidate at most once.
+    let (first, second) =
+        tokio::join!(fixture.apply(id, Some(true)), fixture.apply(id, Some(true)));
+    let removed = CleanupApplyOutcome::Removed { recorded: true };
+    let replay = refused(CleanupRefusal::CandidateChanged);
+    assert!(
+        matches!((first, second), pair if pair == (removed, replay) || pair == (replay, removed))
+    );
+    assert_eq!(snapshot(&fixture.root), expected);
+    assert_eq!(
+        fixture
+            .ledger()
+            .await
+            .iter()
+            .find(|row| Path::new(&row.path) == selected.path)
+            .unwrap()
+            .state,
+        WorktreeState::Removed
+    );
+
+    // A later directory at the same name still cannot be selected by the old ID.
+    fs::create_dir(&selected.path).unwrap();
+    assert_eq!(fixture.apply(id, Some(true)).await, replay);
+    assert!(selected.path.is_dir());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cleanup_apply_refuses_a_replacement_a_link_and_dirty_contents() {
+    let fixture = Fixture::new().await;
+    let (_, replaced) = fixture.add(1, WorktreeKind::Item, false).await;
+    let (_, linked) = fixture.add(2, WorktreeKind::Item, false).await;
+    let (_, dirty) = fixture.add(3, WorktreeKind::Item, false).await;
+    let (_, streamed) = fixture.add(4, WorktreeKind::Item, false).await;
+    for tree in [&replaced, &linked, &dirty, &streamed] {
+        fixture.quarantine(tree).await;
+    }
+    let preview = fixture.inventory(Some("alpha")).await;
+    let old = fixture.root.with_file_name("old-directory");
+    fs::rename(&replaced.path, &old).unwrap();
+    fs::create_dir(&replaced.path).unwrap();
+    let outside = fixture.root.with_file_name("outside");
+    fs::rename(&linked.path, &outside).unwrap();
+    fs::write(outside.join("keep.txt"), "outside the root\n").unwrap();
+    link_dir(&outside, &linked.path);
+    fs::write(dirty.path.join("keep.txt"), "untracked work\n").unwrap();
+    let stream = format!("{}:local-work", streamed.path.display());
+    fs::write(&stream, "keep the named stream\n").unwrap();
+
+    let paths = [&fixture.root, &old, &outside];
+    let before = paths.map(|path| snapshot(path));
+    for (path, reason) in [
+        (&replaced.path, CleanupRefusal::CandidateChanged),
+        (
+            &linked.path,
+            CleanupRefusal::Protected {
+                reason: CleanupReason::OutsideRoot,
+            },
+        ),
+        (
+            &dirty.path,
+            CleanupRefusal::Protected {
+                reason: CleanupReason::Dirty,
+            },
+        ),
+        (
+            &streamed.path,
+            CleanupRefusal::Protected {
+                reason: CleanupReason::Dirty,
+            },
+        ),
+    ] {
+        let id = entry(&preview, path).candidate_id.as_deref().unwrap();
+        assert_eq!(fixture.apply(id, Some(true)).await, refused(reason));
+    }
+    assert_eq!(paths.map(|path| snapshot(path)), before);
+    assert_eq!(
+        fs::read_to_string(stream).unwrap(),
+        "keep the named stream\n"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cleanup_apply_rechecks_branch_history_and_leases() {
+    let fixture = Fixture::new().await;
+    let (_, unmerged) = fixture.add(1, WorktreeKind::Item, false).await;
+    let (item, leased) = fixture.add(2, WorktreeKind::Item, false).await;
+    fixture.quarantine(&unmerged).await;
+    fixture.quarantine(&leased).await;
+    let preview = fixture.inventory(Some("alpha")).await;
+
+    let tree = git(&fixture.clone, &["rev-parse", "main^{tree}"]);
+    let commit = git(
+        &fixture.clone,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "commit-tree",
+            &tree,
+            "-p",
+            &fixture.base,
+            "-m",
+            "Unmerged work",
+        ],
+    );
+    git(&fixture.clone, &["branch", &unmerged.branch, &commit]);
+    fixture
+        .world
+        .state
+        .leases
+        .clone()
+        .acquire(crate::leases::Request {
+            holder: crate::leases::Holder::Item(item),
+            names: vec!["rig".to_owned()],
+            repo: "alpha".to_owned(),
+            identity: "a".to_owned(),
+            writer: None,
+        })
+        .await
+        .unwrap();
+
+    let before = snapshot(&fixture.root);
+    for (path, reason) in [
+        (&unmerged.path, CleanupReason::Unmerged),
+        (&leased.path, CleanupReason::Leased),
+    ] {
+        let id = entry(&preview, path).candidate_id.as_deref().unwrap();
+        assert_eq!(
+            fixture.apply(id, Some(true)).await,
+            refused(CleanupRefusal::Protected { reason })
+        );
+    }
+    assert_eq!(snapshot(&fixture.root), before);
 }

@@ -52,7 +52,7 @@ fn owned(raw: HANDLE) -> Option<OwnedHandle> {
     Some(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-fn size_of_u32<T>() -> u32 {
+pub(crate) fn size_of_u32<T>() -> u32 {
     u32::try_from(mem::size_of::<T>()).expect("a Win32 structure is far below 4 GiB")
 }
 

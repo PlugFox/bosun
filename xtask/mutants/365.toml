@@ -1,0 +1,12 @@
+[[mutant]]
+name = "mutant_night_cleanup_apply_uses_preview"
+breaks = "Apply trusts the preview for item activity and process registration"
+package = "bosund"
+test = "executor::workspace::cleanup::tests::cleanup_apply_refuses_a_changed_candidate"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_night_cleanup_apply_defaults_to_delete"
+breaks = "Selecting a cleanup candidate implicitly confirms its removal"
+package = "bosund"
+test = "executor::workspace::cleanup::tests::cleanup_apply_requires_explicit_confirmation"

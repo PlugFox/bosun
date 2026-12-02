@@ -1,4 +1,4 @@
-# Workspace cleanup inventory
+# Workspace cleanup
 
 Run `bosun --identity NAME cleanup` to inventory the configured worktree roots of one
 identity. Use `--repo NAME` to limit the report to one repository. If you supply only
@@ -23,11 +23,22 @@ and paths whose ownership or boundaries cannot be established are protected. The
 inventory reads the user's landing ref and compares its commit in the clone. If this
 comparison cannot be made from local evidence, the entry is protected.
 
-An explicit cleanup would need a fresh ownership and activity check at the time of
-removal, serialized with claims, recovery, and lease changes. It would also need to
-revalidate the canonical workspace boundary and the identity of each filesystem
-entry, verify matching checkout and admin records, and check both dirty state and
-reachability against the current target. Any proposed ref removal would require its
-own proof that the ref still has the verified value and that no retained work depends
-on it. The report is a point-in-time observation and grants no authorization to remove
-files or refs.
+On Windows, inventory can show an ID for an empty quarantined directory backed by a
+retained ownership row and a matching quarantine marker. Apply one ID from the preview:
+
+```sh
+bosun --identity NAME cleanup --repo REPO --candidate ID --apply
+```
+
+`--apply` confirms removal. The local method `cleanup.apply` takes `identity`, `repo`,
+`candidate_id` and `confirm` (which defaults to `false`). The result reports removal
+or a refusal for that one candidate. IDs are stable for an unchanged observation until
+the daemon restarts. Run inventory again after a restart.
+
+The daemon rechecks the ownership row, activity, leases, process registrations, Git
+history, the workspace boundary and the directory and marker identities under the
+workspace's claim and sweep locks. Windows removes the verified directory by handle
+only if it is empty. The ledger records the removal and the quarantine marker is
+retained. A consumed or replaced candidate ID is refused. Git admin entries and clean
+worktrees remain visible in inventory. This command applies only to empty quarantine
+directories. On other platforms, inventory remains available and apply is refused.

@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use bosun_api::rpc::code;
 use bosun_api::{
-    CardLinkRole, CardListParams, CardListRow, CardNewParams, CardShowParams, Method, method,
+    CardLinkRole, CardListParams, CardListRow, CardNewParams, CardPageParams, CardShowParams,
+    Method, method,
 };
 use bosun_client::Error;
 use serde_json::{Map, Value, json};
@@ -14,6 +15,7 @@ use crate::server::{ToolError, Tools, structured_result};
 use crate::{Connect, Connection, transport_error};
 
 const SEARCH: &str = "board_search_cards";
+const PAGE: &str = "board_page_cards";
 const LIST: &str = "board_list_cards";
 const SHOW: &str = "board_show_card";
 const CREATE: &str = "board_create_backlog_card";
@@ -22,6 +24,12 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const SEARCH_LIMIT: u64 = 20;
 const SEARCH_MAX: u64 = 50;
+const PAGE_LIMIT: u16 = 50;
+const PAGE_MAX: u16 = 100;
+// Keep the input bound in step with the daemon's cursor decoder.
+const PAGE_CURSOR_MAX: usize = 160;
+const PAGE_RESTART: &str =
+    "Discard earlier pages and call board_page_cards without a cursor to restart.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Args {
@@ -86,8 +94,8 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
         self
     }
 
-    async fn read<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, ToolError> {
-        let result = tokio::time::timeout(self.read_timeout, async {
+    async fn read<M: Method>(&mut self, params: &M::Params) -> Result<M::Result, Error> {
+        tokio::time::timeout(self.read_timeout, async {
             match self.connection.call::<M>(params).await {
                 // It is safe to repeat a read on a fresh connection after losing its answer.
                 Err(e) if transport_error(&e) => self.connection.call::<M>(params).await,
@@ -102,8 +110,7 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
                 self.connection.client = None;
             }
             Err(Error::Timeout)
-        });
-        result.map_err(read_error)
+        })
     }
 
     async fn list_rows(
@@ -111,22 +118,88 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
         identity: String,
         args: &Map<String, Value>,
     ) -> Result<(String, Vec<CardListRow>), ToolError> {
-        let filter = |key| match args.get(key) {
-            None => Ok(None),
-            Some(Value::String(value)) => Ok(Some(value.clone())),
-            Some(_) => Err(ToolError::InvalidArguments(format!(
-                "`{key}` must be a string"
-            ))),
-        };
         let params = CardListParams {
             identity,
-            repo: filter("repo")?,
-            column: filter("column")?,
+            repo: optional_string(args, "repo")?,
+            column: optional_string(args, "column")?,
             archived: false,
             issue: None,
         };
-        let cards = self.read::<method::CardList>(&params).await?;
+        let cards = self
+            .read::<method::CardList>(&params)
+            .await
+            .map_err(read_error)?;
         Ok((params.identity, cards.rows().to_vec()))
+    }
+
+    async fn page(
+        &mut self,
+        identity: String,
+        args: &Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        use ToolError::{Failed, InvalidArguments};
+
+        let archived = match args.get("archived") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(InvalidArguments("`archived` must be a boolean".to_owned())),
+        };
+        let limit = match args.get("limit") {
+            None => PAGE_LIMIT,
+            Some(value) => value
+                .as_u64()
+                .and_then(|limit| u16::try_from(limit).ok())
+                .filter(|limit| (1..=PAGE_MAX).contains(limit))
+                .ok_or_else(|| {
+                    InvalidArguments(format!("`limit` must be an integer from 1 to {PAGE_MAX}"))
+                })?,
+        };
+        let cursor = optional_string(args, "cursor")?;
+        if cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.is_empty() || cursor.len() > PAGE_CURSOR_MAX)
+        {
+            return Err(InvalidArguments(format!(
+                "Invalid page cursor. {PAGE_RESTART}"
+            )));
+        }
+        let params = CardPageParams {
+            identity,
+            include_repositories: false,
+            repo: optional_string(args, "repo")?,
+            column: optional_string(args, "column")?,
+            archived,
+            search: optional_string(args, "search")?,
+            limit,
+            // Mutant (`mutant_follow_mcp_page_drops_cursor`): request the first page again.
+            cursor: if bosun_mutant::mutant!("mutant_follow_mcp_page_drops_cursor") {
+                None
+            } else {
+                cursor
+            },
+        };
+        let page = self.read::<method::CardPage>(&params).await.map_err(|error| {
+            match &error {
+                Error::Rpc(error) if error.code == code::BOARD_PAGE_CHANGED => {
+                    Failed(format!("The board changed while paging. {PAGE_RESTART}"))
+                }
+                Error::Rpc(error) if error.code == code::INVALID_PARAMS && params.cursor.is_some() => {
+                    Failed(format!("The daemon rejected this cursor or its filters. Check repo and column. {PAGE_RESTART}"))
+                }
+                Error::Rpc(error) if error.code == code::METHOD_NOT_FOUND => {
+                    Failed("This daemon does not support board paging. Upgrade the daemon or use board_list_cards for visible cards.".to_owned())
+                }
+                _ => read_error(error),
+            }
+        })?;
+        if page.rows.len() > usize::from(limit) {
+            return Err(Failed(
+                "The daemon returned more rows than the requested page limit.".to_owned(),
+            ));
+        }
+        let mut data = json!(page);
+        data["identity"] = json!(params.identity);
+        Ok(data)
     }
 
     async fn search(
@@ -303,6 +376,16 @@ fn read_error(error: Error) -> ToolError {
     ToolError::Failed(message.to_owned())
 }
 
+fn optional_string(args: &Map<String, Value>, key: &str) -> Result<Option<String>, ToolError> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(ToolError::InvalidArguments(format!(
+            "`{key}` must be a string"
+        ))),
+    }
+}
+
 fn card_id(value: Option<&Value>) -> Option<u64> {
     let value = value?;
     if let Some(text) = value.as_str() {
@@ -321,8 +404,9 @@ fn card_id(value: Option<&Value>) -> Option<u64> {
 
 impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
     const INSTRUCTIONS: &str = "Read cards from the local board of the configured identity. \
-        Start with board_search_cards: it returns at most 50 compact rows in board order and \
-        says whether more matched. Then show a card for its details and dependencies. \
+        Use board_page_cards to browse visible or archived cards, including older Done cards. \
+        Continue with next_cursor and the same filters and limit. If the cursor is rejected, \
+        discard earlier pages and start without a cursor. Use board_show_card for details and dependencies. \
         board_list_cards returns every visible card and can be large.";
 
     fn list(&self) -> Vec<Value> {
@@ -345,9 +429,28 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
                 }
             }),
             json!({
+                "name": PAGE,
+                "description": "Page through compact board rows, including older Done cards. Returns rows, \
+                    total and next_cursor when another page exists. Continue with that cursor and the same \
+                    filters and limit. If the cursor is rejected, discard earlier pages and omit cursor to restart.",
+                "annotations": {"readOnlyHint": true},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "repo": {"type": "string", "description": "Repository name. Omit for all repositories and the inbox."},
+                        "column": {"type": "string", "description": "Board column name. Omit for every column."},
+                        "archived": {"type": "boolean", "default": false, "description": "Select archived cards instead of visible cards."},
+                        "search": {"type": "string", "description": "Exact card id such as C-12 or 12, or case-insensitive title substring."},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": PAGE_MAX, "default": PAGE_LIMIT},
+                        "cursor": {"type": "string", "minLength": 1, "maxLength": PAGE_CURSOR_MAX, "description": "Opaque next_cursor from the previous page. Omit on the first page."}
+                    },
+                    "additionalProperties": false
+                }
+            }),
+            json!({
                 "name": LIST,
                 "description": "List every visible card on this identity's board in board order. \
-                    Prefer board_search_cards, which is bounded.",
+                    Use board_page_cards for bounded results.",
                 "annotations": {"readOnlyHint": true},
                 "inputSchema": {
                     "type": "object",
@@ -410,13 +513,18 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
 
         let known: &[&str] = match name {
             SEARCH => &["query", "repo", "column", "limit"],
+            PAGE => &["repo", "column", "archived", "search", "limit", "cursor"],
             LIST => &["repo", "column"],
             SHOW => &["card"],
             CREATE => return self.create(args).await,
             other => return Err(InvalidArguments(format!("no tool named {other:?}"))),
         };
         // Mutant (`mutant_board_mcp_identity_override`): take the identity from tool arguments.
-        let identity_override = if bosun_mutant::mutant!("mutant_board_mcp_identity_override") {
+        // Mutant (`mutant_follow_mcp_page_exposes_other_identity`): allow an override on page reads.
+        let identity_override = if bosun_mutant::mutant!("mutant_board_mcp_identity_override")
+            || (name == PAGE
+                && bosun_mutant::mutant!("mutant_follow_mcp_page_exposes_other_identity"))
+        {
             args.get("identity").and_then(Value::as_str)
         } else {
             None
@@ -433,6 +541,8 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
 
         let data = if name == SEARCH {
             self.search(identity, args).await?
+        } else if name == PAGE {
+            self.page(identity, args).await?
         } else if name == LIST {
             let (identity, cards) = self.list_rows(identity, args).await?;
             json!({"identity": identity, "cards": cards})
@@ -441,7 +551,10 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
                 InvalidArguments("`card` must be a card id such as 12 or C-12".to_owned())
             })?;
             let params = CardShowParams { identity, card };
-            let detail = self.read::<method::CardShow>(&params).await?;
+            let detail = self
+                .read::<method::CardShow>(&params)
+                .await
+                .map_err(read_error)?;
             json!({"identity": params.identity, "card": detail})
         };
         Ok(structured_result(&data))

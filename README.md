@@ -172,7 +172,8 @@ The smoke uses a disposable repository, two temporary identity databases, an iso
 and an OS-selected loopback port. It compares the served HTML, JavaScript and CSS byte for byte
 with `target/web/dist` (or `-WebDist`). It checks guarded placement, 276 Done cards across page
 boundaries, report totals against the named-pipe CLI, settings preview and save, cleanup refusal,
-and MCP stdio. It stops its own processes and deletes the fixture before exiting. Run
+and MCP stdio page parity with HTTP. It stops its own processes and deletes the fixture
+before exiting. Run
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/board-smoke.ps1 -SelfTest`
 for the shell and mismatched-card fixtures. `cargo xtask web` runs the DOM tests.
 
@@ -214,7 +215,16 @@ The server uses the daemon's owner-only named pipe or Unix socket. Add `--endpoi
 value to the argument array for an explicit endpoint. Otherwise the server uses
 `BOSUN_ENDPOINT` when set, followed by the per-user default.
 
-Agents should start with `board_search_cards`. It takes an optional `query` (a card id such
+`board_page_cards` browses visible cards, including older Done cards. Pass `archived: true`
+to browse archived cards. Optional `repo` and `column` filters narrow the board, and `search`
+matches an exact card ID such as `"C-12"` or `"12"`, or a case-insensitive title substring.
+The tool returns compact `rows` with card IDs, titles and board metadata, plus the matching
+`total`. The `limit` defaults to 50 and accepts 1 to 100 rows. To continue, pass `next_cursor`
+as `cursor` with the same filters and limit. The last page omits `next_cursor`. If a cursor
+is rejected after a board change, query change or daemon restart, discard earlier pages and
+call the tool without a cursor to start again.
+
+`board_search_cards` takes an optional `query` (a card id such
 as `12` or `C-12`, or text matched against titles without regard to case), optional `repo` and
 `column` filters, and an optional `limit` (default 20, at most 50). It returns compact rows
 (`card`, `repo`, `title`, `column`, `rank`) in board order, without bodies or history, plus

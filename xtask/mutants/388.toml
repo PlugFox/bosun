@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_mcp_page_exposes_other_identity"
+breaks = "Board MCP paging takes an identity override from tool arguments"
+package = "bosun-mcp"
+test = "board::tests::page::board_follow_page_rejects_identity_overrides"
+
+[[mutant]]
+name = "mutant_follow_mcp_page_drops_cursor"
+breaks = "Board MCP paging drops the cursor from the local API request"
+package = "bosun-mcp"
+test = "board::tests::page::board_follow_page_preserves_cursor_and_filters"

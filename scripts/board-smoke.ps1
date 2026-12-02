@@ -404,6 +404,27 @@ function Test-DoneHistory($Web) {
     $old
 }
 
+function Assert-McpDonePages($Web, $Mcp, $OldCard) {
+    $query = @{ repo = 'demo'; column = 'Done'; limit = 50 }
+    $firstHttp = Get-BoardPage $Web 'Done'
+    $firstMcp = Get-McpBoardResult $Mcp 'board_page_cards' $query
+    Assert-Smoke ($firstMcp.total -eq $firstHttp.total -and $firstMcp.next_cursor -ceq $firstHttp.next_cursor) `
+        'The first MCP Done page disagrees with the HTTP count or continuation.'
+    Assert-BoardState $firstHttp.rows $firstMcp.rows 'MCP first Done page'
+
+    $secondHttp = Get-BoardPage $Web 'Done' $firstMcp.next_cursor
+    $secondMcp = Get-McpBoardResult $Mcp 'board_page_cards' ($query + @{ cursor = $firstHttp.next_cursor })
+    Assert-Smoke ($secondMcp.total -eq $secondHttp.total -and $secondMcp.next_cursor -ceq $secondHttp.next_cursor) `
+        'The second MCP Done page disagrees with the HTTP count or continuation.'
+    Assert-BoardState $secondHttp.rows $secondMcp.rows 'MCP second Done page'
+    Assert-Smoke ($secondMcp.rows[0].card -eq 225 -and $secondMcp.rows[0].card -notin $firstMcp.rows.card) `
+        'The second MCP Done page did not continue beyond the recent 50 cards.'
+
+    $match = Get-McpBoardResult $Mcp 'board_page_cards' ($query + @{ search = "C-$($OldCard.card)" })
+    Assert-Smoke ($match.total -eq 1 -and $match.rows[0].card -eq $OldCard.card) `
+        'MCP paging could not resolve the oldest timed Done card by exact ID.'
+}
+
 function Test-RepositorySettings($Fixture, $Web) {
     $scope = @{ identity = 'primary'; repo = 'demo' }
     $before = Read-BoardRpc $Web 'repo.settings.get' $scope
@@ -555,9 +576,10 @@ verdict = 'true'
     $readOnly = Open-Mcp $Fixture 'primary'
     try {
         Assert-BoardViews $Fixture $Web $readOnly $old 329
+        Assert-McpDonePages $Web $readOnly $old
         Assert-McpCard (Get-BrowserCard $Web $card) { param($Card) (Get-McpBoardResult $readOnly 'board_show_card' @{ card = $Card }).card }
     } finally { Stop-SmokeProcess $readOnly.Process }
-    Write-Host 'MCP read-only interoperates with the final board, including the placed Ready card and old Done detail.'
+    Write-Host 'MCP read-only agrees with HTTP, including two Done pages, the placed Ready card and old Done detail.'
 
     $foreign = Open-Mcp $Fixture 'foreign'
     try {

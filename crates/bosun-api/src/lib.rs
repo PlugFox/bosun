@@ -91,6 +91,7 @@
 //! | `notify.channel.add` | [`ChannelAddParams`] | [`ChannelAdded`] |
 //! | `notify.channel.list` | [`IdentityParams`] | [`Channels`] |
 //! | `notify.channel.status` | [`IdentityParams`] | [`NotifyStatus`] |
+//! | `notify.telegram.health` | [`IdentityParams`] | [`TelegramHealth`] |
 //! | `notify.channel.remove` | [`ChannelParams`] | [`ChannelRemoved`] |
 //! | `notify.channel.test` | [`ChannelParams`] | [`ChannelTested`] |
 //! | `notify.hook` | [`HookParams`] | [`HookAnswer`] |
@@ -184,7 +185,8 @@ pub use lease::{
 };
 pub use notify::{
     ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelStatus, ChannelTested,
-    ChannelView, Channels, HookAnswer, HookParams, NotifyStatus,
+    ChannelView, Channels, HookAnswer, HookParams, NotifyStatus, TelegramHealth,
+    TelegramHealthError, TelegramWorkerState,
 };
 pub use pace::{Pace, PaceParams, PaceReference};
 pub use queue::{
@@ -738,6 +740,14 @@ pub mod method {
          Reads only and needs no operator token."
     );
     method!(
+        NotifyTelegramHealth,
+        "notify.telegram.health",
+        crate::IdentityParams,
+        crate::TelegramHealth,
+        "Reports the identity's Telegram command worker health since daemon startup. \
+         Reads local state only and needs no operator token."
+    );
+    method!(
         NotifyChannelRemove,
         "notify.channel.remove",
         crate::ChannelParams,
@@ -874,6 +884,7 @@ pub const METHODS: &[&str] = &[
     method::NotifyChannelAdd::NAME,
     method::NotifyChannelList::NAME,
     method::NotifyChannelStatus::NAME,
+    method::NotifyTelegramHealth::NAME,
     method::NotifyChannelRemove::NAME,
     method::NotifyChannelTest::NAME,
     method::NotifyHook::NAME,
@@ -1286,6 +1297,7 @@ pub fn schema() -> Value {
     add_method::<method::NotifyChannelAdd>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelList>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelStatus>(&mut generator, &mut methods);
+    add_method::<method::NotifyTelegramHealth>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelRemove>(&mut generator, &mut methods);
     add_method::<method::NotifyChannelTest>(&mut generator, &mut methods);
     add_method::<method::NotifyHook>(&mut generator, &mut methods);

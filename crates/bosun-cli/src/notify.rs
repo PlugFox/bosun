@@ -1,11 +1,12 @@
 //! `bosun notify` (#9, the decision on channels): an identity's notification channels, through
-//! the `notify.channel.*` methods.
+//! the `notify.channel.*` methods, and Telegram command worker health.
 //!
 //! ```text
 //! bosun notify add <name> --kind <kind> [--param key=value]... [--events <e>,<e>...]
 //!                         [--min-gap <seconds>] --identity <name>   < secret
 //! bosun notify list [--identity <name>]
 //! bosun notify status --identity <name>
+//! bosun notify telegram-health --identity <name>
 //! bosun notify remove <name> --identity <name>
 //! bosun notify test <name> --identity <name>
 //! ```
@@ -21,6 +22,7 @@
 //!   the configuration, each in a section of its own.
 //! - `status` shows the live channels and their delivery counts for one identity. It reads
 //!   credential presence and outbox metadata without sending anything.
+//! - `telegram-health` shows the Telegram command worker's status for one identity.
 //! - `remove` deletes the channel's credential-store entry and removes it.
 //! - `test` sends a test message on the channel now and says whether it was accepted.
 //!
@@ -42,8 +44,8 @@
 //!
 //! # JSON
 //!
-//! With `--format json` each command prints its method's result (`notify.channel.add`,
-//! `.list`, `.status`, `.remove`, `.test`); `list` without `--identity` prints an object keyed by identity.
+//! With `--format json` each command prints its method's result. The `list` command
+//! without `--identity` prints an object keyed by identity.
 //! A test message that was not accepted exits 1, after the result is printed.
 
 use std::fmt::Write as _;
@@ -71,6 +73,9 @@ pub(crate) enum NotifyCommand {
     /// Shows delivery status for one identity. Requires --identity.
     #[command(after_help = crate::EXIT_CODES)]
     Status,
+    /// Shows Telegram command worker health for one identity. Requires --identity.
+    #[command(after_help = crate::EXIT_CODES)]
+    TelegramHealth,
     /// Removes a channel and deletes its secret from the credential store.
     #[command(after_help = crate::EXIT_CODES)]
     Remove(NameArgs),
@@ -178,6 +183,7 @@ pub(crate) async fn run(global: &Global, command: &NotifyCommand) -> Result<Stri
         NotifyCommand::Add(args) => add(global, args).await,
         NotifyCommand::List => list(global).await,
         NotifyCommand::Status => status(global).await,
+        NotifyCommand::TelegramHealth => telegram_health(global).await,
         NotifyCommand::Remove(args) => {
             let identity = identity(global, "remove")?;
             let (mut client, operator) = connect_operator(global).await?;
@@ -295,6 +301,37 @@ async fn status(global: &Global) -> Result<String, Failure> {
         Format::Json => json(&result),
         _ => render_status(&result),
     })
+}
+
+async fn telegram_health(global: &Global) -> Result<String, Failure> {
+    let identity = global
+        .identity
+        .clone()
+        .ok_or_else(|| Failure::new(exit::USAGE, "notify telegram-health requires --identity"))?;
+    let health = connect(global)
+        .await?
+        .call::<method::NotifyTelegramHealth>(&IdentityParams { identity })
+        .await?;
+    if matches!(global.format, Format::Json) {
+        return Ok(json(&health));
+    }
+    let timestamp = |ms: Option<i64>| ms.map_or_else(|| "none".to_owned(), crate::time::format);
+    let error = health
+        .last_error
+        .map_or_else(|| "none".to_owned(), |error| format!("{error:?}"));
+    Ok(format!(
+        "Telegram worker {:?}\nSince daemon startup {}\nLast successful poll {}\n\
+         Last successful reply {}\nReply attempts {} successful, {} failed\nRate limits {}\n\
+         Last error {}\n",
+        health.state,
+        crate::time::format(health.daemon_started_ms),
+        timestamp(health.last_poll_ok_ms),
+        timestamp(health.last_reply_ok_ms),
+        health.reply_successes,
+        health.reply_failures,
+        health.rate_limits,
+        error,
+    ))
 }
 
 fn render_status(status: &NotifyStatus) -> String {

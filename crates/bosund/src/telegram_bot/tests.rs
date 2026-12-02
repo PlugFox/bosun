@@ -14,6 +14,8 @@ use crate::notify_tests::{TOKEN, World};
 
 #[path = "draft_tests.rs"]
 mod draft_tests;
+#[path = "health_tests.rs"]
+mod health_tests;
 #[path = "menu_tests.rs"]
 mod menu_tests;
 #[path = "query_tests.rs"]

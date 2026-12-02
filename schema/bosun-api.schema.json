@@ -9707,6 +9707,97 @@
       ],
       "type": "object"
     },
+    "TelegramHealth": {
+      "additionalProperties": false,
+      "description": "In-memory observations of the identity's Telegram command worker.",
+      "properties": {
+        "daemon_started_ms": {
+          "description": "Start of the observation window, in Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TelegramHealthError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Most recent failure category in this runtime. Successful calls leave it intact."
+        },
+        "last_poll_ok_ms": {
+          "description": "Last valid update batch, including an empty batch, in Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "last_reply_ok_ms": {
+          "description": "Last successful command response, in Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rate_limits": {
+          "description": "Explicit rate limits observed across polls, replies and callback acknowledgements.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reply_failures": {
+          "description": "Failed command response attempts, including attempts later retried.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reply_successes": {
+          "description": "Successful command response attempts (including menu sends and edits).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/TelegramWorkerState"
+        }
+      },
+      "required": [
+        "daemon_started_ms",
+        "state",
+        "reply_successes",
+        "reply_failures",
+        "rate_limits"
+      ],
+      "type": "object"
+    },
+    "TelegramHealthError": {
+      "description": "Allowlisted failure categories from local setup, polling or response attempts.",
+      "enum": [
+        "startup",
+        "channel_unavailable",
+        "inbox",
+        "conflict",
+        "rate_limited",
+        "rejected",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "TelegramWorkerState": {
+      "description": "Current lifecycle of the Telegram command worker.",
+      "enum": [
+        "disabled",
+        "unavailable",
+        "starting",
+        "backoff",
+        "healthy"
+      ],
+      "type": "string"
+    },
     "TokenSums": {
       "description": "Sums over a set of messages. Raw token counts are exact whatever the prices; the cost and\neqv cover the priced messages only.",
       "properties": {
@@ -11023,6 +11114,15 @@
       },
       "result": {
         "$ref": "#/$defs/HookAnswer"
+      }
+    },
+    "notify.telegram.health": {
+      "description": "Reports the identity's Telegram command worker health since daemon startup. Reads local state only and needs no operator token.",
+      "params": {
+        "$ref": "#/$defs/IdentityParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TelegramHealth"
       }
     },
     "queue.explain": {

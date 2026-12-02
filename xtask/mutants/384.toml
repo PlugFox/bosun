@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_tg_health_leaks_channel"
+breaks = "Telegram health RPC returns the configured channel name"
+package = "bosund"
+test = "telegram_bot::tests::health_tests::telegram_follow_health_is_scoped_and_sanitized"
+
+[[mutant]]
+name = "mutant_follow_tg_health_counts_ack_as_send"
+breaks = "Persisting a Telegram update acknowledgement counts as a successful reply"
+package = "bosund"
+test = "telegram_bot::tests::health_tests::telegram_follow_health_distinguishes_polling_from_reply_delivery"

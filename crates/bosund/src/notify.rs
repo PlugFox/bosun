@@ -738,6 +738,7 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             })
             .await
         }
+        method::NotifyTelegramHealth::NAME => crate::telegram_bot::health_rpc(state, p).await,
         method::NotifyChannelRemove::NAME => {
             call::<method::NotifyChannelRemove, _, _>(p, |p| async move {
                 authorize(state, &p.operator)?;

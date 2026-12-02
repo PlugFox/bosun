@@ -143,6 +143,52 @@ pub struct NotifyStatus {
     pub channels: Vec<ChannelStatus>,
 }
 
+/// In-memory observations of the identity's Telegram command worker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TelegramHealth {
+    /// Start of the observation window, in Unix milliseconds.
+    pub daemon_started_ms: i64,
+    pub state: TelegramWorkerState,
+    /// Last valid update batch, including an empty batch, in Unix milliseconds.
+    pub last_poll_ok_ms: Option<i64>,
+    /// Last successful command response, in Unix milliseconds.
+    pub last_reply_ok_ms: Option<i64>,
+    /// Successful command response attempts (including menu sends and edits).
+    pub reply_successes: u64,
+    /// Failed command response attempts, including attempts later retried.
+    pub reply_failures: u64,
+    /// Explicit rate limits observed across polls, replies and callback acknowledgements.
+    pub rate_limits: u64,
+    /// Most recent failure category in this runtime. Successful calls leave it intact.
+    pub last_error: Option<TelegramHealthError>,
+}
+
+/// Current lifecycle of the Telegram command worker.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramWorkerState {
+    #[default]
+    Disabled,
+    Unavailable,
+    Starting,
+    Backoff,
+    Healthy,
+}
+
+/// Allowlisted failure categories from local setup, polling or response attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TelegramHealthError {
+    Startup,
+    ChannelUnavailable,
+    Inbox,
+    Conflict,
+    RateLimited,
+    Rejected,
+    Unavailable,
+}
+
 /// A live channel and its outbox summary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChannelStatus {

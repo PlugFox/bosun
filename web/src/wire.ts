@@ -85,6 +85,15 @@ export type CleanupRefusal =
   | {
       type: "unavailable";
     };
+/**
+ * Allowlisted failure categories from local setup, polling or response attempts.
+ */
+export type TelegramHealthError =
+  "startup" | "channel_unavailable" | "inbox" | "conflict" | "rate_limited" | "rejected" | "unavailable";
+/**
+ * Current lifecycle of the Telegram command worker.
+ */
+export type TelegramWorkerState = "disabled" | "unavailable" | "starting" | "backoff" | "healthy";
 export type RepoSettingsLanding =
   | {
       type: "local";
@@ -228,6 +237,10 @@ export interface BoardRpc {
   "cleanup.apply": {
     params: CleanupApplyParams;
     result: CleanupApplyOutcome;
+  };
+  "notify.telegram.health": {
+    params: IdentityParams;
+    result: TelegramHealth;
   };
   "repo.settings.get": {
     params: RepoSettingsParams;
@@ -1444,6 +1457,49 @@ export interface CleanupApplyParams {
   confirm?: boolean;
   identity: string;
   repo: string;
+}
+/**
+ * Params of a method that names only an identity.
+ */
+export interface IdentityParams {
+  /**
+   * The identity's name in the configuration.
+   */
+  identity: string;
+}
+/**
+ * In-memory observations of the identity's Telegram command worker.
+ */
+export interface TelegramHealth {
+  /**
+   * Start of the observation window, in Unix milliseconds.
+   */
+  daemon_started_ms: number;
+  /**
+   * Most recent failure category in this runtime. Successful calls leave it intact.
+   */
+  last_error?: TelegramHealthError | null;
+  /**
+   * Last valid update batch, including an empty batch, in Unix milliseconds.
+   */
+  last_poll_ok_ms?: number | null;
+  /**
+   * Last successful command response, in Unix milliseconds.
+   */
+  last_reply_ok_ms?: number | null;
+  /**
+   * Explicit rate limits observed across polls, replies and callback acknowledgements.
+   */
+  rate_limits: number;
+  /**
+   * Failed command response attempts, including attempts later retried.
+   */
+  reply_failures: number;
+  /**
+   * Successful command response attempts (including menu sends and edits).
+   */
+  reply_successes: number;
+  state: TelegramWorkerState;
 }
 export interface RepoSettingsParams {
   identity: string;

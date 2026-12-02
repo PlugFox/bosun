@@ -19,8 +19,12 @@ use crate::state::{Served, State};
 
 mod chart;
 mod draft;
+mod health;
 mod menu;
 mod report;
+
+use health::ChannelBinding;
+pub(crate) use health::{Health, project as health_rpc};
 
 /// Telegram keeps queued updates for at most 24h and may reassign IDs after a week of idle.
 const CURSOR_LIFETIME_S: i64 = 48 * 60 * 60;
@@ -69,16 +73,13 @@ async fn launch(
     menus: menu::Menus,
 ) -> Option<Running> {
     let config = config?;
-    let log = format!(
-        "bosund: Telegram inbound {}/{}",
-        config.identity, config.channel
-    );
+    let Some(served) = state.identities.get(&config.identity) else {
+        crate::log::log!("bosund: Telegram inbound: identity unavailable");
+        return None;
+    };
+    let log = format!("bosund: Telegram inbound {}", config.identity);
     let result = async {
-        let served = state
-            .identities
-            .get(&config.identity)
-            .ok_or("identity unavailable")?;
-        let (entry, bot) = connect(served, config, client).await?;
+        let (binding, bot) = connect(served, config, client).await?;
         let bot_id = bot
             .bot_id()
             .ok_or("the bot token needs a positive numeric bot ID")?;
@@ -98,12 +99,16 @@ async fn launch(
             .telegram_cursor(bot_id)
             .await
             .map_err(|_| "cannot read the inbox")?;
+        let health = served.telegram_health.clone();
+        let binding = Arc::new(binding);
+        health.starting(binding.clone());
         let worker = Poller {
             config: config.clone(),
             log: log.clone(),
             bot: Arc::new(bot),
             bot_id,
-            entry,
+            binding,
+            health,
             cursor,
             bootstrap: cursor.is_none(),
             writer: served.store.writer().clone(),
@@ -145,6 +150,7 @@ async fn launch(
     match result {
         Ok(running) => Some(running),
         Err(error) => {
+            served.telegram_health.startup_failed();
             crate::log::log!("{log}: {error}");
             None
         }
@@ -155,7 +161,7 @@ async fn connect(
     served: &Served,
     config: &TelegramBot,
     client: impl FnOnce(&ChannelRow, &str) -> Result<Telegram, String>,
-) -> Result<(String, Telegram), &'static str> {
+) -> Result<(ChannelBinding, Telegram), &'static str> {
     let row = channel(served.store.reader(), &config.channel)
         .await
         .map_err(|_| "cannot read notification channels")?
@@ -175,7 +181,13 @@ async fn connect(
         .map_err(|_| "cannot open the channel credential")?
         .ok_or("the channel has no bot credential")?;
     let bot = client(&row, &secret).map_err(|_| "invalid Telegram channel or bot credential")?;
-    Ok((row.secret_entry, bot))
+    Ok((
+        ChannelBinding {
+            name: row.name,
+            entry: row.secret_entry,
+        },
+        bot,
+    ))
 }
 
 async fn channel(reader: &Reader, name: &str) -> Result<Option<ChannelRow>, bosun_store::Error> {
@@ -208,7 +220,8 @@ struct Poller {
     log: String,
     bot: Arc<Telegram>,
     bot_id: i64,
-    entry: String,
+    binding: Arc<ChannelBinding>,
+    health: Health,
     /// ID and Unix seconds. The next poll sends the ID plus one.
     cursor: Option<(i64, i64)>,
     bootstrap: bool,
@@ -225,6 +238,7 @@ impl Poller {
             let result = self.poll(&mut stop).await;
             let delay = match result {
                 Ok(()) => {
+                    self.health.ready();
                     backoff = INITIAL_BACKOFF;
                     POLL_GAP
                 }
@@ -237,7 +251,8 @@ impl Poller {
                     wait_after(error, backoff)
                 }
             };
-            if result.is_err() {
+            if let Err(failure) = result {
+                self.health.backed_off(failure);
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
             if wait(delay, &mut stop).await {
@@ -262,6 +277,7 @@ impl Poller {
         let mut updates = blocking(move || bot.get_updates(offset))
             .await
             .map_err(Failure::Api)?;
+        self.health.polled();
         self.bootstrap = false;
         updates.sort_by_key(|update| update.id);
         for update in updates {
@@ -302,16 +318,18 @@ impl Poller {
                 .acknowledge_telegram_update(self.bot_id, id, now, now - CURSOR_LIFETIME_S)
                 .await?;
         self.cursor = Some((id, now));
+        // Mutant (`mutant_follow_tg_health_counts_ack_as_send`): claim delivery at inbox acknowledgement.
+        if claimed && bosun_mutant::mutant!("mutant_follow_tg_health_counts_ack_as_send") {
+            self.health.called(true, None);
+        }
         Ok(claimed)
     }
 
     async fn channel_is_current(&self) -> bool {
-        if channel(&self.queries.reader, &self.config.channel)
-            .await
-            .is_ok_and(|row| row.is_some_and(|row| row.secret_entry == self.entry))
-        {
+        if self.binding.is_current(&self.queries.reader).await {
             return true;
         }
+        self.health.channel_unavailable();
         crate::log::log!(
             "{}: channel changed or unavailable; restart to resume",
             self.log
@@ -336,8 +354,10 @@ impl Poller {
                 None => draft::UNAVAILABLE.to_owned(),
             }),
         };
-        self.call_bot(stop, "command reply", move |bot| reply.send(bot, chat_id))
-            .await;
+        self.call_bot(stop, Operation::Reply("command reply"), move |bot| {
+            reply.send(bot, chat_id)
+        })
+        .await;
     }
 
     async fn query(&self, command: Command<'_>, paging: report::Pagination) -> Reply {
@@ -355,7 +375,7 @@ impl Poller {
         };
         let outgoing = keyboard.clone();
         if let Some(message_id) = self
-            .call_bot(stop, "menu reply", move |bot| {
+            .call_bot(stop, Operation::Reply("menu reply"), move |bot| {
                 bot.send_menu(owner.chat_id, "Choose a report.", &outgoing.markup(None))
             })
             .await
@@ -385,7 +405,7 @@ impl Poller {
         // Mutant (`mutant_follow_tg_menu_skips_callback_ack`): leave Telegram's spinner running.
         if !bosun_mutant::mutant!("mutant_follow_tg_menu_skips_callback_ack")
             && self
-                .call_bot(stop, "callback acknowledgement", move |bot| {
+                .call_bot(stop, Operation::CallbackAcknowledgement, move |bot| {
                     bot.answer_callback(&id, notice)
                 })
                 .await
@@ -408,7 +428,7 @@ impl Poller {
         let selected = Some(menu::Selection { view, page });
         let keyboard = self.menus.entry(index).keyboard.clone();
         if self
-            .call_bot(stop, "menu edit", move |bot| {
+            .call_bot(stop, Operation::Reply("menu edit"), move |bot| {
                 bot.edit_menu(owner.chat_id, message_id, &text, &keyboard.markup(selected))
             })
             .await
@@ -421,7 +441,7 @@ impl Poller {
     async fn call_bot<T: Send + 'static>(
         &self,
         stop: &mut watch::Receiver<bool>,
-        operation: &str,
+        operation: Operation,
         call: impl FnOnce(&Telegram) -> Result<T, BotError> + Clone + Send + 'static,
     ) -> Option<T> {
         // Only an explicit 429 is safe to retry. A transport failure can hide a delivery.
@@ -431,7 +451,12 @@ impl Poller {
             }
             let bot = self.bot.clone();
             let call = call.clone();
-            let error = match blocking(move || call(&bot)).await {
+            let result = blocking(move || call(&bot)).await;
+            self.health.called(
+                matches!(operation, Operation::Reply(_)),
+                result.as_ref().err().copied(),
+            );
+            let error = match result {
                 Ok(result) => return Some(result),
                 Err(error) => error,
             };
@@ -444,8 +469,9 @@ impl Poller {
                 }
             }
             crate::log::log!(
-                "{}: {operation} failed ({error:?}); update recorded",
-                self.log
+                "{}: {} failed ({error:?}); update recorded",
+                self.log,
+                operation.name()
             );
             break;
         }
@@ -459,6 +485,26 @@ impl Poller {
                 self.log
             ),
             _ => crate::log::log!("{}: getUpdates failed ({error:?})", self.log),
+        }
+    }
+}
+
+impl Drop for Poller {
+    fn drop(&mut self) {
+        self.health.stopped();
+    }
+}
+
+enum Operation {
+    Reply(&'static str),
+    CallbackAcknowledgement,
+}
+
+impl Operation {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Reply(name) => name,
+            Self::CallbackAcknowledgement => "callback acknowledgement",
         }
     }
 }

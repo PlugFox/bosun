@@ -22,6 +22,16 @@ configuration format. Remove the table and restart to return to outbound-only op
 Removing or replacing the live channel also stops the inbound worker when it next checks the
 channel. Add the replacement before restarting. A reply already in flight can finish.
 
+Run `bosun notify telegram-health --identity <name>` to read command worker health. The
+authenticated web RPC exposes the same fields through `notify.telegram.health`. A valid
+empty poll counts as a success. A configured worker starts in `starting`, becomes `healthy`
+after a valid poll, and reports `backoff` during retry. A removed or replaced channel shows
+as `unavailable`. Reply counters count API attempts for command responses and
+menu sends or edits. Rate limits include explicit Telegram responses to polls, replies and
+callback acknowledgements. The last error records the most recent failure category and can
+remain visible after recovery. The timestamps and counters cover the current daemon runtime
+and reset at restart. Outbound alert delivery remains available through `bosun notify status`.
+
 | Command | Reply |
 | --- | --- |
 | `/help` | The available commands |

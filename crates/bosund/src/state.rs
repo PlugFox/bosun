@@ -75,6 +75,7 @@ pub(crate) struct Served {
     /// The identity's notification channels' credential store (#9): the OS's, one in memory
     /// in tests; and the drainer of its notification outbox.
     pub(crate) notify: crate::notify::Handle,
+    pub(crate) telegram_health: crate::telegram_bot::Health,
 }
 
 #[derive(Debug)]
@@ -703,6 +704,7 @@ pub(crate) async fn open(
                 events: Events::new(epoch, options),
                 boot,
                 notify,
+                telegram_health: crate::telegram_bot::Health::default(),
             },
         );
     }

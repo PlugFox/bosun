@@ -157,6 +157,48 @@ async fn web_http_refuses_bad_credentials() {
 }
 
 #[tokio::test]
+async fn telegram_follow_health_web_requires_authentication_and_scopes_identity() {
+    let world = World::with_queue(
+        "[daemon.telegram_bot]\nidentity = 'a'\nchannel = 'missing'\nallowed_user_ids = '101'\n",
+        true,
+    )
+    .await;
+    let config = world.config().daemon.telegram_bot.unwrap();
+    assert!(
+        crate::telegram_bot::start(&world.state, Some(&config))
+            .await
+            .is_none()
+    );
+    with_server(world, async |addr, token| {
+        let method = method::NotifyTelegramHealth::NAME;
+        let a = call(method, json!({"identity": "a"}));
+        let b = call(method, json!({"identity": "b"}));
+        status(
+            &post(addr, "/rpc", &format!("Host: {addr}\r\n"), &a).await,
+            401,
+        );
+        let headers = auth(addr, token);
+        let read = async |body: &str| {
+            let reply = post(addr, "/rpc", &headers, body).await;
+            serde_json::from_value::<bosun_api::TelegramHealth>(
+                rpc_response(&reply)["result"].clone(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read(&a).await.state,
+            bosun_api::TelegramWorkerState::Unavailable
+        );
+        assert_eq!(
+            read(&b).await.state,
+            bosun_api::TelegramWorkerState::Disabled
+        );
+        assert_eq!(read(&b).await.last_error, None);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn web_http_refuses_non_board_methods() {
     with_server(World::with_queue("", true).await, async |addr, token| {
         let headers = auth(addr, token);

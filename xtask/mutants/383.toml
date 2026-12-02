@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_follow_tg_menu_cross_user"
+breaks = "A different admitted Telegram user can use another user's menu handle"
+package = "bosund"
+test = "telegram_bot::tests::menu_tests::telegram_follow_menu_rejects_foreign_and_invalid_handles"
+
+[[mutant]]
+name = "mutant_follow_tg_menu_skips_callback_ack"
+breaks = "The bot does not acknowledge Telegram menu callbacks"
+package = "bosund"
+test = "telegram_bot::tests::menu_tests::telegram_follow_menu_acknowledges_before_reading"
+
+[[mutant]]
+name = "mutant_follow_tg_menu_replays_update"
+breaks = "Claimed Telegram menu callbacks are replayed after restart"
+package = "bosund"
+test = "telegram_bot::tests::menu_tests::telegram_follow_menu_deduplicates_callbacks_after_restart"

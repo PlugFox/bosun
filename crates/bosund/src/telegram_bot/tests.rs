@@ -14,6 +14,8 @@ use crate::notify_tests::{TOKEN, World};
 
 #[path = "draft_tests.rs"]
 mod draft_tests;
+#[path = "menu_tests.rs"]
+mod menu_tests;
 #[path = "query_tests.rs"]
 mod query_tests;
 
@@ -72,6 +74,17 @@ impl FakeApi {
         config: Option<&TelegramBot>,
         planner: Option<Box<dyn draft::Planner>>,
     ) -> Option<Running> {
+        self.launch_with_menus(world, config, planner, menu::Menus::default())
+            .await
+    }
+
+    async fn launch_with_menus(
+        &self,
+        world: &World,
+        config: Option<&TelegramBot>,
+        planner: Option<Box<dyn draft::Planner>>,
+        menus: menu::Menus,
+    ) -> Option<Running> {
         let port = self.0.local_addr().unwrap().port();
         launch(
             &world.state,
@@ -79,6 +92,7 @@ impl FakeApi {
             world.dir.path(),
             |row, secret| Telegram::loopback_for_test(port, &row.params, Some(secret)),
             planner,
+            menus,
         )
         .await
     }
@@ -175,7 +189,10 @@ impl FakeApi {
         let request = self.request("getUpdates").await;
         assert_eq!(
             request.body,
-            json!({"offset": offset, "limit": 32, "timeout": 20, "allowed_updates": ["message"]}),
+            json!({
+                "offset": offset, "limit": 32, "timeout": 20,
+                "allowed_updates": ["message", "callback_query"],
+            }),
         );
         request
     }

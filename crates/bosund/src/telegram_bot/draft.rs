@@ -1,7 +1,6 @@
 //! An opt-in, two-message pilot for creating an unassigned Backlog card.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -11,6 +10,8 @@ use bosun_store::{
 };
 use serde::Deserialize;
 use tokio::time::{Instant, timeout};
+
+use super::random_hex;
 
 const SUGGESTION_CAP: usize = 1_000;
 const JSON_CAP: usize = 8 * 1024;
@@ -213,14 +214,4 @@ async fn create_backlog_draft(writer: &Writer, proposal: Proposal) -> Result<(),
         })])
         .await
         .map_err(|_| Unavailable)
-}
-
-fn random_hex() -> Result<String, getrandom::Error> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes)?;
-    let mut code = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(code, "{byte:02x}");
-    }
-    Ok(code)
 }

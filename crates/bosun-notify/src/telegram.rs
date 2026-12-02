@@ -95,11 +95,37 @@ pub struct IncomingMessage {
     pub text: String,
 }
 
-/// An update to acknowledge, with a message only when it could carry a command.
+/// The chat and message Telegram associates with a callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallbackMessage {
+    pub chat_id: i64,
+    pub private: bool,
+    /// Absent for an inaccessible message (Telegram sends a zero date).
+    pub message_id: Option<i64>,
+}
+
+/// A callback from a human sender. The daemon validates its chat and menu handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingCallback {
+    pub id: String,
+    pub sender_id: i64,
+    pub message: Option<CallbackMessage>,
+    pub data: Option<String>,
+}
+
+/// A button whose data is an opaque handle of at most 64 bytes.
+#[derive(Debug)]
+pub struct InlineButton<'a> {
+    pub text: &'a str,
+    pub callback_data: &'a str,
+}
+
+/// An update to acknowledge, with any message or callback that could carry a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
     pub id: i64,
     pub message: Option<IncomingMessage>,
+    pub callback: Option<IncomingCallback>,
 }
 
 /// The failure categories the inbound worker can act on, with no remote or secret text.
@@ -361,7 +387,7 @@ impl Telegram {
         let mut body = json!({
             "limit": UPDATE_BATCH,
             "timeout": POLL_SECONDS,
-            "allowed_updates": ["message"],
+            "allowed_updates": ["message", "callback_query"],
         });
         if let Some(offset) = offset {
             body["offset"] = json!(offset);
@@ -381,6 +407,7 @@ impl Telegram {
                 Ok(Update {
                     id,
                     message: incoming(value),
+                    callback: incoming_callback(value),
                 })
             })
             .collect()
@@ -398,6 +425,61 @@ impl Telegram {
             Self::message_body(&Chat::Id(chat_id), text).to_string(),
             ANSWER_CAP,
         )?;
+        Ok(())
+    }
+
+    /// Sends a plain-text menu and returns the assigned message ID.
+    ///
+    /// # Errors
+    ///
+    /// The request failed or its response did not identify the delivered message.
+    pub fn send_menu(
+        &self,
+        chat_id: i64,
+        text: &str,
+        keyboard: &[Vec<InlineButton<'_>>],
+    ) -> Result<i64, BotError> {
+        let body = Self::menu_body(chat_id, text, keyboard)?;
+        let answer = self.bot_request("sendMessage", JSON, body.to_string(), ANSWER_CAP)?;
+        result_message_id(&answer, chat_id).ok_or(BotError::Unavailable)
+    }
+
+    /// Edits the existing menu in place, including its keyboard.
+    ///
+    /// # Errors
+    ///
+    /// The request failed or Telegram rejected the edit for a reason other than unchanged content.
+    pub fn edit_menu(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+        keyboard: &[Vec<InlineButton<'_>>],
+    ) -> Result<(), BotError> {
+        let mut body = Self::menu_body(chat_id, text, keyboard)?;
+        body["message_id"] = json!(message_id);
+        let answer = self.bot_request("editMessageText", JSON, body.to_string(), ANSWER_CAP)?;
+        // A no-change rejection has already been classified as a successful edit.
+        if answer["ok"] == true && result_message_id(&answer, chat_id) != Some(message_id) {
+            return Err(BotError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Stops Telegram's callback spinner, with an optional short notification.
+    ///
+    /// # Errors
+    ///
+    /// Telegram did not confirm the acknowledgement.
+    pub fn answer_callback(&self, id: &str, notice: Option<&str>) -> Result<(), BotError> {
+        let mut body = json!({"callback_query_id": id});
+        if let Some(notice) = notice {
+            body["text"] = json!(message(notice, 200));
+        }
+        let answer = self.bot_request("answerCallbackQuery", JSON, body.to_string(), ANSWER_CAP)?;
+        if answer["result"] != true {
+            return Err(BotError::Unavailable);
+        }
         Ok(())
     }
 
@@ -444,11 +526,46 @@ impl Telegram {
         let answer = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
         match status {
             200..=299 if answer["ok"] == true => Ok(answer),
+            400 if method == "editMessageText"
+                && answer["ok"] == false
+                && answer["error_code"] == 400
+                && answer["description"].as_str().is_some_and(|detail| {
+                    detail == "Bad Request: message is not modified"
+                        || detail.starts_with("Bad Request: message is not modified: ")
+                }) =>
+            {
+                Ok(answer)
+            }
             409 => Err(BotError::Conflict),
             429 => Err(BotError::RateLimited(retry_after(&answer))),
             200..=299 | 500..=599 => Err(BotError::Unavailable),
             _ => Err(BotError::Rejected(status)),
         }
+    }
+
+    fn menu_body(
+        chat_id: i64,
+        text: &str,
+        keyboard: &[Vec<InlineButton<'_>>],
+    ) -> Result<Value, BotError> {
+        if keyboard
+            .iter()
+            .flatten()
+            .any(|button| !(1..=64).contains(&button.callback_data.len()))
+        {
+            return Err(BotError::Unavailable);
+        }
+        let mut body = Self::message_body(&Chat::Id(chat_id), text);
+        let inline_keyboard = keyboard
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|button| json!({"text": button.text, "callback_data": button.callback_data}))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        body["reply_markup"] = json!({"inline_keyboard": inline_keyboard});
+        Ok(body)
     }
 
     fn message_body(chat: &Chat, text: &str) -> Value {
@@ -463,6 +580,14 @@ impl Telegram {
         }
         body
     }
+}
+
+fn result_message_id(answer: &Value, chat_id: i64) -> Option<i64> {
+    let message = answer.get("result")?;
+    if message.pointer("/chat/id")?.as_i64()? != chat_id {
+        return None;
+    }
+    message["message_id"].as_i64().filter(|&id| id > 0)
 }
 
 fn retry_after(answer: &Value) -> Option<Duration> {
@@ -489,6 +614,35 @@ fn incoming(update: &Value) -> Option<IncomingMessage> {
         sender_id: message.pointer("/from/id")?.as_i64()?,
         date: message.get("date")?.as_i64()?,
         text: message.get("text")?.as_str()?.to_owned(),
+    })
+}
+
+fn incoming_callback(update: &Value) -> Option<IncomingCallback> {
+    let callback = update.get("callback_query")?;
+    if callback.pointer("/from/is_bot") == Some(&Value::Bool(true)) {
+        return None;
+    }
+    let id = callback["id"].as_str().filter(|id| !id.is_empty())?;
+    Some(IncomingCallback {
+        id: id.to_owned(),
+        sender_id: callback.pointer("/from/id")?.as_i64()?,
+        message: callback.get("message").and_then(callback_message),
+        data: callback["data"]
+            .as_str()
+            .filter(|data| (1..=64).contains(&data.len()))
+            .map(str::to_owned),
+    })
+}
+
+fn callback_message(message: &Value) -> Option<CallbackMessage> {
+    Some(CallbackMessage {
+        chat_id: message.pointer("/chat/id")?.as_i64()?,
+        private: message.pointer("/chat/type")?.as_str()? == "private",
+        message_id: message["date"]
+            .as_i64()
+            .filter(|&date| date > 0)
+            .and_then(|_| message["message_id"].as_i64())
+            .filter(|&id| id > 0),
     })
 }
 
@@ -590,6 +744,31 @@ mod tests {
     fn posted(rx: &mpsc::Receiver<(String, String)>) -> (String, Value) {
         let (line, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         (line, serde_json::from_str(&body).unwrap())
+    }
+
+    #[test]
+    fn telegram_follow_menu_edit_only_accepts_a_genuine_no_change_error() {
+        let keyboard = [vec![InlineButton {
+            text: "Status",
+            callback_data: "synthetic-handle",
+        }]];
+        let unchanged = r#"{"ok":false,"error_code":400,"description":"Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message"}"#;
+        let (base, rx) = serve(400, unchanged);
+        assert_eq!(
+            channel(&base, "42").edit_menu(42, 17, "Status", &keyboard),
+            Ok(())
+        );
+        assert!(posted(&rx).0.contains("/editMessageText "));
+
+        let (base, rx) = serve(
+            400,
+            r#"{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}"#,
+        );
+        assert_eq!(
+            channel(&base, "42").edit_menu(42, 17, "Status", &keyboard),
+            Err(BotError::Rejected(400)),
+        );
+        assert!(posted(&rx).0.contains("/editMessageText "));
     }
 
     #[test]

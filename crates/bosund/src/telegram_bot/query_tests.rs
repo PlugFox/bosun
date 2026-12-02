@@ -5,7 +5,7 @@ use bosun_store::{CardActor, CardColumn, CardOrigin, LimitWindow, NewCard, Windo
 
 use super::*;
 
-fn card(id: u64, repo: &str, column: CardColumn, title: &str) -> Write {
+pub(super) fn card(id: u64, repo: &str, column: CardColumn, title: &str) -> Write {
     Write::CardCreated(NewCard {
         id: Some(id),
         key: format!("fixture-{id}"),
@@ -21,7 +21,7 @@ fn card(id: u64, repo: &str, column: CardColumn, title: &str) -> Write {
     })
 }
 
-async fn seed(world: &World, identity: &str, cards: Vec<Write>) {
+pub(super) async fn seed(world: &World, identity: &str, cards: Vec<Write>) {
     world.state.identities[identity]
         .store
         .writer()
@@ -287,7 +287,7 @@ async fn telegram_follow_query_validates_before_reading_and_keeps_ingress_checks
             message(10, "/attention alpha extra"),
         ])
         .await;
-    api.reply("/help /status /tokens\n/chart 1h or /chart 24h\n/card C-ID [repo]\n/attention [repo]\n/queue [repo]").await;
+    api.reply(HELP).await;
     for _ in 0..5 {
         api.reply("Usage: /card C-ID [repo] (for example, /card C-12).")
             .await;

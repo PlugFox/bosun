@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bosun_config::{TelegramAccess, TelegramBot};
-use bosun_notify::telegram::{self, BotError, Telegram, UPDATE_BATCH, Update};
+use bosun_notify::telegram::{self, BotError, IncomingCallback, Telegram, UPDATE_BATCH, Update};
 use bosun_store::{ChannelRow, Reader, Writer};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -19,6 +19,7 @@ use crate::state::{Served, State};
 
 mod chart;
 mod draft;
+mod menu;
 mod report;
 
 /// Telegram keeps queued updates for at most 24h and may reassign IDs after a week of idle.
@@ -29,7 +30,7 @@ const POLL_GAP: Duration = Duration::from_millis(250);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_mins(1);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
-const HELP: &str = "/help /status /tokens\n/chart 1h or /chart 24h\n\
+const HELP: &str = "/help /menu /status /tokens\n/chart 1h or /chart 24h\n\
                     /card C-ID [repo]\n/attention [repo]\n/queue [repo]";
 
 pub(crate) struct Running {
@@ -54,6 +55,7 @@ pub(crate) async fn start(state: &State, config: Option<&TelegramBot>) -> Option
         |row, secret| Telegram::new(&row.params, Some(secret)),
         // The agent runners do not offer a bounded tool-free planner call.
         None,
+        menu::Menus::default(),
     )
     .await
 }
@@ -64,6 +66,7 @@ async fn launch(
     lock_dir: &Path,
     client: impl FnOnce(&ChannelRow, &str) -> Result<Telegram, String>,
     planner: Option<Box<dyn draft::Planner>>,
+    menus: menu::Menus,
 ) -> Option<Running> {
     let config = config?;
     let log = format!(
@@ -104,6 +107,7 @@ async fn launch(
             cursor,
             bootstrap: cursor.is_none(),
             writer: served.store.writer().clone(),
+            menus,
             drafts: planner.filter(|_| config.draft_enabled).map(|planner| {
                 draft::Drafts::new(
                     planner,
@@ -210,6 +214,7 @@ struct Poller {
     bootstrap: bool,
     writer: Writer,
     drafts: Option<draft::Drafts>,
+    menus: menu::Menus,
     queries: Queries,
 }
 
@@ -265,13 +270,15 @@ impl Poller {
             }
             let now = now_s();
             if !self
-                .acknowledge(update.id, now)
+                .acknowledge(&update, now)
                 .await
                 .map_err(|_| Failure::Store)?
             {
                 continue;
             }
-            if let Some((chat_id, command)) = command(&self.config, &update, now)
+            if let Some(callback) = &update.callback {
+                self.respond_callback(callback, stop).await;
+            } else if let Some((chat_id, command)) = command(&self.config, &update, now)
                 && self.channel_is_current().await
             {
                 self.respond(chat_id, command, stop).await;
@@ -280,12 +287,16 @@ impl Poller {
         Ok(())
     }
 
-    async fn acknowledge(&mut self, id: i64, now: i64) -> Result<bool, bosun_store::Error> {
+    async fn acknowledge(&mut self, update: &Update, now: i64) -> Result<bool, bosun_store::Error> {
+        let id = update.id;
         if self.cursor.is_some_and(|(last, _)| id <= last) {
             return Ok(false);
         }
         // Mutant (`mutant_night_tg_replays_updates`): the acknowledgement stays in memory.
+        // Mutant (`mutant_follow_tg_menu_replays_update`): callback claims stay in memory only.
         let claimed = bosun_mutant::mutant!("mutant_night_tg_replays_updates")
+            || (update.callback.is_some()
+                && bosun_mutant::mutant!("mutant_follow_tg_menu_replays_update"))
             || self
                 .writer
                 .acknowledge_telegram_update(self.bot_id, id, now, now - CURSOR_LIFETIME_S)
@@ -315,41 +326,130 @@ impl Poller {
         stop: &mut watch::Receiver<bool>,
     ) {
         let reply = match command {
-            Inbound::Query(query) => tokio::time::timeout(
-                QUERY_TIMEOUT,
-                self.queries.answer(query, self.drafts.is_some()),
-            )
-            .await
-            .unwrap_or_else(|_| Reply::Text(query.unavailable().to_owned())),
+            Inbound::Query(query) => self.query(query, report::Pagination::Text).await,
+            Inbound::Menu(owner) => {
+                self.open_menu(owner, stop).await;
+                return;
+            }
             Inbound::Draft(request, sender) => Reply::Text(match &mut self.drafts {
                 Some(drafts) => drafts.answer(request, sender).await,
                 None => draft::UNAVAILABLE.to_owned(),
             }),
         };
+        self.call_bot(stop, "command reply", move |bot| reply.send(bot, chat_id))
+            .await;
+    }
+
+    async fn query(&self, command: Command<'_>, paging: report::Pagination) -> Reply {
+        tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.queries.answer(command, self.drafts.is_some(), paging),
+        )
+        .await
+        .unwrap_or_else(|_| Reply::Text(command.unavailable().to_owned()))
+    }
+
+    async fn open_menu(&mut self, owner: menu::Owner, stop: &mut watch::Receiver<bool>) {
+        let Ok(keyboard) = menu::Keyboard::new() else {
+            return;
+        };
+        let outgoing = keyboard.clone();
+        if let Some(message_id) = self
+            .call_bot(stop, "menu reply", move |bot| {
+                bot.send_menu(owner.chat_id, "Choose a report.", &outgoing.markup(None))
+            })
+            .await
+        {
+            self.menus.insert(owner, message_id, keyboard);
+        }
+    }
+
+    async fn respond_callback(
+        &mut self,
+        callback: &IncomingCallback,
+        stop: &mut watch::Receiver<bool>,
+    ) {
+        let Some(message) = &callback.message else {
+            return;
+        };
+        let owner = menu::Owner {
+            chat_id: message.chat_id,
+            sender_id: callback.sender_id,
+        };
+        if !message.private || !allowed(&self.config, owner) {
+            return;
+        }
+        let request = self.menus.admit(owner, callback);
+        let notice = request.is_none().then_some(menu::DISMISSED);
+        let id = callback.id.clone();
+        // Mutant (`mutant_follow_tg_menu_skips_callback_ack`): leave Telegram's spinner running.
+        if !bosun_mutant::mutant!("mutant_follow_tg_menu_skips_callback_ack")
+            && self
+                .call_bot(stop, "callback acknowledgement", move |bot| {
+                    bot.answer_callback(&id, notice)
+                })
+                .await
+                .is_none()
+        {
+            return;
+        }
+        let (Some((index, view, after)), Some(message_id)) = (request, message.message_id) else {
+            return;
+        };
+        self.menus.record_tap(owner);
+        let (text, page) = match self
+            .query(view.command(), report::Pagination::Menu(after))
+            .await
+        {
+            Reply::Report(report) => (report.text, report.page),
+            Reply::Text(text) => (text, report::Page::default()),
+            Reply::Chart { .. } => return,
+        };
+        let selected = Some(menu::Selection { view, page });
+        let keyboard = self.menus.entry(index).keyboard.clone();
+        if self
+            .call_bot(stop, "menu edit", move |bot| {
+                bot.edit_menu(owner.chat_id, message_id, &text, &keyboard.markup(selected))
+            })
+            .await
+            .is_some()
+        {
+            self.menus.entry(index).selected = selected;
+        }
+    }
+
+    async fn call_bot<T: Send + 'static>(
+        &self,
+        stop: &mut watch::Receiver<bool>,
+        operation: &str,
+        call: impl FnOnce(&Telegram) -> Result<T, BotError> + Clone + Send + 'static,
+    ) -> Option<T> {
         // Only an explicit 429 is safe to retry. A transport failure can hide a delivery.
         for attempt in 0..2 {
             if *stop.borrow() || !self.channel_is_current().await {
-                return;
+                return None;
             }
             let bot = self.bot.clone();
-            let reply = reply.clone();
-            let Err(error) = blocking(move || reply.send(&bot, chat_id)).await else {
-                return;
+            let call = call.clone();
+            let error = match blocking(move || call(&bot)).await {
+                Ok(result) => return Some(result),
+                Err(error) => error,
             };
             if let BotError::RateLimited(_) = error {
                 if wait(wait_after(error, INITIAL_BACKOFF), stop).await {
-                    return;
+                    return None;
                 }
                 if attempt == 0 {
                     continue;
                 }
             }
             crate::log::log!(
-                "{}: command reply failed ({error:?}); update recorded",
+                "{}: {operation} failed ({error:?}); update recorded",
                 self.log
             );
             break;
         }
+        None
     }
 
     fn report_poll_error(&self, error: BotError) {
@@ -371,6 +471,16 @@ enum Failure {
 
 fn now_s() -> i64 {
     crate::overview::now_ms() / 1_000
+}
+
+fn random_hex() -> Result<String, getrandom::Error> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)?;
+    let mut code = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(code, "{byte:02x}");
+    }
+    Ok(code)
 }
 
 fn wait_after(error: BotError, fallback: Duration) -> Duration {
@@ -410,12 +520,14 @@ impl Command<'_> {
 
 enum Inbound<'a> {
     Query(Command<'a>),
+    Menu(menu::Owner),
     Draft(draft::Request<'a>, i64),
 }
 
 #[derive(Clone)]
 enum Reply {
     Text(String),
+    Report(report::Report),
     Chart { caption: String, webp: Arc<[u8]> },
 }
 
@@ -423,26 +535,33 @@ impl Reply {
     fn send(&self, bot: &Telegram, chat_id: i64) -> Result<(), BotError> {
         match self {
             Self::Text(text) => bot.reply(chat_id, text),
+            Self::Report(report) => bot.reply(chat_id, &report.text),
             Self::Chart { caption, webp } => bot.reply_chart(chat_id, caption, webp),
+        }
+    }
+}
+
+fn allowed(config: &TelegramBot, owner: menu::Owner) -> bool {
+    // Mutant (`mutant_night_tg_accepts_foreign_sender`): the private chat is enough.
+    let ignore_sender = bosun_mutant::mutant!("mutant_night_tg_accepts_foreign_sender");
+    match &config.access {
+        TelegramAccess::Users(ids) => {
+            ids.contains(&owner.chat_id) && (ignore_sender || owner.sender_id == owner.chat_id)
+        }
+        TelegramAccess::Legacy { chat_id, sender_id } => {
+            owner.chat_id == *chat_id && (ignore_sender || owner.sender_id == *sender_id)
         }
     }
 }
 
 fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i64, Inbound<'a>)> {
     let message = update.message.as_ref()?;
-    // Mutant (`mutant_night_tg_accepts_foreign_sender`): the private chat is enough.
-    let ignore_sender = bosun_mutant::mutant!("mutant_night_tg_accepts_foreign_sender");
-    let allowed = match &config.access {
-        TelegramAccess::Users(ids) => {
-            ids.contains(&message.chat_id)
-                && (ignore_sender || message.sender_id == message.chat_id)
-        }
-        TelegramAccess::Legacy { chat_id, sender_id } => {
-            message.chat_id == *chat_id && (ignore_sender || message.sender_id == *sender_id)
-        }
+    let owner = menu::Owner {
+        chat_id: message.chat_id,
+        sender_id: message.sender_id,
     };
     if !message.private
-        || !allowed
+        || !allowed(config, owner)
         || !(now - MAX_AGE_S..=now + CLOCK_SKEW_S).contains(&message.date)
     {
         return None;
@@ -455,6 +574,7 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
     let mut words = message.text.split_whitespace();
     let query = match (words.next()?, words.next(), words.next()) {
         ("/help", None, None) => Command::Help,
+        ("/menu", None, None) => return Some((message.chat_id, Inbound::Menu(owner))),
         ("/status", None, None) => Command::Status,
         ("/tokens", None, None) => Command::Tokens,
         ("/chart", Some("1h"), None) => Command::Chart(chart::Range::Hour),
@@ -478,7 +598,12 @@ struct Queries {
 }
 
 impl Queries {
-    async fn answer(&self, query: Command<'_>, drafts_available: bool) -> Reply {
+    async fn answer(
+        &self,
+        query: Command<'_>,
+        drafts_available: bool,
+        paging: report::Pagination,
+    ) -> Reply {
         #[cfg(test)]
         if !matches!(
             query,
@@ -487,7 +612,7 @@ impl Queries {
             self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         let text = match query {
-            Command::Board(query) => self.board.answer(query).await,
+            Command::Board(query) => return Reply::Report(self.board.answer(query, paging).await),
             Command::Status => self.status().await,
             Command::Tokens => self.tokens().await,
             Command::Chart(range) => return chart::answer(&self.reader, range).await,

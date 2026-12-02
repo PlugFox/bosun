@@ -7,7 +7,9 @@ use std::time::Duration;
 use bosun_core::{ParkReason, State};
 use bosun_notify::telegram::TEXT_CAP;
 use bosun_queue::{Column, ItemId};
-use bosun_store::{BoardPageQuery, BoardPageRow, CardColumn, Reader, StoredItem, WindowSource};
+use bosun_store::{
+    BoardPagePosition, BoardPageQuery, BoardPageRow, CardColumn, Reader, StoredItem, WindowSource,
+};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
@@ -20,6 +22,33 @@ const COUNTS_TEXT: usize = 1_800;
 const LEGACY_BUDGET: Duration = Duration::from_secs(3);
 const LIMITS: usize = 6;
 const DAY_MS: i64 = 86_400_000;
+
+#[derive(Clone, Copy)]
+pub(super) enum Pagination {
+    Text,
+    Menu(Option<BoardPagePosition>),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Page {
+    pub(super) after: Option<BoardPagePosition>,
+    pub(super) next: Option<BoardPagePosition>,
+}
+
+#[derive(Clone)]
+pub(super) struct Report {
+    pub(super) text: String,
+    pub(super) page: Page,
+}
+
+impl From<String> for Report {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            page: Page::default(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Command<'a> {
@@ -87,11 +116,11 @@ impl BoardReports {
         }
     }
 
-    pub(super) async fn answer(&self, command: Command<'_>) -> String {
+    pub(super) async fn answer(&self, command: Command<'_>, paging: Pagination) -> Report {
         let (Command::Card { repo, .. } | Command::Attention(repo) | Command::Queue(repo)) =
             command
         else {
-            return command.unavailable().to_owned();
+            return command.unavailable().to_owned().into();
         };
         let snapshot = self.repos.snapshot();
         if let Some(repo) = repo
@@ -100,25 +129,28 @@ impl BoardReports {
                 .binary_search_by(|(name, _)| name.as_str().cmp(repo))
                 .is_err()
         {
-            return "Unknown repository. Use its exact configured name or check /queue.".to_owned();
+            return "Unknown repository. Use its exact configured name or check /queue."
+                .to_owned()
+                .into();
         }
         let result = match command {
-            Command::Card { id, .. } => self.card(id, repo, &snapshot).await,
+            Command::Card { id, .. } => self.card(id, repo, &snapshot).await.map(Report::from),
             Command::Attention(_) => {
-                self.list(CardColumn::NeedsYou, repo, &snapshot, String::new())
+                self.list(CardColumn::NeedsYou, repo, &snapshot, String::new(), paging)
                     .await
             }
             Command::Queue(Some(_)) => {
-                self.list(CardColumn::Ready, repo, &snapshot, String::new())
+                self.list(CardColumn::Ready, repo, &snapshot, String::new(), paging)
                     .await
             }
             Command::Queue(None) => {
                 let counts = self.queue_counts(&snapshot).await;
-                self.list(CardColumn::Ready, None, &snapshot, counts).await
+                self.list(CardColumn::Ready, None, &snapshot, counts, paging)
+                    .await
             }
             Command::Usage(_) => unreachable!(),
         };
-        result.unwrap_or_else(|_| command.unavailable().to_owned())
+        result.unwrap_or_else(|_| command.unavailable().to_owned().into())
     }
 
     async fn card(
@@ -153,31 +185,38 @@ impl BoardReports {
         repo: Option<&str>,
         snapshot: &Snapshot,
         mut text: String,
-    ) -> Result<String, bosun_store::Error> {
+        paging: Pagination,
+    ) -> Result<Report, bosun_store::Error> {
         let heading = if column == CardColumn::Ready {
             "Ready"
         } else {
             "Attention"
         };
-        let page = self
-            .reader
-            .board_page(BoardPageQuery {
-                column: Some(column),
-                repo,
-                archived: false,
-                search: None,
-                limit: CARDS,
-                after: None,
-            })
-            .await;
+        let mut after = match paging {
+            Pagination::Text => None,
+            Pagination::Menu(after) => after,
+        };
+        let query = |after| BoardPageQuery {
+            column: Some(column),
+            repo,
+            archived: false,
+            search: None,
+            limit: CARDS,
+            after,
+        };
+        let mut page = self.reader.board_page(query(after)).await;
+        if matches!(page, Err(bosun_store::Error::BoardPageChanged)) {
+            after = None;
+            page = self.reader.board_page(query(after)).await;
+        }
         let page = match page {
             Ok(page) => page,
             Err(error) if text.is_empty() => return Err(error),
-            Err(_) => return Ok(format!("{text}\n{heading} unavailable.")),
+            Err(_) => return Ok(format!("{text}\n{heading} unavailable.").into()),
         };
         // Preserve the original counts-only reply for a legacy board without local Ready cards.
         if page.total == 0 && !text.is_empty() && !snapshot.list.iter().any(|(_, r)| native(r)) {
-            return Ok(text);
+            return Ok(text.into());
         }
         if !text.is_empty() {
             text.push_str("\n\n");
@@ -185,19 +224,45 @@ impl BoardReports {
         let noun = if page.total == 1 { "card" } else { "cards" };
         let _ = write!(text, "{heading}: {} {noun}", page.total);
         let mut shown = 0;
+        let rows = page.rows.len();
         for row in page.rows {
-            let line = self.card_line(row, snapshot).await;
-            // Reserve space for the count of omitted cards and keep whole rows.
-            if text.encode_utf16().count() + 1 + line.encode_utf16().count() + 48 > TEXT_CAP {
+            let mut line = self.card_line(row, snapshot).await;
+            // Reserve space for the count of omitted cards.
+            let room = TEXT_CAP - text.encode_utf16().count() - 48;
+            if matches!(paging, Pagination::Menu(_)) {
+                // Fit every row before advancing the cursor, even with long Unicode titles.
+                let limit = room / (rows - shown) - 1;
+                if line.encode_utf16().count() > limit {
+                    let mut remaining = limit - 1;
+                    let end = line
+                        .char_indices()
+                        .find_map(|(index, ch)| match remaining.checked_sub(ch.len_utf16()) {
+                            Some(rest) => {
+                                remaining = rest;
+                                None
+                            }
+                            None => Some(index),
+                        })
+                        .expect("an oversized row crosses the limit");
+                    line.truncate(end);
+                    line.push('…');
+                }
+            } else if line.encode_utf16().count() + 1 > room {
                 break;
             }
             let _ = write!(text, "\n{line}");
             shown += 1;
         }
-        if shown < page.total {
+        if u64::try_from(shown).unwrap_or(u64::MAX) < page.total {
             let _ = write!(text, "\nShowing {shown} of {} cards.", page.total);
         }
-        Ok(text)
+        Ok(Report {
+            text,
+            page: Page {
+                after,
+                next: page.next,
+            },
+        })
     }
 
     async fn card_line(&self, row: BoardPageRow, snapshot: &Snapshot) -> String {

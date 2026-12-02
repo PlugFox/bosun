@@ -3994,6 +3994,8 @@ test("reports Telegram poll and reply health independently of outbound delivery"
   expect(notificationFact("telegram", "Last successful reply").querySelector("time")?.dateTime)
     .toBe(new Date(USAGE_NOW - 1).toISOString());
   expect(notificationFact("telegram", "Successful reply attempts").textContent).toBe("2");
+  expect(document.activeElement).toBe(summary);
+  expect(summary.closest("details")?.open).toBe(true);
   expect(button("Refresh notifications").parentElement?.querySelectorAll("button")).toHaveLength(2);
   expect(sessions).toHaveLength(0);
 });

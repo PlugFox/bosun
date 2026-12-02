@@ -54,6 +54,7 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
   const telegram = createBoardRead(scope, "notify.telegram.health", () => params);
   const outbound = createBoardRead(scope, "notify.channel.status", () => params);
   const channels = () => outbound.data()?.channels ?? [];
+  const channelsByName = createMemo(() => new Map(channels().map((channel) => [channel.name, channel])));
   const totals = createMemo(() => channels().reduce((total, channel) => ({
     pending: total.pending + channel.pending, dropped: total.dropped + channel.dropped,
   }), { pending: 0, dropped: 0 }));
@@ -107,7 +108,11 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
               <dt>Pending notices</dt><dd>{totals().pending}</dd>
               <dt>Dropped notices</dt><dd>{totals().dropped}</dd>
             </dl>
-            <For each={channels()}>{(channel) => <ChannelDetails channel={channel} />}</For>
+            <For each={[...channelsByName().keys()]}>{(name) => (
+              <Show when={channelsByName().get(name)}>{(channel) => (
+                <ChannelDetails channel={channel()} />
+              )}</Show>
+            )}</For>
           </Show>
         </section>
       </div>

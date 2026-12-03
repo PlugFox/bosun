@@ -91,6 +91,8 @@ mod slots;
 mod state;
 #[cfg(test)]
 mod stream_tests;
+#[cfg(feature = "synthetic-smoke")]
+mod synthetic_smoke;
 mod telegram_bot;
 mod thermal;
 #[cfg(test)]
@@ -129,6 +131,8 @@ struct Args {
     endpoint: Option<String>,
     operator_file: Option<PathBuf>,
     log_file: Option<PathBuf>,
+    #[cfg(feature = "synthetic-smoke")]
+    synthetic_bot_port: Option<std::num::NonZeroU16>,
 }
 
 fn parse(args: &[String]) -> Result<Option<Args>, String> {
@@ -148,6 +152,14 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
             }
             "--log-file" => {
                 parsed.log_file = Some(args.next().ok_or("--log-file needs a file")?.into());
+            }
+            #[cfg(feature = "synthetic-smoke")]
+            "--synthetic-bot-port" => {
+                parsed.synthetic_bot_port = Some(
+                    args.next()
+                        .and_then(|port| port.parse().ok())
+                        .ok_or("--synthetic-bot-port needs a nonzero port")?,
+                );
             }
             "-h" | "--help" => return Ok(None),
             "-V" | "--version" => {
@@ -175,6 +187,11 @@ fn main() -> ExitCode {
             return ExitCode::from(exit::USAGE);
         }
     };
+
+    #[cfg(feature = "synthetic-smoke")]
+    if let Some(port) = args.synthetic_bot_port {
+        synthetic_smoke::enable(port);
+    }
 
     let Some(config_path) = args.config.or_else(bosun_config::default_path) else {
         crate::log::log!("bosund: no configuration file: pass --config or set BOSUN_CONFIG");

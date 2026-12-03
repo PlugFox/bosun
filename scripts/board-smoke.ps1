@@ -10,7 +10,7 @@ param(
     [Parameter(ParameterSetName = 'Packaged')][ValidateRange(0, 180)][int]$ViewportSeconds = 0,
     [Parameter(Mandatory, ParameterSetName = 'Fixtures')][switch]$SelfTest,
     [Parameter(ParameterSetName = 'Fixtures', DontShow)]
-    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard')][string]$FixtureMutant
+    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard', 'SkipBotReply')][string]$FixtureMutant
 )
 
 Set-StrictMode -Version 3.0
@@ -53,9 +53,14 @@ function Assert-BoardState([object[]]$Expected, [object[]]$Actual, [string]$Sour
     # Mutant (mutant_board_smoke_skips_board_comparison): skip comparing the browser to the other view.
     if ($FixtureMutant -eq 'SkipBoardComparison') { return }
     Assert-Smoke ($Expected.Count -eq $Actual.Count) "$Source card count differs from the browser."
-    $fields = @('card', 'repo', 'title', 'column')
+    $fields = @('card', 'title', 'column')
     if ($Detail) { $fields += 'body' }
     for ($i = 0; $i -lt $Expected.Count; $i++) {
+        $expectedRepo = $Expected[$i].PSObject.Properties['repo']
+        $actualRepo = $Actual[$i].PSObject.Properties['repo']
+        Assert-Smoke ((-not $expectedRepo -and -not $actualRepo) -or
+            ($expectedRepo -and $actualRepo -and $expectedRepo.Value -ceq $actualRepo.Value)) `
+            "$Source card $($Expected[$i].card) differs from the browser in repo."
         foreach ($field in $fields) {
             Assert-Smoke ($Expected[$i].$field -ceq $Actual[$i].$field) `
                 "$Source card $($Expected[$i].card) differs from the browser in $field."
@@ -68,6 +73,15 @@ function Assert-McpCard($Expected, [scriptblock]$ShowCard) {
     if ($FixtureMutant -eq 'SkipMcpCard') { return }
     $actual = & $ShowCard $Expected.card
     Assert-BoardState @($Expected) @($actual) 'MCP show' -Detail
+}
+
+function Assert-TelegramReply($Reply, [long]$Chat, [string]$ExpectedText) {
+    # Mutant (mutant_follow_smoke_skips_bot_reply_assertion): trust the fixture without checking the actual Bot API reply.
+    if ($FixtureMutant -eq 'SkipBotReply') { return }
+    Assert-Smoke ($null -ne $Reply -and $Reply.chat_id -eq $Chat -and $Reply.text -is [string] -and
+        $Reply.text.Length -le 3500 -and $Reply.text -cmatch $ExpectedText -and
+        -not $Reply.PSObject.Properties['parse_mode'] -and $Reply.link_preview_options.is_disabled -eq $true) `
+        "Telegram reply did not match the expected bounded plain text for chat $Chat."
 }
 
 function Assert-FixtureFails([scriptblock]$Check, [string]$Message) {
@@ -108,6 +122,14 @@ function Test-Fixtures {
     Assert-FixtureFails { Assert-McpCard $browser { $mcp } } 'MCP show card 7 differs from the browser in body'
     $mcp.body = $browser.body
     Assert-McpCard $browser { param($Card) Assert-Smoke ($Card -eq 7) 'MCP requested the wrong ID.'; $mcp }
+
+    $bot = [pscustomobject]@{ chat_id = 101; text = 'Attention: 0 cards'; link_preview_options = @{ is_disabled = $true } }
+    $expectedText = '\AAttention: 0 cards\z'
+    Assert-TelegramReply $bot 101 $expectedText
+    Assert-FixtureFails { Assert-TelegramReply $null 101 $expectedText } 'Telegram reply did not match'
+    Assert-FixtureFails { Assert-TelegramReply $bot 102 $expectedText } 'Telegram reply did not match'
+    $bot.text = 'Unexpected private card title'
+    Assert-FixtureFails { Assert-TelegramReply $bot 101 $expectedText } 'Telegram reply did not match'
     Write-Host 'Board smoke fixtures passed.'
 }
 
@@ -187,7 +209,7 @@ function Wait-BoardOrigin([Diagnostics.Process]$Daemon) {
             return $Matches[1]
         }
     }
-    throw 'The disposable daemon did not announce a loopback listener within 30 seconds. Check that bosund was built with --features web and can start locally.'
+    throw 'The disposable daemon did not announce a loopback listener within 30 seconds. Check that bosund was built with --features web,synthetic-smoke and can start locally.'
 }
 
 function ConvertFrom-SmokeJson([string]$Text, [string]$Source) {
@@ -494,6 +516,57 @@ function Test-RunReport($Fixture, $Web) {
     Write-Host 'Run analysis: 274 successful completions (137+137), 1 retried, 275 timed attempts, 412500 ms wall time; matches the named-pipe API.'
 }
 
+function Read-TelegramFixture($Bot, $Errors) {
+    $line = $Bot.StandardOutput.ReadLineAsync()
+    $ready = $line.Wait(30000)
+    if (-not $ready -or $null -eq $line.Result) {
+        $detail = if ($Errors.IsCompleted) { $Errors.Result.Trim() } else { 'deadline expired' }
+        throw "The fake Bot API did not report its next stage. $detail"
+    }
+    ConvertFrom-SmokeJson $line.Result 'Fake Bot API'
+}
+
+function Test-Telegram($Web, $Bot, $Errors) {
+    $before = Get-BrowserCards $Web
+    $cardText = '\AC-277 \u2014 Backlog \u00b7 awaiting scheduling\z'
+    $Bot.StandardInput.WriteLine('exercise')
+    $preview = Read-TelegramFixture $Bot $Errors
+    Assert-Smoke ($preview.stage -ceq 'preview' -and $preview.cardReplies.Count -eq 2) 'The two admitted Telegram chats did not both receive a card report.'
+    Assert-TelegramReply $preview.cardReplies[0] 101 $cardText
+    Assert-TelegramReply $preview.cardReplies[1] 102 $cardText
+    Assert-TelegramReply $preview.edit 101 '\AAttention: 0 cards\z'
+    Assert-BoardState $before (Get-BrowserCards $Web) 'Telegram preview and read commands'
+
+    $Bot.StandardInput.WriteLine('confirm')
+    $complete = Read-TelegramFixture $Bot $Errors
+    Assert-Smoke ($complete.stage -ceq 'complete' -and $complete.draftReplies.Count -eq 3) 'The fake Bot API did not finish draft confirmation.'
+    $rejected = '\ANo current draft matches that confirmation\.\z'
+    Assert-TelegramReply $complete.draftReplies[0] 102 $rejected
+    Assert-TelegramReply $complete.draftReplies[1] 101 '\ABacklog draft created\.\z'
+    Assert-TelegramReply $complete.draftReplies[2] 101 $rejected
+    Assert-TelegramReply $complete.failedReply 102 $cardText
+
+    $after = Get-BrowserCards $Web
+    $new = @($after | Where-Object { $_.card -notin $before.card })
+    $foreign = Read-BoardRpc $Web 'card.list' @{ identity = 'foreign' }
+    Assert-Smoke ($after.Count -eq ($before.Count + 1) -and $new.Count -eq 1 -and $new[0].card -eq 330 -and
+        $new[0].column -ceq 'Backlog' -and -not $new[0].PSObject.Properties['repo'] -and $foreign.Count -eq 0) `
+        'Telegram did not create exactly one unassigned Backlog card in the primary identity.'
+    Assert-BoardState $before @($after | Where-Object { $_.card -in $before.card }) 'Telegram confirmation'
+    $draft = Get-BrowserCard $Web $new[0].card
+    Assert-Smoke ($draft.title -ceq 'Draft from the synthetic bot.' -and $draft.body -ceq $draft.title) `
+        'The confirmed Telegram card differs from its preview.'
+
+    $health = Read-BoardRpc $Web 'notify.telegram.health' @{ identity = 'primary' }
+    $otherHealth = Read-BoardRpc $Web 'notify.telegram.health' @{ identity = 'foreign' }
+    Assert-Smoke ($health.state -ceq 'healthy' -and $health.reply_successes -eq 9 -and $health.reply_failures -eq 1 -and
+        $health.rate_limits -eq 1 -and $health.last_error -ceq 'rate_limited' -and
+        $health.last_poll_ok_ms -ge $health.last_reply_ok_ms -and $health.last_reply_ok_ms -gt 0 -and
+        $otherHealth.state -ceq 'disabled' -and $otherHealth.reply_successes -eq 0) `
+        "Unexpected web Telegram health (state $($health.state), replies $($health.reply_successes)/$($health.reply_failures), rate limits $($health.rate_limits))."
+    Write-Host 'Fake Telegram: two admitted chats, denied sender, callback ACK and ownership, weekly WebP, single-use Backlog draft, 9 successful replies, 1 failed send and 1 poll rate limit.'
+}
+
 function Test-PackagedBoard($Fixture, $Web) {
     Assert-PackagedAssets { param($Path) Invoke-BoardHttp $Web $Path } $WebDist
     $Web.Token = [IO.File]::ReadAllText("$($Fixture.Operator).web-token").Trim()
@@ -605,10 +678,13 @@ function Initialize-Fixture($Fixture) {
         $configLines += "[identity.$identity]"
         $configLines += 'claude_config_dir = ' + (ConvertTo-Json -InputObject $claude -Compress)
         $configLines += 'database = ' + (ConvertTo-Json -InputObject $database -Compress)
+        if ($identity -eq 'primary') { $configLines += "default_preset = 'fast'" }
     }
+    $configLines += @('[identity.primary.preset.fast]', "provider = 'claude'", "model = 'sonnet'")
+    $configLines += @('[identity.primary.preset.deep]', "provider = 'claude'", "model = 'opus'")
     $configLines += '[repo.demo]'
     $configLines += 'path = ' + (ConvertTo-Json -InputObject $repo -Compress)
-    $configLines += @("identity = 'primary'", "queue = { kind = 'board' }", "model = 'opus'")
+    $configLines += @("identity = 'primary'", "queue = { kind = 'board' }")
     $worktrees = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root 'worktrees')).FullName
     $worktreeRoot = ConvertTo-Json -InputObject $worktrees -Compress
     $configLines += "worktree = { root = $worktreeRoot }"
@@ -651,12 +727,17 @@ function Invoke-PackagedSmoke {
     }
     $null = New-Item -ItemType Directory -Path $root
     $daemon = $null
+    $bot = $null
     $client = $null
     try {
         Protect-SmokeDirectory $root
         Initialize-Fixture $fixture
+        $bot = Start-SmokeProcess $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-telegram.mjs')) $fixture
+        $botErrors = $bot.StandardError.ReadToEndAsync()
+        $botPort = (Read-TelegramFixture $bot $botErrors).port
+        Assert-Smoke ($botPort -ge 1 -and $botPort -le 65535) 'Fake Bot API did not bind a valid loopback port.'
         $daemonArgs = @('--config', $fixture.Config, '--endpoint', $fixture.Endpoint, '--operator-file', $fixture.Operator,
-            '--log-file', (Join-Path $root 'daemon.log'))
+            '--log-file', (Join-Path $root 'daemon.log'), '--synthetic-bot-port', [string]$botPort)
         $daemon = Start-SmokeProcess $fixture.Bosund $daemonArgs $fixture $fixture.Repo
         $null = $daemon.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
         $null = Wait-BoardOrigin $daemon
@@ -664,6 +745,8 @@ function Invoke-PackagedSmoke {
         $daemon = $null
         $null = Invoke-SmokeCommand $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-seed.mjs'), 'history', $root,
             [string]$fixture.Now) $fixture
+        [IO.File]::AppendAllLines($fixture.Config, [string[]]@('[daemon.telegram_bot]', "identity = 'primary'", "channel = 'fixture-bot'",
+            "allowed_user_ids = '101, 102'", 'draft_enabled = true'))
 
         $daemon = Start-SmokeProcess $fixture.Bosund $daemonArgs $fixture $fixture.Repo
         $null = $daemon.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
@@ -679,6 +762,7 @@ function Invoke-PackagedSmoke {
         $client.Timeout = [TimeSpan]::FromSeconds(5)
         $web = @{ Origin = $origin; Client = $client; Token = $null; Cookie = $null; NextId = 0 }
         Test-PackagedBoard $fixture $web
+        Test-Telegram $web $bot $botErrors
         if ($BrowserPath) {
             $evidence = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceDirectory)
             $browser = Resolve-SmokeBinary $BrowserPath
@@ -686,7 +770,7 @@ function Invoke-PackagedSmoke {
                 $browser, $origin, "$($fixture.Operator).web-token", $evidence) $fixture -Timeout 60000 -Browser
             Write-Host $browserOutput.Trim()
             $edited = Get-BrowserCard $web 278
-            $created = Get-BrowserCard $web 330
+            $created = Get-BrowserCard $web 331
             $settings = Read-BoardRpc $web 'repo.settings.get' @{ identity = 'primary'; repo = 'demo' }
             $quarantine = Join-Path $root 'worktrees/demo-1'
             Assert-Smoke ($edited.body -ceq 'Edited in Chromium.' -and $edited.column -ceq 'Backlog' -and
@@ -696,7 +780,7 @@ function Invoke-PackagedSmoke {
                 (Test-Path -LiteralPath "$quarantine.quarantined" -PathType Leaf)) `
                 'The browser draft, edit, explicit settings save or cleanup cancellation did not persist as expected.'
             $readOnly = Open-Mcp $fixture 'primary'
-            try { Assert-BoardViews $fixture $web $readOnly $created 330 } finally { Stop-SmokeProcess $readOnly.Process }
+            try { Assert-BoardViews $fixture $web $readOnly $created 331 } finally { Stop-SmokeProcess $readOnly.Process }
         } elseif ($ViewportSeconds -eq 0) {
             Write-Host 'Real browser coverage omitted. Pass -BrowserPath and -EvidenceDirectory to run isolated Chromium.'
         }
@@ -705,11 +789,16 @@ function Invoke-PackagedSmoke {
             Write-Host "Open $($fixture.Operator).web-token locally to enter the web token."
             Start-Sleep -Seconds $ViewportSeconds
         }
+        $bot.StandardInput.WriteLine('finish')
+        $bot.StandardInput.Close()
+        Assert-Smoke ($bot.WaitForExit(5000) -and $botErrors.Wait(1000)) 'Fake Bot API timed out while finishing.'
+        Assert-Smoke ($bot.ExitCode -eq 0) "Fake Bot API failed while finishing. $($botErrors.Result)"
     } finally {
         try {
             if ($client) { $client.Dispose() }
             Stop-SmokeProcess $daemon
         } finally {
+            Stop-SmokeProcess $bot
             $owned = Get-Item -LiteralPath $root -Force
             Assert-Smoke ($owned.FullName -eq $root -and
                 -not ($owned.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Refusing to remove a directory outside the smoke fixture.'

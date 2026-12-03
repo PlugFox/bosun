@@ -93,6 +93,10 @@ impl Handle {
         let secrets: Arc<dyn Secrets> = Arc::new(bosun_notify::secret::MemorySecrets::new());
         #[cfg(not(test))]
         let secrets: Arc<dyn Secrets> = Arc::new(bosun_notify::secret::OsSecrets::new());
+        Self::with_secrets(secrets)
+    }
+
+    fn with_secrets(secrets: Arc<dyn Secrets>) -> Self {
         Self {
             secrets,
             writes: tokio::sync::Mutex::new(()),
@@ -108,6 +112,11 @@ impl Handle {
     /// A handle of `identity` whose drainer runs on `store`; `store`'s reader joins
     /// `everyone`.
     pub(crate) fn started(identity: &str, store: &Store, everyone: &Everyone) -> Self {
+        #[cfg(feature = "synthetic-smoke")]
+        if let Some(port) = crate::synthetic_smoke::port() {
+            // The packaged fixture exercises inbound commands. Keep its outbox offline.
+            return Self::with_secrets(crate::synthetic_smoke::secrets(port));
+        }
         let handle = Self::new();
         handle.start(identity, store, everyone.clone());
         everyone

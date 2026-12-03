@@ -69,6 +69,11 @@ const fill = (selector, value) => evaluate((css, value) => {
   field.value = value;
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }, selector, value);
+const select = (selector, value) => evaluate((css, value) => {
+  const field = document.querySelector(css);
+  field.value = value;
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+}, selector, value);
 const button = (selector, label) => evaluate((css, label) => {
   const match = Array.from(document.querySelectorAll(css)).find((element) => element.textContent.trim() === label);
   if (!match || match.disabled) throw new Error(`${label} is unavailable.`);
@@ -104,7 +109,7 @@ async function key(key, code, windowsVirtualKeyCode) {
 }
 
 async function desktop(token) {
-  await navigate("");
+  await navigate("#board?repo=demo");
   await waitFor("the connection form", () => visible(".connection"));
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await evaluate((token) => {
@@ -113,6 +118,8 @@ async function desktop(token) {
     document.querySelector(".connection").requestSubmit();
   }, token);
   await waitFor("the desktop board", async () => (await text('[data-column="done"] .column-count')) === "50 of 276");
+  assert.equal(await evaluate(() => document.querySelector(".board-filters select").value), "demo");
+  assert.equal(await evaluate(() => location.hash), "#board?repo=demo");
   const columns = await evaluate(() => [...document.querySelectorAll(".column")]
     .filter((column) => column.getClientRects().length).map((column) => column.getBoundingClientRect().right));
   assert.equal(columns.length, 6);
@@ -132,20 +139,25 @@ async function desktop(token) {
   await click('button[aria-label="Load more Backlog"]');
   await waitFor("the last Backlog row", async () => (await text('[data-column="backlog"] .column-count')) === "51 of 51");
 
-  await navigate("#history/card-1");
+  await navigate("#history/card-1?repo=demo");
   await waitFor("the old Done deep link", async () => (await text("dialog .card-text")) === "Synthetic delivery 1.");
-  assert.equal(await evaluate(() => location.hash), "#history/card-1");
+  assert.equal(await evaluate(() => location.hash), "#history/card-1?repo=demo");
   await screenshot("desktop-old-done.png");
   await key("Escape", "Escape", 27);
   await waitFor("the closed detail", async () => !(await visible("dialog")));
   await waitFor("the first history page", () => visible('button[aria-label="Load more history"]'));
+  assert.equal(await evaluate(() => location.hash), "#history?repo=demo");
   await click('button[aria-label="Load more history"]');
   await waitFor("the second history page", async () => (await text(".done-history .shown-count")) === "Showing 100 of 276 cards");
 }
 
 async function narrow() {
   await viewport(390, 844, true);
-  await navigate("#board");
+  await navigate("#board?repo=demo&column=Ready");
+  await waitFor("the bookmarked Ready column", () => visible(`.board-layout.compact [data-column="ready"] ${card(328)}`));
+  assert.deepEqual(await evaluate(() => [document.querySelector(".board-filters select").value,
+    document.querySelector(".status-picker select").value]), ["demo", "Ready"]);
+  await navigate("#board?repo=demo&column=Backlog");
   await waitFor("compact Backlog", () => visible(`.board-layout.compact ${card(277)} .drag-grip`));
   assert.equal(await evaluate(() => innerWidth), 390);
   assert.equal(await evaluate(() => document.querySelector(".status-picker select").options.length), 6);
@@ -179,19 +191,22 @@ async function narrow() {
   await waitFor("the canceled keyboard drop", async () => !(await visible("dialog")));
   assert(await visible(`[data-column="backlog"] ${card(278)}`));
 
-  // Use the browser editor and verify a dirty dismissal leaves the existing body intact.
+  // Follow a bookmark away from the dirty editor and refuse the route change.
   await click(`${card(278)} .card`);
   await waitFor("the edit action", () => visible("dialog .edit-card"));
   await click("dialog .edit-card");
   const body = "dialog .editor textarea";
   await evaluate((css) => document.querySelector(css).focus(), body);
   await fill(body, "Edited in Chromium.");
-  await key("Escape", "Escape", 27);
-  await waitFor("dirty dismissal confirmation", () => visible("dialog #discard-heading"));
+  const editRoute = await evaluate(() => location.hash);
+  assert.equal(editRoute, "#card-278?repo=demo&column=Backlog");
+  await navigate("#notifications");
+  await waitFor("dirty navigation confirmation", () => visible("dialog #discard-heading"));
   await screenshot("narrow-dirty-dismissal.png");
   await button("dialog button", "Keep editing");
   assert(await evaluate((css) => document.activeElement === document.querySelector(css), body));
   assert.equal(await evaluate((css) => document.querySelector(css).value, body), "Edited in Chromium.");
+  assert.equal(await evaluate(() => location.hash), editRoute);
   await click('dialog .editor button[type="submit"]');
   await waitFor("the saved edit", async () => (await text("dialog .card-text")) === "Edited in Chromium.");
   await key("Escape", "Escape", 27);
@@ -225,16 +240,70 @@ async function repositories() {
   await button(".repo-form button", "Save changes");
   await waitFor("the explicit settings save", async () => (await shownPriority('[aria-labelledby="current-repo-policy"]')) === "19");
 
+  await navigate("#repositories/model-defaults");
+  const active = '[aria-labelledby="model-defaults-active"] strong';
+  await waitFor("the active shared model default", async () => (await text(active)) === "Shared preset (fast)");
+  const preset = "form.model-defaults select";
+  await waitFor("the shared model preset picker", () => visible(preset));
+  await select(preset, "deep");
+  await button("form.model-defaults button", "Preview model default");
+  await waitFor("the proposed shared model default", async () => (await text(".model-defaults .repo-preview strong")) === "Shared preset (deep)");
+  assert.equal(await text(active), "Shared preset (fast)");
+  assert.equal(await text(".model-defaults .repo-preview .repo-candidates"), "demo");
+  await screenshot("desktop-model-defaults.png");
+  await select(preset, "fast");
+
+  await viewport(390, 844, true);
   await navigate("#cleanup/demo");
   await waitFor("the demo cleanup inventory", () => visible('[aria-label="Cleanup inventory for demo"] table'));
+  const candidate = 'input[aria-label^="Include "][aria-label$=" in cleanup plan"]';
+  await waitFor("an eligible cleanup plan entry", () => visible(candidate));
+  await click(candidate);
+  await button("main button", "View plan preview");
+  const plan = await evaluate(() => document.querySelector("#cleanup-plan-text")?.value);
+  assert.match(plan, /^Cleanup plan for demo \(primary\)\n/);
+  assert.match(plan, /\nSelected entries: 1\n/);
+  assert.match(plan, /demo-1 \(/);
+  await evaluate(() => document.querySelector("#cleanup-plan-text").scrollIntoView({ block: "center" }));
+  await screenshot("narrow-cleanup-plan.png");
   const preview = 'button[aria-label^="Preview removal of "]';
-  if (await visible(preview)) {
-    await click(preview);
-    await waitFor("the cleanup confirmation", () => visible("dialog #cleanup-preview-heading"));
-    await button("dialog button", "Cancel");
-    assert(await visible(preview));
-    console.log("Chromium opened and canceled the cleanup preview.");
-  }
+  await click(preview);
+  await waitFor("the cleanup confirmation", () => visible("dialog #cleanup-preview-heading"));
+  await button("dialog button", "Cancel");
+  assert(await visible(preview));
+}
+
+async function progressAndNotifications() {
+  await viewport(1440, 900, false);
+  await navigate("#progress/demo");
+  const ready = '[aria-labelledby="progress-queue"] .progress-list a';
+  await waitFor("the observed Ready ranks", () => visible(ready));
+  assert.equal(await evaluate(() => document.querySelector(".progress-toolbar select").value), "demo");
+  assert.deepEqual(await evaluate((css) => Array.from(document.querySelectorAll(css), (link) => link.hash), ready),
+    ["#progress/demo/card-328", "#progress/demo/card-329"]);
+  await screenshot("desktop-progress.png");
+
+  await viewport(390, 844, true);
+  await navigate("#notifications");
+  const worker = '[aria-labelledby="notifications-telegram"]';
+  await waitFor("the observed Telegram counters", async () => (await text(`${worker} .notification-state`)) ===
+    "Polling healthy · Reply failures observed");
+  const facts = await evaluate((selector) => Object.fromEntries(Array.from(document.querySelectorAll(`${selector} dt`),
+    (term) => [term.textContent, term.nextElementSibling.textContent.trim()])), worker);
+  assert.equal(facts["Successful reply attempts"], "9");
+  assert.equal(facts["Failed reply attempts"], "1");
+  assert.equal(facts["Rate limits"], "1");
+  assert.equal(facts["Most recent error"], "Telegram requested a delay before the next attempt.");
+  assert.equal(await text('[aria-labelledby="notifications-repository"] dd'), "demo · Idle");
+  await screenshot("narrow-notifications.png");
+
+  const image = await readFile(join(dirname(tokenFile), "telegram-chart.webp"));
+  assert.deepEqual(await evaluate(async (data) => {
+    const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: "image/webp" }));
+    const dimensions = [bitmap.width, bitmap.height];
+    bitmap.close();
+    return dimensions;
+  }, image.toString("base64")), [720, 300]);
 }
 
 async function report(token) {
@@ -293,7 +362,8 @@ try {
   await narrow();
   await repositories();
   await report(token);
-  console.log("Chromium 1440×900 and 390×844: desktop and compact board, mouse and keyboard Ready cancellation, touch reorder, dirty dismissal, create and edit, old Done link, settings preview and explicit save, and chart bins matching the API.");
+  await progressAndNotifications();
+  console.log("Chromium 1440×900 and 390×844: bookmarked Board and History, Ready cancellation, touch reorder, retained modal draft, create and edit, settings save, shared Model defaults, Cleanup plan and cancellation, report, Progress, Notifications and decoded Telegram WebP.");
 } catch (error) {
   if (chromeErrors) console.error(chromeErrors);
   throw error;

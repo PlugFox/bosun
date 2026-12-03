@@ -59,6 +59,10 @@ const steps = database.prepare(`
 
 database.exec("BEGIN");
 try {
+  database.prepare(`
+    INSERT INTO notify_channel (name, kind, params, events, min_gap_ms, secret_entry, created_ms, changed_ms)
+    VALUES ('fixture-bot', 'telegram', '{"chat":"101"}', '[]', 0, 'board-smoke-fixture', ?, ?)
+  `).run(Number(now), Number(now));
   for (let id = 1; id <= 274; id++) {
     const end = id <= 137 ? old : recent;
     const start = end - 5_000;

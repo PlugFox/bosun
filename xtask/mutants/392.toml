@@ -1,0 +1,6 @@
+[[mutant]]
+name = "mutant_follow_smoke_skips_bot_reply_assertion"
+breaks = "The packaged smoke accepts absent or mismatched Bot API replies"
+package = "xtask"
+test = "board_smoke::smoke_fixtures_reject_the_stub_and_mismatched_cards"
+platform = "windows"

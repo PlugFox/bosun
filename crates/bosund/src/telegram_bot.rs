@@ -59,7 +59,13 @@ pub(crate) async fn start(state: &State, config: Option<&TelegramBot>) -> Option
         state,
         config,
         &std::env::temp_dir(),
-        |row, secret| Telegram::new(&row.params, Some(secret)),
+        |row, secret| {
+            #[cfg(feature = "synthetic-smoke")]
+            if let Some(port) = crate::synthetic_smoke::port() {
+                return Telegram::loopback_for_test(port, &row.params, Some(secret));
+            }
+            Telegram::new(&row.params, Some(secret))
+        },
         // The daemon uses the local draft template.
         None,
         menu::Menus::default(),

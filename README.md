@@ -158,32 +158,55 @@ exact-values table below the chart.
 
 #### Windows packaged smoke
 
-Build the Vite assets as above, then build the three release executables and pass their paths
-explicitly. The smoke uses Node's built-in SQLite module to seed synthetic history.
+Build the Vite assets and the three release executables from the same checkout. The smoke uses
+Node's built-in SQLite module to seed synthetic history. The `synthetic-smoke` feature enables the
+runner's explicit Bot API port argument. In that mode the daemon uses only the IPv4 loopback Bot
+API, keeps notification credentials in memory and leaves outbox delivery stopped.
 
 ```powershell
-cargo build --release -p bosund --features web -p bosun-cli -p bosun-mcp
+cargo xtask web
+cargo build --release -p bosund --features web,synthetic-smoke -p bosun-cli -p bosun-mcp
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/board-smoke.ps1 `
   -BosundPath target/release/bosund.exe -BosunPath target/release/bosun.exe `
-  -McpPath target/release/bosun-mcp.exe
+  -McpPath target/release/bosun-mcp.exe `
+  -BrowserPath 'C:/Program Files/Google/Chrome/Application/chrome.exe' `
+  -EvidenceDirectory target/board-smoke-evidence
 ```
 
 The smoke uses a disposable repository, two temporary identity databases, an isolated named pipe
-and an OS-selected loopback port. It compares the served HTML, JavaScript and CSS byte for byte
+and two OS-selected loopback ports. It compares the served HTML, JavaScript and CSS byte for byte
 with `target/web/dist` (or `-WebDist`). It checks guarded placement, 276 Done cards across page
 boundaries, report totals against the named-pipe CLI, settings preview and save, cleanup refusal,
-and MCP stdio page parity with HTTP. It stops its own processes and deletes the fixture
-before exiting. Run
-`powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/board-smoke.ps1 -SelfTest`
-for the shell and mismatched-card fixtures. `cargo xtask web` runs the DOM tests.
+and read-only MCP stdio page parity with HTTP. The fake Bot API checks replies to two admitted
+senders, silence for a third, inline menu callback ownership and ACK, a weekly WebP chart, and a
+single Backlog draft after confirmation. After a rejected send and a rate-limited poll, it checks
+the web health counters. The runner stops its own processes and deletes the fixture before exiting.
 
-To automate Chromium at 1440×900 and 390×844, add `-BrowserPath <chrome.exe>` and
-`-EvidenceDirectory target/board-smoke-evidence`. The runner creates a fresh profile and plays
-mouse, touch and keyboard gestures through DevTools. If the Windows sandbox cannot pin an
-ancestor of the system temp directory, set both `TMP` and `TEMP` to a writable workspace directory
-before running the smoke to exercise refusal with an inventory-issued cleanup ID.
-In an already isolated CI environment that cannot start Chromium's nested sandbox, set
+Chromium uses a fresh profile at 1440×900 and 390×844. It opens bookmarked Board and History
+scopes, exercises mouse, touch and keyboard gestures, keeps a modal draft on refused navigation,
+and checks Progress, shared Model defaults, Notifications, Cleanup plan and the chart image.
+Omit both browser arguments for the CLI, MCP, HTTP and Telegram checks alone. Set both `TMP` and
+`TEMP` to a writable directory whose ancestors the daemon can pin if the system temp directory
+does not yield an inventory-issued cleanup ID. In an already isolated CI environment that cannot
+start Chromium's nested sandbox, set
 `BOSUN_BOARD_SMOKE_CHROMIUM_NO_SANDBOX=1` for the synthetic browser run.
+
+Run the companion checks one at a time from the repository root.
+
+```powershell
+$env:GIT_CONFIG_GLOBAL = 'NUL'
+$env:GIT_CONFIG_NOSYSTEM = '1'
+cargo test -q -p bosun-cli --bin bosun
+cargo test -q -p bosun-mcp board_follow_page
+cargo test -q -p bosund --features web,synthetic-smoke -- --skip executor::tests
+cargo test -q -p xtask -- smoke_fixtures_reject_the_stub_and_mismatched_cards
+cargo xtask mutants mutant_follow_smoke_skips_bot_reply_assertion
+```
+
+The named mutant verifies that accepting a missing Bot API reply fails the fixture test. The
+packaged run covers one Windows Chromium build, a paused queue, preview and cancellation for
+Cleanup, and synthetic inbound Telegram. Active agent runs, destructive cleanup, outbound
+delivery and Telegram's hosted service are outside this smoke.
 
 For a manual viewport check, add `-ViewportSeconds 120` to the packaged smoke. Open the printed
 loopback URL and enter identity `primary` and the web token from the temporary file whose path the

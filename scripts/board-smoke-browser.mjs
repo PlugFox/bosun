@@ -281,6 +281,12 @@ async function progressAndNotifications() {
   assert.equal(await evaluate(() => document.querySelector(".progress-toolbar select").value), "demo");
   assert.deepEqual(await evaluate((css) => Array.from(document.querySelectorAll(css), (link) => link.hash), ready),
     ["#progress/demo/card-328", "#progress/demo/card-329"]);
+  const batch = '[aria-labelledby="progress-batch"]';
+  const batchFacts = await evaluate((css) => Object.fromEntries(Array.from(document.querySelectorAll(`${css} dt`),
+    (term) => [term.textContent, term.nextElementSibling.textContent.trim()])), batch);
+  assert.equal(batchFacts.Recipe, "Disabled");
+  assert.match(batchFacts["Current local tip"], /^[0-9a-f]{12} · Unverified$/);
+  assert.equal(batchFacts["Latest attempt"], "No full check recorded");
   await screenshot("desktop-progress.png");
 
   await viewport(390, 844, true);

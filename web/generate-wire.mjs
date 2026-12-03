@@ -54,6 +54,22 @@ schema.$defs.RecentVerification = {
     duration_ms: { type: ["integer", "null"] },
   },
 };
+schema.$defs.ProgressBatchVerification = {
+  type: "object",
+  description: "Full post-batch verification for the selected repository.",
+  required: ["enabled", "current_commit", "check", "last_attempt", "last_successful_commit"],
+  additionalProperties: false,
+  properties: {
+    enabled: { type: "boolean", description: "Whether the daemon has a recipe configured." },
+    current_commit: { type: ["string", "null"], description: "Local landing tip, or null when unavailable." },
+    check: {
+      description: "The attempt for the exact current commit, if any.",
+      anyOf: [{ $ref: "#/$defs/BatchCheckView" }, { type: "null" }],
+    },
+    last_attempt: { anyOf: [{ $ref: "#/$defs/BatchCheckView" }, { type: "null" }] },
+    last_successful_commit: { type: ["string", "null"] },
+  },
+};
 schema.$defs.Overview.properties.progress = {
   title: "ProgressObservation",
   type: "object",
@@ -63,6 +79,7 @@ schema.$defs.Overview.properties.progress = {
     repo: { type: "string" },
     model: { type: ["string", "null"] },
     next_ready: { type: ["integer", "null"] },
+    batch_verification: { $ref: "#/$defs/ProgressBatchVerification" },
     recent_verifications: {
       description: "The selected repository's completed verdict runs, newest first.",
       type: "array",

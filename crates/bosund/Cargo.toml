@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-web = ["dep:http-body-util", "dep:hyper", "dep:hyper-util"]
+web = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "tokio/process"]
 synthetic-smoke = ["bosun-notify/test-endpoint"]
 
 [dependencies]

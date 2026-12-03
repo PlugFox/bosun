@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createRead, type ReadScope } from "./board-read";
 import { boardRpc, RpcFailure } from "./rpc";
-import type { CardPage, CardPageRow, Overview, RecentVerification, RepoOverview } from "./wire";
+import type { BatchCheckView, CardPage, CardPageRow, Overview, ProgressBatchVerification, RecentVerification, RepoOverview } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 const READY_LIMIT = 20;
@@ -9,6 +9,9 @@ const UNAVAILABLE = "Unavailable";
 export const RECENT_VERIFICATIONS = "Recent verifications";
 const verificationResult: Record<RecentVerification["result"], string> = {
   pass: "Passed", fail: "Failed", timeout: "Timed out", unready: "Not ready",
+};
+const batchState: Record<BatchCheckView["state"]["type"], string> = {
+  queued: "Queued", in_progress: "Running", passed: "Passed", failed: "Failed", interrupted: "Interrupted",
 };
 
 export function progressHash(repo?: string, card?: number) {
@@ -217,6 +220,7 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
                 )}</For></ul>
               </Show>
             </section>
+            <BatchVerification verification={overview()?.progress?.batch_verification} />
             <section class="progress-panel" aria-labelledby="progress-current">
               <h2 id="progress-current">Current work</h2>
               <Show when={current()} fallback={<p>{repository().state === "idle" ? "Idle" : UNAVAILABLE}</p>}>
@@ -283,6 +287,62 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
       </Show>
     </div>
   );
+}
+
+function BatchVerification(props: { verification?: ProgressBatchVerification }) {
+  const currentState = (status: ProgressBatchVerification) => {
+    // Mutant (`mutant_next_batch_dashboard_labels_old_pass_current`): a historical pass certifies the current tip.
+    if (TEST_MUTANT === "mutant_next_batch_dashboard_labels_old_pass_current" && status.last_successful_commit) return "Passed";
+    return status.check && status.check.commit === status.current_commit ? batchState[status.check.state.type] : "Unverified";
+  };
+  const duration = (attempt: BatchCheckView) => {
+    if (attempt.started_ms != null && attempt.ended_ms != null && attempt.ended_ms >= attempt.started_ms) {
+      return Math.floor((attempt.ended_ms - attempt.started_ms) / 1000);
+    }
+  };
+  return (
+    <section class="progress-panel progress-batch" aria-labelledby="progress-batch">
+      <h2 id="progress-batch">Full post-batch check</h2>
+      <Show when={props.verification} fallback={<p>{UNAVAILABLE}</p>}>{(status) => (
+        <dl class="progress-facts">
+          <dt>Recipe</dt><dd>{status().enabled ? "Enabled" : "Disabled"}</dd>
+          <dt>Current local tip</dt>
+          <dd><span role="status"><Show when={status().current_commit} fallback={UNAVAILABLE}>{(commit) => (
+            <><CommitId commit={commit()} /> · {currentState(status())}</>
+          )}</Show></span></dd>
+          <dt>Latest attempt</dt>
+          <dd><span role="status"><Show when={status().last_attempt} fallback="No full check recorded">{(attempt) => (
+            <><CommitId commit={attempt().commit} /> · {batchState[attempt().state.type]}</>
+          )}</Show></span></dd>
+          <Show when={status().last_attempt}>{(attempt) => (
+            <>
+              <dt>Queued at</dt><dd><ObservedTime date={dateOf(attempt().queued_ms)} /></dd>
+              <Show when={dateOf(attempt().started_ms)}>{(date) => (
+                <><dt>Started at</dt><dd><ObservedTime date={date()} /></dd></>
+              )}</Show>
+              <Show when={dateOf(attempt().ended_ms)}>{(date) => (
+                <><dt>Ended at</dt><dd><ObservedTime date={date()} /></dd></>
+              )}</Show>
+              <Show when={duration(attempt()) !== undefined}>
+                <dt>Duration</dt><dd><Elapsed seconds={duration(attempt())} /></dd>
+              </Show>
+              <Show when={attempt().diagnostic}>{(diagnostic) => (
+                <><dt>Check diagnostic</dt><dd>{diagnostic()}</dd></>
+              )}</Show>
+            </>
+          )}</Show>
+          <Show when={status().last_successful_commit && status().last_successful_commit !== status().current_commit
+            ? status().last_successful_commit : undefined}>{(commit) => (
+            <><dt>Last passed commit</dt><dd><CommitId commit={commit()} /></dd></>
+          )}</Show>
+        </dl>
+      )}</Show>
+    </section>
+  );
+}
+
+function CommitId(props: { commit: string }) {
+  return <code title={props.commit}>{props.commit.slice(0, 12)}</code>;
 }
 
 function itemNumber(repo: string, item?: string) {

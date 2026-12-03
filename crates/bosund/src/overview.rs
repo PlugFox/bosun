@@ -111,7 +111,7 @@ async fn batch_check(
     })
 }
 
-fn batch_check_view(row: bosun_store::BatchCheckRow) -> BatchCheckView {
+pub(crate) fn batch_check_view(row: bosun_store::BatchCheckRow) -> BatchCheckView {
     use bosun_store::BatchCheckState as Stored;
     BatchCheckView {
         commit: row.commit,

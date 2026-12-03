@@ -457,7 +457,21 @@ impl Reader {
         repo: &str,
         commit: &BatchCheckCommit,
     ) -> Result<BatchCheckHistory, Error> {
-        let sha = commit.as_str();
+        self.batch_check_history(repo, Some(commit)).await
+    }
+
+    /// The same history read when the current tip may be unavailable. Without a commit,
+    /// the exact check is absent and the repository's latest attempt and pass still apply.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn batch_check_history(
+        &self,
+        repo: &str,
+        commit: Option<&BatchCheckCommit>,
+    ) -> Result<BatchCheckHistory, Error> {
+        let sha = commit.map(BatchCheckCommit::as_str);
         let rows = sqlx::query!(
             r#"WITH selected (kind, id) AS (
                    SELECT 0, (SELECT id FROM batch_check_record

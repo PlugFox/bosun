@@ -64,6 +64,19 @@ interrupted. Skipped predecessors acquire no check result. A batch result applie
 tested commit, so a failure cannot identify which landing introduced the problem. Failures
 report a bounded diagnostic such as the exit code or timeout. The daemon discards recipe output.
 
+In the dashboard, select a repository in Progress and open **Full post-batch check**. The panel
+shows whether a recipe is configured, the local landing tip and its exact result, and the latest
+attempt with its timestamps and duration when recorded. The local tip comes from `landing.target`
+when configured and from the checkout's `HEAD` otherwise. If Git cannot resolve that ref locally,
+the daemon still shows the stored history. The last passed commit appears separately when it
+differs from the current tip. The dashboard displays abbreviated IDs with the full IDs on hover.
+
+The dashboard's `status.overview` read accepts `progress_repo` within the requested identity. Its
+`progress.batch_verification` contains `enabled`, `current_commit`, `check`, `last_attempt` and
+`last_successful_commit`. The two attempt fields use the same `BatchCheckView` as
+`status.batch_check`, with `null` for unavailable values. The duration shown in Progress is the
+difference between the recorded start and end times.
+
 ## Outbound notifications
 
 Include `repo_batch_result` in the explicit event list of an outbound channel, for example with

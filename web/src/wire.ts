@@ -41,6 +41,25 @@ export type PaceReference = {
  * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
  */
 export type Wide = string;
+/**
+ * Only a completed full check can publish a pass.
+ */
+export type BatchCheckState =
+  | {
+      type: "queued";
+    }
+  | {
+      type: "in_progress";
+    }
+  | {
+      type: "passed";
+    }
+  | {
+      type: "failed";
+    }
+  | {
+      type: "interrupted";
+    };
 export type CleanupKind = "worktree" | "verdict_checkout" | "quarantined_directory" | "git_admin" | "directory";
 export type CleanupReason =
   | "clean_merged"
@@ -1210,6 +1229,7 @@ export interface ProgressObservation {
   repo: string;
   model?: string | null;
   next_ready?: number | null;
+  batch_verification?: ProgressBatchVerification;
   /**
    * The selected repository's completed verdict runs, newest first.
    *
@@ -1222,6 +1242,39 @@ export interface ProgressObservation {
     | [RecentVerification, RecentVerification, RecentVerification]
     | [RecentVerification, RecentVerification, RecentVerification, RecentVerification]
     | [RecentVerification, RecentVerification, RecentVerification, RecentVerification, RecentVerification];
+}
+/**
+ * Full post-batch verification for the selected repository.
+ */
+export interface ProgressBatchVerification {
+  /**
+   * Whether the daemon has a recipe configured.
+   */
+  enabled: boolean;
+  /**
+   * Local landing tip, or null when unavailable.
+   */
+  current_commit: string | null;
+  /**
+   * The attempt for the exact current commit, if any.
+   */
+  check: BatchCheckView | null;
+  last_attempt: BatchCheckView | null;
+  last_successful_commit: string | null;
+}
+/**
+ * One full post-batch check attempt with its lifecycle and timestamps.
+ */
+export interface BatchCheckView {
+  commit: string;
+  /**
+   * Bounded diagnostic from the check's outcome.
+   */
+  diagnostic?: string | null;
+  ended_ms?: number | null;
+  queued_ms: number;
+  started_ms?: number | null;
+  state: BatchCheckState;
 }
 /**
  * One completed verdict run, with the stored result and measured duration when available.

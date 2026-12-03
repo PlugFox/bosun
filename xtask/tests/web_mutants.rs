@@ -16,6 +16,16 @@ fn ids_match_exactly() {
 
 #[test]
 #[ignore = "requires the pinned web toolchain"]
+fn batch_dashboard_keeps_the_pass_on_its_commit() {
+    check(
+        "keeps a full check pass on its exact commit and repository",
+        "mutant_next_batch_dashboard_labels_old_pass_current",
+        bosun_mutant::mutant!("mutant_next_batch_dashboard_labels_old_pass_current"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
 fn dependencies_open_outside_filters() {
     check(
         "opens a dependency outside the current filter",

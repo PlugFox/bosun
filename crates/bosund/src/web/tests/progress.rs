@@ -1,7 +1,10 @@
 //! A selected web overview reports scheduler, model and verification observations.
 
 use bosun_core::{Ctx, Event, Exit, Item, ItemId, RunResult, SpawnMode, step};
-use bosun_store::{NewItem, RunStart, VerdictEnd, VerdictStart, Write};
+use bosun_git::Git;
+use bosun_store::{
+    BatchCheckCommit, BatchCheckOutcome, NewItem, RunStart, VerdictEnd, VerdictStart, Write,
+};
 
 use super::*;
 
@@ -91,17 +94,23 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
 
     with_server(world, async |addr, token| {
         let headers = auth(addr, token);
+        let empty_batch = json!({"enabled": false, "current_commit": null, "check": null,
+            "last_attempt": null, "last_successful_commit": null});
         for (params, progress) in [
             (json!({"identity": "a"}), None),
             (json!({"identity": "a", "progress_repo": "beta"}), None),
             (json!({"identity": "b", "progress_repo": "alpha"}), None),
             (
                 json!({"identity": "a", "progress_repo": "alpha"}),
-                Some(json!({"repo": "alpha", "model": "observed-model", "next_ready": null, "recent_verifications": []})),
+                Some(
+                    json!({"repo": "alpha", "model": "observed-model", "next_ready": null,
+                    "recent_verifications": [], "batch_verification": empty_batch}),
+                ),
             ),
             (
                 json!({"identity": "a", "progress_repo": "gamma"}),
-                Some(json!({"repo": "gamma", "model": null, "next_ready": 19, "recent_verifications": []})),
+                Some(json!({"repo": "gamma", "model": null, "next_ready": 19,
+                    "recent_verifications": [], "batch_verification": empty_batch})),
             ),
         ] {
             let reply =
@@ -118,13 +127,136 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
         let reply = rpc_response(&post(addr, "/rpc", &headers, &paused).await);
         assert_eq!(
             reply["result"]["progress"],
-            json!({"repo": "gamma", "model": null, "next_ready": null, "recent_verifications": []})
+            json!({"repo": "gamma", "model": null, "next_ready": null,
+                "recent_verifications": [], "batch_verification": empty_batch})
         );
     })
     .await;
 }
 
 const VERIFICATION_TIME: i64 = 1_700_000_001_000;
+
+fn fixture_commit(git: &Git, subject: &str) -> String {
+    git.run(
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            subject,
+        ],
+        None,
+    )
+    .unwrap();
+    git.run(&["rev-parse", "HEAD"], None)
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn progress_batch_checks_use_the_local_target_and_scoped_history() {
+    let worktrees = tempfile::tempdir().unwrap();
+    let world = World::with_repos(
+        &format!(
+            "[repo.alpha.post_batch]\ncommand = 'private fixture command'\n\
+             [repo.alpha.worktree]\nroot = '{}'\n[repo.alpha.landing]\ntarget = 'checked'\n",
+            worktrees.path().display(),
+        ),
+        true,
+        &[("alpha", "a"), ("gamma", "a"), ("beta", "b")],
+    )
+    .await;
+    let git = Git::new(&world.config().repos["alpha"].path);
+    git.run(
+        &["init", "--quiet", "--template=", "--initial-branch=main"],
+        None,
+    )
+    .unwrap();
+    let old = fixture_commit(&git, "Old pass");
+    let failed = fixture_commit(&git, "Failed target");
+    let unchecked = fixture_commit(&git, "Unchecked checkout HEAD");
+    git.run(&["branch", "checked", &failed], None).unwrap();
+    let writer = world.state.identities["a"].store.writer();
+    for (sha, outcome, at) in [
+        (&old, BatchCheckOutcome::Passed, VERIFICATION_TIME),
+        (
+            &failed,
+            BatchCheckOutcome::Failed { exit_code: Some(3) },
+            VERIFICATION_TIME + 10_000,
+        ),
+    ] {
+        let commit = BatchCheckCommit::parse(sha).unwrap();
+        let attempt = writer
+            .queue_batch_check("alpha", &commit, at)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            writer
+                .start_batch_check(&attempt, at + 1_000)
+                .await
+                .unwrap()
+        );
+        assert!(
+            writer
+                .finish_batch_check(&attempt, at + 4_000, outcome, "private fixture output")
+                .await
+                .unwrap()
+        );
+    }
+
+    let mut disabled = world.config();
+    disabled.repos.get_mut("alpha").unwrap().post_batch = None;
+    world.reload(disabled).await;
+    let result = crate::web::read(
+        &world.state,
+        "status.overview",
+        json!({"identity": "a", "progress_repo": "alpha"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["progress"]["batch_verification"]["enabled"], false);
+    world.reload(world.config()).await;
+
+    with_server(world, async |addr, token| {
+        let headers = auth(addr, token);
+        let read = async |identity, repo| {
+            let request = call("status.overview", json!({"identity": identity, "progress_repo": repo}));
+            let reply = rpc_response(&post(addr, "/rpc", &headers, &request).await);
+            assert!(reply.get("result").is_some());
+            assert!(!reply.to_string().contains("private fixture"));
+            reply["result"]["progress"]["batch_verification"].clone()
+        };
+
+        let expected_failure = json!({"commit": failed, "state": {"type": "failed"},
+            "queued_ms": VERIFICATION_TIME + 10_000, "started_ms": VERIFICATION_TIME + 11_000,
+            "ended_ms": VERIFICATION_TIME + 14_000, "diagnostic": "Full check exited with code 3"});
+        let status = read("a", "alpha").await;
+        assert_eq!(status, json!({"enabled": true, "current_commit": failed,
+            "check": expected_failure, "last_attempt": expected_failure, "last_successful_commit": old}));
+
+        git.run(&["branch", "--force", "checked", &unchecked], None).unwrap();
+        let status = read("a", "alpha").await;
+        assert_eq!(status["current_commit"], unchecked);
+        assert_eq!(status["check"], Value::Null);
+        assert_eq!(status["last_attempt"], expected_failure);
+        assert_eq!(status["last_successful_commit"], old);
+
+        git.run(&["branch", "--delete", "checked"], None).unwrap();
+        let status = read("a", "alpha").await;
+        assert_eq!(status["current_commit"], Value::Null);
+        assert_eq!(status["check"], Value::Null);
+        assert_eq!(status["last_attempt"], expected_failure);
+        assert_eq!(read("b", "alpha").await, Value::Null);
+        assert_eq!(read("a", "gamma").await["last_attempt"], Value::Null);
+    })
+    .await;
+}
 
 async fn seed_verdicts(world: &World, identity: &str, name: &str, offset: i64) {
     let item = ItemId::new(format!("{name}#31"));

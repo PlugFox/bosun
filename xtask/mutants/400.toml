@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_next_batch_dashboard_labels_old_pass_current"
+breaks = "Progress shows a historical pass as the current tip's result"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "batch_dashboard_keeps_the_pass_on_its_commit"]

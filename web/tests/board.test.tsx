@@ -4,7 +4,7 @@ import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
 import type {
   BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, ChannelStatus, CleanupEntry, IdentityModelDefaultEditParams,
-  IdentityModelDefaultPreview, IdentityModelDefaultView, LintFinding, Overview, Pace, Reflect,
+  IdentityModelDefaultPreview, IdentityModelDefaultView, LintFinding, Overview, Pace, ProgressBatchVerification, Reflect,
   RepoOverview, RepoSettingsView, TelegramHealth, UsageReport,
 } from "../src/wire";
 
@@ -3976,6 +3976,81 @@ test("follows idle, running, verifying and Done using observed progress", async 
   find<HTMLAnchorElement>('nav a[data-view="board"]').click();
   expect(find<HTMLSelectElement>(".board-filters select").value).toBe("sample");
   expect(find<HTMLInputElement>(".board-filters input").value).toBe("Run");
+});
+
+test("keeps a full check pass on its exact commit and repository", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(USAGE_NOW);
+  resizeBoard(false);
+  rawPages = true;
+  progressPath("#progress/sample");
+  connect("alpha");
+  expect(find('.progress-view [role="status"]').textContent).toContain("Loading progress");
+
+  const old = "a".repeat(40);
+  const tip = "b".repeat(40);
+  const queued = { commit: tip, state: { type: "queued" }, queued_ms: USAGE_NOW - 5_000 } as const;
+  const running = { ...queued, state: { type: "in_progress" }, started_ms: USAGE_NOW - 3_000 } as const;
+  const failed = { ...running, state: { type: "failed" }, ended_ms: USAGE_NOW, diagnostic: "Full check exited with code 3" } as const;
+  const passed = { ...failed, commit: old, state: { type: "passed" }, diagnostic: undefined } as const;
+  const done = { ...row(28, "Earlier landing", "Done", 1, "sample"), completed_ms: USAGE_NOW };
+  const panel = '[aria-labelledby="progress-batch"]';
+  const fact = (name: string) => [...find(panel).querySelectorAll("dt")]
+    .find((term) => term.textContent === name)?.nextElementSibling;
+  const renderStatus = async (batch: ProgressBatchVerification, repo = "sample") => {
+    progressCall(repo).respond(progressStatus(progressRepo(repo), { batch_verification: batch }));
+    (await progressPages(repo, repo === "sample" ? [done] : [])).respond();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+
+  const pendingTip = { enabled: true, current_commit: tip, check: null, last_attempt: passed, last_successful_commit: old };
+  await renderStatus(pendingTip);
+  expect(fact("Recipe")?.textContent).toBe("Enabled");
+  expect(fact("Current local tip")?.textContent).toBe("bbbbbbbbbbbb · Unverified");
+  expect(fact("Current local tip")?.querySelector("code")?.title).toBe(tip);
+  expect(fact("Latest attempt")?.textContent).toBe("aaaaaaaaaaaa · Passed");
+  expect(fact("Last passed commit")?.querySelector("code")?.title).toBe(old);
+  expect(progressFact("Latest Done card").textContent).not.toContain("Passed");
+
+  for (const [check, state] of [
+    [queued, "Queued"], [running, "Running"], [failed, "Failed"],
+    [{ ...failed, state: { type: "interrupted" } as const, diagnostic: undefined }, "Interrupted"],
+  ] as const) {
+    button("Refresh progress").click();
+    await renderStatus({ ...pendingTip, check, last_attempt: check });
+    expect(fact("Current local tip")?.textContent).toBe(`bbbbbbbbbbbb · ${state}`);
+    expect(fact("Latest attempt")?.querySelector("code")?.title).toBe(tip);
+    expect(fact("Latest attempt")?.textContent).toBe(`bbbbbbbbbbbb · ${state}`);
+    expect(fact("Last passed commit")?.querySelector("code")?.title).toBe(old);
+    if (state === "Queued") expect(fact("Started at")).toBeUndefined();
+    if (state === "Running") {
+      expect(fact("Started at")?.querySelector("time")?.dateTime).toBe(new Date(running.started_ms).toISOString());
+      expect(fact("Ended at")).toBeUndefined();
+      expect(fact("Duration")).toBeUndefined();
+    }
+    if (state === "Failed") {
+      expect(fact("Ended at")?.querySelector("time")?.dateTime).toBe(new Date(failed.ended_ms).toISOString());
+      expect(fact("Duration")?.querySelector("time")?.dateTime).toBe("PT3S");
+      expect(fact("Check diagnostic")?.textContent).toBe(failed.diagnostic);
+    }
+  }
+
+  button("Refresh progress").click();
+  const superseded = progressCall("sample");
+  const picker = find<HTMLSelectElement>(".progress-toolbar select");
+  picker.focus();
+  changeSelect(picker, "standby");
+  expect(superseded.init.signal?.aborted).toBe(true);
+  expect(host.querySelector(panel)).toBeNull();
+  await renderStatus({ enabled: false, current_commit: "c".repeat(40), check: null,
+    last_attempt: null, last_successful_commit: null }, "standby");
+  superseded.respond(progressStatus(progressRepo("sample"), { batch_verification: pendingTip }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.activeElement).toBe(picker);
+  expect(fact("Recipe")?.textContent).toBe("Disabled");
+  expect(fact("Current local tip")?.textContent).toBe("cccccccccccc · Unverified");
+  expect(fact("Latest attempt")?.textContent).toBe("No full check recorded");
+  expect(fact("Last passed commit")).toBeUndefined();
 });
 
 test("shows stored verification results after Verify or when the browser misses it", async () => {

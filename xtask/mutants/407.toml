@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_linked_prompt_keeps_duplicate_body"
+breaks = "append an allowed linked issue body even when it repeats the local card body"
+package = "bosund"
+test = "executor::tests::own_board::linked_prompt_context_keeps_one_task_body_for_claude_and_codex"
+
+[[mutant]]
+name = "mutant_run_linked_prompt_drops_distinct_body"
+breaks = "omit an allowed linked issue body even when it differs from the local card body"
+package = "bosund"
+test = "executor::tests::own_board::linked_prompt_context_applies_a_distinct_issue_edit_at_the_next_claim"

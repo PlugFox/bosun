@@ -286,7 +286,7 @@ async fn linked_card(
     }
     // Mutant (`mutant_link_not_inline_reported`): report a link even with inlining disabled.
     if link.inline || bosun_mutant::mutant!("mutant_link_not_inline_reported") {
-        let mut comments = issue_comments(&link.issue, authors)?;
+        let mut comments = issue_comments(&link.issue, &card.body, authors)?;
         comments.append(&mut card.comments);
         card.comments = comments;
     }
@@ -302,6 +302,7 @@ struct CachedComment {
 
 fn issue_comments(
     issue: &CachedIssue,
+    card_body: &str,
     authors: &BTreeSet<String>,
 ) -> Result<Vec<Comment>, QueueError> {
     let mut comments = Vec::new();
@@ -311,13 +312,23 @@ fn issue_comments(
         .filter(|author| allowed(authors, Some(author), issue.editor.as_deref()))
     {
         let reference = &issue.reference;
+        let mut body = format!(
+            "Linked issue {}/{}#{}: {}",
+            reference.owner, reference.repo, reference.number, issue.title,
+        );
+        let repeated = body_for_comparison(card_body) == body_for_comparison(&issue.body);
+        // Mutant (`mutant_run_linked_prompt_keeps_duplicate_body`): append the repeated body.
+        // Mutant (`mutant_run_linked_prompt_drops_distinct_body`): omit the distinct body too.
+        if (!repeated || bosun_mutant::mutant!("mutant_run_linked_prompt_keeps_duplicate_body"))
+            && !bosun_mutant::mutant!("mutant_run_linked_prompt_drops_distinct_body")
+        {
+            body.push_str("\n\n");
+            body.push_str(&issue.body);
+        }
         comments.push(Comment {
             author: author.clone(),
             key: None,
-            body: format!(
-                "Linked issue {}/{}#{}: {}\n\n{}",
-                reference.owner, reference.repo, reference.number, issue.title, issue.body,
-            ),
+            body,
         });
     }
     // The cache preserves the order returned by GitHub, oldest first.
@@ -339,6 +350,14 @@ fn issue_comments(
         })
     }));
     Ok(comments)
+}
+
+/// Compare the full bodies before snapshot normalization drops surrounding whitespace.
+fn body_for_comparison(body: &str) -> String {
+    body.strip_suffix("\r\n")
+        .or_else(|| body.strip_suffix('\n'))
+        .unwrap_or(body)
+        .replace("\r\n", "\n")
 }
 
 pub(crate) fn queue_card(row: CardRow) -> Card {

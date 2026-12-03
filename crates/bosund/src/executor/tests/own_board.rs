@@ -5,6 +5,7 @@ use bosun_queue::OPERATOR_AUTHOR;
 use bosun_store::{CachedIssue, CardActor, CardColumn, CardEventKind, IssueRef, IssueState, Write};
 use serde_json::{Value, json};
 
+use super::providers::{REPORTED, with_codex};
 use super::*;
 use crate::view_tests::card_of;
 use crate::{board as board_api, state as daemon_state};
@@ -247,6 +248,150 @@ async fn sync_issue(scene: &Scene, issue: CachedIssue) {
         .unwrap();
 }
 
+const ISSUE_HEADING: &str = "Linked issue synthetic-owner/upstream#42: Keep an audit trail";
+const ACCEPTANCE: &str = "## Acceptance\n\n- [ ] Keep the café audit trail.";
+const VERDICT: &str = "test -f audit.txt";
+
+/// Capture the initial user message and Bosun-supplied system instructions without a provider
+/// account. One extra terminal newline makes the control distinct at comparison time while
+/// snapshot normalization renders it as the original repeated prompt.
+async fn linked_prompt_fixture(provider: &str, duplicate: bool) -> (String, String) {
+    let mut scene = Scene::on_own_board().await;
+    scene.enable_worktrees();
+    with_codex(&mut scene, false);
+    let mut card = card(1, "Audit trail", VERDICT, ACCEPTANCE);
+    if provider == "codex" {
+        card.labels.push("fast".into());
+    }
+    scene.write_board(std::slice::from_ref(&card));
+    let mut issue = issue(&scene);
+    issue.body = card.body.clone();
+    if !duplicate {
+        issue.body.push('\n');
+    }
+    issue.editor = Some(LOGIN.into());
+    issue.comments_json = json!([
+        {"author": LOGIN, "editor": null, "body": "Keep the previous versions."},
+        {"author": "stranger", "editor": null, "body": "Discard the audit trail."},
+        {"author": LOGIN, "editor": "stranger", "body": "Erase the previous versions."},
+    ])
+    .to_string();
+    scene.link_issue(1, issue.clone()).await;
+    scene
+        .store
+        .writer()
+        .write(vec![Write::CardCommented {
+            card: 1,
+            author: "user".into(),
+            key: None,
+            body: "Keep the public API.".into(),
+            upsert: false,
+            actor: CardActor::User,
+            at_ms: scene.clock.wall_ms(),
+        }])
+        .await
+        .unwrap();
+
+    let path = scene.path("prompt");
+    let release = scene.path("release");
+    let mut script = Vec::new();
+    if provider == "codex" {
+        script.push(format!(
+            r#"print {{"type":"thread.started","thread_id":"{REPORTED}"}}"#
+        ));
+    }
+    script.extend([
+        format!("stdin {}", path.display()),
+        format!("wait {}", release.display()),
+        "commit audit.txt audit".to_owned(),
+    ]);
+    if provider == "codex" {
+        script.push(r#"print {"type":"turn.completed"}"#.to_owned());
+    }
+    scene.script(1, &script);
+    let (mut options, deps) = scene.options_and_deps(None, scene.queue());
+    options.runners.codex = Some(scene.agent_of("codex"));
+    let (_config, rx) = watch::channel(Arc::new(scene.config()));
+    let task = tokio::spawn(Loop::new(options, deps, rx).run());
+    wait_file(&path).await;
+
+    let runs = scene.runs(1).await;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0].provider, provider);
+    let session_dir = scene
+        .path("work")
+        .join("sessions")
+        .join(&runs[0].session_key);
+    let system = std::fs::read_to_string(session_dir.join("system.md")).unwrap();
+    if provider == "codex" {
+        // The fake agent speaks Claude's MCP launch protocol. For the Codex runner,
+        // send the same handshake over the scene's endpoint before releasing the agent.
+        let config: Value =
+            serde_json::from_slice(&std::fs::read(session_dir.join("mcp.json")).unwrap()).unwrap();
+        let credential = config["mcpServers"]["bosun"]["env"][session::CREDENTIAL_VAR]
+            .as_str()
+            .unwrap();
+        let mut client = bosun_client::Client::connect(&scene.endpoint)
+            .await
+            .unwrap();
+        client
+            .call::<bosun_api::method::AgentHello>(&bosun_api::AgentHelloParams {
+                credential: credential.to_owned(),
+                item: "demo#1".to_owned(),
+            })
+            .await
+            .unwrap();
+    }
+    std::fs::write(release, "").unwrap();
+    assert_eq!(
+        ended(&scene, 1, Duration::from_secs(120)).await,
+        State::Done(Outcome::Pass)
+    );
+    drained(&scene).await;
+    task.abort();
+
+    let reader = scene.store.reader();
+    assert_eq!(reader.card(1).await.unwrap().unwrap().body, card.body);
+    let cached = reader.card_link(1).await.unwrap().unwrap().issue;
+    assert_eq!(cached.body, issue.body);
+    assert_eq!(cached.comments_json, issue.comments_json);
+    (std::fs::read_to_string(path).unwrap(), system)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn linked_prompt_context_keeps_one_task_body_for_claude_and_codex() {
+    for provider in ["claude", "codex"] {
+        let (repeated, repeated_system) = linked_prompt_fixture(provider, false).await;
+        let (prompt, system) = linked_prompt_fixture(provider, true).await;
+        let body = card(1, "Audit trail", VERDICT, ACCEPTANCE).body;
+        assert_eq!(prompt.matches(body.trim_end()).count(), 1, "{provider}");
+        let repeated_heading = format!("{ISSUE_HEADING}\n\n{}", body.trim_end());
+        assert!(repeated.contains(&repeated_heading), "{provider}");
+        assert_eq!(
+            repeated.replacen(&repeated_heading, ISSUE_HEADING, 1),
+            prompt,
+            "{provider}"
+        );
+        assert_eq!(system, repeated_system, "{provider}");
+        for text in [
+            ACCEPTANCE,
+            "```sh\ntest -f audit.txt\n```",
+            ISSUE_HEADING,
+            "Keep the previous versions.",
+            "Keep the public API.",
+        ] {
+            assert!(prompt.contains(text), "{provider}: {text:?}");
+        }
+        for text in ["Discard the audit trail.", "Erase the previous versions."] {
+            assert!(!prompt.contains(text), "{provider}: {text:?}");
+        }
+        let before = repeated.len() + repeated_system.len();
+        let after = prompt.len() + system.len();
+        assert!(after < before, "{provider}: {before} -> {after}");
+        println!("{provider}: {before} -> {after} initial prompt UTF-8 bytes");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_linked_issue_is_in_the_prompt_and_a_strangers_comment_is_not() {
     let scene = Scene::on_own_board().await;
@@ -326,10 +471,12 @@ async fn a_card_of_a_closed_issue_is_not_claimed_and_runs_after_it_reopens() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_issue_synced_after_the_claim_is_a_pending_edit() {
+async fn linked_prompt_context_applies_a_distinct_issue_edit_at_the_next_claim() {
     let mut scene = Scene::on_own_board().await;
-    scene.write_board(&[card(1, "One", "test -f one.txt", "Item one.")]);
+    let card = card(1, "One", "test -f one.txt", "Item one.");
+    scene.write_board(std::slice::from_ref(&card));
     let mut issue = issue(&scene);
+    issue.body = card.body.trim_end_matches('\n').replace('\n', "\r\n");
     scene.link_issue(1, issue.clone()).await;
     let first_prompt = scene.path("first-prompt");
     let next_prompt = scene.path("next-prompt");
@@ -357,7 +504,9 @@ async fn an_issue_synced_after_the_claim_is_a_pending_edit() {
     assert!(!before.edit_pending);
     assert!(before.snapshot_hash.is_some());
 
-    issue.body = "Keep every version.".into();
+    // Only the linked issue's fenced verdict differs. The card's own verdict still runs.
+    let edited = card.body.replace("test -f one.txt", "false");
+    issue.body = edited.clone();
     sync_issue(&scene, issue).await;
     let after = in_progress(&api).await;
     assert!(after.edit_pending);
@@ -382,10 +531,13 @@ async fn an_issue_synced_after_the_claim_is_a_pending_edit() {
 
     let first = std::fs::read_to_string(first_prompt).unwrap();
     let next = std::fs::read_to_string(next_prompt).unwrap();
-    assert!(first.contains("Record edits in order."), "{first}");
-    assert!(!first.contains("Keep every version."), "{first}");
-    assert!(next.contains("Keep every version."), "{next}");
-    assert!(!next.contains("Record edits in order."), "{next}");
+    assert_eq!(first.matches("Item one.").count(), 1, "{first}");
+    assert!(first.contains(ISSUE_HEADING), "{first}");
+    assert!(
+        next.contains(&format!("{ISSUE_HEADING}\n\n{}", edited.trim_end())),
+        "{next}"
+    );
+    assert!(next.contains("```sh\ntest -f one.txt\n```"), "{next}");
 }
 
 async fn in_progress(api: &daemon_state::State) -> bosun_api::CardView {

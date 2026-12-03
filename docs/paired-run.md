@@ -94,6 +94,24 @@ wait and eqv deltas use only `lookup` (−140 ms, −60 ms and −20 eqv). The p
 both cards (+0.5 percentage points). Noise estimates for the single-card deltas require a repeat
 comparison on `lookup`. These fixture numbers illustrate the calculation only.
 
+## Linked-issue prompt fixture
+
+Run `cargo test --locked -q -p bosund --bin bosund -- linked_prompt_context_ --nocapture`.
+The paired launch fixtures measure the UTF-8 bytes of the initial user message and the system
+instructions supplied by Bosun. They exclude provider-internal context and use simulated agents.
+The recorded fixture run saved 94 bytes on each launch path.
+
+| Launch path | Repeated body | One copy |
+| --- | ---: | ---: |
+| Claude | 2,135 bytes | 2,041 bytes |
+| Codex | 2,135 bytes | 2,041 bytes |
+
+The control adds one blank line at the end of the linked issue body. The full bodies compare
+as distinct, and snapshot normalization removes that blank line, reproducing the repeated
+prompt. With matching bodies, the fixture checks that the only prompt change is the removal
+of the second copy. The acceptance criteria, verdict instructions, linked issue reference and
+title, and allowed comments are present in both arms. Each arm passes the same verdict.
+
 ## Tool-output fixture
 
 Run `cargo xtask tool-output-fixture compare` to compare both presentations of the same

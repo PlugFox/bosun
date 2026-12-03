@@ -213,11 +213,11 @@ fn a_linked_issue_is_reported_before_the_journal() {
 }
 
 #[test]
-fn text_by_a_login_off_the_allowlist_is_not_reported() {
+fn linked_prompt_context_rejects_untrusted_issue_authors_and_editors() {
     let harness = StoreHarness::new();
     let card = card(1, Column::Ready, "true");
     let mut issue = issue();
-    issue.editor = Some("stranger".into());
+    issue.author = Some("stranger".into());
     issue.comments_json = json!([
         {"author": "stranger", "editor": null, "body": "Stranger's comment"},
         {"author": "Trusted", "editor": "stranger", "body": "Stranger's edit"},
@@ -225,13 +225,22 @@ fn text_by_a_login_off_the_allowlist_is_not_reported() {
     ])
     .to_string();
     harness.write(vec![create(&card, REPO, 10)]);
-    harness.write(Vec::from(link(card.id, issue, true)));
-    let polled = harness.board.poll(None).unwrap().cards.pop().unwrap();
-    assert_eq!(
-        polled.comments,
-        [comment("Collaborator", "Allowed comment")]
-    );
-    assert_eq!(harness.board.lint_target(card.id).unwrap(), polled);
+    harness.write(Vec::from(link(card.id, issue.clone(), true)));
+    for (author, editor) in [("stranger", None), ("Trusted", Some("stranger"))] {
+        issue.author = Some(author.into());
+        issue.editor = editor.map(str::to_owned);
+        harness.write(vec![Write::IssueCached {
+            issue: Box::new(issue.clone()),
+            require_link: true,
+        }]);
+        let polled = harness.board.poll(None).unwrap().cards.pop().unwrap();
+        assert_eq!(polled.body, card.body);
+        assert_eq!(
+            polled.comments,
+            [comment("Collaborator", "Allowed comment")]
+        );
+        assert_eq!(harness.board.lint_target(card.id).unwrap(), polled);
+    }
 }
 
 #[test]

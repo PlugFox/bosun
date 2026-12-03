@@ -59,6 +59,10 @@ The verdict runs in the daemon, through `sh` (the `sh` of the Git installation o
 after the session exits; exit status 0 means done. The agent never decides it. `bosun lint`
 checks a card before you move it to Ready.
 
+Fold settled discussion into the card's task and acceptance criteria. When the task starts
+with a failing check, put the relevant test name and diagnostic lines in the card and point
+to files with the full logs. The linked issue and its discussion remain available on the board.
+
 Only you move cards to Ready. Until then they can be edited, added and reordered freely, and
 they stay editable during a run; that is the main difference from a queue file frozen at start.
 

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT i.item_key, a.number, v.run, v.result AS \"result!\", v.ended_ms AS \"ended_ms!\",\n                      v.duration_ms\n               FROM repo r\n               JOIN item i ON i.repo_id = r.id\n               JOIN attempt a ON a.item_id = i.id\n               JOIN verdict_run v ON v.attempt_id = a.id\n               WHERE (r.name = ? OR (r.name IS NULL AND r.path = ?))\n                 AND v.result IS NOT NULL AND v.ended_ms IS NOT NULL\n               ORDER BY v.ended_ms DESC, v.id DESC LIMIT 5",
+  "describe": {
+    "columns": [
+      {
+        "name": "item_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "item",
+            "name": "item_key"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attempt",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "run",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "verdict_run",
+            "name": "run"
+          }
+        }
+      },
+      {
+        "name": "result!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "verdict_run",
+            "name": "result"
+          }
+        }
+      },
+      {
+        "name": "ended_ms!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "verdict_run",
+            "name": "ended_ms"
+          }
+        }
+      },
+      {
+        "name": "duration_ms",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "verdict_run",
+            "name": "duration_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8b6c306466c2a24d6fbc4fb9534013c6605aaa928420dd4509e27bb3410ee969"
+}

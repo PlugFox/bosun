@@ -1210,6 +1210,29 @@ export interface ProgressObservation {
   repo: string;
   model?: string | null;
   next_ready?: number | null;
+  /**
+   * The selected repository's completed verdict runs, newest first.
+   *
+   * @maxItems 5
+   */
+  recent_verifications?:
+    | []
+    | [RecentVerification]
+    | [RecentVerification, RecentVerification]
+    | [RecentVerification, RecentVerification, RecentVerification]
+    | [RecentVerification, RecentVerification, RecentVerification, RecentVerification]
+    | [RecentVerification, RecentVerification, RecentVerification, RecentVerification, RecentVerification];
+}
+/**
+ * One completed verdict run, with the stored result and measured duration when available.
+ */
+export interface RecentVerification {
+  item: string;
+  attempt: number;
+  run: number;
+  result: "pass" | "fail" | "timeout" | "unready";
+  ended_ms: number;
+  duration_ms: number | null;
 }
 /**
  * Params of `report.exact`: an identity, a half-open time range and an optional repository.

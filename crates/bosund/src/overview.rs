@@ -14,6 +14,7 @@ use bosun_store::StoredItem;
 use serde_json::Value;
 
 use crate::api::{call, failed};
+use crate::repo_set::Snapshot;
 use crate::slots::SlotState;
 use crate::state::{Served, State};
 
@@ -49,7 +50,8 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
     match name {
         method::StatusOverview::NAME => {
             call::<method::StatusOverview, _, _>(p, |p| async move {
-                overview(state, state.identity(&p.identity)?).await
+                let served = state.identity(&p.identity)?;
+                overview(state, served, &served.repos.snapshot()).await
             })
             .await
         }
@@ -127,10 +129,13 @@ fn batch_check_view(row: bosun_store::BatchCheckRow) -> BatchCheckView {
     }
 }
 
-pub(crate) async fn overview(state: &State, served: &Served) -> Result<Overview, ErrorObject> {
+pub(crate) async fn overview(
+    state: &State,
+    served: &Served,
+    snapshot: &Snapshot,
+) -> Result<Overview, ErrorObject> {
     let now = now_ms();
     // One snapshot for the whole overview, so the names and the rows agree.
-    let snapshot = served.repos.snapshot();
     let names: Vec<String> = snapshot.list.iter().map(|(name, _)| name.clone()).collect();
     let control = state.control.status(&served.name, &names, now);
     let items = served.store.reader().items(false).await.map_err(failed)?;

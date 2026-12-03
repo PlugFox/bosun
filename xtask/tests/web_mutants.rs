@@ -166,6 +166,16 @@ fn progress_ignores_superseded_snapshots() {
 
 #[test]
 #[ignore = "requires the pinned web toolchain"]
+fn progress_keeps_completed_verifications() {
+    check(
+        "shows stored verification results after Verify or when the browser misses it",
+        "mutant_next_progress_uses_live_verify_only",
+        bosun_mutant::mutant!("mutant_next_progress_uses_live_verify_only"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
 fn notification_reply_counts_are_independent_of_outbound_delivery() {
     check(
         "reports Telegram poll and reply health independently of outbound delivery",

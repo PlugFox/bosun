@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_next_progress_uses_live_verify_only"
+breaks = "Progress loses stored verification runs once no card is actively verifying"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "progress_keeps_completed_verifications"]

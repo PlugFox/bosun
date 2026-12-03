@@ -1,11 +1,15 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createRead, type ReadScope } from "./board-read";
 import { boardRpc, RpcFailure } from "./rpc";
-import type { CardPage, CardPageRow, Overview, RepoOverview } from "./wire";
+import type { CardPage, CardPageRow, Overview, RecentVerification, RepoOverview } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 const READY_LIMIT = 20;
 const UNAVAILABLE = "Unavailable";
+export const RECENT_VERIFICATIONS = "Recent verifications";
+const verificationResult: Record<RecentVerification["result"], string> = {
+  pass: "Passed", fail: "Failed", timeout: "Timed out", unready: "Not ready",
+};
 
 export function progressHash(repo?: string, card?: number) {
   const base = repo ? `#progress/${encodeURIComponent(repo)}` : "#progress";
@@ -102,6 +106,13 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
   const repo = () => read.data()?.repo;
   const board = () => read.data()?.board;
   const current = () => repo()?.current;
+  const recent = () => overview()?.progress?.recent_verifications;
+  const verifications = createMemo(() => {
+    // Mutant (`mutant_next_progress_uses_live_verify_only`): lose history when live Verify ends.
+    const runs = TEST_MUTANT === "mutant_next_progress_uses_live_verify_only" && current()?.state !== "verifying"
+      ? [] : recent();
+    return new Map(runs?.slice(0, 5).map((run) => [`${run.item}/${run.attempt}/${run.run}`, run]));
+  });
   const elapsedAtObservation = createMemo(() => {
     const now = overview()?.now_ms;
     const since = current()?.since_ms;
@@ -190,6 +201,22 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
         ? "This repository is unavailable in this identity." : "No repositories are served for this identity."}</p></Show>}>
         {(repository) => (
           <div class="progress-grid">
+            <section class="progress-panel progress-verifications" aria-labelledby="progress-verifications">
+              <h2 id="progress-verifications">{RECENT_VERIFICATIONS}</h2>
+              <Show when={verifications().size} fallback={<p>{recent() ? "No recent verifications." : UNAVAILABLE}</p>}>
+                <ul class="progress-list"><For each={[...verifications().keys()]}>{(key) => (
+                  <Show when={verifications().get(key)}>{(run) => (
+                    <li><ItemLink item={run().item} /> · <strong>{verificationResult[run().result]}</strong>
+                      {" · "}Attempt {run().attempt}, run {run().run}
+                      {" · Ended "}<ObservedTime date={dateOf(run().ended_ms)} />
+                      <Show when={run().duration_ms != null}>
+                        {" · "}<Elapsed seconds={Math.floor(run().duration_ms! / 1000)} />
+                      </Show>
+                    </li>
+                  )}</Show>
+                )}</For></ul>
+              </Show>
+            </section>
             <section class="progress-panel" aria-labelledby="progress-current">
               <h2 id="progress-current">Current work</h2>
               <Show when={current()} fallback={<p>{repository().state === "idle" ? "Idle" : UNAVAILABLE}</p>}>

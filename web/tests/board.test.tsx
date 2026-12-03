@@ -3914,7 +3914,7 @@ test("follows idle, running, verifying and Done using observed progress", async 
   progressCall("sample").respond(progressStatus(idle, { next_ready: 28 }));
   (await progressPages("sample", [blocked, eligible], 3)).respond();
   await vi.advanceTimersByTimeAsync(0);
-  expect(find(".progress-panel").textContent).toContain("Idle");
+  expect(find('[aria-labelledby="progress-current"]').textContent).toContain("Idle");
   expect(progressFact("Next eligible Ready card").textContent).toContain("#28 Run fixture · Waiting for a run slot");
   expect(progressFact("Attention").textContent).toBe("3");
   expect(find(".progress-slots").textContent).toContain("0 of 2 in use");
@@ -3976,6 +3976,98 @@ test("follows idle, running, verifying and Done using observed progress", async 
   find<HTMLAnchorElement>('nav a[data-view="board"]').click();
   expect(find<HTMLSelectElement>(".board-filters select").value).toBe("sample");
   expect(find<HTMLInputElement>(".board-filters input").value).toBe("Run");
+});
+
+test("shows stored verification results after Verify or when the browser misses it", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(USAGE_NOW);
+  rawPages = true;
+  progressPath("#progress/sample");
+  connect("alpha");
+  const verifying = row(28, "Run fixture", "Verify", 1, "sample");
+  const done = { ...verifying, column: "Done", completed_ms: Date.now() };
+  const verifyingRepo = progressRepo("sample", { state: "working", current: {
+    item: "sample#28", state: "verifying", attempt: 2, since_ms: Date.now() - 1_000,
+  } });
+  const failed = { item: "sample#28", attempt: 1, run: 2, result: "fail", ended_ms: Date.now() - 3_000, duration_ms: 3_000 } as const;
+  const passed = { ...failed, attempt: 2, run: 3, result: "pass", ended_ms: Date.now(), duration_ms: null } as const;
+  const retry = { ...failed, run: 1, ended_ms: Date.now() - 8_000 } as const;
+  const strip = () => find('[aria-labelledby="progress-verifications"]');
+
+  progressCall("sample").respond(progressStatus(verifyingRepo, { recent_verifications: [failed, retry] }));
+  (await progressPages("sample", [], 0, "alpha", verifying)).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(strip().textContent).toContain("Failed · Attempt 1, run 2");
+  const focused = strip().querySelector<HTMLAnchorElement>("li a")!;
+  focused.focus();
+
+  const finished = progressStatus(progressRepo("sample"), { recent_verifications: [passed, failed, retry] });
+  button("Refresh progress").click();
+  progressCall("sample").respond(finished);
+  (await progressPages("sample", [done])).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(strip().textContent).toContain("Passed · Attempt 2, run 3");
+  expect(strip().textContent).toContain("Failed · Attempt 1, run 2");
+  expect(document.activeElement).toBe(focused);
+
+  unmount();
+  resizeBoard(false);
+  unmount = render(() => <BoardApp />, host);
+  progressCall("sample").respond(finished);
+  (await progressPages("sample", [done])).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  const [latest, earlier, first] = [...strip().querySelectorAll("li")];
+  expect(latest.textContent).toContain("Passed · Attempt 2, run 3");
+  expect(latest.querySelectorAll("time")).toHaveLength(1);
+  expect(earlier.textContent).toContain("Failed · Attempt 1, run 2");
+  expect(earlier.querySelector("time")?.dateTime).toBe(new Date(failed.ended_ms).toISOString());
+  expect(earlier.querySelector('time[datetime="PT3S"]')?.textContent).toBe("3 s");
+  expect(first.textContent).toContain("Failed · Attempt 1, run 1");
+  const link = latest.querySelector("a")!;
+  expect(link.hash).toBe("#progress/sample/card-28");
+  link.focus();
+  link.click();
+  call(calls.length - 1, "card.show", { identity: "alpha", card: 28 }).respond(detail(done, "Synthetic run"));
+  await vi.advanceTimersByTimeAsync(0);
+  button("Close").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.activeElement).toBe(link);
+  expect(window.location.hash).toBe("#progress/sample");
+
+  changeSelect(find(".progress-toolbar select"), "standby");
+  expect(host.querySelector(".progress-verifications")).toBeNull();
+  progressCall("standby").respond(progressStatus(progressRepo("standby"), { recent_verifications: [] }));
+  (await progressPages("standby", [])).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(strip().textContent).toContain("No recent verifications.");
+  expect(strip().querySelector("a")).toBeNull();
+});
+
+test("links from a scoped empty Verify column to recent verifications in a narrow board", async () => {
+  vi.useFakeTimers();
+  resizeBoard(false);
+  connect("alpha");
+  const done = row(28, "Run fixture", "Done", 1, "sample");
+  call(0, "board", { identity: "alpha" }).respond([done]);
+  await vi.advanceTimersByTimeAsync(0);
+  changeSelect(find(".status-picker select"), "Verify");
+  expect(host.querySelector('[data-column="verify"] .column-empty a')).toBeNull();
+  changeSelect(find(".board-filters select"), "sample");
+  call(calls.length - 1, "board", { identity: "alpha", repo: "sample" }).respond([done]);
+  await vi.advanceTimersByTimeAsync(0);
+  const link = find<HTMLAnchorElement>('[data-column="verify"] .column-empty a');
+  expect(link.textContent).toBe("Recent verifications");
+  expect(link.hash).toBe("#progress/sample");
+  rawPages = true;
+  link.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(document.activeElement).toBe(find("h1"));
+  progressCall("sample").respond(progressStatus(progressRepo("sample"), { recent_verifications: [] }));
+  (await progressPages("sample", [done])).respond();
+  await vi.advanceTimersByTimeAsync(0);
+  find<HTMLAnchorElement>('nav a[data-view="board"]').click();
+  expect(find<HTMLSelectElement>(".board-filters select").value).toBe("sample");
+  expect(find<HTMLSelectElement>(".status-picker select").value).toBe("Verify");
 });
 
 test("ignores progress replies after a repository change, hide or disconnect", async () => {

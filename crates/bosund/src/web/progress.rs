@@ -23,16 +23,16 @@ pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, 
     };
     let p = api::params::<method::StatusOverview>(params)?;
     let served = state.identity(&p.identity)?;
-    let overview = crate::overview::overview(state, served).await?;
+    let repos = served.repos.snapshot();
+    let overview = crate::overview::overview(state, served, &repos).await?;
     let mut result = api::result(&overview)?;
-    if let Some(repo) = wanted
-        .as_deref()
-        .and_then(|name| overview.repos.iter().find(|repo| repo.repo == name))
+    if let Some(name) = wanted.as_deref()
+        && let Some(repo) = overview.repos.iter().find(|repo| repo.repo == name)
+        && let Some((_, config)) = repos.list.iter().find(|(repo, _)| repo == name)
     {
+        let reader = served.store.reader();
         let model = match &repo.current {
-            Some(current) if current.attempt > 0 => served
-                .store
-                .reader()
+            Some(current) if current.attempt > 0 => reader
                 .observed_run_model(&ItemId::new(&current.item), current.attempt)
                 .await
                 .map_err(api::failed)?
@@ -48,7 +48,26 @@ pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, 
         } else {
             None
         };
-        result["progress"] = json!({"repo": repo.repo, "model": model, "next_ready": next_ready});
+        let recent_verifications = reader
+            .recent_verdicts(name, &config.key)
+            .await
+            .map_err(api::failed)?
+            .into_iter()
+            .map(|verdict| {
+                json!({
+                    "item": verdict.item.to_string(),
+                    "attempt": verdict.attempt,
+                    "run": verdict.run,
+                    "result": crate::events::run_result_name(verdict.result),
+                    "ended_ms": verdict.ended_ms,
+                    "duration_ms": verdict.duration_ms,
+                })
+            })
+            .collect::<Vec<_>>();
+        result["progress"] = json!({
+            "repo": repo.repo, "model": model, "next_ready": next_ready,
+            "recent_verifications": recent_verifications,
+        });
     }
     Ok(result)
 }

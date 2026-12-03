@@ -152,6 +152,17 @@ pub struct VerdictRow {
     pub tail: Option<String>,
 }
 
+/// A completed verdict run without its command or output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentVerdict {
+    pub item: ItemId,
+    pub attempt: u32,
+    pub run: u32,
+    pub result: RunResult,
+    pub ended_ms: i64,
+    pub duration_ms: Option<u64>,
+}
+
 /// One call of the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentCallRow {
@@ -637,6 +648,49 @@ impl Reader {
             ))
         })
         .transpose()
+    }
+
+    /// The latest five completed verdicts of a repository, newest first. As in the loop,
+    /// match named repositories by name and older unnamed repositories by canonical path.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or a stored value that does not read back.
+    pub async fn recent_verdicts(
+        &self,
+        name: &str,
+        path: &str,
+    ) -> Result<Vec<RecentVerdict>, Error> {
+        let rows = sqlx::query!(
+            r#"SELECT i.item_key, a.number, v.run, v.result AS "result!", v.ended_ms AS "ended_ms!",
+                      v.duration_ms
+               FROM repo r
+               JOIN item i ON i.repo_id = r.id
+               JOIN attempt a ON a.item_id = i.id
+               JOIN verdict_run v ON v.attempt_id = a.id
+               WHERE (r.name = ? OR (r.name IS NULL AND r.path = ?))
+                 AND v.result IS NOT NULL AND v.ended_ms IS NOT NULL
+               ORDER BY v.ended_ms DESC, v.id DESC LIMIT 5"#,
+            name,
+            path,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(RecentVerdict {
+                    item: ItemId::new(row.item_key),
+                    attempt: number(row.number, "attempt number")?,
+                    run: number(row.run, "verdict run number")?,
+                    result: codec::parse_run_result(&row.result)?,
+                    ended_ms: row.ended_ms,
+                    duration_ms: row
+                        .duration_ms
+                        .map(|d| from_db(d, "verdict duration"))
+                        .transpose()?,
+                })
+            })
+            .collect()
     }
 
     /// The verdict runs of `item`, in order.

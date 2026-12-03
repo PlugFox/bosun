@@ -23,8 +23,8 @@ pub(crate) mod write;
 pub use codec::reason as reason_name;
 pub use read::{
     AgentCallRow, AttemptRow, AttemptTimingRow, DenialRow, LandingRow, LeaseWaitRow, OutboxOp,
-    OutboxRow, ProcessRow, RecordedChild, RunRow, StoredItem, TransitionRow, VerdictRow,
-    WorktreeRow,
+    OutboxRow, ProcessRow, RecentVerdict, RecordedChild, RunRow, StoredItem, TransitionRow,
+    VerdictRow, WorktreeRow,
 };
 pub use report::{CompletionRun, CompletionSample, ItemHistory, RunCommitRow};
 

@@ -4,7 +4,7 @@ import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { Notifications } from "./notifications";
-import { parseProgressHash, Progress, progressHash, type ObservedRepository } from "./progress";
+import { parseProgressHash, Progress, progressHash, RECENT_VERIFICATIONS, type ObservedRepository } from "./progress";
 import { cleanupHash, modelDefaultsHash, Repositories, type RequestLeave } from "./repositories";
 import {
   dashboardHash, filterHash, parseFilterHash, scopeName, type AnalyticsRange, type DeferRoute, type FilterRoute, type FilterView, type ViewFilters,
@@ -1009,6 +1009,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
                 const slug = column.name.toLowerCase().replaceAll(" ", "-");
                 const heading = `column-${slug}`;
                 const destination = () => drag.target();
+                const showRecent = () => column.name === "Verify" && repo() && !column.total() && !drag.active();
                 return (
                   <section class="column" aria-labelledby={heading} data-column={slug} data-drop-column={column.name}
                     classList={{
@@ -1023,10 +1024,12 @@ function Board(props: ConnectionActions & RoutedFilters & {
                       </h2>
                       <span class="column-count">{column.ids().length} of {column.total()}</span>
                     </div>
-                    <Show when={(!compact() || drag.active()) && !column.ids().length}>
+                    <Show when={(!compact() || drag.active() || showRecent()) && !column.ids().length}>
                       <p class="column-empty" classList={{
                         "drop-empty": destination()?.column === column.name && destination()?.type === "top",
-                      }}>No cards</p>
+                      }}>No cards<Show when={showRecent()}>
+                        {" · "}<a href={progressHash(repo())} onClick={props.followRoute}>{RECENT_VERIFICATIONS}</a>
+                      </Show></p>
                     </Show>
                     <ul class="column-cards" hidden={!column.ids().length}>
                       <For each={column.ids()}>{(card) => {

@@ -40,6 +40,20 @@ for (const [name, fields] of Object.entries(reflectFields)) {
 schema.$defs.Reflect.properties.repositories = { type: "array", items: { type: "string" } };
 schema.$defs.Reflect.required.push("repositories");
 // The web overview may include the observations for one selected repository.
+schema.$defs.RecentVerification = {
+  type: "object",
+  description: "One completed verdict run, with the stored result and measured duration when available.",
+  required: ["item", "attempt", "run", "result", "ended_ms", "duration_ms"],
+  additionalProperties: false,
+  properties: {
+    item: { type: "string" },
+    attempt: { type: "integer" },
+    run: { type: "integer" },
+    result: { enum: ["pass", "fail", "timeout", "unready"] },
+    ended_ms: { type: "integer" },
+    duration_ms: { type: ["integer", "null"] },
+  },
+};
 schema.$defs.Overview.properties.progress = {
   title: "ProgressObservation",
   type: "object",
@@ -49,6 +63,12 @@ schema.$defs.Overview.properties.progress = {
     repo: { type: "string" },
     model: { type: ["string", "null"] },
     next_ready: { type: ["integer", "null"] },
+    recent_verifications: {
+      description: "The selected repository's completed verdict runs, newest first.",
+      type: "array",
+      maxItems: 5,
+      items: { $ref: "#/$defs/RecentVerification" },
+    },
   },
 };
 const properties = Object.fromEntries(

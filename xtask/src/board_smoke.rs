@@ -24,6 +24,8 @@ fn smoke_fixtures_reject_the_stub_and_mismatched_cards() {
         command.args(["-FixtureMutant", "SkipMcpCard"]);
     } else if bosun_mutant::mutant!("mutant_follow_smoke_skips_bot_reply_assertion") {
         command.args(["-FixtureMutant", "SkipBotReply"]);
+    } else if bosun_mutant::mutant!("mutant_next_packaged_smoke_skips_exact_batch_assertion") {
+        command.args(["-FixtureMutant", "SkipExactBatchAssertion"]);
     }
     let output = command.output().expect("run the board smoke fixtures");
     assert!(

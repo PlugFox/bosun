@@ -4,13 +4,14 @@ param(
     [Parameter(ParameterSetName = 'Packaged')][string]$BosundPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$BosunPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$McpPath,
+    [Parameter(ParameterSetName = 'Packaged')][string]$FakeAgentPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$WebDist,
     [Parameter(ParameterSetName = 'Packaged')][string]$BrowserPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$EvidenceDirectory,
     [Parameter(ParameterSetName = 'Packaged')][ValidateRange(0, 180)][int]$ViewportSeconds = 0,
     [Parameter(Mandatory, ParameterSetName = 'Fixtures')][switch]$SelfTest,
     [Parameter(ParameterSetName = 'Fixtures', DontShow)]
-    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard', 'SkipBotReply')][string]$FixtureMutant
+    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard', 'SkipBotReply', 'SkipExactBatchAssertion')][string]$FixtureMutant
 )
 
 Set-StrictMode -Version 3.0
@@ -84,6 +85,18 @@ function Assert-TelegramReply($Reply, [long]$Chat, [string]$ExpectedText) {
         "Telegram reply did not match the expected bounded plain text for chat $Chat."
 }
 
+function Assert-ExactBatchResult($Batch, [string]$Commit, [string]$State) {
+    # Mutant (mutant_next_packaged_smoke_skips_exact_batch_assertion): accept a missing or mismatched exact result.
+    if ($FixtureMutant -ceq 'SkipExactBatchAssertion') { return }
+    Assert-Smoke ($null -ne $Batch -and $Batch.current_commit -ceq $Commit -and
+        $null -ne $Batch.check -and $Batch.check.commit -ceq $Commit -and $Batch.check.state.type -ceq $State) `
+        "Full check did not match exact commit $Commit in state $State."
+}
+
+function ConvertTo-SmokeShellPath([string]$Path) {
+    "'" + $Path.Replace('\', '/').Replace("'", "'\''") + "'"
+}
+
 function Assert-FixtureFails([scriptblock]$Check, [string]$Message) {
     try { & $Check } catch {
         if ($_.Exception.Message -like "*$Message*") { return }
@@ -130,6 +143,16 @@ function Test-Fixtures {
     Assert-FixtureFails { Assert-TelegramReply $bot 102 $expectedText } 'Telegram reply did not match'
     $bot.text = 'Unexpected private card title'
     Assert-FixtureFails { Assert-TelegramReply $bot 101 $expectedText } 'Telegram reply did not match'
+
+    $commit = ('a' * 39) + 'b'
+    $exact = @{ commit = $commit; state = @{ type = 'passed' } }
+    $batch = @{ current_commit = $commit; check = $exact }
+    Assert-ExactBatchResult $batch $commit 'passed'
+    # Keep the abbreviation identical so a prefix comparison cannot pass this fixture.
+    $exact.commit = ('a' * 39) + 'c'
+    Assert-FixtureFails { Assert-ExactBatchResult $batch $commit 'passed' } 'Full check did not match exact commit'
+    $batch.check = $null
+    Assert-FixtureFails { Assert-ExactBatchResult $batch $commit 'passed' } 'Full check did not match exact commit'
     Write-Host 'Board smoke fixtures passed.'
 }
 
@@ -160,13 +183,14 @@ function Start-SmokeProcess([string]$File, [string[]]$Arguments, $Fixture, [stri
         $value = [Environment]::GetEnvironmentVariable($name)
         if ($value) { $start.EnvironmentVariables[$name] = $value }
     }
-    $start.EnvironmentVariables['PATH'] = "$(Split-Path -Parent $Fixture.Git);$([Environment]::SystemDirectory)"
+    $start.EnvironmentVariables['PATH'] = "$($Fixture.Bin);$(Split-Path -Parent $Fixture.Git);$([Environment]::SystemDirectory)"
     foreach ($name in @('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')) {
         $start.EnvironmentVariables[$name] = $Fixture.Root
     }
     $start.EnvironmentVariables['GIT_CONFIG_NOSYSTEM'] = '1'
     $start.EnvironmentVariables['GIT_CONFIG_GLOBAL'] = 'NUL'
     $start.EnvironmentVariables['GIT_TERMINAL_PROMPT'] = '0'
+    $start.EnvironmentVariables['GIT_ALLOW_PROTOCOL'] = 'file'
     $start.EnvironmentVariables['BOSUN_ENDPOINT'] = $Fixture.Endpoint
     $start.EnvironmentVariables['BOSUN_OPERATOR_FILE'] = $Fixture.Operator
     [Diagnostics.Process]::Start($start)
@@ -601,13 +625,10 @@ function Test-PackagedBoard($Fixture, $Web) {
         $browserCard.column -ceq 'Backlog' -and $browserCard.title -ceq $title -and $browserCard.body -ceq $body) `
         'Browser show did not return the edited card in Backlog after the refused move.'
 
-    $draftBody = @'
-A distinct draft from MCP.
-
-```bosun
-verdict = 'true'
-```
-'@
+    $verifyGate = ConvertTo-SmokeShellPath $Fixture.VerifyGate
+    $shortCheck = ConvertTo-Json -Compress "test -f second.txt && while [ ! -f $verifyGate ]; do sleep 0.1; done"
+    $draftBody = @('A distinct draft from MCP.', '', '```bosun', "verdict = $shortCheck",
+        "verdict-timeout = '40s'", '```') -join "`n"
     $draft = @{ repo = 'demo'; title = 'MCP draft'; body = $draftBody }
     $readOnly = Open-Mcp $Fixture 'primary'
     try {
@@ -639,7 +660,9 @@ verdict = 'true'
         Assert-BoardViews $Fixture $Web $writable $readyDraft 329
     } finally { Stop-SmokeProcess $writable.Process }
 
-    $null = Read-BoardRpc $Web 'card.edit' @{ identity = 'primary'; card = $card; body = $draftBody }
+    $firstBody = @('The first synthetic landing.', '', '```bosun', "verdict = 'test -f first.txt'",
+        "verdict-timeout = '40s'", '```') -join "`n"
+    $null = Read-BoardRpc $Web 'card.edit' @{ identity = 'primary'; card = $card; body = $firstBody }
     Test-BoardPlacement $Web (Get-BrowserCard $Web $card) $readyDraft
     $old = Test-DoneHistory $Web
     Test-RepositorySettings $Fixture $Web
@@ -664,12 +687,119 @@ verdict = 'true'
     } finally { Stop-SmokeProcess $foreign.Process }
 }
 
-function Initialize-Fixture($Fixture) {
-    $repo = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root 'repo')).FullName
-    $Fixture.Repo = $repo
+function Wait-SmokeObservation([string]$Label, [scriptblock]$Observe) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $result = & $Observe
+        if ($result) { return $result }
+        Start-Sleep -Milliseconds 150
+    } while ($clock.Elapsed.TotalSeconds -lt 30)
+    throw "Timed out waiting for $Label."
+}
+
+function Get-VerificationProgress($Web, [string]$Repo, [string]$Identity = 'primary') {
+    Read-BoardRpc $Web 'status.overview' @{ identity = $Identity; progress_repo = $Repo }
+}
+
+function Test-VerificationActivity($Fixture, $Web) {
+    $null = Invoke-SmokeCommand $Fixture.Bosun @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint,
+        '--identity', 'primary', 'resume', '--repo', 'demo') $Fixture
+
+    $null = Wait-SmokeObservation 'the second short Verify after the first landing' {
+        (Get-BrowserCard $Web 328).column -ceq 'Done' -and (Get-BrowserCard $Web 329).column -ceq 'Verify'
+    }
+    $first = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $Fixture.Repo).Trim()
+    $beforeDrain = (Get-VerificationProgress $Web 'demo').progress
+    Assert-Smoke ($first -cne $Fixture.Base -and $beforeDrain.repo -ceq 'demo' -and
+        $beforeDrain.recent_verifications.Count -eq 1 -and
+        $beforeDrain.recent_verifications[0].item -ceq 'demo#328' -and
+        $beforeDrain.recent_verifications[0].result -ceq 'pass' -and
+        $null -eq $beforeDrain.batch_verification.last_attempt -and
+        -not (Test-Path -LiteralPath $Fixture.BatchRecord)) 'Progress did not show the first short pass and no full check before drain.'
+    [IO.File]::WriteAllText($Fixture.VerifyGate, '')
+
+    $running = Wait-SmokeObservation 'the full check to start after both short verifications' {
+        if ((Get-BrowserCard $Web 329).column -ceq 'Done' -and (Test-Path -LiteralPath $Fixture.BatchRecord)) {
+            $batch = (Get-VerificationProgress $Web 'demo').progress.batch_verification
+            if ($null -ne $batch.check -and $batch.check.state.type -ceq 'in_progress') { $batch }
+        }
+    }
+    $tip = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $Fixture.Repo).Trim()
+    $parents = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD^', 'HEAD^^') $Fixture $Fixture.Repo).Trim() -split '\r?\n'
+    Assert-Smoke ($tip -cmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' -and $tip -cne $first -and
+        ($parents -join ',') -ceq "$first,$($Fixture.Base)") 'The fixture did not land exactly two commits.'
+    Assert-ExactBatchResult $running $tip 'in_progress'
+    [IO.File]::WriteAllText($Fixture.BatchGate, '')
+
+    $progress = Wait-SmokeObservation 'the full check to finish' {
+        $observed = (Get-VerificationProgress $Web 'demo').progress
+        $attempt = $observed.batch_verification.last_attempt
+        if ($null -ne $attempt -and $attempt.state.type -cin @('passed', 'failed', 'interrupted')) { $observed }
+    }
+    $batch = $progress.batch_verification
+    Assert-ExactBatchResult $batch $tip 'passed'
+    $recorded = [IO.File]::ReadAllLines($Fixture.BatchRecord)
+    Assert-Smoke ($recorded.Count -eq 1 -and $recorded[0] -ceq $tip) `
+        'The full recipe did not run exactly once at the latest landed commit.'
+    Assert-Smoke ($progress.repo -ceq 'demo' -and $batch.enabled -eq $true -and
+        $batch.last_attempt.commit -ceq $tip -and $batch.last_attempt.state.type -ceq 'passed' -and
+        $batch.last_successful_commit -ceq $tip -and $batch.check.queued_ms -gt 0 -and
+        $batch.check.started_ms -ge $batch.check.queued_ms -and $batch.check.ended_ms -ge $batch.check.started_ms) `
+        'Progress did not show the latest full pass with recorded timing.'
+    $recent = $progress.recent_verifications
+    $recentKeys = ($recent | ForEach-Object { "$($_.item)/$($_.attempt)/$($_.run)/$($_.result)" }) -join ', '
+    Assert-Smoke ($recentKeys -ceq 'demo#329/1/1/pass, demo#328/1/1/pass') `
+        "Progress did not retain the two completed short verifications in order. Observed: $recentKeys."
+    foreach ($run in $recent) {
+        Assert-Smoke ($run.ended_ms -gt 0 -and $null -ne $run.duration_ms -and $run.duration_ms -ge 0) `
+            "Recent verification for $($run.item) did not report a completed first pass with timing."
+    }
+
+    $sibling = (Get-VerificationProgress $Web 'sibling').progress
+    $otherIdentity = Get-VerificationProgress $Web 'demo' 'foreign'
+    Assert-Smoke ($sibling.repo -ceq 'sibling' -and $sibling.recent_verifications.Count -eq 0 -and
+        $sibling.batch_verification.current_commit -ceq $Fixture.SiblingTip -and
+        $sibling.batch_verification.enabled -eq $false -and $null -eq $sibling.batch_verification.check -and
+        $null -eq $sibling.batch_verification.last_attempt -and $null -eq $sibling.batch_verification.last_successful_commit -and
+        $null -eq $otherIdentity.PSObject.Properties['progress']) 'Progress leaked verification across repository or identity scope.'
+    $scopedMcp = Open-Mcp $Fixture 'primary'
+    try {
+        $page = Get-McpBoardResult $scopedMcp 'board_page_cards' @{ repo = 'sibling'; column = 'Done' }
+        Assert-Smoke ($page.total -eq 0 -and $page.rows.Count -eq 0) 'MCP returned Done cards from outside the selected sibling.'
+    } finally { Stop-SmokeProcess $scopedMcp.Process }
+
+    Write-Host "Packaged Progress observed two short passes, one running then passed full check at $tip, and empty sibling and foreign scopes."
+    @{ tip = $tip; siblingTip = $Fixture.SiblingTip; recent = $recent; attempt = $batch.last_attempt }
+}
+
+function New-FixtureRepo($Fixture, [string]$Name) {
+    $repo = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root $Name)).FullName
     $null = Invoke-SmokeCommand $Fixture.Git @('init', '--quiet', '--template=', '--initial-branch=main') $Fixture $repo
-    $null = Invoke-SmokeCommand $Fixture.Git @('-c', 'user.name=Board Fixture', '-c', 'user.email=fixture@example.invalid',
-        'commit', '--quiet', '--allow-empty', '-m', 'Board smoke fixture') $Fixture $repo
+    $null = Invoke-SmokeCommand $Fixture.Git @('config', 'user.name', 'Board Fixture') $Fixture $repo
+    $null = Invoke-SmokeCommand $Fixture.Git @('config', 'user.email', 'fixture@example.invalid') $Fixture $repo
+    $null = Invoke-SmokeCommand $Fixture.Git @('commit', '--quiet', '--allow-empty', '-m', "Board smoke $Name") $Fixture $repo
+    $repo
+}
+
+function Initialize-Fixture($Fixture) {
+    $null = New-Item -ItemType Directory -Path $Fixture.Bin
+    $repo = New-FixtureRepo $Fixture 'demo'
+    $Fixture.Repo = $repo
+    $Fixture.Sibling = New-FixtureRepo $Fixture 'sibling'
+    $null = Invoke-SmokeCommand $Fixture.Git @('remote', 'add', 'origin',
+        'https://board-smoke.invalid/board-fixture/demo.git') $Fixture $repo
+    $null = Invoke-SmokeCommand $Fixture.Git @('config', 'protocol.https.allow', 'never') $Fixture $repo
+
+    $gitConfig = Join-Path $Fixture.Root 'git-fixture'
+    [IO.File]::WriteAllLines($gitConfig, [string[]]@('[user]', 'name = Board Fixture', 'email = fixture@example.invalid',
+        '[protocol "https"]', 'allow = never'))
+    $gh = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root 'gh-fixture')).FullName
+    $scripts = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root 'agent-scripts')).FullName
+    $replay = Join-Path (Split-Path -Parent $PSScriptRoot) 'fixtures/claude-stream/normal-end.jsonl'
+    [IO.File]::WriteAllLines((Join-Path $scripts 'demo_328.script'), [string[]]@('commit first.txt first', "replay $replay"))
+    [IO.File]::WriteAllLines((Join-Path $scripts 'demo_329.script'), [string[]]@('commit second.txt second', "replay $replay"))
+    [IO.File]::WriteAllLines((Join-Path $Fixture.Bin 'claude.cmd'),
+        [string[]]@('@echo off', ('"{0}" --fake-script-dir "{1}" %*' -f $Fixture.FakeAgent, $scripts), 'exit /b %ERRORLEVEL%'))
 
     $configLines = @('[daemon]', 'web_port = 0', "web_token = '$($Fixture.WebToken)'", 'auto_pause = false')
     foreach ($identity in @('primary', 'foreign')) {
@@ -678,7 +808,12 @@ function Initialize-Fixture($Fixture) {
         $configLines += "[identity.$identity]"
         $configLines += 'claude_config_dir = ' + (ConvertTo-Json -InputObject $claude -Compress)
         $configLines += 'database = ' + (ConvertTo-Json -InputObject $database -Compress)
-        if ($identity -eq 'primary') { $configLines += "default_preset = 'fast'" }
+        if ($identity -eq 'primary') {
+            $configLines += @("default_preset = 'fast'", "github_host = 'board-smoke.invalid'",
+                "github_login = 'board-fixture'", "remote_allowlist = ['board-fixture']")
+            $configLines += 'git_config = ' + (ConvertTo-Json -InputObject $gitConfig -Compress)
+            $configLines += 'gh_config_dir = ' + (ConvertTo-Json -InputObject $gh -Compress)
+        }
     }
     $configLines += @('[identity.primary.preset.fast]', "provider = 'claude'", "model = 'sonnet'")
     $configLines += @('[identity.primary.preset.deep]', "provider = 'claude'", "model = 'opus'")
@@ -688,9 +823,18 @@ function Initialize-Fixture($Fixture) {
     $worktrees = (New-Item -ItemType Directory -Path (Join-Path $Fixture.Root 'worktrees')).FullName
     $worktreeRoot = ConvertTo-Json -InputObject $worktrees -Compress
     $configLines += "worktree = { root = $worktreeRoot }"
+    $record = ConvertTo-SmokeShellPath $Fixture.BatchRecord
+    $gate = ConvertTo-SmokeShellPath $Fixture.BatchGate
+    $recipe = ConvertTo-Json -Compress ("git rev-parse HEAD >> $record && test -f first.txt && test -f second.txt" +
+        " && while [ ! -f $gate ]; do sleep 0.1; done")
+    $configLines += "post_batch = { command = $recipe, timeout = '40s' }"
+    $configLines += '[repo.sibling]'
+    $configLines += 'path = ' + (ConvertTo-Json -InputObject $Fixture.Sibling -Compress)
+    $configLines += @("identity = 'primary'", "queue = { kind = 'board' }")
     [IO.File]::WriteAllLines($Fixture.Config, $configLines)
     $null = Invoke-SmokeCommand $Fixture.Git @('clone', '--quiet', '--bare', '--no-hardlinks', '--', $repo, (Join-Path $worktrees '.clone')) $Fixture
     $Fixture.Base = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $repo).Trim()
+    $Fixture.SiblingTip = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $Fixture.Sibling).Trim()
 }
 
 function Protect-SmokeDirectory([string]$Root) {
@@ -710,7 +854,8 @@ function Resolve-SmokeBinary([string]$Path) {
 
 function Invoke-PackagedSmoke {
     Assert-Smoke ($env:OS -eq 'Windows_NT') 'The packaged smoke uses a Windows named pipe.'
-    Assert-Smoke ($BosundPath -and $BosunPath -and $McpPath) 'Pass -BosundPath, -BosunPath and -McpPath for the packaged smoke.'
+    Assert-Smoke ($BosundPath -and $BosunPath -and $McpPath -and $FakeAgentPath) `
+        'Pass -BosundPath, -BosunPath, -McpPath and -FakeAgentPath for the packaged smoke.'
     Assert-Smoke ($BrowserPath -and $EvidenceDirectory -or -not ($BrowserPath -or $EvidenceDirectory)) `
         'Pass -BrowserPath and -EvidenceDirectory together for an automated viewport check.'
     $id = [guid]::NewGuid().ToString('N')
@@ -721,6 +866,9 @@ function Invoke-PackagedSmoke {
         Operator = (Join-Path $root 'operator.token'); Bosund = (Resolve-SmokeBinary $BosundPath)
         WebToken = [guid]::NewGuid().ToString('N')
         Bosun = (Resolve-SmokeBinary $BosunPath); Mcp = (Resolve-SmokeBinary $McpPath)
+        FakeAgent = (Resolve-SmokeBinary $FakeAgentPath); Bin = (Join-Path $root 'bin')
+        VerifyGate = (Join-Path $root 'finish-short-verify'); BatchGate = (Join-Path $root 'finish-full-check')
+        BatchRecord = (Join-Path $root 'checked-commits')
         Node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
         Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
         Now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -783,6 +931,14 @@ function Invoke-PackagedSmoke {
             try { Assert-BoardViews $fixture $web $readOnly $created 331 } finally { Stop-SmokeProcess $readOnly.Process }
         } elseif ($ViewportSeconds -eq 0) {
             Write-Host 'Real browser coverage omitted. Pass -BrowserPath and -EvidenceDirectory to run isolated Chromium.'
+        }
+        $verification = Test-VerificationActivity $fixture $web
+        if ($BrowserPath) {
+            $expected = Join-Path $root 'verification.json'
+            [IO.File]::WriteAllText($expected, (ConvertTo-Json -InputObject $verification -Depth 8 -Compress))
+            $browserOutput = Invoke-SmokeCommand $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-browser.mjs'),
+                $browser, $origin, "$($fixture.Operator).web-token", $evidence, $expected) $fixture -Timeout 60000 -Browser
+            Write-Host $browserOutput.Trim()
         }
         if ($ViewportSeconds -gt 0) {
             Write-Host "Viewport check available for $ViewportSeconds seconds at $origin/ (identity primary)."

@@ -1,9 +1,12 @@
-//! Process-local notification fixture, selected only by the packaged smoke executable's flag.
+//! Process-local fixtures, selected only by the packaged smoke executable's flag.
 
 use std::num::NonZeroU16;
 use std::sync::{Arc, OnceLock};
 
+use bosun_identity::{Bundle, ProbeError, TokenLogin};
 use bosun_notify::secret::{MemorySecrets, Secrets};
+
+use crate::executor::{GhLogins, Logins};
 
 static PORT: OnceLock<NonZeroU16> = OnceLock::new();
 
@@ -13,6 +16,36 @@ pub(crate) fn enable(port: NonZeroU16) {
 
 pub(crate) fn port() -> Option<u16> {
     PORT.get().map(|port| port.get())
+}
+
+/// Keep the real remote and Git author checks, with an offline login probe for the fixture.
+pub(crate) fn logins() -> Arc<dyn Logins> {
+    if port().is_some() {
+        Arc::new(FixtureLogin)
+    } else {
+        Arc::new(GhLogins)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FixtureLogin;
+
+impl Logins for FixtureLogin {
+    fn probe(&self, _: &Bundle) -> Box<dyn TokenLogin> {
+        Box::new(*self)
+    }
+}
+
+impl TokenLogin for FixtureLogin {
+    fn login(&self, host: &str) -> Result<String, ProbeError> {
+        if host == "board-smoke.invalid" {
+            Ok("board-fixture".to_owned())
+        } else {
+            Err(ProbeError(
+                "expected the synthetic board smoke host".to_owned(),
+            ))
+        }
+    }
 }
 
 pub(crate) fn secrets(port: u16) -> Arc<dyn Secrets> {

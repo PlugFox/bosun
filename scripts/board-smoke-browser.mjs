@@ -5,9 +5,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [chrome, origin, tokenFile, evidence] = process.argv.slice(2);
+const [chrome, origin, tokenFile, evidence, verificationFile] = process.argv.slice(2);
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-const profile = join(dirname(tokenFile), "browser");
+const profile = join(dirname(tokenFile), verificationFile ? "verification-browser" : "browser");
 const nestedSandbox = process.env.BOSUN_BOARD_SMOKE_CHROMIUM_NO_SANDBOX === "1" ? ["--no-sandbox"] : [];
 const chromeProcess = spawn(chrome, [
   ...nestedSandbox, "--headless", "--disable-gpu", "--in-process-gpu", "--disable-background-networking",
@@ -108,8 +108,8 @@ async function key(key, code, windowsVirtualKeyCode) {
   }
 }
 
-async function desktop(token) {
-  await navigate("#board?repo=demo");
+async function connect(token, route) {
+  await navigate(route);
   await waitFor("the connection form", () => visible(".connection"));
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await evaluate((token) => {
@@ -117,6 +117,10 @@ async function desktop(token) {
     document.querySelector(".connection input[type=password]").value = token;
     document.querySelector(".connection").requestSubmit();
   }, token);
+}
+
+async function desktop(token) {
+  await connect(token, "#board?repo=demo");
   await waitFor("the desktop board", async () => (await text('[data-column="done"] .column-count')) === "50 of 276");
   assert.equal(await evaluate(() => document.querySelector(".board-filters select").value), "demo");
   assert.equal(await evaluate(() => location.hash), "#board?repo=demo");
@@ -249,7 +253,8 @@ async function repositories() {
   await button("form.model-defaults button", "Preview model default");
   await waitFor("the proposed shared model default", async () => (await text(".model-defaults .repo-preview strong")) === "Shared preset (deep)");
   assert.equal(await text(active), "Shared preset (fast)");
-  assert.equal(await text(".model-defaults .repo-preview .repo-candidates"), "demo");
+  assert.deepEqual(await evaluate(() => Array.from(document.querySelectorAll(".model-defaults .repo-preview .repo-candidates li"),
+    (row) => row.textContent)), ["demo", "sibling"]);
   await screenshot("desktop-model-defaults.png");
   await select(preset, "fast");
 
@@ -284,7 +289,7 @@ async function progressAndNotifications() {
   const batch = '[aria-labelledby="progress-batch"]';
   const batchFacts = await evaluate((css) => Object.fromEntries(Array.from(document.querySelectorAll(`${css} dt`),
     (term) => [term.textContent, term.nextElementSibling.textContent.trim()])), batch);
-  assert.equal(batchFacts.Recipe, "Disabled");
+  assert.equal(batchFacts.Recipe, "Enabled");
   assert.match(batchFacts["Current local tip"], /^[0-9a-f]{12} · Unverified$/);
   assert.equal(batchFacts["Latest attempt"], "No full check recorded");
   await screenshot("desktop-progress.png");
@@ -310,6 +315,79 @@ async function progressAndNotifications() {
     bitmap.close();
     return dimensions;
   }, image.toString("base64")), [720, 300]);
+}
+
+const recentSection = '[aria-labelledby="progress-verifications"]';
+const batchSection = '[aria-labelledby="progress-batch"]';
+const progressPicker = ".progress-toolbar select";
+
+const batchFacts = () => evaluate((css) => Object.fromEntries(Array.from(document.querySelectorAll(css + " dt"), (term) => {
+  const value = term.nextElementSibling;
+  return [term.textContent, { text: value.textContent.trim(), commit: value.querySelector("code")?.title,
+    time: value.querySelector("time")?.dateTime }];
+})), batchSection);
+
+function assertCommit(facts, name, commit, result) {
+  assert.deepEqual(facts[name], { text: commit.slice(0, 12) + " · " + result, commit }, name);
+}
+
+async function assertCompletedVerification(expected) {
+  const facts = await batchFacts();
+  assert.equal(facts.Recipe.text, "Enabled");
+  assertCommit(facts, "Current local tip", expected.tip, "Passed");
+  assertCommit(facts, "Latest attempt", expected.tip, "Passed");
+  assert.equal(facts["Queued at"].time, new Date(expected.attempt.queued_ms).toISOString());
+  assert.equal(facts["Started at"].time, new Date(expected.attempt.started_ms).toISOString());
+  assert.equal(facts["Ended at"].time, new Date(expected.attempt.ended_ms).toISOString());
+  assert.equal(facts.Duration.time, "PT" + Math.floor((expected.attempt.ended_ms - expected.attempt.started_ms) / 1000) + "S");
+  assert.equal(facts["Last passed commit"], undefined);
+
+  const rows = await evaluate((css) => Array.from(document.querySelectorAll(css + " li"), (row) => ({
+    card: row.querySelector("a").hash,
+    result: row.querySelector("strong").textContent,
+    ended: row.querySelector("time").dateTime,
+    duration: row.querySelector("time:last-child").dateTime,
+    run: row.textContent.match(/Attempt \d+, run \d+/)?.[0],
+  })), recentSection);
+  assert.deepEqual(rows, expected.recent.map((run) => ({
+    card: "#progress/demo/card-" + run.item.split("#")[1],
+    result: "Passed",
+    ended: new Date(run.ended_ms).toISOString(),
+    duration: "PT" + Math.floor(run.duration_ms / 1000) + "S",
+    run: "Attempt " + run.attempt + ", run " + run.run,
+  })));
+}
+
+async function verification(token, expected) {
+  await connect(token, "#progress/demo");
+  await waitFor("the post-drain Progress panels", () => visible(recentSection + " li"));
+  await assertCompletedVerification(expected);
+  await screenshot("desktop-verification.png");
+
+  await viewport(390, 844, true);
+  await navigate("#board?repo=demo&column=Verify");
+  const recentLink = '[data-column="verify"] a[href="#progress/demo"]';
+  await waitFor("Recent verifications in the empty Verify column", () => visible(recentLink));
+  await click(recentLink);
+  await waitFor("recent verifications at narrow width", () => visible(recentSection + " li"));
+  assert.equal(await evaluate(() => innerWidth), 390);
+  await assertCompletedVerification(expected);
+  await screenshot("narrow-recent-verifications.png");
+  await evaluate((css) => document.querySelector(css).scrollIntoView({ block: "center", behavior: "instant" }), batchSection);
+  await screenshot("narrow-full-check.png");
+
+  await select(progressPicker, "sibling");
+  await waitFor("the sibling Progress scope", async () => (await batchFacts()).Recipe?.text === "Disabled");
+  const sibling = await batchFacts();
+  assertCommit(sibling, "Current local tip", expected.siblingTip, "Unverified");
+  assert.equal(sibling["Latest attempt"].text, "No full check recorded");
+  assert.equal(sibling["Last passed commit"], undefined);
+  assert.equal(await text(recentSection + " p"), "No recent verifications.");
+  await evaluate((css) => document.querySelector(css).scrollIntoView({ block: "center", behavior: "instant" }), batchSection);
+  await screenshot("narrow-sibling-verification.png");
+  await select(progressPicker, "demo");
+  await waitFor("the restored demo Progress scope", () => visible(recentSection + " li"));
+  await assertCompletedVerification(expected);
 }
 
 async function report(token) {
@@ -364,12 +442,18 @@ try {
     answer?.(reply);
   });
   const token = (await readFile(tokenFile, "utf8")).trim();
-  await desktop(token);
-  await narrow();
-  await repositories();
-  await report(token);
-  await progressAndNotifications();
-  console.log("Chromium 1440×900 and 390×844: bookmarked Board and History, Ready cancellation, touch reorder, retained modal draft, create and edit, settings save, shared Model defaults, Cleanup plan and cancellation, report, Progress, Notifications and decoded Telegram WebP.");
+  if (verificationFile) {
+    const expected = JSON.parse(await readFile(verificationFile, "utf8"));
+    await verification(token, expected);
+    console.log("Chromium 1440×900 and 390×844: two recent short passes, full exact SHA " + expected.tip + " passed, and sibling scope unverified.");
+  } else {
+    await desktop(token);
+    await narrow();
+    await repositories();
+    await report(token);
+    await progressAndNotifications();
+    console.log("Chromium 1440×900 and 390×844: bookmarked Board and History, Ready cancellation, touch reorder, retained modal draft, create and edit, settings save, shared Model defaults, Cleanup plan and cancellation, report, Progress, Notifications and decoded Telegram WebP.");
+  }
 } catch (error) {
   if (chromeErrors) console.error(chromeErrors);
   throw error;

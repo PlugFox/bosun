@@ -1,0 +1,6 @@
+[[mutant]]
+name = "mutant_next_packaged_smoke_skips_exact_batch_assertion"
+breaks = "The packaged smoke accepts a missing result or a result for a different exact commit"
+package = "xtask"
+test = "board_smoke::smoke_fixtures_reject_the_stub_and_mismatched_cards"
+platform = "windows"

@@ -40,6 +40,7 @@
 
 mod card_cost;
 mod curve;
+mod delivery;
 mod detect;
 mod estimate;
 mod evaluate;
@@ -52,6 +53,7 @@ mod reconcile;
 mod reflect;
 
 pub use card_cost::{CardCost, card_costs};
+pub use delivery::{Delivery, read_delivery};
 pub use detect::{
     ANY_PROVIDER, AttemptsEvidence, BUDGET_STOPS, BudgetEvidence, CommandEvidence,
     DENIED_TARGET_ACROSS_ITEMS, DenialEvidence, Detection, Detector, DirectoryEvidence,

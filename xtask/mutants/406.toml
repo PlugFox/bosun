@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_delivery_ignores_first_failed_verdict"
+breaks = "A later passing verdict replaces a card's first failure"
+package = "bosun-heat"
+test = "delivery::tests::preset_delivery_counts_first_verdicts_and_bills_completed_cards"
+
+[[mutant]]
+name = "mutant_run_delivery_groups_by_requested_preset"
+breaks = "A fallback run is grouped under the requested preset"
+package = "bosun-heat"
+test = "delivery::tests::preset_delivery_uses_recorded_fallbacks_and_groups_mixed_cards_once"

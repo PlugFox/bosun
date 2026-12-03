@@ -15,15 +15,18 @@ pub struct Reflect {
     pub repo: Option<RepoRef>,
     /// By repository path key, then provider.
     pub groups: Vec<ReflectGroup>,
-    /// The dashboard's completion cohort, selected by successful Done transition time.
+    /// Delivery metrics for the first-verdict and verified completion cohorts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<ReflectDelivery>,
-    /// The same completion cohort partitioned by UTC time, including empty bins.
+    /// Delivery cohorts partitioned by UTC time, including empty bins.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_buckets: Option<Vec<DeliveryBucket>>,
+    /// Delivery metrics by repository and recorded execution profile within this identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_groups: Vec<ReflectDeliveryGroup>,
 }
 
-/// Delivery metrics of completions in one half-open interval.
+/// Delivery metrics in one half-open interval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeliveryBucket {
     pub from_ms: i64,
@@ -31,7 +34,7 @@ pub struct DeliveryBucket {
     pub delivery: ReflectDelivery,
 }
 
-/// Per-card delivery metrics for successful completions in the selected range.
+/// Per-card delivery metrics in the selected half-open range.
 ///
 /// Cost per acceptance item uses one sample per item's last successful Done transition
 /// (`pass` or `flaky`) in the half-open range. The denominator is the top-level Acceptance
@@ -54,9 +57,56 @@ pub struct ReflectDelivery {
     pub agent_ms: DeliverySample,
     pub checks_ms: DeliverySample,
     pub tokens: DeliverySample,
+    #[serde(default)]
+    pub first_verdicts: FirstVerdicts,
+    #[serde(default)]
+    pub eqv_per_completed_card: DeliveryCost,
     /// Input-equivalent tokens per top-level Acceptance item in the accepted snapshot.
     #[serde(default)]
     pub eqv_per_acceptance_item: DeliverySample,
+}
+
+/// One outcome per card whose earliest completed verdict ended in the range.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FirstVerdicts {
+    pub total: usize,
+    /// Cards whose first verdict exited successfully.
+    pub passed: usize,
+}
+
+/// Whole input-equivalent tokens billed through verified Done, using the price table's
+/// reference model. The same transcript and pricing coverage rules apply as for cost per
+/// acceptance item. Cards can be measured regardless of the accepted snapshot's checklist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeliveryCost {
+    pub median: Option<u64>,
+    /// Sum over the measured cards, unavailable when none were measured.
+    pub total: Option<u64>,
+    pub samples: usize,
+}
+
+/// The selected or observed profile of a run. Null dimensions are unavailable.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DeliveryProfile {
+    Run {
+        provider: Option<String>,
+        model: Option<String>,
+        effort: Option<String>,
+        preset: Option<String>,
+    },
+    /// A completed card with more than one profile across the runs attributed to its delivery.
+    Mixed,
+}
+
+/// The two delivery cohorts for one repository and profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReflectDeliveryGroup {
+    pub repo: RepoRef,
+    pub profile: DeliveryProfile,
+    pub first_verdicts: FirstVerdicts,
+    pub completed: usize,
+    pub eqv_per_completed_card: DeliveryCost,
 }
 
 /// The median over the completions with recorded values, with its sample count.

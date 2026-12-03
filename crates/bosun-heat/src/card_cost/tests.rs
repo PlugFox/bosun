@@ -14,6 +14,7 @@ fn run(attempt: i64, session: &str, ended: Option<i64>) -> CompletionRun {
         attempt_ended_ms: ended,
         provider: "claude".to_owned(),
         session: session.to_owned(),
+        profile: bosun_store::RunProfile::default(),
         transcript_incomplete: false,
     }
 }

@@ -1,8 +1,8 @@
 [[mutant]]
 name = "mutant_run_charts_missing_as_zero"
 breaks = "Unrecorded phases are treated as measured zeros"
-package = "bosund"
-cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::reflect::tests::delivery_bins_keep_missing_phase_samples_out_of_the_median", "--exact"]
+package = "bosun-heat"
+test = "delivery::tests::delivery_bins_keep_missing_phase_samples_out_of_the_median"
 
 [[mutant]]
 name = "mutant_run_charts_mixes_repos"

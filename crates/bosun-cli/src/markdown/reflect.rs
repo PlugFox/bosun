@@ -3,7 +3,10 @@
 
 use std::fmt::Write as _;
 
-use bosun_api::{Reflect, ReflectAttempt, ReflectGroup, ReflectStep, ReflectTokens};
+use bosun_api::{
+    DeliveryCost, DeliveryProfile, FirstVerdicts, Reflect, ReflectAttempt, ReflectGroup,
+    ReflectStep, ReflectTokens,
+};
 
 use super::{Table, repo};
 use crate::time::{self, span};
@@ -47,6 +50,7 @@ pub(crate) fn reflection(reflection: &Reflect, out: &mut String) {
         time::format(reflection.from_ms),
         time::format(reflection.to_ms)
     );
+    delivery(reflection, out);
     if reflection.groups.is_empty() {
         out.push_str("No attempt of a run in this range.\n");
         return;
@@ -67,6 +71,69 @@ pub(crate) fn reflection(reflection: &Reflect, out: &mut String) {
         tokens(group.tokens.as_ref(), out);
         slowest(&group.slowest, out);
     }
+}
+
+fn delivery(reflection: &Reflect, out: &mut String) {
+    let Some(summary) = &reflection.delivery else {
+        return;
+    };
+    out.push_str("## Delivery\n\n");
+    let mut table = Table::new(&[
+        ("repository", false),
+        ("provider", false),
+        ("model", false),
+        ("effort", false),
+        ("preset", false),
+        ("first verdict passes", true),
+        ("verified completed", true),
+        ("cost samples", true),
+        ("median eqv per card", true),
+        ("total eqv", true),
+    ]);
+    let mut add_row = |label: String,
+                       profile: [&str; 4],
+                       verdicts: &FirstVerdicts,
+                       completed: usize,
+                       cost: &DeliveryCost| {
+        let value = |n: Option<u64>| n.map_or_else(|| "unavailable".to_owned(), |n| n.to_string());
+        let mut cells = vec![label];
+        cells.extend(profile.map(str::to_owned));
+        cells.extend([
+            format!("{}/{}", verdicts.passed, verdicts.total),
+            completed.to_string(),
+            cost.samples.to_string(),
+            value(cost.median),
+            value(cost.total),
+        ]);
+        table.row(cells);
+    };
+    add_row(
+        "Total".to_owned(),
+        [""; 4],
+        &summary.first_verdicts,
+        summary.completed,
+        &summary.eqv_per_completed_card,
+    );
+    for group in &reflection.delivery_groups {
+        let profile = match &group.profile {
+            DeliveryProfile::Mixed => ["mixed", "", "", ""],
+            DeliveryProfile::Run {
+                provider,
+                model,
+                effort,
+                preset,
+            } => [provider, model, effort, preset]
+                .map(|dimension| dimension.as_deref().unwrap_or("unavailable")),
+        };
+        add_row(
+            repo(Some(&group.repo)),
+            profile,
+            &group.first_verdicts,
+            group.completed,
+            &group.eqv_per_completed_card,
+        );
+    }
+    table.render(out);
 }
 
 fn step_table(steps: Vec<&ReflectStep>, ranked: bool) -> Table {

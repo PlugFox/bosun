@@ -552,6 +552,7 @@ fn reflection_with_session_tools(
         repo: scope.repo.map(&repo_ref),
         delivery: None,
         delivery_buckets: None,
+        delivery_groups: Vec::new(),
         groups: groups
             .into_iter()
             .map(|((repo, provider), group)| {

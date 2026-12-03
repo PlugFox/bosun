@@ -195,8 +195,9 @@ pub use queue::{
     QueueView, RepoQueue, SettingView,
 };
 pub use reflect::{
-    DeliveryBucket, DeliverySample, Reflect, ReflectAttempt, ReflectCategory, ReflectCommand,
-    ReflectDelivery, ReflectGroup, ReflectSession, ReflectStep, ReflectTokens, ReflectToolGaps,
+    DeliveryBucket, DeliveryCost, DeliveryProfile, DeliverySample, FirstVerdicts, Reflect,
+    ReflectAttempt, ReflectCategory, ReflectCommand, ReflectDelivery, ReflectDeliveryGroup,
+    ReflectGroup, ReflectSession, ReflectStep, ReflectTokens, ReflectToolGaps,
 };
 pub use repo_settings::{
     RepoSetting, RepoSettingEdit, RepoSettingsApplied, RepoSettingsCandidate,

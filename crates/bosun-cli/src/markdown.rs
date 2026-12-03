@@ -977,6 +977,7 @@ mod tests {
             groups: Vec::new(),
             delivery: None,
             delivery_buckets: None,
+            delivery_groups: Vec::new(),
         }
     }
 

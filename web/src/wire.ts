@@ -60,6 +60,20 @@ export type BatchCheckState =
   | {
       type: "interrupted";
     };
+/**
+ * The selected or observed profile of a run. Null dimensions are unavailable.
+ */
+export type DeliveryProfile =
+  | {
+      effort?: string | null;
+      model?: string | null;
+      preset?: string | null;
+      provider?: string | null;
+      type: "run";
+    }
+  | {
+      type: "mixed";
+    };
 export type CleanupKind = "worktree" | "verdict_checkout" | "quarantined_directory" | "git_admin" | "directory";
 export type CleanupReason =
   | "clean_merged"
@@ -1312,13 +1326,17 @@ export interface ReportParams {
  */
 export interface Reflect {
   /**
-   * The dashboard's completion cohort, selected by successful Done transition time.
+   * Delivery metrics for the first-verdict and verified completion cohorts.
    */
   delivery?: ReflectDelivery | null;
   /**
-   * The same completion cohort partitioned by UTC time, including empty bins.
+   * Delivery cohorts partitioned by UTC time, including empty bins.
    */
   delivery_buckets?: DeliveryBucket[] | null;
+  /**
+   * Delivery metrics by repository and recorded execution profile within this identity.
+   */
+  delivery_groups?: ReflectDeliveryGroup[];
   from_ms: number;
   /**
    * By repository path key, then provider.
@@ -1333,7 +1351,7 @@ export interface Reflect {
   repositories: string[];
 }
 /**
- * Per-card delivery metrics for successful completions in the selected range.
+ * Per-card delivery metrics in the selected half-open range.
  *
  * Cost per acceptance item uses one sample per item's last successful Done transition
  * (`pass` or `flaky`) in the half-open range. The denominator is the top-level Acceptance
@@ -1354,6 +1372,8 @@ export interface ReflectDelivery {
   checks_ms: DeliverySample;
   completed: number;
   eqv_per_acceptance_item?: DeliverySample1;
+  eqv_per_completed_card?: DeliveryCost;
+  first_verdicts?: FirstVerdicts;
   queue_ms: DeliverySample;
   retried: number;
   tokens: DeliverySample;
@@ -1373,12 +1393,83 @@ export interface DeliverySample1 {
   samples: number;
 }
 /**
- * Delivery metrics of completions in one half-open interval.
+ * Whole input-equivalent tokens billed through verified Done, using the price table's
+ * reference model. The same transcript and pricing coverage rules apply as for cost per
+ * acceptance item. Cards can be measured regardless of the accepted snapshot's checklist.
+ */
+export interface DeliveryCost {
+  median?: number | null;
+  samples: number;
+  /**
+   * Sum over the measured cards, unavailable when none were measured.
+   */
+  total?: number | null;
+}
+/**
+ * One outcome per card whose earliest completed verdict ended in the range.
+ */
+export interface FirstVerdicts {
+  /**
+   * Cards whose first verdict exited successfully.
+   */
+  passed: number;
+  total: number;
+}
+/**
+ * Delivery metrics in one half-open interval.
  */
 export interface DeliveryBucket {
   delivery: ReflectDelivery;
   from_ms: number;
   to_ms: number;
+}
+/**
+ * The two delivery cohorts for one repository and profile.
+ */
+export interface ReflectDeliveryGroup {
+  completed: number;
+  eqv_per_completed_card: DeliveryCost1;
+  first_verdicts: FirstVerdicts1;
+  profile: DeliveryProfile;
+  repo: RepoRef;
+}
+/**
+ * Whole input-equivalent tokens billed through verified Done, using the price table's
+ * reference model. The same transcript and pricing coverage rules apply as for cost per
+ * acceptance item. Cards can be measured regardless of the accepted snapshot's checklist.
+ */
+export interface DeliveryCost1 {
+  median?: number | null;
+  samples: number;
+  /**
+   * Sum over the measured cards, unavailable when none were measured.
+   */
+  total?: number | null;
+}
+/**
+ * One outcome per card whose earliest completed verdict ended in the range.
+ */
+export interface FirstVerdicts1 {
+  /**
+   * Cards whose first verdict exited successfully.
+   */
+  passed: number;
+  total: number;
+}
+/**
+ * A repository as configured.
+ */
+export interface RepoRef {
+  /**
+   * Its name in the configuration; `null` when the store knows a root the configuration no
+   * longer names.
+   */
+  name?: string | null;
+  /**
+   * Its root as configured, or the store's key of it when the configuration no longer
+   * names it.
+   */
+  path: string;
 }
 export interface ReflectGroup {
   repo: RepoRef;
@@ -1421,21 +1512,6 @@ export interface ReflectGroup {
    * Up to five timed attempts, longest wall time first, then by item and attempt.
    */
   slowest: ReflectAttempt[];
-}
-/**
- * A repository as configured.
- */
-export interface RepoRef {
-  /**
-   * Its name in the configuration; `null` when the store knows a root the configuration no
-   * longer names.
-   */
-  name?: string | null;
-  /**
-   * Its root as configured, or the store's key of it when the configuration no longer
-   * names it.
-   */
-  path: string;
 }
 export interface ReflectStep {
   step: string;

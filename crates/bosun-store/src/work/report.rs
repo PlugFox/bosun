@@ -3,6 +3,7 @@
 //! (`bosun-heat`).
 
 use bosun_core::{Commit, ItemId, PriceTable};
+use sqlx::SqliteConnection;
 
 use super::read::{
     AgentCallRow, AttemptRow, AttemptTimingRow, DenialRow, RunRow, StoredItem, TransitionRow,
@@ -57,6 +58,7 @@ pub struct RunCommitRow {
 #[derive(Debug, sqlx::FromRow)]
 pub struct CompletionSample {
     pub item: String,
+    pub repo: String,
     pub completed_ms: i64,
     pub attempts: i64,
     pub queue_ms: Option<i64>,
@@ -77,8 +79,45 @@ pub struct CompletionRun {
     pub attempt_ended_ms: Option<i64>,
     pub provider: String,
     pub session: String,
+    #[sqlx(flatten)]
+    pub profile: RunProfile,
     /// A known file for this session has unread bytes or parser-reported unbilled usage.
     pub transcript_incomplete: bool,
+}
+
+/// Profile details saved with the run's attempt and claim snapshot.
+#[derive(Debug, Default, sqlx::FromRow)]
+pub struct RunProfile {
+    pub contract_json: Option<String>,
+    pub preset: Option<String>,
+    pub effort: Option<String>,
+    pub run_ended_ms: Option<i64>,
+}
+
+/// A completed verdict and the last run of its attempt at the time it started, if any.
+#[derive(Debug, sqlx::FromRow)]
+pub struct DeliveryVerdict {
+    pub item: String,
+    pub repo: String,
+    pub started_ms: i64,
+    pub ended_ms: i64,
+    pub passed: bool,
+    pub provider: Option<String>,
+    pub session: Option<String>,
+    #[sqlx(flatten)]
+    pub profile: RunProfile,
+}
+
+/// The two delivery cohorts, and stored usage and prices from the same read snapshot.
+#[derive(Debug)]
+pub struct DeliveryRows {
+    pub completions: Vec<CompletionSample>,
+    pub runs: Vec<CompletionRun>,
+    /// Sorted by card, completion timestamp and verdict run number. Includes later verdicts in
+    /// the window for the cards whose first completed verdict is in the window.
+    pub verdicts: Vec<DeliveryVerdict>,
+    pub table: PriceTable,
+    pub usage: Vec<UsageRow>,
 }
 
 // Both delivery reads use the same completion and attempt boundaries.
@@ -96,7 +135,7 @@ macro_rules! completion_cohort {
             SELECT t.item_id, t.attempt, t.ts_ms, t.seq
             FROM latest l JOIN transition t ON t.item_id = l.item_id AND t.seq = l.seq
         ), attempts AS (
-            SELECT a.id, a.item_id, a.number, a.ended_ms
+            SELECT a.id, a.item_id, a.number, a.ended_ms, a.snapshot_id, a.preset, a.effort
             FROM attempt a JOIN cohort c ON c.item_id = a.item_id
             WHERE a.number <= c.attempt AND a.started_ms <= c.ts_ms
         )"
@@ -113,6 +152,16 @@ impl Reader {
     /// The database could not return the samples.
     pub async fn completion_samples(
         &self,
+        from_ms: i64,
+        to_ms: i64,
+        repo: Option<&str>,
+    ) -> Result<Vec<CompletionSample>, Error> {
+        let mut conn = self.pool.acquire().await?;
+        Self::completion_samples_in(&mut conn, from_ms, to_ms, repo).await
+    }
+
+    async fn completion_samples_in(
+        conn: &mut SqliteConnection,
         from_ms: i64,
         to_ms: i64,
         repo: Option<&str>,
@@ -136,7 +185,8 @@ impl Reader {
                 JOIN message m ON m.session_id = s.id AND m.ts_ms <= c.ts_ms
                 GROUP BY x.item_id
             )
-            SELECT i.item_key AS item, c.ts_ms AS completed_ms, COALESCE(t.attempts, 0) AS attempts,
+            SELECT i.item_key AS item, repo.path AS repo, c.ts_ms AS completed_ms,
+                COALESCE(t.attempts, 0) AS attempts,
                 claim.ts_ms - (
                     SELECT MAX(ready_ms) FROM (
                         SELECT ready.ts_ms AS ready_ms FROM transition ready
@@ -154,6 +204,7 @@ impl Reader {
                 ) AS queue_ms,
                 t.agent_ms, t.checks_ms, u.tokens
             FROM cohort c JOIN item i ON i.id = c.item_id
+            JOIN repo ON repo.id = i.repo_id
             LEFT JOIN card ON card.id = CAST(substr(i.item_key, instr(i.item_key, '#') + 1) AS INTEGER)
                 AND i.item_key = card.repo || '#' || card.id
             LEFT JOIN transition claim ON claim.item_id = c.item_id AND claim.seq = (
@@ -168,7 +219,7 @@ impl Reader {
         .bind(to_ms)
         .bind(repo)
         .bind(repo)
-        .fetch_all(&self.pool)
+        .fetch_all(conn)
         .await?)
     }
 
@@ -186,37 +237,7 @@ impl Reader {
     ) -> Result<Option<(Vec<CompletionRun>, PriceTable, Vec<UsageRow>)>, Error> {
         let mut conn = self.pool.acquire().await?;
         let mut tx = sqlx::Connection::begin(&mut *conn).await?;
-        let runs: Vec<CompletionRun> = sqlx::query_as(concat!(
-            completion_cohort!(),
-            ", runs AS (
-                SELECT a.item_id, a.number, a.ended_ms, r.spawn, r.provider,
-                       coalesce(r.provider_session, r.session_key) AS session
-                FROM attempts a JOIN run r ON r.attempt_id = a.id
-                JOIN cohort c ON c.item_id = a.item_id
-                WHERE r.started_ms <= c.ts_ms
-            )
-            SELECT i.item_key AS item, repo.path AS repo, c.ts_ms AS completed_ms,
-                c.attempt AS accepted_attempt, s.body AS snapshot_body,
-                r.number AS attempt, r.ended_ms AS attempt_ended_ms, r.provider, r.session,
-                EXISTS (
-                    SELECT 1 FROM session w JOIN message m ON m.session_id = w.id
-                    JOIN source_file f ON f.id = m.source_file_id
-                    WHERE w.provider = r.provider AND w.session_key = r.session
-                      AND m.ts_ms <= c.ts_ms AND (f.parsed_offset < f.size OR f.unbilled_lines > 0)
-                ) AS transcript_incomplete
-            FROM cohort c JOIN item i ON i.id = c.item_id
-            JOIN repo ON repo.id = i.repo_id
-            JOIN attempt accepted ON accepted.item_id = c.item_id AND accepted.number = c.attempt
-            LEFT JOIN snapshot s ON s.id = accepted.snapshot_id
-            JOIN runs r ON r.item_id = c.item_id
-            ORDER BY i.item_key, r.spawn"
-        ))
-        .bind(from_ms)
-        .bind(to_ms)
-        .bind(repo)
-        .bind(repo)
-        .fetch_all(&mut *tx)
-        .await?;
+        let runs = Self::completion_runs_in(&mut tx, from_ms, to_ms, repo).await?;
         if runs.is_empty() {
             tx.commit().await?;
             return Ok(None);
@@ -228,6 +249,112 @@ impl Reader {
         let (table, rows) = Self::session_usage_in(&mut tx, &sessions).await?;
         tx.commit().await?;
         Ok(Some((runs, table, rows)))
+    }
+
+    async fn completion_runs_in(
+        conn: &mut SqliteConnection,
+        from_ms: i64,
+        to_ms: i64,
+        repo: Option<&str>,
+    ) -> Result<Vec<CompletionRun>, Error> {
+        Ok(sqlx::query_as(concat!(
+            completion_cohort!(),
+            ", runs AS (
+                SELECT a.item_id, a.number, a.ended_ms, r.spawn, r.provider,
+                    a.preset, a.effort, a.snapshot_id, r.ended_ms AS run_ended_ms,
+                    coalesce(r.provider_session, r.session_key) AS session
+                FROM attempts a JOIN run r ON r.attempt_id = a.id
+                JOIN cohort c ON c.item_id = a.item_id
+                WHERE r.started_ms <= c.ts_ms
+            )
+            SELECT i.item_key AS item, repo.path AS repo, c.ts_ms AS completed_ms,
+                c.attempt AS accepted_attempt, s.body AS snapshot_body,
+                r.number AS attempt, r.ended_ms AS attempt_ended_ms, r.provider, r.session,
+                settings.contract_json, r.preset, r.effort, r.run_ended_ms,
+                EXISTS (
+                    SELECT 1 FROM session w JOIN message m ON m.session_id = w.id
+                    JOIN source_file f ON f.id = m.source_file_id
+                    WHERE w.provider = r.provider AND w.session_key = r.session
+                      AND m.ts_ms <= c.ts_ms AND (f.parsed_offset < f.size OR f.unbilled_lines > 0)
+                ) AS transcript_incomplete
+            FROM cohort c JOIN item i ON i.id = c.item_id
+            JOIN repo ON repo.id = i.repo_id
+            JOIN attempt accepted ON accepted.item_id = c.item_id AND accepted.number = c.attempt
+            LEFT JOIN snapshot s ON s.id = accepted.snapshot_id
+            JOIN runs r ON r.item_id = c.item_id
+            LEFT JOIN snapshot settings ON settings.id = r.snapshot_id
+            ORDER BY i.item_key, r.spawn"
+        ))
+        .bind(from_ms)
+        .bind(to_ms)
+        .bind(repo)
+        .bind(repo)
+        .fetch_all(conn)
+        .await?)
+    }
+
+    /// Read verified completions and verdicts for cards whose earliest finished verdict lies
+    /// in `[from_ms, to_ms)`, independently of when their attempts started or if they landed.
+    ///
+    /// # Errors
+    ///
+    /// The database could not return the rows.
+    pub async fn delivery_rows(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        repo: Option<&str>,
+    ) -> Result<DeliveryRows, Error> {
+        let mut conn = self.pool.acquire().await?;
+        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+        let completions = Self::completion_samples_in(&mut tx, from_ms, to_ms, repo).await?;
+        let runs = Self::completion_runs_in(&mut tx, from_ms, to_ms, repo).await?;
+        let verdicts: Vec<DeliveryVerdict> = sqlx::query_as(
+            "SELECT i.item_key AS item, repo.path AS repo, v.started_ms, v.ended_ms,
+                v.result = 'pass' AS passed, r.provider,
+                coalesce(r.provider_session, r.session_key) AS session,
+                s.contract_json, a.preset, a.effort, r.ended_ms AS run_ended_ms
+            FROM verdict_run v JOIN attempt a ON a.id = v.attempt_id
+            JOIN item i ON i.id = a.item_id JOIN repo ON repo.id = i.repo_id
+            LEFT JOIN snapshot s ON s.id = a.snapshot_id
+            LEFT JOIN run r ON r.id = (
+                SELECT last.id FROM run last
+                WHERE last.attempt_id = a.id AND last.started_ms <= v.started_ms
+                ORDER BY last.spawn DESC LIMIT 1
+            )
+            WHERE v.ended_ms >= ? AND v.ended_ms < ? AND v.result IS NOT NULL
+                AND (? IS NULL OR repo.path = ?)
+                AND NOT EXISTS (
+                    SELECT 1 FROM attempt earlier JOIN verdict_run old ON old.attempt_id = earlier.id
+                    WHERE earlier.item_id = a.item_id AND old.ended_ms < ? AND old.result IS NOT NULL
+                )
+            ORDER BY i.item_key, v.ended_ms, v.run",
+        )
+        .bind(from_ms)
+        .bind(to_ms)
+        .bind(repo)
+        .bind(repo)
+        .bind(from_ms)
+        .fetch_all(&mut *tx)
+        .await?;
+        let sessions: Vec<_> = runs
+            .iter()
+            .map(|run| (run.provider.clone(), run.session.clone()))
+            .chain(
+                verdicts
+                    .iter()
+                    .filter_map(|row| Some((row.provider.clone()?, row.session.clone()?))),
+            )
+            .collect();
+        let (table, usage) = Self::session_usage_in(&mut tx, &sessions).await?;
+        tx.commit().await?;
+        Ok(DeliveryRows {
+            completions,
+            runs,
+            verdicts,
+            table,
+            usage,
+        })
     }
 
     /// The history of every item with a transition at `from_ms <= ts < to_ms`, by item id.

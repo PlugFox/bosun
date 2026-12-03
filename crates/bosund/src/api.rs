@@ -18,10 +18,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::agent;
 use crate::events::Subscriber;
 use crate::repo_set::Snapshot;
 use crate::state::{Served, State};
+use crate::{agent, delivery};
 
 /// The answer to one line.
 #[derive(Debug)]
@@ -683,7 +683,7 @@ async fn reflect_get(state: &State, p: Value) -> Result<Value, ErrorObject> {
     call::<method::ReflectGet, _, _>(p, |p| async move {
         let served = state.identity(&p.identity)?;
         let snapshot = served.repos.snapshot();
-        reflect(served, &snapshot, &p).await
+        reflect(served, &snapshot, &p, false).await
     })
     .await
 }
@@ -692,13 +692,30 @@ pub(crate) async fn reflect(
     served: &Served,
     snapshot: &Snapshot,
     p: &ReportParams,
+    dashboard: bool,
 ) -> Result<Reflect, ErrorObject> {
     let (_, scope) = report_scope(served, snapshot, p)?;
-    bosun_heat::reflect(served.store.reader(), &served.name, scope, |key| {
-        snapshot.repo_ref(key)
-    })
-    .await
-    .map_err(failed)
+    let reader = served.store.reader();
+    let mut report = bosun_heat::reflect(reader, &served.name, scope, |key| snapshot.repo_ref(key))
+        .await
+        .map_err(failed)?;
+    // Mutant (`mutant_run_charts_mixes_repos`): chart completions include all repositories.
+    let delivery_scope = if dashboard && bosun_mutant::mutant!("mutant_run_charts_mixes_repos") {
+        bosun_heat::Scope {
+            repo: None,
+            ..scope
+        }
+    } else {
+        scope
+    };
+    let data = delivery::read(reader, delivery_scope)
+        .await
+        .map_err(failed)?;
+    report.delivery = Some(data.summary(scope.from_ms..scope.to_ms));
+    report.delivery_groups = data.groups(|key| snapshot.repo_ref(key));
+    report.delivery_buckets = (dashboard && valid_chart_range(scope.from_ms, scope.to_ms))
+        .then(|| delivery::buckets(&data, scope));
+    Ok(report)
 }
 
 /// The bills of one identity in the range, and their summary.

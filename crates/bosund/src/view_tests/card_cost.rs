@@ -1,6 +1,7 @@
 //! The Heat reads over a frozen delivery cohort.
 
 use bosun_core::{Exit, Outcome, RunResult, UserCommand};
+use bosun_store::{VerdictEnd, VerdictStart};
 
 use super::*;
 
@@ -164,6 +165,17 @@ async fn card_cost_scope_delivery_uses_the_accepted_snapshot_and_eligible_transc
     assert_eq!(measured[0]["total"], 800);
     assert_eq!(measured[0]["provider"], "claude");
 
+    let reflect = world.ok("reflect.get", params.clone()).await;
+    assert_eq!(reflect["delivery"]["completed"], 2);
+    assert_eq!(
+        reflect["delivery"]["first_verdicts"],
+        json!({"total": 2, "passed": 2})
+    );
+    assert_eq!(
+        reflect["delivery"]["eqv_per_completed_card"],
+        json!({"median": 1299, "total": 2599, "samples": 2})
+    );
+
     writer
         .write(vec![
             Write::CardEdited {
@@ -304,6 +316,29 @@ async fn seed_delivery_cohort(world: &World) {
     initial.extend(message(106, "card-4-attempt-1", FROM, 250, 0));
     initial.extend(message(107, "card-3-attempt-1", FROM, 600, 0));
     initial.extend(message(108, "card-5-attempt-1", FROM, 700, 0));
+    for (card, attempt) in [(1, 2), (2, 1)] {
+        let item = ItemId::new(crate::board::item_id("alpha", card));
+        initial.push(Write::VerdictStarted(VerdictStart {
+            item: item.clone(),
+            attempt,
+            run: 1,
+            command: "fixture-check".to_owned(),
+            pid: 1,
+            pid_started_ms: FROM + 10,
+            started_ms: FROM + 10,
+        }));
+        initial.push(Write::VerdictEnded(VerdictEnd {
+            item,
+            attempt,
+            run: 1,
+            result: RunResult::Pass,
+            exit_code: Some(0),
+            duration_ms: 0,
+            verdict_line: None,
+            tail: None,
+            ended_ms: FROM + 10,
+        }));
+    }
     world.state.identities["a"]
         .store
         .writer()

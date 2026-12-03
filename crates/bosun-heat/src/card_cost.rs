@@ -18,7 +18,7 @@ pub struct CardCost {
     pub eqv_per_acceptance_item: u64,
 }
 
-fn attributable(run: &CompletionRun) -> bool {
+pub(crate) fn attributable(run: &CompletionRun) -> bool {
     // Mutant (`mutant_run_cost_counts_pending_attempt`): charge sessions of attempts
     // that had not ended at delivery.
     bosun_mutant::mutant!("mutant_run_cost_counts_pending_attempt")
@@ -54,52 +54,81 @@ fn samples(
     usage: &[UsageRow],
     acceptance_size: impl Fn(&str) -> usize,
 ) -> Vec<CardCost> {
-    let mut by_session: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for row in usage {
-        by_session
-            .entry((row.provider.as_str(), row.session.as_str()))
-            .or_default()
-            .push(row);
-    }
+    let usage = usage_by_session(usage);
     runs.chunk_by(|a, b| a.item == b.item)
         .filter_map(|runs| {
-            let runs = runs.iter().filter(|run| attributable(run));
-            let accepted = runs
-                .clone()
-                .rfind(|run| run.attempt == run.accepted_attempt)?;
-            let items = acceptance_size(accepted.snapshot_body.as_deref()?);
-            if items == 0 || runs.clone().any(|run| run.transcript_incomplete) {
-                return None;
-            }
-            let sessions: BTreeSet<_> = runs
-                .map(|r| (r.provider.as_str(), r.session.as_str()))
-                .collect();
-            let mut cost = Cost::ZERO;
-            for key in sessions {
-                let mut main = false;
-                for row in by_session
-                    .get(&key)?
-                    .iter()
-                    .take_while(|r| r.ts_ms <= accepted.completed_ms)
-                {
-                    main |= row.agent.is_none();
-                    cost = cost + rates(table, row)?.cost(&row.tokens);
-                }
-                if !main {
-                    return None;
-                }
-            }
-            let eqv = table.eqv(cost);
-            let value = cost.picodollars / (u128::from(eqv.reference_input()) * items as u128);
+            let runs: Vec<_> = runs.iter().filter(|run| attributable(run)).collect();
+            let (accepted, cost) = bill(&runs, table, &usage)?;
             Some(CardCost {
                 item: accepted.item.clone(),
                 repo: accepted.repo.clone(),
                 completed_ms: accepted.completed_ms,
                 provider: accepted.provider.clone(),
-                eqv_per_acceptance_item: u64::try_from(value).unwrap_or(u64::MAX),
+                eqv_per_acceptance_item: acceptance_cost(accepted, cost, table, &acceptance_size)?,
             })
         })
         .collect()
+}
+
+pub(crate) type SessionUsage<'a> = BTreeMap<(&'a str, &'a str), Vec<&'a UsageRow>>;
+
+pub(crate) fn usage_by_session(usage: &[UsageRow]) -> SessionUsage<'_> {
+    let mut sessions: SessionUsage<'_> = BTreeMap::new();
+    for row in usage {
+        sessions
+            .entry((&row.provider, &row.session))
+            .or_default()
+            .push(row);
+    }
+    sessions
+}
+
+pub(crate) fn bill<'a>(
+    runs: &[&'a CompletionRun],
+    table: &PriceTable,
+    usage: &SessionUsage<'_>,
+) -> Option<(&'a CompletionRun, Cost)> {
+    let accepted = runs
+        .iter()
+        .rfind(|run| run.attempt == run.accepted_attempt)?;
+    if runs.iter().any(|run| run.transcript_incomplete) {
+        return None;
+    }
+    let sessions: BTreeSet<_> = runs
+        .iter()
+        .map(|r| (r.provider.as_str(), r.session.as_str()))
+        .collect();
+    let mut cost = Cost::ZERO;
+    for key in sessions {
+        let mut main = false;
+        for row in usage
+            .get(&key)?
+            .iter()
+            .take_while(|r| r.ts_ms <= accepted.completed_ms)
+        {
+            main |= row.agent.is_none();
+            cost = cost + rates(table, row)?.cost(&row.tokens);
+        }
+        if !main {
+            return None;
+        }
+    }
+    Some((accepted, cost))
+}
+
+pub(crate) fn acceptance_cost(
+    accepted: &CompletionRun,
+    cost: Cost,
+    table: &PriceTable,
+    acceptance_size: &impl Fn(&str) -> usize,
+) -> Option<u64> {
+    let items = acceptance_size(accepted.snapshot_body.as_deref()?);
+    (items > 0).then(|| whole_eqv(cost, table, items))
+}
+
+pub(crate) fn whole_eqv(cost: Cost, table: &PriceTable, denominator: usize) -> u64 {
+    let unit = u128::from(table.eqv(cost).reference_input());
+    u64::try_from(cost.picodollars / (unit * denominator as u128)).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

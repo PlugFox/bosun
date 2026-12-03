@@ -75,8 +75,10 @@
 //!   `--identity`, only the identity that owns it is asked.
 //! - `reflect` shows where attempts spent time and tokens (`reflect.get`), by repository
 //!   and provider. It shows the ranked steps, time inside sessions, token categories and
-//!   the five slowest attempts. The range selects attempts by start time. `--until` defaults
-//!   to now and `--since` to 14 days before `--until`. `--repo` works as for `report`.
+//!   the five slowest attempts, selected by attempt start. Delivery shows first-verdict passes
+//!   by verdict end and measured costs per verified completed card by Done time, with counts
+//!   by execution profile. `--until` defaults to now and `--since` to 14 days before `--until`.
+//!   `--repo` works as for `report`.
 //! - `cleanup`: the dry-run inventory of one identity's workspace leftovers
 //!   (`cleanup.inventory`). `--repo` works as for `report`. Use `--repo NAME --candidate ID
 //!   --apply` to confirm selective removal through `cleanup.apply`.
@@ -555,11 +557,11 @@ impl ReportArgs {
 
 #[derive(Debug, Args)]
 struct ReflectArgs {
-    /// Attempts started at or after this time [default: 14 days before --until].
+    /// Include events at or after this time [default: 14 days before --until].
     /// The same forms as tokens --since.
     #[arg(long, value_name = "TIME", value_parser = time::parse_bound)]
     since: Option<Bound>,
-    /// Attempts started before this time [default: now].
+    /// Include events before this time [default: now].
     #[arg(long, value_name = "TIME", value_parser = time::parse_bound)]
     until: Option<Bound>,
     /// Only this repository (its name in the configuration).
@@ -1249,6 +1251,112 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("bosun").chain(args.iter().copied()))
+    }
+
+    async fn serve_reflect(
+        stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        result: &Value,
+    ) {
+        use bosun_client::framing;
+        use serde_json::json;
+
+        let (read, mut write) = tokio::io::split(stream);
+        let mut read = tokio::io::BufReader::new(read);
+        let hello =
+            json!({"api_version": bosun_api::API_VERSION, "daemon_version": "test", "pid": 1});
+        for (method, result) in [("hello", &hello), ("reflect.get", result)] {
+            let line = framing::read_line(&mut read).await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], method);
+            if method == "reflect.get" {
+                assert_eq!(request["params"]["identity"], "work");
+            }
+            framing::write_message(
+                &mut write,
+                &json!({"jsonrpc": "2.0", "id": request["id"], "result": result}),
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn reflect_text_and_json_show_the_same_delivery_sample_counts() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = if cfg!(windows) {
+            format!(
+                "bosun-cli-reflect-{}-{}",
+                std::process::id(),
+                dir.path().file_name().unwrap().to_string_lossy()
+            )
+        } else {
+            dir.path().join("reflect.sock").display().to_string()
+        };
+        let missing = json!({"median": null, "samples": 0});
+        let first_verdicts = json!({"total": 3, "passed": 2});
+        let cost = json!({"median": 84, "total": 84, "samples": 1});
+        let wanted = json!({
+            "identity": "work", "from_ms": 1, "to_ms": 100, "repo": null, "groups": [],
+            "delivery": {"completed": 2, "retried": 0, "queue_ms": missing, "agent_ms": missing,
+                "checks_ms": missing, "tokens": missing, "eqv_per_acceptance_item": missing,
+                "first_verdicts": first_verdicts, "eqv_per_completed_card": cost},
+            "delivery_groups": [{"repo": {"name": "alpha", "path": "/fixture/alpha"},
+                "profile": {"type": "run", "provider": "codex", "model": null, "effort": "high", "preset": "economy"},
+                "completed": 2, "first_verdicts": first_verdicts, "eqv_per_completed_card": cost}]
+        });
+        for format in ["text", "json"] {
+            let cli = parse(&[
+                "reflect",
+                "--identity",
+                "work",
+                "--endpoint",
+                &endpoint,
+                "--format",
+                format,
+            ])
+            .unwrap();
+            #[cfg(windows)]
+            let pipe = tokio::net::windows::named_pipe::ServerOptions::new()
+                .create(Endpoint::new(&endpoint).path())
+                .unwrap();
+            #[cfg(unix)]
+            let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+            let server = async {
+                #[cfg(windows)]
+                {
+                    pipe.connect().await.unwrap();
+                    serve_reflect(pipe, &wanted).await;
+                }
+                #[cfg(unix)]
+                {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    serve_reflect(stream, &wanted).await;
+                    std::fs::remove_file(&endpoint).unwrap();
+                }
+            };
+            let (output, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(run(cli, 100), server)
+            })
+            .await
+            .unwrap();
+            let output = output.unwrap();
+            if format == "json" {
+                assert_eq!(serde_json::from_str::<Value>(&output).unwrap(), wanted);
+            } else {
+                assert!(
+                    output.contains("| Total |  |  |  |  | 2/3 | 2 | 1 | 84 | 84 |"),
+                    "{output}"
+                );
+                assert!(
+                    output.contains(
+                        "| alpha | codex | unavailable | high | economy | 2/3 | 2 | 1 | 84 | 84 |"
+                    ),
+                    "{output}"
+                );
+            }
+        }
     }
 
     #[test]

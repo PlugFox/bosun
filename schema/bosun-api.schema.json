@@ -3258,7 +3258,7 @@
       "type": "object"
     },
     "DeliveryBucket": {
-      "description": "Delivery metrics of completions in one half-open interval.",
+      "description": "Delivery metrics in one half-open interval.",
       "properties": {
         "delivery": {
           "$ref": "#/$defs/ReflectDelivery"
@@ -3278,6 +3278,91 @@
         "delivery"
       ],
       "type": "object"
+    },
+    "DeliveryCost": {
+      "description": "Whole input-equivalent tokens billed through verified Done, using the price table's\nreference model. The same transcript and pricing coverage rules apply as for cost per\nacceptance item. Cards can be measured regardless of the accepted snapshot's checklist.",
+      "properties": {
+        "median": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "samples": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Sum over the measured cards, unavailable when none were measured.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "samples"
+      ],
+      "type": "object"
+    },
+    "DeliveryProfile": {
+      "description": "The selected or observed profile of a run. Null dimensions are unavailable.",
+      "oneOf": [
+        {
+          "properties": {
+            "effort": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "preset": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provider": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "run",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A completed card with more than one profile across the runs attributed to its delivery.",
+          "properties": {
+            "type": {
+              "const": "mixed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "DeliverySample": {
       "description": "The median over the completions with recorded values, with its sample count.",
@@ -4490,6 +4575,27 @@
       "required": [
         "session",
         "results"
+      ],
+      "type": "object"
+    },
+    "FirstVerdicts": {
+      "description": "One outcome per card whose earliest completed verdict ended in the range.",
+      "properties": {
+        "passed": {
+          "description": "Cards whose first verdict exited successfully.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "passed"
       ],
       "type": "object"
     },
@@ -6989,10 +7095,10 @@
               "type": "null"
             }
           ],
-          "description": "The dashboard's completion cohort, selected by successful Done transition time."
+          "description": "Delivery metrics for the first-verdict and verified completion cohorts."
         },
         "delivery_buckets": {
-          "description": "The same completion cohort partitioned by UTC time, including empty bins.",
+          "description": "Delivery cohorts partitioned by UTC time, including empty bins.",
           "items": {
             "$ref": "#/$defs/DeliveryBucket"
           },
@@ -7000,6 +7106,13 @@
             "array",
             "null"
           ]
+        },
+        "delivery_groups": {
+          "description": "Delivery metrics by repository and recorded execution profile within this identity.",
+          "items": {
+            "$ref": "#/$defs/ReflectDeliveryGroup"
+          },
+          "type": "array"
         },
         "from_ms": {
           "format": "int64",
@@ -7170,7 +7283,7 @@
       "type": "object"
     },
     "ReflectDelivery": {
-      "description": "Per-card delivery metrics for successful completions in the selected range.\n\nCost per acceptance item uses one sample per item's last successful Done transition\n(`pass` or `flaky`) in the half-open range. The denominator is the top-level Acceptance\ncount of the attempt's snapshot. The numerator bills the recorded main and sub-agent messages\nthrough the completion timestamp, at each message's model rates and then in input-equivalent\ntokens of the price table's reference model. Only tracked run sessions of that attempt and\nearlier attempts that ended by completion are eligible, including retries. A provider and\ntranscript ID pair is billed once per card, including on resume. Heat groups all of a card's\ncost under the accepted attempt's last spawn provider and the card's repository.\n\nA missing snapshot, a zero count, a run without a main usage message by completion, a source\nfile with unread bytes or parser-reported unbilled usage, or an unpriced message leaves out\nthe card's sample. Reports give the number of measured cards and display an absent median as\nunavailable. Heat returns no row for a group without a measurement.",
+      "description": "Per-card delivery metrics in the selected half-open range.\n\nCost per acceptance item uses one sample per item's last successful Done transition\n(`pass` or `flaky`) in the half-open range. The denominator is the top-level Acceptance\ncount of the attempt's snapshot. The numerator bills the recorded main and sub-agent messages\nthrough the completion timestamp, at each message's model rates and then in input-equivalent\ntokens of the price table's reference model. Only tracked run sessions of that attempt and\nearlier attempts that ended by completion are eligible, including retries. A provider and\ntranscript ID pair is billed once per card, including on resume. Heat groups all of a card's\ncost under the accepted attempt's last spawn provider and the card's repository.\n\nA missing snapshot, a zero count, a run without a main usage message by completion, a source\nfile with unread bytes or parser-reported unbilled usage, or an unpriced message leaves out\nthe card's sample. Reports give the number of measured cards and display an absent median as\nunavailable. Heat returns no row for a group without a measurement.",
       "properties": {
         "agent_ms": {
           "$ref": "#/$defs/DeliverySample"
@@ -7191,6 +7304,21 @@
           },
           "description": "Input-equivalent tokens per top-level Acceptance item in the accepted snapshot."
         },
+        "eqv_per_completed_card": {
+          "$ref": "#/$defs/DeliveryCost",
+          "default": {
+            "median": null,
+            "samples": 0,
+            "total": null
+          }
+        },
+        "first_verdicts": {
+          "$ref": "#/$defs/FirstVerdicts",
+          "default": {
+            "passed": 0,
+            "total": 0
+          }
+        },
         "queue_ms": {
           "$ref": "#/$defs/DeliverySample"
         },
@@ -7210,6 +7338,36 @@
         "agent_ms",
         "checks_ms",
         "tokens"
+      ],
+      "type": "object"
+    },
+    "ReflectDeliveryGroup": {
+      "description": "The two delivery cohorts for one repository and profile.",
+      "properties": {
+        "completed": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eqv_per_completed_card": {
+          "$ref": "#/$defs/DeliveryCost"
+        },
+        "first_verdicts": {
+          "$ref": "#/$defs/FirstVerdicts"
+        },
+        "profile": {
+          "$ref": "#/$defs/DeliveryProfile"
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoRef"
+        }
+      },
+      "required": [
+        "repo",
+        "profile",
+        "first_verdicts",
+        "completed",
+        "eqv_per_completed_card"
       ],
       "type": "object"
     },

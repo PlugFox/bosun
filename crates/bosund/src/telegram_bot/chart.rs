@@ -95,27 +95,25 @@ pub(super) async fn delivery_answer(
     to_ms: i64,
 ) -> Reply {
     let repo_key = repo.map(|(_, key)| key);
-    let scope = bosun_heat::Scope {
-        from_ms,
-        to_ms,
-        repo: repo_key,
-    };
     // Mutant (`mutant_follow_tg_chart_mixes_repos`): count completions outside the selected repository.
     let completion_repo = if bosun_mutant::mutant!("mutant_follow_tg_chart_mixes_repos") {
         None
     } else {
         repo_key
     };
-    let Ok((total, Some(bins))) = delivery::read(
-        reader,
-        scope,
-        completion_repo,
-        api::valid_chart_range(from_ms, to_ms),
-    )
-    .await
-    else {
+    let scope = bosun_heat::Scope {
+        from_ms,
+        to_ms,
+        repo: completion_repo,
+    };
+    if !api::valid_chart_range(from_ms, to_ms) {
+        return Reply::Text("Delivery unavailable.".to_owned());
+    }
+    let Ok(data) = delivery::read(reader, scope).await else {
         return Reply::Text("Delivery unavailable.".to_owned());
     };
+    let total = data.summary(from_ms..to_ms);
+    let bins = delivery::buckets(&data, scope);
     let scope = scope_label(repo);
     let mut caption = format!("Delivery (last 7 days{scope})");
     if total.completed == 0 {

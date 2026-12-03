@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"id!: i64\", c.repo_id, c.commit_sha\n           FROM repo r JOIN batch_check_candidate c ON c.repo_id = r.id\n           WHERE r.name = ?1 AND r.path = ?2 AND NOT c.skipped\n             AND NOT EXISTS (\n                 SELECT 1 FROM batch_check_record b WHERE b.repo_id = r.id AND (\n                     b.state IN ('queued', 'in_progress') OR\n                     (b.commit_sha = c.commit_sha AND (?3 OR b.state <> 'interrupted'))\n                 )\n             )\n           ORDER BY CASE WHEN ?4 THEN c.id END, c.id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_candidate",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "repo_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_candidate",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "name": "commit_sha",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_candidate",
+            "name": "commit_sha"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b22a69a804ededeaad29debbeed304dab52653e4169f359aca2ab5a91b5799b4"
+}

@@ -19,7 +19,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::annotation;
-use crate::batch_check;
+use crate::batch_check::{self, BatchCheckAttempt, BatchCheckCommit};
 use crate::cards::links::{self, CachedIssue, CardLinkRole, CardLinkTarget, IssueRef};
 use crate::cards::{
     self, CardActor, CardColumn, CardImage, CardRankGuard, CardRow, Change as CardChange,
@@ -556,6 +556,12 @@ enum Command {
         batch_check::Change,
         oneshot::Sender<Result<Option<String>, Error>>,
     ),
+    AdmitBatchCheck {
+        repo: String,
+        path: String,
+        at_ms: i64,
+        reply: oneshot::Sender<Result<Option<(BatchCheckCommit, BatchCheckAttempt)>, Error>>,
+    },
     TelegramAck {
         bot_id: i64,
         update_id: i64,
@@ -600,6 +606,31 @@ impl Writer {
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(Command::BatchCheck(change, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        answer.await.map_err(|_| Error::Closed)?
+    }
+
+    /// Queues the newest eligible landing at the polled repository binding and
+    /// consumes its predecessors in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or the store is closed.
+    pub async fn admit_batch_check(
+        &self,
+        repo: &str,
+        path: &str,
+        at_ms: i64,
+    ) -> Result<Option<(BatchCheckCommit, BatchCheckAttempt)>, Error> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::AdmitBatchCheck {
+                repo: repo.to_owned(),
+                path: path.to_owned(),
+                at_ms,
+                reply,
+            })
             .await
             .map_err(|_| Error::Closed)?;
         answer.await.map_err(|_| Error::Closed)?
@@ -653,6 +684,9 @@ async fn run(mut conn: SqliteConnection, mut inbox: mpsc::Receiver<Command>, eve
                 }
                 Some(Command::BatchCheck(change, reply)) => {
                     let _ = reply.send(batch_check::apply(&mut conn, change).await);
+                }
+                Some(Command::AdmitBatchCheck { repo, path, at_ms, reply }) => {
+                    let _ = reply.send(batch_check::admit(&mut conn, &repo, &path, at_ms).await);
                 }
                 Some(Command::TelegramAck { bot_id, update_id, now_s, keep_after_s, reply }) => {
                     let _ = reply.send(crate::telegram::acknowledge(
@@ -1360,6 +1394,9 @@ async fn merge_repo(conn: &mut SqliteConnection, from: i64, into: i64) -> Result
         // One row per repository: `into`'s wins, `from`'s is deleted below.
         "UPDATE OR IGNORE heat_evaluation SET repo_id = ?2 WHERE repo_id = ?1",
         "UPDATE OR IGNORE batch_check_record SET repo_id = ?2 WHERE repo_id = ?1",
+        "UPDATE batch_check_candidate SET skipped = 1 WHERE repo_id = ?2 AND commit_sha IN (
+             SELECT commit_sha FROM batch_check_candidate WHERE repo_id = ?1 AND skipped
+         )",
         "UPDATE OR IGNORE batch_check_candidate SET repo_id = ?2 WHERE repo_id = ?1",
     ] {
         sqlx::query(statement)

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_batch_selects_oldest_landing"
+breaks = "a drained batch checks the oldest landing instead of the latest"
+package = "bosund"
+test = "executor::tests::batch_check::post_batch_verification_waits_for_a_drained_queue"
+
+[[mutant]]
+name = "mutant_next_batch_consumes_newer_landings"
+breaks = "recovery consumes landings recorded after the interrupted batch was admitted"
+package = "bosund"
+test = "executor::tests::batch_check::post_batch_drain_after_recovery_checks_only_the_later_landing"

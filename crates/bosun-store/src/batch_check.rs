@@ -108,7 +108,6 @@ pub struct BatchCheckHistory {
 pub(crate) enum Change {
     Queue {
         repo: String,
-        path: Option<String>,
         commit: BatchCheckCommit,
         at_ms: i64,
     },
@@ -138,36 +137,8 @@ impl Writer {
         commit: &BatchCheckCommit,
         at_ms: i64,
     ) -> Result<Option<BatchCheckAttempt>, Error> {
-        self.queue_batch_check_at(repo, None, commit, at_ms).await
-    }
-
-    /// Queues a remembered landing if the repository still has the polled binding, no check
-    /// is live and this commit has never been admitted.
-    ///
-    /// # Errors
-    ///
-    /// A database error, or the store is closed.
-    pub async fn queue_landed_batch_check(
-        &self,
-        repo: &str,
-        path: &str,
-        commit: &BatchCheckCommit,
-        at_ms: i64,
-    ) -> Result<Option<BatchCheckAttempt>, Error> {
-        self.queue_batch_check_at(repo, Some(path), commit, at_ms)
-            .await
-    }
-
-    async fn queue_batch_check_at(
-        &self,
-        repo: &str,
-        path: Option<&str>,
-        commit: &BatchCheckCommit,
-        at_ms: i64,
-    ) -> Result<Option<BatchCheckAttempt>, Error> {
         self.change_batch_check(Change::Queue {
             repo: repo.to_owned(),
-            path: path.map(str::to_owned),
             commit: commit.clone(),
             at_ms,
         })
@@ -225,7 +196,6 @@ pub(crate) async fn apply(
     let token = match change {
         Change::Queue {
             repo,
-            path,
             commit,
             at_ms,
         } => {
@@ -233,26 +203,12 @@ pub(crate) async fn apply(
             sqlx::query_scalar!(
                 r#"INSERT INTO batch_check_record (repo_id, commit_sha, token, state, queued_ms)
                    SELECT r.id, ?2, hex(randomblob(16)), 'queued', ?3 FROM repo r WHERE r.name = ?1
-                   AND (?4 IS NULL OR (
-                       r.path = ?4 AND EXISTS (
-                           SELECT 1 FROM batch_check_candidate c
-                           WHERE c.repo_id = r.id AND c.commit_sha = ?2
-                       ) AND NOT EXISTS (
-                           SELECT 1 FROM batch_check_record b
-                           WHERE b.repo_id = r.id AND (
-                               b.state IN ('queued', 'in_progress') OR
-                               (b.commit_sha = ?2 AND (?5 OR b.state <> 'interrupted'))
-                           )
-                       )
-                   ))
                    ON CONFLICT (repo_id, commit_sha) WHERE state <> 'interrupted'
                    DO UPDATE SET state = excluded.state WHERE batch_check_record.state = 'queued'
                    RETURNING token AS "token!: String""#,
                 repo,
                 sha,
                 at_ms,
-                path,
-                EXCLUDE_INTERRUPTED,
             )
             .fetch_optional(conn)
             .await?
@@ -298,18 +254,23 @@ pub(crate) async fn apply(
 }
 
 pub(crate) async fn recover(conn: &mut SqliteConnection, at_ms: i64) -> Result<(), Error> {
-    let tokens = sqlx::query_scalar!(
+    let recovered = sqlx::query!(
         "UPDATE batch_check_record
          SET state = 'interrupted', ended_ms = max(coalesce(started_ms, queued_ms), ?1),
              diagnostic = ?2
-         WHERE state IN ('queued', 'in_progress') RETURNING token",
+         WHERE state IN ('queued', 'in_progress') RETURNING token, repo_id",
         at_ms,
         INTERRUPTED,
     )
     .fetch_all(&mut *conn)
     .await?;
-    for token in tokens {
-        queue_result(conn, &token, None).await?;
+    for row in recovered {
+        // Mutant (`mutant_next_batch_consumes_newer_landings`): recovery consumes all
+        // landings in the repository, including those recorded after admission.
+        if bosun_mutant::mutant!("mutant_next_batch_consumes_newer_landings") {
+            skip_landings_before(conn, row.repo_id, i64::MAX).await?;
+        }
+        queue_result(conn, &row.token, None).await?;
     }
     Ok(())
 }
@@ -391,32 +352,97 @@ pub(crate) async fn remember(
     Ok(())
 }
 
+pub(crate) async fn admit(
+    conn: &mut SqliteConnection,
+    repo: &str,
+    path: &str,
+    at_ms: i64,
+) -> Result<Option<(BatchCheckCommit, BatchCheckAttempt)>, Error> {
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(selected) = eligible_landing(&mut tx, repo, path).await? else {
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let token = sqlx::query_scalar!(
+        "INSERT INTO batch_check_record (repo_id, commit_sha, token, state, queued_ms)
+         VALUES (?1, ?2, hex(randomblob(16)), 'queued', ?3) RETURNING token",
+        selected.repo_id,
+        selected.commit_sha,
+        at_ms,
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    skip_landings_before(&mut tx, selected.repo_id, selected.id).await?;
+    tx.commit().await?;
+    Ok(Some((
+        BatchCheckCommit(selected.commit_sha),
+        BatchCheckAttempt(token),
+    )))
+}
+
+struct Candidate {
+    id: i64,
+    repo_id: i64,
+    commit_sha: String,
+}
+
+async fn eligible_landing(
+    conn: &mut SqliteConnection,
+    repo: &str,
+    path: &str,
+) -> Result<Option<Candidate>, Error> {
+    // Mutant (`mutant_next_batch_selects_oldest_landing`): choose the earliest eligible landing.
+    let oldest = bosun_mutant::mutant!("mutant_next_batch_selects_oldest_landing");
+    Ok(sqlx::query_as!(
+        Candidate,
+        r#"SELECT c.id AS "id!: i64", c.repo_id, c.commit_sha
+           FROM repo r JOIN batch_check_candidate c ON c.repo_id = r.id
+           WHERE r.name = ?1 AND r.path = ?2 AND NOT c.skipped
+             AND NOT EXISTS (
+                 SELECT 1 FROM batch_check_record b WHERE b.repo_id = r.id AND (
+                     b.state IN ('queued', 'in_progress') OR
+                     (b.commit_sha = c.commit_sha AND (?3 OR b.state <> 'interrupted'))
+                 )
+             )
+           ORDER BY CASE WHEN ?4 THEN c.id END, c.id DESC LIMIT 1"#,
+        repo,
+        path,
+        EXCLUDE_INTERRUPTED,
+        oldest,
+    )
+    .fetch_optional(conn)
+    .await?)
+}
+
+async fn skip_landings_before(
+    conn: &mut SqliteConnection,
+    repo_id: i64,
+    fence: i64,
+) -> Result<(), Error> {
+    sqlx::query!(
+        "UPDATE batch_check_candidate AS c SET skipped = 1
+         WHERE c.repo_id = ?1 AND c.id < ?2 AND NOT c.skipped AND NOT EXISTS (
+             SELECT 1 FROM batch_check_record b
+             WHERE b.repo_id = c.repo_id AND b.commit_sha = c.commit_sha
+         )",
+        repo_id,
+        fence,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 impl Reader {
-    /// The oldest remembered landing that has never been admitted for a post-batch check.
+    /// A preflight before taking the build lease. The writer selects the actual
+    /// landing at admission.
     ///
     /// # Errors
     ///
     /// A database error.
-    pub async fn next_batch_check(
-        &self,
-        repo: &str,
-        path: &str,
-    ) -> Result<Option<BatchCheckCommit>, Error> {
-        let sha = sqlx::query_scalar!(
-            "SELECT c.commit_sha FROM repo r JOIN batch_check_candidate c ON c.repo_id = r.id
-             WHERE r.name = ?1 AND r.path = ?2 AND NOT EXISTS (
-                 SELECT 1 FROM batch_check_record b
-                 WHERE b.repo_id = r.id AND b.commit_sha = c.commit_sha
-                     AND (?3 OR b.state <> 'interrupted')
-             )
-             ORDER BY c.id LIMIT 1",
-            repo,
-            path,
-            EXCLUDE_INTERRUPTED,
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(sha.and_then(|sha| BatchCheckCommit::parse(&sha)))
+    pub async fn has_pending_batch_check(&self, repo: &str, path: &str) -> Result<bool, Error> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(eligible_landing(&mut conn, repo, path).await?.is_some())
     }
 
     /// The requested commit's latest attempt, and the latest attempt and latest successful

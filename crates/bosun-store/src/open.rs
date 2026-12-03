@@ -1367,6 +1367,105 @@ mod tests {
         store.close().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn batch_check_skipped_migration_preserves_exact_results_and_pending_order() {
+        use crate::{BatchCheckCommit, BatchCheckOutcome, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = store_path(&dir);
+        let options = Options::default();
+        let old = open(&path, &options, &up_to(49)).await.unwrap();
+        let writer = old.writer();
+        writer
+            .write(vec![Write::Configured(vec![crate::Configured {
+                name: "sample".to_owned(),
+                path: dir.path().join("sample").display().to_string(),
+            }])])
+            .await
+            .unwrap();
+        let repo_path = old.reader().repos().await.unwrap()[0].path.clone();
+        let [historical, predecessor, newest] =
+            ["b", "c", "a"].map(|digit| BatchCheckCommit::parse(&digit.repeat(40)).unwrap());
+        writer
+            .write(
+                [&historical, &predecessor, &newest]
+                    .into_iter()
+                    .map(|commit| Write::BatchCheckCandidate {
+                        repo: "sample".to_owned(),
+                        path: repo_path.clone(),
+                        commit: commit.clone(),
+                    })
+                    .collect(),
+            )
+            .await
+            .unwrap();
+        let attempt = writer
+            .queue_batch_check("sample", &historical, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(writer.start_batch_check(&attempt, 2).await.unwrap());
+        assert!(
+            writer
+                .finish_batch_check(&attempt, 3, BatchCheckOutcome::Passed, "")
+                .await
+                .unwrap()
+        );
+        let before = old
+            .reader()
+            .batch_checks("sample", &historical)
+            .await
+            .unwrap();
+        old.close().await.unwrap();
+
+        let store = Store::open(&path, options).await.unwrap();
+        let (writer, reader) = (store.writer(), store.reader());
+        assert_eq!(
+            reader.batch_checks("sample", &historical).await.unwrap(),
+            before
+        );
+        let (commit, attempt) = writer
+            .admit_batch_check("sample", &repo_path, 4)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(commit, newest);
+        assert!(writer.start_batch_check(&attempt, 5).await.unwrap());
+        assert!(
+            writer
+                .finish_batch_check(
+                    &attempt,
+                    6,
+                    BatchCheckOutcome::Failed { exit_code: Some(1) },
+                    ""
+                )
+                .await
+                .unwrap()
+        );
+        assert!(
+            writer
+                .admit_batch_check("sample", &repo_path, 7)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let history = reader.batch_checks("sample", &predecessor).await.unwrap();
+        assert_eq!(history.check, None);
+        assert_eq!(
+            history.last_successful_commit.as_deref(),
+            Some(historical.as_str())
+        );
+        assert_eq!(
+            reader
+                .batch_checks("sample", &historical)
+                .await
+                .unwrap()
+                .check,
+            before.check
+        );
+        store.close().await.unwrap();
+    }
+
     /// #57: a stage-0 database (migrations 1 to 3) migrates to this binary's schema, leaving a
     /// copy of itself, and its bill is unchanged.
     #[tokio::test]

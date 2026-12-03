@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE batch_check_record\n         SET state = 'interrupted', ended_ms = max(coalesce(started_ms, queued_ms), ?1),\n             diagnostic = ?2\n         WHERE state IN ('queued', 'in_progress') RETURNING token",
+  "query": "INSERT INTO batch_check_record (repo_id, commit_sha, token, state, queued_ms)\n         VALUES (?1, ?2, hex(randomblob(16)), 'queued', ?3) RETURNING token",
   "describe": {
     "columns": [
       {
@@ -16,11 +16,11 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 3
     },
     "nullable": [
       false
     ]
   },
-  "hash": "4eb05e1e47ef99868d36b6643869f1897fc78ed022b1d064f9292ef23ad423a1"
+  "hash": "f1343c9c9c72221cb9dd77d24f9432fb3a8ac95f437d852493dcd84305eef377"
 }

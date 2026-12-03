@@ -64,13 +64,22 @@ async fn stop(task: JoinHandle<()>, watcher: JoinHandle<()>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn post_batch_verification_waits_for_a_drained_queue() {
-    let mut scene = Scene::with_worktrees(None).await;
+    const CHANNEL: &str = "batch-result-newest-landing";
+    let mut scene = Scene::on_own_board().await;
     let log = scene.path("checked");
     configure(
         &mut scene,
-        &format!("git rev-parse HEAD >> '{}'", sh_path(&log)),
+        &format!("git rev-parse HEAD >> '{}'; exit 17", sh_path(&log)),
         20,
     );
+    let mut api = scene.open_api().await;
+    api.control = crate::control::Control::with_token(NOTIFY_TOKEN, None);
+    subscribe(&api, "test", CHANNEL, REPO_BATCH_RESULT, 0).await;
+    let (task, watcher) = scene.start(None);
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert_eq!(starts(&log), Vec::<String>::new());
+    assert_eq!(notice_count(scene.store.reader(), CHANNEL).await, 0);
+
     let gate = scene.path("finish-card");
     let later = format!(
         "test -f two.txt && while [ ! -f '{}' ]; do sleep 0.1; done",
@@ -78,8 +87,8 @@ async fn post_batch_verification_waits_for_a_drained_queue() {
     );
     let first = stage(&scene, 1, "one.txt", "test -f one.txt");
     let second = stage(&scene, 2, "two.txt", &later);
-    scene.write_board(&[first, second]);
-    let (task, watcher) = scene.start(None);
+    let third = stage(&scene, 3, "three.txt", "test -f three.txt");
+    scene.write_board(&[first, second, third]);
 
     assert!(matches!(ended(&scene, 1, LIMIT).await, State::Done(_)));
     let first_sha = head(&scene);
@@ -93,11 +102,34 @@ async fn post_batch_verification_waits_for_a_drained_queue() {
 
     std::fs::write(gate, "").unwrap();
     assert!(matches!(ended(&scene, 2, LIMIT).await, State::Done(_)));
-    let second_sha = head(&scene);
-    checked(&scene, &first_sha, BatchCheckState::Passed).await;
-    checked(&scene, &second_sha, BatchCheckState::Passed).await;
-    assert_eq!(starts(&log), [first_sha, second_sha]);
+    assert!(matches!(ended(&scene, 3, LIMIT).await, State::Done(_)));
+    let newest = head(&scene);
+    let second_sha = scene.git(&["rev-parse", "HEAD^"]);
+    assert_eq!(scene.git(&["rev-parse", "HEAD^^"]), first_sha);
+    wait_for("the first full check after drain", LIMIT, async || {
+        !starts(&log).is_empty()
+    })
+    .await;
+    assert_eq!(starts(&log).first(), Some(&newest));
+    let failed = checked(&scene, &newest, BatchCheckState::Failed).await;
+    assert_eq!(
+        failed.diagnostic.as_deref(),
+        Some("Full check exited with code 17")
+    );
+    wait_for("the exact check's notification", LIMIT, async || {
+        !fake::sent(CHANNEL).is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert_eq!(starts(&log), [newest]);
+    assert_eq!(check(&scene, &first_sha).await, None);
+    assert_eq!(check(&scene, &second_sha).await, None);
+    assert_eq!(notice_count(scene.store.reader(), CHANNEL).await, 1);
+    let sent = fake::sent(CHANNEL);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("post-batch verification failed after "));
     stop(task, watcher).await;
+    crate::state::shut_down(api.identities).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -151,6 +183,98 @@ async fn post_batch_verification_requires_a_fresh_poll_after_restart() {
     scene.write_board(&cards);
     checked(&scene, &sha, BatchCheckState::Passed).await;
     stop(task, watcher).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn post_batch_drain_after_recovery_checks_only_the_later_landing() {
+    let mut scene = Scene::on_own_board().await;
+    let log = scene.path("checked");
+    let release = scene.path("finish-check");
+    configure(
+        &mut scene,
+        &format!(
+            "git rev-parse HEAD >> '{}'; while [ ! -f '{}' ]; do sleep 0.1; done",
+            sh_path(&log),
+            sh_path(&release),
+        ),
+        20,
+    );
+    let api = scene.open_api().await;
+    let repo = scene.config().repos["demo"].key.clone();
+    let landing = |label| {
+        scene.git(&["commit", "--allow-empty", "-m", label]);
+        let sha = head(&scene);
+        let write = bosun_store::Write::BatchCheckCandidate {
+            repo: "demo".to_owned(),
+            path: repo.clone(),
+            commit: BatchCheckCommit::parse(&sha).unwrap(),
+        };
+        (sha, write)
+    };
+    // Model the writer state left by a previous executor, without spawning an orphan process.
+    let (first, first_write) = landing("First fixture landing");
+    let (selected, selected_write) = landing("Selected fixture landing");
+    let writer = scene.store.writer();
+    writer
+        .write(vec![first_write, selected_write])
+        .await
+        .unwrap();
+    let (commit, attempt) = writer
+        .admit_batch_check("demo", &repo, now_ms())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(commit.as_str(), selected);
+    assert_eq!(check(&scene, &first).await, None);
+    assert_eq!(
+        check(&scene, &selected).await.unwrap().state,
+        BatchCheckState::Queued
+    );
+    assert!(writer.start_batch_check(&attempt, now_ms()).await.unwrap());
+    let (later, later_write) = landing("Landing after capture");
+    writer.write(vec![later_write]).await.unwrap();
+    assert!(
+        writer
+            .admit_batch_check("demo", &repo, now_ms())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    crate::state::shut_down(api.identities).await;
+
+    let api = scene.open_api().await;
+    let interrupted = checked(&scene, &selected, BatchCheckState::Interrupted).await;
+    assert!(interrupted.started_ms.is_some());
+    assert!(
+        scene
+            .store
+            .reader()
+            .has_pending_batch_check("demo", &repo)
+            .await
+            .unwrap(),
+        "startup recovery consumed the later landing"
+    );
+    let (task, watcher) = scene.start(None);
+    checked(&scene, &later, BatchCheckState::InProgress).await;
+    assert!(
+        !scene
+            .store
+            .writer()
+            .finish_batch_check(&attempt, now_ms(), BatchCheckOutcome::Passed, "")
+            .await
+            .unwrap()
+    );
+    assert_eq!(check(&scene, &selected).await, Some(interrupted));
+    assert_eq!(
+        check(&scene, &later).await.unwrap().state,
+        BatchCheckState::InProgress
+    );
+    std::fs::write(release, "").unwrap();
+    checked(&scene, &later, BatchCheckState::Passed).await;
+    assert_eq!(check(&scene, &first).await, None);
+    assert_eq!(starts(&log), [later]);
+    stop(task, watcher).await;
+    crate::state::shut_down(api.identities).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -286,12 +410,19 @@ async fn post_batch_verification_does_not_repeat_an_interrupted_commit_after_res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn post_batch_verification_yields_to_new_work_and_stops_on_shutdown() {
+async fn post_batch_verification_drains_again_after_yielding_to_new_work() {
     let mut scene = Scene::new().await;
     let log = scene.path("checked");
+    let release = scene.path("release-child");
+    let late = scene.path("child-survived");
     configure(
         &mut scene,
-        &format!("git rev-parse HEAD >> '{}'; sleep 45", sh_path(&log)),
+        &format!(
+            "(git rev-parse HEAD >> '{}'; while [ ! -f '{}' ]; do sleep 0.1; done; touch '{}') & wait",
+            sh_path(&log),
+            sh_path(&release),
+            sh_path(&late),
+        ),
         60,
     );
     scene.write_board(&[stage(&scene, 1, "one.txt", "test -f one.txt")]);
@@ -301,11 +432,15 @@ async fn post_batch_verification_yields_to_new_work_and_stops_on_shutdown() {
     let mut cards = scene.cards();
     cards.push(stage(&scene, 2, "two.txt", "test -f two.txt"));
     scene.write_board(&cards);
-    checked(&scene, &first, BatchCheckState::Interrupted).await;
+    let interrupted = checked(&scene, &first, BatchCheckState::Interrupted).await;
     wait_for("the second recipe", LIMIT, async || starts(&log).len() == 2).await;
     let second = head(&scene);
     stop(task, watcher).await;
     checked(&scene, &second, BatchCheckState::Interrupted).await;
+    std::fs::write(release, "").unwrap();
+    tokio::time::sleep(Duration::from_millis(750)).await;
+    assert!(!late.exists());
+    assert_eq!(check(&scene, &first).await, Some(interrupted));
     assert_eq!(starts(&log), [first, second]);
 }
 

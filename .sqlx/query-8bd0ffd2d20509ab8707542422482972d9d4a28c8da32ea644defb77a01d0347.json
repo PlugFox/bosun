@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO batch_check_record (repo_id, commit_sha, token, state, queued_ms)\n                   SELECT r.id, ?2, hex(randomblob(16)), 'queued', ?3 FROM repo r WHERE r.name = ?1\n                   ON CONFLICT (repo_id, commit_sha) WHERE state <> 'interrupted'\n                   DO UPDATE SET state = excluded.state WHERE batch_check_record.state = 'queued'\n                   RETURNING token AS \"token!: String\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "token!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "token"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8bd0ffd2d20509ab8707542422482972d9d4a28c8da32ea644defb77a01d0347"
+}

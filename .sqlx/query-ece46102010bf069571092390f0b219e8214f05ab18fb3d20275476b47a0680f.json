@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE batch_check_candidate AS c SET skipped = 1\n         WHERE c.repo_id = ?1 AND c.id < ?2 AND NOT c.skipped AND NOT EXISTS (\n             SELECT 1 FROM batch_check_record b\n             WHERE b.repo_id = c.repo_id AND b.commit_sha = c.commit_sha\n         )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ece46102010bf069571092390f0b219e8214f05ab18fb3d20275476b47a0680f"
+}

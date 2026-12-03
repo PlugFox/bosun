@@ -14,9 +14,10 @@ Checkout preparation and the final revision check each have a five-minute timeou
 
 Bosun remembers exact commits when its executor confirms a local landing while the recipe is
 enabled. After a successful poll sees neither active work nor open cards in Ready, In progress or
-Verify, it checks the remembered commits one at a time in landing order. An unreadable queue
-defers admission. Opening a pull request, manually committing between ticks and enabling the
-feature after a landing leave the list unchanged.
+Verify, it admits one check for the newest eligible commit in recorded landing order. Admission
+also consumes the earlier pending landings in the same transaction. An unreadable queue defers
+admission. Opening a pull request, manually committing between ticks and enabling the feature
+after a landing leave the list unchanged.
 
 For in-place work, the session's recorded commit must still be at HEAD on its claim branch and
 carry that item's trailer when the executor finishes landing.
@@ -39,10 +40,9 @@ its own checkout.
 New Ready or active work observed at the next poll interrupts a running check before the loop
 claims the new item. A scheduler hold such as a pause or kill switch, an accepted configuration
 reload, or graceful shutdown also interrupts the check. The process tree stops before the loop
-proceeds. At daemon startup, any check left queued or in progress becomes interrupted. Each
-admitted commit is checked once,
-including checks that failed or were interrupted. A landing that was still waiting for admission
-remains eligible on the next successful idle poll.
+proceeds. At daemon startup, any check left queued or in progress becomes interrupted. Failed
+and interrupted checks consume their admission. A landing recorded after admission remains
+eligible on the next successful idle poll.
 
 Windows Job Objects also terminate the tree on abrupt daemon exit. On Unix, use graceful
 shutdown before restarting to stop the entire process group.
@@ -60,8 +60,9 @@ The local daemon RPC method `status.batch_check` reads the result.
 
 The response includes `check` for the requested commit, `last_attempt`, and
 `last_successful_commit`. The exact commit's check can be queued, in progress, passed, failed or
-interrupted. Failures report a bounded diagnostic such as the exit code or timeout. The daemon
-discards recipe output.
+interrupted. Skipped predecessors acquire no check result. A batch result applies only to the
+tested commit, so a failure cannot identify which landing introduced the problem. Failures
+report a bounded diagnostic such as the exit code or timeout. The daemon discards recipe output.
 
 ## Outbound notifications
 

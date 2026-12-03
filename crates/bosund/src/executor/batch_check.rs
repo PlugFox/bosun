@@ -135,20 +135,20 @@ impl Loop {
             return;
         }
         self.batch_check = None;
-        let commit = match self
+        match self
             .shared
             .deps
             .reader
-            .next_batch_check(name, &repo.key)
+            .has_pending_batch_check(name, &repo.key)
             .await
         {
-            Ok(Some(commit)) => commit,
-            Ok(None) => return,
+            Ok(true) => {}
+            Ok(false) => return,
             Err(e) => {
                 self.halt("the next post-batch check", &e.to_string());
                 return;
             }
-        };
+        }
         let lease = if let Some(build) = repo
             .worktree
             .as_ref()
@@ -177,7 +177,7 @@ impl Loop {
         let (shared, repo, recipe) = (self.shared.clone(), repo.clone(), recipe.clone());
         let handle = tokio::spawn(async move {
             let _lease = lease;
-            if let Err(e) = verify(&shared, &repo, &recipe, &commit, signal).await {
+            if let Err(e) = verify(&shared, &repo, &recipe, signal).await {
                 shared.trouble(format!("recording the post-batch check: {e}"));
             }
         });
@@ -196,13 +196,12 @@ async fn verify(
     shared: &Shared,
     repo: &Repo,
     recipe: &PostBatch,
-    commit: &BatchCheckCommit,
     mut kill: watch::Receiver<Signal>,
 ) -> Result<(), bosun_store::Error> {
     let clock = &shared.deps.clock;
     let writer = &shared.deps.writer;
-    let Some(attempt) = writer
-        .queue_landed_batch_check(&shared.options.repo, &repo.key, commit, clock.wall_ms())
+    let Some((commit, attempt)) = writer
+        .admit_batch_check(&shared.options.repo, &repo.key, clock.wall_ms())
         .await?
     else {
         return Ok(());
@@ -210,7 +209,7 @@ async fn verify(
     if !writer.start_batch_check(&attempt, clock.wall_ms()).await? {
         return Ok(());
     }
-    let outcome = match run_checkout(shared, repo, recipe, commit, &mut kill).await {
+    let outcome = match run_checkout(shared, repo, recipe, &commit, &mut kill).await {
         _ if *kill.borrow() != Signal::Run => BatchCheckOutcome::Interrupted,
         Ok(()) => BatchCheckOutcome::Passed,
         Err(outcome) => outcome,

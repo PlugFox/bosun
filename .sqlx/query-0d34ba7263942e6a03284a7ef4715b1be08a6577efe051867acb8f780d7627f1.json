@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO notify_outbox (channel_id, key, event, repo, item, facts,\n                                                  created_ms)\n             SELECT c.id, ?, ?, ?, ?, ?, ? FROM notify_channel c\n             WHERE c.removed_ms IS NULL\n               AND (? OR EXISTS (SELECT 1 FROM json_each(c.events) e WHERE e.value = ?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "0d34ba7263942e6a03284a7ef4715b1be08a6577efe051867acb8f780d7627f1"
+}

@@ -9,6 +9,8 @@ extend-exclude = ["fixtures/"]
 ratatui = "ratatui"
 
 [default.extend-identifiers]
+# The mutant name specified by card #391.
+mutant_follow_digest_sends_without_optin = "mutant_follow_digest_sends_without_optin"
 # The test name specified by card #323.
 a_board_serves_only_its_repositorys_cards = "a_board_serves_only_its_repositorys_cards"
 # The test names specified by card #328.

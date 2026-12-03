@@ -25,13 +25,15 @@ use sqlx::sqlite::SqliteConnection;
 use crate::error::{Error, from_db, to_db};
 use crate::read::Reader;
 
+pub(crate) const REPO_BATCH_RESULT: &str = "repo_batch_result";
+
 /// A notice to queue ([`crate::Write::NoticeQueued`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewNotice {
     /// The event's dedup key: a second notice with it queues nothing.
     pub key: String,
     /// `needs_you`, `repo_paused`, `ready_drained`, `resource_unhealthy`,
-    /// `session_needs_you` or `session_done`.
+    /// `session_needs_you`, `session_done` or `repo_batch_result`.
     pub event: String,
     /// The repository's configuration name; never its path, which names a local layout and a
     /// user in an external message.
@@ -223,18 +225,23 @@ pub(crate) async fn queue(conn: &mut SqliteConnection, notice: &NewNotice) -> Re
         .execute(conn)
         .await?;
     } else {
+        // Mutant (`mutant_follow_digest_sends_without_optin`): send the batch result to
+        // live channels even when they did not subscribe to it.
+        let unsubscribed = bosun_mutant::mutant!("mutant_follow_digest_sends_without_optin")
+            && notice.event == REPO_BATCH_RESULT;
         sqlx::query!(
             "INSERT OR IGNORE INTO notify_outbox (channel_id, key, event, repo, item, facts,
                                                   created_ms)
              SELECT c.id, ?, ?, ?, ?, ?, ? FROM notify_channel c
              WHERE c.removed_ms IS NULL
-               AND EXISTS (SELECT 1 FROM json_each(c.events) e WHERE e.value = ?)",
+               AND (? OR EXISTS (SELECT 1 FROM json_each(c.events) e WHERE e.value = ?))",
             key,
             notice.event,
             notice.repo,
             notice.item,
             facts,
             notice.at_ms,
+            unsubscribed,
             notice.event,
         )
         .execute(conn)

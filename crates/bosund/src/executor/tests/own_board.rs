@@ -341,7 +341,7 @@ async fn an_issue_synced_after_the_claim_is_a_pending_edit() {
         ],
     );
 
-    let api = scene.open_queue_api().await;
+    let api = scene.open_api().await;
     let queue = board_api::board_of(&api.identities["test"], "demo").unwrap();
     let (task, watcher) = scene.start_with(None, queue);
     wait_file(&first_prompt).await;

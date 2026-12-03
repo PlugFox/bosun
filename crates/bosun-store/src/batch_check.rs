@@ -1,8 +1,11 @@
 //! Full post-batch check records. Queue order is durable, and an attempt handle can advance
 //! only its own row. There is one live or conclusive check per repository and exact commit.
 
-use sqlx::SqliteConnection;
+use std::collections::BTreeMap;
 
+use sqlx::{Connection, SqliteConnection};
+
+use crate::notify::{self, NewNotice, REPO_BATCH_RESULT};
 use crate::{Error, Reader, Writer};
 
 const INTERRUPTED: &str = "Full check interrupted";
@@ -190,7 +193,8 @@ impl Writer {
         .map(|token| token.is_some())
     }
 
-    /// Publishes the outcome only if this attempt is still in progress. The diagnostic is
+    /// Publishes the outcome only if this attempt is still in progress. For a remembered
+    /// landing, the result and its subscribed outbox rows commit together. The diagnostic is
     /// derived from the outcome; stdout and stderr are discarded before the writer sees them.
     ///
     /// # Errors
@@ -271,7 +275,8 @@ pub(crate) async fn apply(
             diagnostic,
         } => {
             let state = outcome.state();
-            sqlx::query_scalar!(
+            let mut tx = conn.begin().await?;
+            let finished = sqlx::query_scalar!(
                 r#"UPDATE batch_check_record
                    SET state = ?3, ended_ms = max(started_ms, ?2), diagnostic = ?4
                    WHERE token = ?1 AND state = 'in_progress' RETURNING token"#,
@@ -280,25 +285,90 @@ pub(crate) async fn apply(
                 state,
                 diagnostic,
             )
-            .fetch_optional(conn)
-            .await?
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(token) = &finished {
+                queue_result(&mut tx, token, Some(outcome)).await?;
+            }
+            tx.commit().await?;
+            finished
         }
     };
     Ok(token)
 }
 
 pub(crate) async fn recover(conn: &mut SqliteConnection, at_ms: i64) -> Result<(), Error> {
-    sqlx::query!(
+    let tokens = sqlx::query_scalar!(
         "UPDATE batch_check_record
          SET state = 'interrupted', ended_ms = max(coalesce(started_ms, queued_ms), ?1),
              diagnostic = ?2
-         WHERE state IN ('queued', 'in_progress')",
+         WHERE state IN ('queued', 'in_progress') RETURNING token",
         at_ms,
         INTERRUPTED,
     )
-    .execute(conn)
+    .fetch_all(&mut *conn)
     .await?;
+    for token in tokens {
+        queue_result(conn, &token, None).await?;
+    }
     Ok(())
+}
+
+/// Queue only persisted results of remembered local landings. The caller owns the transaction.
+/// Startup recovery supplies no outcome or measured completion time.
+async fn queue_result(
+    conn: &mut SqliteConnection,
+    token: &str,
+    outcome: Option<BatchCheckOutcome>,
+) -> Result<(), Error> {
+    let Some(row) = sqlx::query!(
+        "SELECT b.repo_id, r.name, b.commit_sha, b.started_ms, b.ended_ms
+         FROM batch_check_record b JOIN repo r ON r.id = b.repo_id
+         JOIN batch_check_candidate c ON c.repo_id = b.repo_id AND c.commit_sha = b.commit_sha
+         WHERE b.token = ?",
+        token,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(());
+    };
+    let (Some(repo), Some(at_ms)) = (row.name, row.ended_ms) else {
+        return Ok(());
+    };
+    let status = match outcome {
+        None | Some(BatchCheckOutcome::Interrupted) => "stalled",
+        Some(outcome) => outcome.state(),
+    };
+    let mut key = format!(
+        "{REPO_BATCH_RESULT}:{}:{}:{status}",
+        row.repo_id, row.commit_sha
+    );
+    // Mutant (`mutant_follow_digest_repeats_landed_commit`): every retry gets a new key.
+    if bosun_mutant::mutant!("mutant_follow_digest_repeats_landed_commit") {
+        use std::fmt::Write as _;
+        let _ = write!(key, ":{token}");
+    }
+    let mut facts = BTreeMap::from([("status".to_owned(), status.to_owned())]);
+    if let (Some(_), Some(started_ms)) = (outcome, row.started_ms) {
+        let elapsed_s = at_ms.saturating_sub(started_ms) / 1000;
+        facts.insert("elapsed_s".to_owned(), elapsed_s.to_string());
+    }
+    if outcome == Some(BatchCheckOutcome::TimedOut) {
+        facts.insert("reason".to_owned(), "timed out".to_owned());
+    }
+    notify::queue(
+        conn,
+        &NewNotice {
+            key,
+            event: REPO_BATCH_RESULT.to_owned(),
+            repo,
+            item: None,
+            facts,
+            at_ms,
+        },
+    )
+    .await
 }
 
 pub(crate) async fn remember(

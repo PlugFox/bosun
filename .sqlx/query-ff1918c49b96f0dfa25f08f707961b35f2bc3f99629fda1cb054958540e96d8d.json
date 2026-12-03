@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT b.repo_id, r.name, b.commit_sha, b.started_ms, b.ended_ms\n         FROM batch_check_record b JOIN repo r ON r.id = b.repo_id\n         JOIN batch_check_candidate c ON c.repo_id = b.repo_id AND c.commit_sha = b.commit_sha\n         WHERE b.token = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "repo_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "repo_id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repo",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "commit_sha",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "commit_sha"
+          }
+        }
+      },
+      {
+        "name": "started_ms",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "started_ms"
+          }
+        }
+      },
+      {
+        "name": "ended_ms",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "ended_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "ff1918c49b96f0dfa25f08f707961b35f2bc3f99629fda1cb054958540e96d8d"
+}

@@ -1,10 +1,14 @@
 //! Post-batch checks use the real loop and process harness with synthetic recipes.
 
-use bosun_store::{BatchCheckCommit, BatchCheckRow, BatchCheckState};
+use bosun_api::notify::REPO_BATCH_RESULT;
+use bosun_notify::fake;
+use bosun_store::{BatchCheckCommit, BatchCheckOutcome, BatchCheckRow, BatchCheckState, Reader};
+use serde_json::json;
 
 use super::*;
 
 const LIMIT: Duration = Duration::from_secs(90);
+const NOTIFY_TOKEN: &str = "synthetic-batch-notification-operator";
 
 fn configure(scene: &mut Scene, recipe: &str, seconds: u64) {
     let command = toml_edit::Value::from(recipe);
@@ -346,4 +350,218 @@ async fn post_batch_verification_times_out_the_tree_and_redacts_failures() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!late.exists());
     stop(task, watcher).await;
+}
+
+async fn subscribe(
+    api: &crate::state::State,
+    identity: &str,
+    channel: &str,
+    event: &str,
+    fail: u32,
+) {
+    crate::notify::dispatch(
+        api,
+        "notify.channel.add",
+        json!({
+            "operator": NOTIFY_TOKEN,
+            "identity": identity,
+            "name": channel,
+            "kind": "fake",
+            "params": {"sink": channel, "fail": fail.to_string(), "retry_after_ms": "500"},
+            "events": [event],
+            "min_gap_s": 0,
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+async fn notice_count(reader: &Reader, channel: &str) -> i64 {
+    let row = reader
+        .channel_outboxes()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == channel)
+        .unwrap();
+    row.pending + row.sent + row.dropped
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn notify_follow_batch_digest_honors_outbound_subscription_scope() {
+    const OPTED_IN: &str = "batch-result-opted-in";
+    const ATTENTION: &str = "batch-result-attention";
+    const OTHER: &str = "batch-result-other-identity";
+    const RAW: &str = "synthetic-raw-check-output";
+    const SECRET: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    const PATH: &str = "C:/synthetic/private/checkout";
+    const BODY: &str = "Synthetic private card body.";
+    let mut scene = Scene::on_own_board().await;
+    let other_config = scene.path("other-claude");
+    std::fs::create_dir_all(other_config.join("projects")).unwrap();
+    scene.config_more = format!(
+        "[identity.other]\nclaude_config_dir = '{}'\ndatabase = '{}'\n",
+        other_config.display(),
+        scene.path("other.db").display()
+    );
+    let release = scene.path("release-check");
+    configure(
+        &mut scene,
+        &format!(
+            "if [ -f failed.txt ]; then echo '{RAW} {SECRET} {PATH}' >&2; exit 17; fi; \
+             while [ ! -f '{}' ]; do sleep 0.1; done",
+            sh_path(&release)
+        ),
+        30,
+    );
+    let mut api = scene.open_api().await;
+    api.control = crate::control::Control::with_token(NOTIFY_TOKEN, None);
+    subscribe(&api, "test", ATTENTION, "needs_you", 0).await;
+    subscribe(&api, "test", OPTED_IN, REPO_BATCH_RESULT, 1).await;
+    subscribe(&api, "other", OTHER, REPO_BATCH_RESULT, 0).await;
+
+    scene.write_board(&[stage(&scene, 1, "one.txt", "test -f one.txt")]);
+    let (task, watcher) = scene.start(None);
+    assert_eq!(ended(&scene, 1, LIMIT).await, State::Done(Outcome::Pass));
+    let first = head(&scene);
+    checked(&scene, &first, BatchCheckState::InProgress).await;
+    assert_eq!(notice_count(scene.store.reader(), OPTED_IN).await, 0);
+    std::fs::write(release, "").unwrap();
+    let passed = checked(&scene, &first, BatchCheckState::Passed).await;
+    assert!(passed.started_ms.is_some() && passed.ended_ms.is_some());
+    assert_eq!(notice_count(scene.store.reader(), OPTED_IN).await, 1);
+    assert_eq!(notice_count(scene.store.reader(), ATTENTION).await, 0);
+    wait_for("the batch result after a retry", LIMIT, async || {
+        !fake::sent(OPTED_IN).is_empty()
+    })
+    .await;
+    assert_eq!(fake::sends(OPTED_IN), 2);
+    assert!(
+        fake::sent(OPTED_IN)[0]
+            .starts_with("bosun test: repository demo: post-batch verification passed after ")
+    );
+
+    scene.script(2, &["commit failed.txt content".to_owned()]);
+    scene.write_board(&[card(2, "Check fails", "test -f failed.txt", BODY)]);
+    assert_eq!(ended(&scene, 2, LIMIT).await, State::Done(Outcome::Pass));
+    let failed = checked(&scene, &head(&scene), BatchCheckState::Failed).await;
+    assert_eq!(
+        failed.diagnostic.as_deref(),
+        Some("Full check exited with code 17")
+    );
+    wait_for("the failed batch result", LIMIT, async || {
+        fake::sent(OPTED_IN).len() >= 2
+    })
+    .await;
+    stop(task, watcher).await;
+
+    let sent = fake::sent(OPTED_IN);
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[1].starts_with("bosun test: repository demo: post-batch verification failed after ")
+    );
+    for private in [RAW, SECRET, PATH, BODY] {
+        assert!(sent.iter().all(|message| !message.contains(private)));
+    }
+    assert_eq!(notice_count(scene.store.reader(), OPTED_IN).await, 2);
+    assert_eq!(notice_count(scene.store.reader(), ATTENTION).await, 0);
+    assert_eq!(
+        notice_count(api.identities["other"].store.reader(), OTHER).await,
+        0
+    );
+    assert_eq!(fake::sends(ATTENTION), 0);
+    assert_eq!(fake::sends(OTHER), 0);
+    crate::state::shut_down(api.identities).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn notify_follow_batch_digest_deduplicates_a_landed_commit_across_restart_and_retry() {
+    const CHANNEL: &str = "batch-result-restart";
+    let mut scene = Scene::on_own_board().await;
+    let log = scene.path("checks");
+    configure(
+        &mut scene,
+        &format!("git rev-parse HEAD >> '{}'; sleep 45", sh_path(&log)),
+        60,
+    );
+    let mut api = scene.open_api().await;
+    api.control = crate::control::Control::with_token(NOTIFY_TOKEN, None);
+    subscribe(&api, "test", CHANNEL, REPO_BATCH_RESULT, 0).await;
+    scene.write_board(&[stage(&scene, 1, "one.txt", "test -f one.txt")]);
+    let (task, watcher) = scene.start(None);
+    wait_for("the full check to run", LIMIT, async || {
+        starts(&log).len() == 1
+    })
+    .await;
+    let sha = head(&scene);
+    let commit = BatchCheckCommit::parse(&sha).unwrap();
+    assert_eq!(ended(&scene, 1, LIMIT).await, State::Done(Outcome::Pass));
+    stop(task, watcher).await;
+    checked(&scene, &sha, BatchCheckState::Interrupted).await;
+    wait_for("the stalled batch result", LIMIT, async || {
+        !fake::sent(CHANNEL).is_empty()
+    })
+    .await;
+    assert!(fake::sent(CHANNEL)[0].contains("post-batch verification stalled after "));
+
+    // Model an explicit retry through the check writer, left queued when the daemon exits.
+    // Startup recovery publishes the same result for that commit under its existing key.
+    let run_count = scene.runs(1).await.len();
+    assert!(
+        scene
+            .store
+            .writer()
+            .queue_batch_check("demo", &commit, now_ms())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    checked(&scene, &sha, BatchCheckState::Queued).await;
+    crate::state::shut_down(api.identities).await;
+    let api = scene.open_api().await;
+    let recovered = checked(&scene, &sha, BatchCheckState::Interrupted).await;
+    assert_eq!(recovered.started_ms, None);
+    assert_eq!(notice_count(scene.store.reader(), CHANNEL).await, 1);
+
+    let (task, watcher) = scene.start(None);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    stop(task, watcher).await;
+    assert_eq!(check(&scene, &sha).await, Some(recovered));
+    assert_eq!(starts(&log), std::slice::from_ref(&sha));
+    assert_eq!(scene.runs(1).await.len(), run_count);
+    assert_eq!(fake::sent(CHANNEL).len(), 1);
+
+    // A different result after an interruption has its own row. Use a fixed five-second
+    // elapsed time here to check that the notice uses precisely this attempt's timestamps.
+    let writer = scene.store.writer();
+    let started = now_ms() - 5_000;
+    let retry = writer
+        .queue_batch_check("demo", &commit, started)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(writer.start_batch_check(&retry, started).await.unwrap());
+    assert!(
+        writer
+            .finish_batch_check(&retry, started + 5_000, BatchCheckOutcome::Passed, "")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !writer
+            .finish_batch_check(&retry, now_ms(), BatchCheckOutcome::Passed, "")
+            .await
+            .unwrap()
+    );
+    checked(&scene, &sha, BatchCheckState::Passed).await;
+    assert_eq!(notice_count(scene.store.reader(), CHANNEL).await, 2);
+    wait_for("the retry's passing result", LIMIT, async || {
+        fake::sent(CHANNEL).len() >= 2
+    })
+    .await;
+    assert_eq!(
+        fake::sent(CHANNEL)[1],
+        "bosun test: repository demo: post-batch verification passed after 5s"
+    );
+    crate::state::shut_down(api.identities).await;
 }

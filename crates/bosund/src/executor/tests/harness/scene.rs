@@ -298,11 +298,12 @@ impl Scene {
         scene
     }
 
-    /// Give the queue API ownership of the store before starting the loop. The scene,
-    /// the API and the loop then use handles of the same writer.
-    pub(crate) async fn open_queue_api(&mut self) -> crate::state::State {
-        assert!(self.own_board);
-        self.store.owner.take().unwrap().close().await.unwrap();
+    /// Open the scene's stores through the daemon. The scene, API and loop share the same
+    /// writer. A test can reopen them after shutting down the previous daemon state.
+    pub(crate) async fn open_api(&mut self) -> crate::state::State {
+        if let Some(store) = self.store.owner.take() {
+            store.close().await.unwrap();
+        }
         let mut api = crate::state::State::empty();
         api.identities = crate::state::open(&self.config(), "scene-queue", EventOptions::default())
             .await

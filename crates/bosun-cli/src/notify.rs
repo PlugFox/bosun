@@ -13,7 +13,8 @@
 //!
 //! - `add` adds a channel to the identity: its kind, the kind's non-secret parameters, the
 //!   events it gets (default all of `needs_you`, `repo_paused`, `ready_drained`,
-//!   `resource_unhealthy`, `session_needs_you`, `session_done`) and the least time between two
+//!   `resource_unhealthy`, `session_needs_you`, `session_done`). Select `repo_batch_result`
+//!   explicitly with `--events`. The channel also has a minimum gap between two
 //!   of its messages (default 60 s). The daemon keeps the secret in the OS credential store and
 //!   the rest in the identity's database. A channel keeps the events it was added with: one
 //!   added before an event existed does not get it, and is removed and added again to.
@@ -60,7 +61,13 @@ use crate::control::connect_operator;
 use crate::{Failure, Format, Global, Section, connect, exit, identities, output};
 
 /// The events a channel gets when `--events` is not given.
-const ALL_EVENTS: &[&str] = bosun_api::notify::EVENTS;
+fn default_events() -> impl Iterator<Item = String> {
+    bosun_api::notify::EVENTS
+        .iter()
+        .copied()
+        .filter(|event| *event != bosun_api::notify::REPO_BATCH_RESULT)
+        .map(str::to_owned)
+}
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum NotifyCommand {
@@ -96,7 +103,7 @@ pub(crate) struct AddArgs {
     #[arg(long = "param", value_name = "KEY=VALUE", value_parser = parse_param)]
     params: Vec<(String, String)>,
     /// The events the channel gets, comma-separated.
-    #[arg(long, value_name = "EVENTS", value_delimiter = ',', default_values_t = ALL_EVENTS.iter().map(|e| (*e).to_owned()))]
+    #[arg(long, value_name = "EVENTS", value_delimiter = ',', default_values_t = default_events())]
     events: Vec<String>,
     /// The least time between two of its messages, in seconds.
     #[arg(long = "min-gap", value_name = "SECONDS", default_value_t = 60)]
@@ -546,16 +553,36 @@ mod tests {
         assert_eq!(args.params, [("sink".to_owned(), "s".to_owned())]);
         assert_eq!(args.events, ["needs_you", "repo_paused"]);
         assert_eq!(args.min_gap, 60);
-        let all = parse(&["notify", "add", "ops", "--kind", "fake"]).unwrap();
-        let Command::Notify(NotifyCommand::Add(all)) = &all.command else {
-            panic!("{all:?}");
-        };
-        assert_eq!(all.events, ALL_EVENTS);
-
         assert_eq!(read_secret(&b"tok-123\r\n"[..]).unwrap(), "tok-123");
         assert_eq!(read_secret(&b"tok-123\nsecond"[..]).unwrap(), "tok-123");
         assert_eq!(read_secret(&b"tok-123"[..]).unwrap(), "tok-123");
         assert_eq!(read_secret(&b"\r\n"[..]).unwrap_err().code, exit::USAGE);
         assert_eq!(read_secret(&b""[..]).unwrap_err().code, exit::USAGE);
+    }
+
+    #[test]
+    fn batch_results_require_an_explicit_event_selection() {
+        let add = ["notify", "add", "ops", "--kind", "fake"];
+        let cli = parse(&add).unwrap();
+        let Command::Notify(NotifyCommand::Add(defaults)) = cli.command else {
+            panic!("{cli:?}");
+        };
+        assert_eq!(
+            defaults.events,
+            [
+                "needs_you",
+                "repo_paused",
+                "ready_drained",
+                "resource_unhealthy",
+                "session_needs_you",
+                "session_done",
+            ]
+        );
+
+        let cli = parse(&[&add[..], &["--events", "repo_batch_result"]].concat()).unwrap();
+        let Command::Notify(NotifyCommand::Add(explicit)) = cli.command else {
+            panic!("{cli:?}");
+        };
+        assert_eq!(explicit.events, ["repo_batch_result"]);
     }
 }

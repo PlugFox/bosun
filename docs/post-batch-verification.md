@@ -61,4 +61,20 @@ The local daemon RPC method `status.batch_check` reads the result.
 The response includes `check` for the requested commit, `last_attempt`, and
 `last_successful_commit`. The exact commit's check can be queued, in progress, passed, failed or
 interrupted. Failures report a bounded diagnostic such as the exit code or timeout. The daemon
-discards recipe output and keeps the status local.
+discards recipe output.
+
+## Outbound notifications
+
+Include `repo_batch_result` in the explicit event list of an outbound channel, for example with
+`bosun notify add ... --events needs_you,repo_batch_result --identity sandbox`. Existing channels
+keep their saved subscriptions. The usual CLI defaults still apply when `--events` is omitted.
+Telegram command allowlists do not subscribe anyone to notifications.
+
+A notice shows the repository label and whether the check passed, failed or stalled. Timeouts
+are failures. An interruption, including recovery on daemon startup, reports a stalled check.
+The notice includes elapsed verification time when the daemon observed the check end. The result
+and the outbox rows commit together. Each subscribed channel gets one outbox row per repository,
+exact landed commit and reported status. A retry with the same commit and status reuses that
+key even after delivery or restart. A different status, such as a pass after an interruption, gets
+its own row. Subscriptions apply at completion, so subscribing later does not replay past checks.
+Pending rows use the channel's usual delivery and retry policy.

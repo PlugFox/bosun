@@ -48,6 +48,9 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Opt-in result of a repository's post-batch verification.
+pub const REPO_BATCH_RESULT: &str = "repo_batch_result";
+
 /// The events a channel can get.
 pub const EVENTS: &[&str] = &[
     "needs_you",
@@ -56,6 +59,7 @@ pub const EVENTS: &[&str] = &[
     "resource_unhealthy",
     "session_needs_you",
     "session_done",
+    REPO_BATCH_RESULT,
 ];
 
 /// Params of `notify.channel.add`.

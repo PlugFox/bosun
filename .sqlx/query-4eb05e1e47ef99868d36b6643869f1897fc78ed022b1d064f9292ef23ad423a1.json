@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE batch_check_record\n         SET state = 'interrupted', ended_ms = max(coalesce(started_ms, queued_ms), ?1),\n             diagnostic = ?2\n         WHERE state IN ('queued', 'in_progress') RETURNING token",
+  "describe": {
+    "columns": [
+      {
+        "name": "token",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_record",
+            "name": "token"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4eb05e1e47ef99868d36b6643869f1897fc78ed022b1d064f9292ef23ad423a1"
+}

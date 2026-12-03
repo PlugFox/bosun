@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_follow_digest_repeats_landed_commit"
+breaks = "a retry of the same landed commit queues its batch result again"
+package = "bosund"
+test = "executor::tests::batch_check::notify_follow_batch_digest_deduplicates_a_landed_commit_across_restart_and_retry"
+
+[[mutant]]
+name = "mutant_follow_digest_sends_without_optin"
+breaks = "a batch result reaches a channel that did not subscribe"
+package = "bosund"
+test = "executor::tests::batch_check::notify_follow_batch_digest_honors_outbound_subscription_scope"

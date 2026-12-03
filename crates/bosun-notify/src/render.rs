@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     /// `needs_you`, `repo_paused`, `ready_drained`, `resource_unhealthy`, `session_needs_you`
-    /// or `session_done`.
+    /// `session_done` or `repo_batch_result`.
     pub event: String,
     /// The repository's configuration name.
     pub repo: String,
@@ -27,7 +27,8 @@ pub struct Notice {
     /// watch that quarantined the resource, with `grace_s`; `holds` when another identity's card
     /// waits on it), whose `failure` is a word class too; `session` (the first 8 characters of
     /// an interactive session's id) and `kind` of `session_needs_you`, `session` and
-    /// `elapsed_s` of `session_done`.
+    /// `elapsed_s` of `session_done`; `status`, optional `elapsed_s` and optional
+    /// `reason` (`timed out`) of `repo_batch_result`.
     pub facts: BTreeMap<String, String>,
 }
 
@@ -57,6 +58,20 @@ impl Notice {
                 self.facts.get("item").map_or(item, String::as_str),
             ),
             "ready_drained" => format!("repository {}: Ready drained after {item}", self.repo),
+            "repo_batch_result" => {
+                let mut line = format!(
+                    "repository {}: post-batch verification {}",
+                    self.repo,
+                    self.fact("status"),
+                );
+                if let Some(reason) = self.facts.get("reason") {
+                    let _ = write!(line, " ({reason})");
+                }
+                if let Some(secs) = self.facts.get("elapsed_s").and_then(|s| s.parse().ok()) {
+                    let _ = write!(line, " after {}", elapsed(secs));
+                }
+                line
+            }
             "resource_unhealthy" => match self.facts.get("quarantine").map(String::as_str) {
                 Some("set") => format!(
                     "resource {} is quarantined: its probe did not pass within {} s after \

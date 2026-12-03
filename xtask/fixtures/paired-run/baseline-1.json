@@ -1,0 +1,44 @@
+{
+  "run": "baseline-1",
+  "fixed": {
+    "base": "fixture-base-v1", "provider": "fixture-provider", "model": "fixture-model",
+    "effort": "medium", "reference_model": "fixture-reference",
+    "controls": {"runner": "fixture-runner-v1", "prices": "fixture-prices-v1", "cache": "cold-start"}
+  },
+  "variable": "prompt",
+  "setting": "original",
+  "cards": [
+    {
+      "id": "lookup", "shape": "read-one-file-v1",
+      "reflect": {
+        "attempts": 1, "timed_attempts": 1, "wall_ms": 1000,
+        "session": {"model_ms": 600, "tools_ms": 200, "untimed_calls": 0},
+        "tokens": {"eqv": 100, "cache_read_eqv": 45}
+      },
+      "attempts": [
+        {"number": 1, "state": "pass", "sums": {
+          "messages": 3, "input": 30, "cache_write_5m": 6, "cache_write_1h": 4,
+          "cache_read": 60, "eqv": 100, "unpriced_messages": 0
+        }}
+      ]
+    },
+    {
+      "id": "edit", "shape": "edit-and-check-v1",
+      "reflect": {
+        "attempts": 2, "timed_attempts": 2, "wall_ms": 3000,
+        "session": {"model_ms": 1500, "tools_ms": 900, "untimed_calls": 0},
+        "tokens": {"eqv": 500, "cache_read_eqv": 250}
+      },
+      "attempts": [
+        {"number": 1, "state": "fail", "sums": {
+          "messages": 5, "input": 50, "cache_write_5m": 10, "cache_write_1h": 10,
+          "cache_read": 180, "eqv": 300, "unpriced_messages": 0
+        }},
+        {"number": 2, "state": "pass", "sums": {
+          "messages": 3, "input": 25, "cache_write_5m": 5, "cache_write_1h": 0,
+          "cache_read": 120, "eqv": 200, "unpriced_messages": 0
+        }}
+      ]
+    }
+  ]
+}

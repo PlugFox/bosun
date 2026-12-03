@@ -13,6 +13,7 @@ bosun-mutant = { path = "../crates/bosun-mutant" }
 bosun-api = { path = "../crates/bosun-api" }
 cargo_metadata.workspace = true
 regex.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 toml_edit.workspace = true
 

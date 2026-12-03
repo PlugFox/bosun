@@ -149,6 +149,9 @@ or creation in Ready before the first claim. The dashboard reports the coverage 
 The authenticated web response accepts explicit ranges up to seven days and projects timing,
 coverage, and eqv fields without tool command details.
 
+Compare sanitized run summaries for the same synthetic cards and measure repeat-baseline noise.
+[Offline paired-run comparison](docs/paired-run.md)
+
 **Usage** shares the date and repository filters with Run analysis and adds a transcript provider
 filter. Local transcript charts and the provider/model breakdown use the same message timestamps,
 raw token categories and prices as the token reports. Today's pace and provider limits describe

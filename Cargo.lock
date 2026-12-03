@@ -3606,6 +3606,7 @@ dependencies = [
  "bosun-mutant",
  "cargo_metadata",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "toml_edit",

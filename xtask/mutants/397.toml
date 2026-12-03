@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_next_benchmark_accepts_incomparable_arms"
+breaks = "the offline comparison admits arms with different fixed covariates or card sets"
+package = "xtask"
+test = "paired_run::tests::paired_run_baseline_rejects_mismatched_arms"

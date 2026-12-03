@@ -10,6 +10,7 @@ mod board_smoke;
 mod deps;
 mod fixtures;
 mod mutants;
+mod paired_run;
 mod sqlx;
 mod test_setup;
 mod unsafe_code;
@@ -34,6 +35,8 @@ tasks:
                       print the registry (or the named entries), one line an entry: name,
                       issue, package, platform or -, the check (tab-separated); builds and
                       runs nothing
+  paired-run <repeat|trial> BASELINE COMPARISON
+                      compare two sanitized JSON captures offline (docs/paired-run.md)
   sqlx-prepare [--check]
                       regenerate the sqlx offline cache `.sqlx/` against a database built by
                       the store's migrations, or check that it is current (#19)
@@ -50,6 +53,7 @@ fn main() -> ExitCode {
         Some("gen-api") => api::run(&args[1..]),
         Some("lint-fixtures") => fixtures::run(&args[1..]),
         Some("mutants") => mutants::run(&args[1..]),
+        Some("paired-run") => paired_run::run(&args[1..]),
         Some("sqlx-prepare") => sqlx::run(&args[1..]),
         Some("test-setup") => test_setup::run(&args[1..]),
         Some("web") => web::run(&args[1..]),

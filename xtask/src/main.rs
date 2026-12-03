@@ -38,6 +38,8 @@ tasks:
                       runs nothing
   paired-run <repeat|trial> BASELINE COMPARISON
                       compare two sanitized JSON captures offline (docs/paired-run.md)
+  paired-run preset-trial STUDY
+                      compare a preset candidate with two matched baselines offline
   sqlx-prepare [--check]
                       regenerate the sqlx offline cache `.sqlx/` against a database built by
                       the store's migrations, or check that it is current (#19)

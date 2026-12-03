@@ -6,6 +6,8 @@ use std::fs;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod preset_trial;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arm {
@@ -13,6 +15,7 @@ struct Arm {
     fixed: Covariates,
     variable: String,
     setting: String,
+    preset: Option<String>,
     cards: Vec<Card>,
 }
 
@@ -34,6 +37,10 @@ struct Card {
     shape: String,
     reflect: Option<Reflection>,
     attempts: Vec<Attempt>,
+    task_class: Option<preset_trial::TaskClass>,
+    first_verdict: Option<preset_trial::FirstVerdict>,
+    verified: Option<bool>,
+    usage_complete: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -384,21 +391,27 @@ fn counts(arm: &Arm, samples: &[[Option<Sample>; METRICS.len()]]) -> Value {
     })
 }
 
+fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
+    let file = fs::File::open(path).map_err(|e| format!("could not open {path}: {e}"))?;
+    serde_json::from_reader(std::io::BufReader::new(file))
+        .map_err(|e| format!("invalid capture {path}: {e}"))
+}
+
 pub(super) fn run(args: &[String]) -> Result<(), String> {
-    let [mode, baseline, comparison] = args else {
-        return Err("usage: cargo xtask paired-run <repeat|trial> BASELINE COMPARISON".into());
+    let result = match args {
+        [mode, baseline, comparison] if mode == "repeat" || mode == "trial" => {
+            let mode = if mode == "repeat" {
+                Comparison::Repeat
+            } else {
+                Comparison::Trial
+            };
+            compare(mode, read(baseline)?, read(comparison)?)?
+        }
+        [mode, study] if mode == "preset-trial" => preset_trial::compare(read(study)?)?,
+        _ => {
+            return Err("usage: cargo xtask paired-run <repeat|trial> BASELINE COMPARISON\n       cargo xtask paired-run preset-trial STUDY".into());
+        }
     };
-    let mode = match mode.as_str() {
-        "repeat" => Comparison::Repeat,
-        "trial" => Comparison::Trial,
-        _ => return Err("paired-run mode must be repeat or trial".into()),
-    };
-    let read = |path| {
-        let file = fs::File::open(path).map_err(|e| format!("could not open {path}: {e}"))?;
-        serde_json::from_reader(std::io::BufReader::new(file))
-            .map_err(|e| format!("invalid capture {path}: {e}"))
-    };
-    let result = compare(mode, read(baseline)?, read(comparison)?)?;
     println!(
         "{}",
         serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?

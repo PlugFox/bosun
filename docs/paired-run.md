@@ -1,9 +1,9 @@
 # Offline paired-run comparison
 
-Compare one change with fixed card shapes and a fixed repository base. The examples use two
+Compare one change with fixed card shapes and a fixed repository base. The first example uses two
 synthetic cards. `lookup` reads a small file and returns a value checked by the verdict. `edit`
-changes a fixture file and runs a deterministic check. The only experimental variable is the
-prompt preset. The examples contain summary numbers and fictitious labels.
+changes a fixture file and runs a deterministic check. The only experimental variable in that
+comparison is the prompt preset. The fixtures contain summary numbers and fictitious labels.
 
 Run from the repository root. With Cargo dependencies already cached, the commands work offline.
 
@@ -160,3 +160,92 @@ Provider eqv and accuracy remain unmeasured until a live paired trial.
    and first-verdict pass for the cost and accuracy comparison, with the coverage checks and
    repeat variation above. Check whether the failed call exposed both diagnostic streams
    and whether the agent confirmed the repair. Record those checks alongside the report.
+
+## Synthetic preset trial
+
+```sh
+cargo xtask paired-run preset-trial xtask/fixtures/paired-run/preset-trial.json
+cargo test --locked -q -p xtask -- preset_trial_
+```
+
+The example changes the model at medium effort for a synthetic Claude routine cohort. Both
+baselines and the candidate have three cards, one first-verdict pass and two verified
+completions. The two baselines spend 400 and 420 eqv. The candidate spends 180 eqv, including
+30 on the card that never completed and 40 on a failed attempt of a card that later passed.
+The three executions together spend 1,000 eqv. Cost per verified completion is 200, 210 and
+90 eqv, respectively. The repeat noise floor is 10 eqv per verified completion. The example
+recommends `routine-candidate` within its own cohort. The tests also exercise model-only and
+effort-only comparisons for Claude and Codex across routine and complex shapes using synthetic
+summaries. These figures are fabricated and provide no evidence about actual presets.
+
+## Opt-in operator procedure for preset selection
+
+1. Before execution, declare separate Claude routine, Claude complex, Codex routine and Codex
+   complex cohorts. Routine cards require a bounded change or lookup with a local, deterministic
+   check, such as repairing one settings value and verifying it. Complex cards require reasoning
+   across components or preserving behavior across states, such as changing a parser and a
+   migration while checking both old and new data. Write the task, starting files, acceptance
+   criteria and executable verdict for each shape before assigning its class and stable pairing ID.
+   Record the roster, starting preset, candidate preset, intended factor and a positive minimum
+   number of fully measured matched card IDs before any attempts. Require complete coverage of
+   the roster. Keep the classes fixed if an individual card turns out harder or easier.
+2. Use a disposable queue and runner with fresh cards and worktrees at the same base commit.
+   Use each provider's existing `[identity.<name>.preset.<label>]` mechanism to select a preset
+   by its card label. Select models and explicit efforts supported by the runner. For a model
+   trial, both labels have the same resolved effort and different resolved models. For an effort
+   trial, both have the same resolved model and different resolved efforts. Use `fallback = []`
+   on the scratch presets to prevent held accounts from switching arms. Confirm the requested
+   and actual provider, model, effort and preset for all launches, including retries. Record any
+   unexpected fallback or profile drift and its spend. Affected runs cannot qualify a preset.
+3. Start two independent executions of the baseline and one of the candidate, with the same
+   card roster in each. Pin the runner revision that includes linked-issue body deduplication.
+   Give every arm the same task text, linked-issue reference and title, allowed issue body and
+   comments, and system instructions. A matching issue body appears once. Keep the verdict,
+   retry limits, time and budget caps, permissions, tool output and view limits, speed, starting
+   cache and concurrency policy, account identity, pricing and reference input rate fixed within
+   the cohort. Record all of these conditions using `fixed.base`, `fixed.reference_model`, the
+   card shape revisions and `fixed.controls`. Include the control keys shown in the synthetic
+   fixture, with labels that describe the actual pinned settings. Vary execution order across
+   cards where practical and isolate each execution from concurrent landings and other spend.
+4. After attempts and usage ingest settle, use [sanitized captures](#prepare-a-sanitized-capture)
+   over each card's full isolated window, from before its first attempt through its last verdict,
+   final state and all spend. Put the captures in a local JSON object with `minimum_pairs`,
+   `baselines` (the two independent repeat arms), and `candidate`. Each arm has its own `run`
+   label, `preset` label, `variable` (`model` or `effort`) and `setting` (the corresponding value
+   from `fixed`). `fixed.provider` is `claude` or `codex`. In addition to the card IDs, shapes and
+   attempts, record the following fields for every card. `reflect` is optional in this mode.
+
+   | Capture field | Source |
+   | --- | --- |
+   | `task_class` | The predeclared `routine` or `complex` classification. |
+   | `first_verdict` | Use the isolated `reflect.delivery.first_verdicts` counts. `pass` means the earliest completed verdict passed, `fail` means it failed and `not_run` means the complete record confirms there was no completed verdict. Use `null` when unavailable. |
+   | `verified` | Use `reflect.delivery.completed` for the isolated card. `true` means verified Done, including an accepted retry. Use `false` for a known unsuccessful card and `null` when the outcome is unavailable. |
+   | `usage_complete` | Confirm the report covers the entire attempt and session history and usage ingest is complete. Only then use `true`. A confirmed card with no attempts can have an empty history with zero spend. Prefer `false` or `null` when the record is incomplete or absent. |
+
+   Keep the attempt `sums` projection for every attempt with observed usage, including failed,
+   timed-out and retried attempts. In this mode, retain the known priced portion even when the
+   history or usage is incomplete. Set `usage_complete` to `false` for an incomplete history
+   or ingest, and copy `unpriced_messages` unchanged. Use `null` for a missing attempt sum.
+   Keep every scheduled card in the capture and use opaque labels in place of sensitive values.
+5. Run `cargo xtask paired-run preset-trial STUDY.json`. The output shows how many matched card
+   IDs were planned and how many have known verdict, completion and complete spend in all
+   three arms. Each arm lists its missing IDs by metric. `priced_eqv` is the recorded priced
+   subtotal, including known spend on partially measured cards. `total_eqv` is available only
+   with complete priced usage for the whole arm. Cost per verified completion divides that
+   total by the number of verified completions when the count is known and nonzero. The output
+   includes both cost totals across all arms, with the same coverage rules.
+6. Consider a candidate only if coverage is complete and the predeclared sample minimum is met.
+   The repeat baselines must agree on actual first-verdict count, first-verdict pass count and
+   verified completion count. The candidate must meet or exceed each of those counts. Its
+   savings per verified completion must strictly exceed the absolute difference between the
+   repeat baselines against **both** baselines. The report shows these checks and returns a
+   recommendation only when all pass. The noise floor is one observed same-provider,
+   same-class repeat difference. Collect more independent samples if the observed floor or
+   verdict counts vary materially between batches.
+7. Compare eligible candidates tested against the same baseline and prefer the lowest observed
+   cost per verified completion within that provider and task class. To tune effort after a
+   model trial, run a fresh effort-only study with the chosen model fixed throughout. Use the
+   final tested preset by labeling future cards according to their predeclared class. For a
+   repository or identity with a single intended default, an operator can explicitly select it
+   using the existing [preset settings](repository-settings.md#shared-model-default) and choose
+   the ordered fallback list separately. The offline report only reads local JSON.

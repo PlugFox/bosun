@@ -1,0 +1,98 @@
+{
+  "minimum_pairs": 3,
+  "baselines": [
+    {
+      "run": "repeat-1", "preset": "routine-current", "variable": "model", "setting": "fixture-model-a",
+      "fixed": {
+        "base": "fixture-base-v1", "provider": "claude", "model": "fixture-model-a", "effort": "medium",
+        "reference_model": "fixture-reference",
+        "controls": {"cache": "cold", "fallback": "disabled", "permissions": "scratch", "prices": "fixture-prices-v1", "prompt": "linked-issue-deduplicated", "runner": "fixture-runner-v1", "speed": "standard", "tool_output": "bounded", "verdict": "deterministic"}
+      },
+      "cards": [
+        {
+          "id": "lookup", "shape": "read-one-file-v1", "task_class": "routine",
+          "first_verdict": "pass", "verified": true, "usage_complete": true,
+          "attempts": [{"number": 1, "state": "pass", "sums": {"messages": 3, "input": 50, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 160, "unpriced_messages": 0}}]
+        },
+        {
+          "id": "settings", "shape": "repair-one-setting-v1", "task_class": "routine",
+          "first_verdict": "fail", "verified": false, "usage_complete": true,
+          "attempts": [
+            {"number": 1, "state": "fail", "sums": {"messages": 2, "input": 10, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 50, "unpriced_messages": 0}},
+            {"number": 2, "state": "fail", "sums": {"messages": 2, "input": 10, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 40, "unpriced_messages": 0}}
+          ]
+        },
+        {
+          "id": "typo", "shape": "fix-one-label-v1", "task_class": "routine",
+          "first_verdict": "fail", "verified": true, "usage_complete": true,
+          "attempts": [
+            {"number": 1, "state": "fail", "sums": {"messages": 2, "input": 20, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 70, "unpriced_messages": 0}},
+            {"number": 2, "state": "pass", "sums": {"messages": 2, "input": 20, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 80, "unpriced_messages": 0}}
+          ]
+        }
+      ]
+    },
+    {
+      "run": "repeat-2", "preset": "routine-current", "variable": "model", "setting": "fixture-model-a",
+      "fixed": {
+        "base": "fixture-base-v1", "provider": "claude", "model": "fixture-model-a", "effort": "medium",
+        "reference_model": "fixture-reference",
+        "controls": {"cache": "cold", "fallback": "disabled", "permissions": "scratch", "prices": "fixture-prices-v1", "prompt": "linked-issue-deduplicated", "runner": "fixture-runner-v1", "speed": "standard", "tool_output": "bounded", "verdict": "deterministic"}
+      },
+      "cards": [
+        {
+          "id": "typo", "shape": "fix-one-label-v1", "task_class": "routine",
+          "first_verdict": "fail", "verified": true, "usage_complete": true,
+          "attempts": [
+            {"number": 1, "state": "fail", "sums": {"messages": 2, "input": 20, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 70, "unpriced_messages": 0}},
+            {"number": 2, "state": "pass", "sums": {"messages": 2, "input": 20, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 80, "unpriced_messages": 0}}
+          ]
+        },
+        {
+          "id": "settings", "shape": "repair-one-setting-v1", "task_class": "routine",
+          "first_verdict": "fail", "verified": false, "usage_complete": true,
+          "attempts": [
+            {"number": 1, "state": "fail", "sums": {"messages": 2, "input": 10, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 50, "unpriced_messages": 0}},
+            {"number": 2, "state": "fail", "sums": {"messages": 2, "input": 10, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 40, "unpriced_messages": 0}}
+          ]
+        },
+        {
+          "id": "lookup", "shape": "read-one-file-v1", "task_class": "routine",
+          "first_verdict": "pass", "verified": true, "usage_complete": true,
+          "attempts": [{"number": 1, "state": "pass", "sums": {"messages": 3, "input": 55, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 180, "unpriced_messages": 0}}]
+        }
+      ]
+    }
+  ],
+  "candidate": {
+    "run": "candidate", "preset": "routine-candidate", "variable": "model", "setting": "fixture-model-b",
+    "fixed": {
+      "base": "fixture-base-v1", "provider": "claude", "model": "fixture-model-b", "effort": "medium",
+      "reference_model": "fixture-reference",
+      "controls": {"cache": "cold", "fallback": "disabled", "permissions": "scratch", "prices": "fixture-prices-v1", "prompt": "linked-issue-deduplicated", "runner": "fixture-runner-v1", "speed": "standard", "tool_output": "bounded", "verdict": "deterministic"}
+    },
+    "cards": [
+      {
+        "id": "lookup", "shape": "read-one-file-v1", "task_class": "routine",
+        "first_verdict": "pass", "verified": true, "usage_complete": true,
+        "attempts": [{"number": 1, "state": "pass", "sums": {"messages": 2, "input": 15, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 60, "unpriced_messages": 0}}]
+      },
+      {
+        "id": "settings", "shape": "repair-one-setting-v1", "task_class": "routine",
+        "first_verdict": "fail", "verified": false, "usage_complete": true,
+        "attempts": [
+          {"number": 1, "state": "fail", "sums": {"messages": 1, "input": 5, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 10, "unpriced_messages": 0}},
+          {"number": 2, "state": "fail", "sums": {"messages": 1, "input": 5, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 20, "unpriced_messages": 0}}
+        ]
+      },
+      {
+        "id": "typo", "shape": "fix-one-label-v1", "task_class": "routine",
+        "first_verdict": "fail", "verified": true, "usage_complete": true,
+        "attempts": [
+          {"number": 1, "state": "fail", "sums": {"messages": 2, "input": 10, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 40, "unpriced_messages": 0}},
+          {"number": 2, "state": "pass", "sums": {"messages": 2, "input": 10, "cache_write_5m": 0, "cache_write_1h": 0, "cache_read": 0, "eqv": 50, "unpriced_messages": 0}}
+        ]
+      }
+    ]
+  }
+}

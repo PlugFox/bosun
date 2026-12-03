@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_run_preset_trial_compares_two_changes"
+breaks = "The preset trial admits simultaneous model and effort changes"
+package = "xtask"
+test = "paired_run::preset_trial::tests::preset_trial_compares_one_factor_in_each_provider_and_task_class"
+
+[[mutant]]
+name = "mutant_run_preset_trial_recommends_on_raw_cost"
+breaks = "The preset trial recommends on raw spend without the reliability, coverage and noise gates"
+package = "xtask"
+test = "paired_run::preset_trial::tests::preset_trial_recommends_only_with_reliability_coverage_and_savings"

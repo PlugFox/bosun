@@ -138,6 +138,15 @@ pub struct NativeSpawner;
 
 impl Spawner for NativeSpawner {
     fn spawn(&self, spec: &ChildSpec) -> io::Result<Spawned> {
+        Self::spawn_with_start_time(spec, child_start_time)
+    }
+}
+
+impl NativeSpawner {
+    fn spawn_with_start_time(
+        spec: &ChildSpec,
+        read_start: impl FnOnce(&tokio::process::Child) -> io::Result<u64>,
+    ) -> io::Result<Spawned> {
         #[allow(
             clippy::disallowed_methods,
             reason = "a contained spawn: the platform layer sets CREATE_NO_WINDOW"
@@ -162,7 +171,7 @@ impl Spawner for NativeSpawner {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let pipe = child.stdin.take();
-        let start = match sys::child_start_time(&child) {
+        let start = match read_start(&child) {
             Ok(start) => start,
             Err(e) => {
                 container.kill();
@@ -190,6 +199,19 @@ impl Spawner for NativeSpawner {
             stderr: Box::new(stderr),
         })
     }
+}
+
+fn child_start_time(child: &tokio::process::Child) -> io::Result<u64> {
+    if bosun_mutant::mutant!("mutant_next_short_child_loses_exit_result") {
+        // Mutant (`mutant_next_short_child_loses_exit_result`): a live-only lookup fails
+        // once the child exits, discarding its exit status and buffered output.
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("the child has no pid"))?;
+        return sys::start_time(pid)?
+            .ok_or_else(|| io::Error::other("the child has no start time"));
+    }
+    sys::child_start_time(child)
 }
 
 #[derive(Debug)]
@@ -339,6 +361,57 @@ mod tests {
             let key = spawned.tree.key();
             assert_eq!(start_time(key.pid).expect("start time"), Some(key.start));
         });
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn short_child_preserves_exit_result() {
+        let dir = tempfile::tempdir().expect("working directory");
+        let mut spec = helper::spec(Role::Short);
+        spec.cwd = dir.path().to_owned();
+        runtime().block_on(async {
+            let mut spawned = NativeSpawner::spawn_with_start_time(&spec, |child| {
+                // Run the native lookup after exit, while the child's pid is still reserved.
+                sys::wait_for_test_exit(child)?;
+                child_start_time(child)
+            })
+            .expect("exited child still has a start time");
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            let (status, _, _) = tokio::try_join!(
+                spawned.tree.wait(),
+                spawned.stdout.read_to_string(&mut stdout),
+                spawned.stderr.read_to_string(&mut stderr),
+            )
+            .expect("wait and drain both pipes");
+            assert_eq!(status.code(), Some(23));
+            assert_eq!(spawned.tree.wait().await.expect("wait again"), status);
+            assert_eq!(helper::lines(&stdout)["stdout"], "before exit");
+            assert_eq!(helper::lines(&stderr)["stderr"], "before exit");
+            assert!(!crate::reap(spawned.tree.key()).expect("reap only live processes"));
+        });
+    }
+
+    #[test]
+    fn a_live_child_without_a_start_time_fails_closed() {
+        let dir = tempfile::tempdir().expect("working directory");
+        let mut spec = helper::spec(Role::Sleep);
+        spec.cwd = dir.path().to_owned();
+        let mut live_key = None;
+        runtime().block_on(async {
+            let error = NativeSpawner::spawn_with_start_time(&spec, |child| {
+                live_key = child.id().map(key_of);
+                Err(io::Error::other("the child has no start time"))
+            })
+            .expect_err("a live child without its identity must not be returned");
+            assert_eq!(error.to_string(), "the child has no start time");
+        });
+        let key = live_key.expect("recorded the fixture's live identity");
+        let left = survivors(&[key], Duration::from_secs(5));
+        for &key in &left {
+            crate::reap(key).ok();
+        }
+        assert!(left.is_empty(), "still running: {left:?}");
     }
 
     /// A child that spawns a grandchild and exits: `kill_tree` leaves neither within 5 s.

@@ -364,6 +364,20 @@ pub(crate) fn child_start_time(child: &tokio::process::Child) -> io::Result<u64>
     creation_time(handle)
 }
 
+/// Waits for the test child's handle to signal exit, without consuming Tokio's child.
+#[cfg(test)]
+pub(crate) fn wait_for_test_exit(child: &tokio::process::Child) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+
+    let handle = child.raw_handle().expect("unreaped test child");
+    // SAFETY: the child owns a live, waitable process handle.
+    match unsafe { WaitForSingleObject(handle, 5000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// Opens the live process `pid`; `None` when there is none, or it has exited, or it belongs to
 /// someone the user cannot open (then it is not one bosun started).
 fn open_live(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Option<OwnedHandle>> {

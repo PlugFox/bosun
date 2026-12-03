@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_next_short_child_loses_exit_result"
+breaks = "native spawn uses a live-only start lookup and drops a completed child's status and output"
+package = "bosun-proc"
+test = "spawn::tests::short_child_preserves_exit_result"

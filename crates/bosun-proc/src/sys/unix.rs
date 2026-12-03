@@ -461,6 +461,39 @@ pub(crate) fn child_start_time(child: &tokio::process::Child) -> io::Result<u64>
     read_start(pid, true)?.ok_or_else(|| io::Error::other("the child has no start time"))
 }
 
+/// Waits for the test child to become a zombie, leaving its status for Tokio to collect.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn wait_for_test_exit(child: &tokio::process::Child) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+
+    let pid = child.id().expect("unreaped test child");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: `siginfo_t` can be zeroed. A no-event return leaves `si_pid` zero.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is writable, and P_PID restricts the observation to this child.
+        let status = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if status == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a successful wait left either the zeroed info or an exit event.
+        if unsafe { info.si_pid() } != 0 {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(crate) fn start_time(pid: u32) -> io::Result<Option<u64>> {
     read_start(pid, false)
 }
@@ -568,9 +601,17 @@ fn read_start(pid: u32, zombie: bool) -> io::Result<Option<u64>> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>())
         .expect("proc_bsdinfo is small");
+    // XNU looks up zombies for PROC_PIDTBSDINFO only when the argument is nonzero.
     // SAFETY: the buffer is `info`, writable, and `size` is its length.
-    let written =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            u64::from(zombie),
+            (&raw mut info).cast(),
+            size,
+        )
+    };
     if written != size {
         let e = io::Error::last_os_error();
         return match e.raw_os_error() {

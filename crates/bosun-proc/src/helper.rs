@@ -21,6 +21,8 @@ pub(crate) enum Role {
     Sleep,
     /// Reports its environment and directory on stdout, and a line on stderr; exits.
     Speak,
+    /// Writes to both pipes and exits with a nonzero status.
+    Short,
     /// Starts a sleeping grandchild, reports its pid, exits.
     Parent,
     /// As `Parent`, then sleeps.
@@ -37,9 +39,10 @@ pub(crate) enum Role {
 }
 
 impl Role {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Sleep,
         Self::Speak,
+        Self::Short,
         Self::Parent,
         Self::ParentStay,
         Self::Holder,
@@ -51,6 +54,7 @@ impl Role {
         match self {
             Self::Sleep => "sleep",
             Self::Speak => "speak",
+            Self::Short => "short",
             Self::Parent => "parent",
             Self::ParentStay => "parent-stay",
             Self::Holder => "holder",
@@ -236,6 +240,11 @@ fn run_role() {
             let cwd = std::env::current_dir().expect("cwd");
             report(&mut out, "cwd", cwd.display());
             report(&mut std::io::stderr(), "stderr", "line");
+        }
+        Role::Short => {
+            report(&mut out, "stdout", "before exit");
+            report(&mut std::io::stderr(), "stderr", "before exit");
+            std::process::exit(23);
         }
         Role::Parent | Role::ParentStay => {
             #[expect(

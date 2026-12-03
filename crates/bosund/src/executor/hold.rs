@@ -198,6 +198,9 @@ impl Loop {
     pub(super) async fn on_control(&mut self) {
         let now = self.shared.deps.clock.wall_ms();
         let hold = self.hold(now);
+        if hold.is_some() {
+            self.stop_batch_check().await;
+        }
         let Some(cur) = self.current.as_ref() else {
             return;
         };

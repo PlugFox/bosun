@@ -46,6 +46,12 @@ const QUEUE: usize = 64;
 pub enum Write {
     /// Interrupts checks left queued or in progress by the previous daemon of this identity.
     RecoverBatchChecks { at_ms: i64 },
+    /// Remembers a confirmed local landing in the same transaction as its transition.
+    BatchCheckCandidate {
+        repo: String,
+        path: String,
+        commit: batch_check::BatchCheckCommit,
+    },
     /// Registers a transcript file or records how far it has been parsed.
     SourceFile(SourceFile),
     /// A record of a message, merged with what is stored by [`bosun_core::merge`]. Its source
@@ -720,6 +726,9 @@ fn failpoint(_row: usize) {}
 async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
     match write {
         Write::RecoverBatchChecks { at_ms } => batch_check::recover(conn, at_ms).await,
+        Write::BatchCheckCandidate { repo, path, commit } => {
+            batch_check::remember(conn, &repo, &path, &commit).await
+        }
         Write::SourceFile(file) => upsert_source_file(conn, &file).await,
         Write::Message {
             message,
@@ -1351,6 +1360,7 @@ async fn merge_repo(conn: &mut SqliteConnection, from: i64, into: i64) -> Result
         // One row per repository: `into`'s wins, `from`'s is deleted below.
         "UPDATE OR IGNORE heat_evaluation SET repo_id = ?2 WHERE repo_id = ?1",
         "UPDATE OR IGNORE batch_check_record SET repo_id = ?2 WHERE repo_id = ?1",
+        "UPDATE OR IGNORE batch_check_candidate SET repo_id = ?2 WHERE repo_id = ?1",
     ] {
         sqlx::query(statement)
             .bind(from)
@@ -1363,6 +1373,7 @@ async fn merge_repo(conn: &mut SqliteConnection, from: i64, into: i64) -> Result
         "DELETE FROM run_commit WHERE repo_id = ?",
         "DELETE FROM heat_evaluation WHERE repo_id = ?",
         "DELETE FROM batch_check_record WHERE repo_id = ?",
+        "DELETE FROM batch_check_candidate WHERE repo_id = ?",
         "DELETE FROM repo WHERE id = ?",
     ] {
         sqlx::query(statement)

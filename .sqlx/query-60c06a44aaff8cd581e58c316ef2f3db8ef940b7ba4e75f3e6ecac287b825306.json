@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO batch_check_candidate (repo_id, commit_sha)\n         SELECT id, ?3 FROM repo WHERE name = ?1 AND path = ?2\n         ON CONFLICT (repo_id, commit_sha) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "60c06a44aaff8cd581e58c316ef2f3db8ef940b7ba4e75f3e6ecac287b825306"
+}

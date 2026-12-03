@@ -6,7 +6,8 @@
 //!   `identity` resource one per identity, `<name>/<identity>`; a `repository` resource one per
 //!   repository, `<name>/<repo>`. A request names the plain names and gets the instances of its
 //!   own identity and repository.
-//! - A holder is an item or a `bosun with` command ([`Holder`]), never a shim (E16).
+//! - A holder is an item, a `bosun with` command or a post-batch check ([`Holder`]).
+//!   A post-batch lease lives in memory for the lifetime of its contained check.
 //! - [`Leases::acquire`] files a request and resolves when the model grants it: all or nothing,
 //!   in one global order, first come first served. Dropping its future withdraws the request.
 //!   A holder that already holds exactly that set is granted at once (a later session of the
@@ -104,7 +105,7 @@ pub(crate) fn journal_path(operator_file: &Path) -> PathBuf {
     operator_file.with_extension("leases.json")
 }
 
-/// Who holds a lease: an item, or a `bosun with` command (E16).
+/// An item, a `bosun with` command (E16) or a post-batch check holding a lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Holder {
     /// An item, from its claim through its teardown, except while it is Parked or its
@@ -112,6 +113,8 @@ pub(crate) enum Holder {
     Item(ItemId),
     /// A `bosun with` process.
     Command(ProcessKey),
+    /// A contained post-batch check, which ends with this daemon.
+    BatchCheck(String),
 }
 
 impl Holder {
@@ -120,6 +123,7 @@ impl Holder {
         match self {
             Self::Item(item) => format!("item {item}"),
             Self::Command(key) => format!("command {}", key.pid),
+            Self::BatchCheck(repo) => format!("post-batch check of {repo}"),
         }
     }
 
@@ -130,7 +134,7 @@ impl Holder {
     fn item_ref(&self) -> Option<&ItemId> {
         match self {
             Self::Item(item) => Some(item),
-            Self::Command(_) => None,
+            Self::Command(_) | Self::BatchCheck(_) => None,
         }
     }
 }
@@ -615,6 +619,7 @@ impl Leases {
     fn lives(&self, entry: &Entry, loading: bool) -> bool {
         match &entry.holder {
             Holder::Command(key) => bosun_proc::is_running(*key),
+            Holder::BatchCheck(_) => !loading,
             Holder::Item(_) => {
                 // Mutant (`mutant_leases_adopt_running_daemon`): a running recorder keeps it.
                 let recorder = if bosun_mutant::mutant!("mutant_leases_adopt_running_daemon") {
@@ -825,6 +830,32 @@ impl Leases {
         let granted = filed.granted.await;
         guard.holder = None;
         record(&request, &filed.resources, filed.filed_ms, granted).await
+    }
+
+    /// Takes a build lease only if it can be granted now, behind any existing waiter.
+    /// A drained queue is polled again before the next try.
+    pub(crate) fn try_batch_check(
+        self: &Arc<Self>,
+        repo: &str,
+        identity: &str,
+        resource: String,
+    ) -> Result<Option<BatchLease>, String> {
+        let holder = Holder::BatchCheck(repo.to_owned());
+        let request = Request {
+            holder: holder.clone(),
+            names: vec![resource],
+            repo: repo.to_owned(),
+            identity: identity.to_owned(),
+            writer: None,
+        };
+        let Some(mut filed) = self.file(&request)? else {
+            return Ok(None);
+        };
+        let lease = BatchLease {
+            leases: self.clone(),
+            holder,
+        };
+        Ok(filed.granted.try_recv().is_ok().then_some(lease))
     }
 
     /// Files `request` under the lock: `None` when its holder already holds exactly that set,
@@ -1109,7 +1140,7 @@ impl Leases {
         let inner = self.lock();
         let commands = |holder: &Holder| match holder {
             Holder::Command(key) => Some(*key),
-            Holder::Item(_) => None,
+            Holder::Item(_) | Holder::BatchCheck(_) => None,
         };
         inner
             .granted
@@ -1315,16 +1346,20 @@ impl Leases {
             leases: inner
                 .granted
                 .iter()
-                .map(|e| Stored {
-                    holder: match &e.holder {
+                .filter_map(|e| {
+                    let holder = match &e.holder {
                         Holder::Item(item) => StoredHolder::Item(item.0.clone()),
                         Holder::Command(key) => StoredHolder::Command((*key).into()),
-                    },
-                    resources: e.resources.clone(),
-                    daemon: e.daemon.into(),
-                    shim: e.shim.map(Into::into),
-                    granted_ms: e.granted_ms,
-                    identity: e.identity.clone(),
+                        Holder::BatchCheck(_) => return None,
+                    };
+                    Some(Stored {
+                        holder,
+                        resources: e.resources.clone(),
+                        daemon: e.daemon.into(),
+                        shim: e.shim.map(Into::into),
+                        granted_ms: e.granted_ms,
+                        identity: e.identity.clone(),
+                    })
                 })
                 .collect(),
         };
@@ -1477,6 +1512,7 @@ fn shown(entry: &Entry, identity: &str) -> String {
     match &entry.holder {
         Holder::Item(item) => format!("item {item}"),
         Holder::Command(key) => format!("bosun with {}", key.pid),
+        Holder::BatchCheck(_) => entry.holder.label(),
     }
 }
 
@@ -1705,6 +1741,19 @@ async fn record(
 struct Withdraw<'a> {
     leases: &'a Leases,
     holder: Option<Holder>,
+}
+
+/// A lease held by one check. Its contained process is dropped before this guard.
+pub(crate) struct BatchLease {
+    leases: Arc<Leases>,
+    holder: Holder,
+}
+
+impl Drop for BatchLease {
+    fn drop(&mut self) {
+        let mut inner = self.leases.lock();
+        self.leases.release_locked(&mut inner, &self.holder);
+    }
 }
 
 impl Drop for Withdraw<'_> {

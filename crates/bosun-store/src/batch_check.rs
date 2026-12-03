@@ -7,6 +7,10 @@ use crate::{Error, Reader, Writer};
 
 const INTERRUPTED: &str = "Full check interrupted";
 const DIAGNOSTIC_CAP: usize = 160;
+// Mutant (`mutant_follow_batch_runs_same_commit_twice`): an interrupted check is eligible
+// again even though the scheduler already admitted it.
+const EXCLUDE_INTERRUPTED: bool =
+    !bosun_mutant::mutant!("mutant_follow_batch_runs_same_commit_twice");
 
 /// A complete SHA-1 or SHA-256 Git object ID, stored in lowercase.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +51,7 @@ pub enum BatchCheckState {
 pub enum BatchCheckOutcome {
     Passed,
     Failed { exit_code: Option<i32> },
+    TimedOut,
     Interrupted,
 }
 
@@ -54,7 +59,7 @@ impl BatchCheckOutcome {
     fn state(self) -> &'static str {
         match self {
             Self::Passed => "passed",
-            Self::Failed { .. } => "failed",
+            Self::Failed { .. } | Self::TimedOut => "failed",
             Self::Interrupted => "interrupted",
         }
     }
@@ -71,6 +76,7 @@ impl BatchCheckOutcome {
                 exit_code: Some(code),
             } => Some(format!("Full check exited with code {code}")),
             Self::Failed { exit_code: None } => Some("Full check failed".to_owned()),
+            Self::TimedOut => Some("Full check timed out".to_owned()),
             Self::Interrupted => Some(INTERRUPTED.to_owned()),
         }
     }
@@ -99,6 +105,7 @@ pub struct BatchCheckHistory {
 pub(crate) enum Change {
     Queue {
         repo: String,
+        path: Option<String>,
         commit: BatchCheckCommit,
         at_ms: i64,
     },
@@ -128,8 +135,36 @@ impl Writer {
         commit: &BatchCheckCommit,
         at_ms: i64,
     ) -> Result<Option<BatchCheckAttempt>, Error> {
+        self.queue_batch_check_at(repo, None, commit, at_ms).await
+    }
+
+    /// Queues a remembered landing if the repository still has the polled binding, no check
+    /// is live and this commit has never been admitted.
+    ///
+    /// # Errors
+    ///
+    /// A database error, or the store is closed.
+    pub async fn queue_landed_batch_check(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &BatchCheckCommit,
+        at_ms: i64,
+    ) -> Result<Option<BatchCheckAttempt>, Error> {
+        self.queue_batch_check_at(repo, Some(path), commit, at_ms)
+            .await
+    }
+
+    async fn queue_batch_check_at(
+        &self,
+        repo: &str,
+        path: Option<&str>,
+        commit: &BatchCheckCommit,
+        at_ms: i64,
+    ) -> Result<Option<BatchCheckAttempt>, Error> {
         self.change_batch_check(Change::Queue {
             repo: repo.to_owned(),
+            path: path.map(str::to_owned),
             commit: commit.clone(),
             at_ms,
         })
@@ -186,19 +221,34 @@ pub(crate) async fn apply(
     let token = match change {
         Change::Queue {
             repo,
+            path,
             commit,
             at_ms,
         } => {
             let sha = commit.as_str();
             sqlx::query_scalar!(
                 r#"INSERT INTO batch_check_record (repo_id, commit_sha, token, state, queued_ms)
-                   SELECT id, ?2, hex(randomblob(16)), 'queued', ?3 FROM repo WHERE name = ?1
+                   SELECT r.id, ?2, hex(randomblob(16)), 'queued', ?3 FROM repo r WHERE r.name = ?1
+                   AND (?4 IS NULL OR (
+                       r.path = ?4 AND EXISTS (
+                           SELECT 1 FROM batch_check_candidate c
+                           WHERE c.repo_id = r.id AND c.commit_sha = ?2
+                       ) AND NOT EXISTS (
+                           SELECT 1 FROM batch_check_record b
+                           WHERE b.repo_id = r.id AND (
+                               b.state IN ('queued', 'in_progress') OR
+                               (b.commit_sha = ?2 AND (?5 OR b.state <> 'interrupted'))
+                           )
+                       )
+                   ))
                    ON CONFLICT (repo_id, commit_sha) WHERE state <> 'interrupted'
                    DO UPDATE SET state = excluded.state WHERE batch_check_record.state = 'queued'
                    RETURNING token AS "token!: String""#,
                 repo,
                 sha,
                 at_ms,
+                path,
+                EXCLUDE_INTERRUPTED,
             )
             .fetch_optional(conn)
             .await?
@@ -251,7 +301,54 @@ pub(crate) async fn recover(conn: &mut SqliteConnection, at_ms: i64) -> Result<(
     Ok(())
 }
 
+pub(crate) async fn remember(
+    conn: &mut SqliteConnection,
+    repo: &str,
+    path: &str,
+    commit: &BatchCheckCommit,
+) -> Result<(), Error> {
+    let sha = commit.as_str();
+    sqlx::query!(
+        "INSERT INTO batch_check_candidate (repo_id, commit_sha)
+         SELECT id, ?3 FROM repo WHERE name = ?1 AND path = ?2
+         ON CONFLICT (repo_id, commit_sha) DO NOTHING",
+        repo,
+        path,
+        sha,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 impl Reader {
+    /// The oldest remembered landing that has never been admitted for a post-batch check.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn next_batch_check(
+        &self,
+        repo: &str,
+        path: &str,
+    ) -> Result<Option<BatchCheckCommit>, Error> {
+        let sha = sqlx::query_scalar!(
+            "SELECT c.commit_sha FROM repo r JOIN batch_check_candidate c ON c.repo_id = r.id
+             WHERE r.name = ?1 AND r.path = ?2 AND NOT EXISTS (
+                 SELECT 1 FROM batch_check_record b
+                 WHERE b.repo_id = r.id AND b.commit_sha = c.commit_sha
+                     AND (?3 OR b.state <> 'interrupted')
+             )
+             ORDER BY c.id LIMIT 1",
+            repo,
+            path,
+            EXCLUDE_INTERRUPTED,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(sha.and_then(|sha| BatchCheckCommit::parse(&sha)))
+    }
+
     /// The requested commit's latest attempt, and the latest attempt and latest successful
     /// commit of the repository in queue order. A late completion of older work cannot move
     /// that successful commit backwards. An unknown repo has no history.

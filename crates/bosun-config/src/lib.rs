@@ -511,6 +511,8 @@ pub struct Repo {
     pub budget: Option<ItemBudget>,
     /// `verdict`: the defaults of the item contract's verdict.
     pub verdict: Verdict,
+    /// Trusted post-batch recipe. Absent by default.
+    pub post_batch: Option<PostBatch>,
     /// `policy`: the permission policy, effective.
     pub policy: Policy,
     /// `build_dirs`: repository-relative directories where new ignored files are expected
@@ -536,6 +538,16 @@ pub struct Repo {
     /// by the repository's name, ascending. Not part of [`Config::repo_hash`].
     pub priority: u32,
     priority_configured: bool,
+}
+
+/// `repo.<name>.post_batch`: a local check of commits landed by the executor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PostBatch {
+    /// Shell command from the operator's configuration.
+    pub command: String,
+    /// Maximum recipe runtime.
+    pub timeout: Duration,
 }
 
 impl Repo {
@@ -1138,6 +1150,7 @@ pub fn parse(text: &str, probe: &dyn DiskProbe) -> Result<Config, Error> {
                     effort: r.effort,
                     budget: r.budget,
                     verdict: r.verdict,
+                    post_batch: r.post_batch,
                     policy: r.policy,
                     build_dirs: r.build_dirs,
                     landing: r.landing.landing,

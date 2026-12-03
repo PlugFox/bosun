@@ -57,6 +57,34 @@ fn a_malformed_file_is_refused_with_its_line_and_column() {
 }
 
 #[test]
+fn post_batch_recipes_are_opt_in_and_have_a_bounded_timeout() {
+    assert!(
+        parse(&with_repo(""), &Local).unwrap().repos["bosun"]
+            .post_batch
+            .is_none()
+    );
+    let config = parse(&with_repo("post_batch = { command = 'exit 0' }"), &Local).unwrap();
+    let recipe = config.repos["bosun"].post_batch.as_ref().unwrap();
+    assert_eq!(recipe.command, "exit 0");
+    assert_eq!(recipe.timeout, Duration::from_mins(30));
+
+    for (rest, field) in [
+        ("post_batch = {}", "command"),
+        ("post_batch = { command = ' ' }", "command"),
+        (
+            "post_batch = { command = 'exit 0', timeout = '0s' }",
+            "timeout",
+        ),
+        (
+            "post_batch = { command = 'exit 0', timeout = '3h' }",
+            "timeout",
+        ),
+    ] {
+        assert!(problems(&with_repo(rest))[0].contains(field), "{rest}");
+    }
+}
+
+#[test]
 fn the_web_port_is_optional_and_must_fit_a_tcp_port() {
     let default = parse("", &Local).unwrap();
     assert_eq!(default.daemon.web_port, None);

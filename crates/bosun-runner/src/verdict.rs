@@ -26,6 +26,7 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::future::{Future, pending, ready};
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitStatus;
@@ -389,6 +390,28 @@ async fn read(pipe: Option<&mut Output>, buf: &mut [u8]) -> io::Result<usize> {
 /// When the shell cannot be started, waiting for it fails, or the kill after a timeout is
 /// refused. The tree is killed before the error returns.
 pub async fn run(spawner: &dyn Spawner, spec: &VerdictSpec) -> io::Result<VerdictRun> {
+    run_until(spawner, spec, pending())
+        .await?
+        .ok_or_else(|| io::Error::other("the verdict was cancelled without a signal"))
+}
+
+/// Runs the verdict and returns `None` if cancellation kills it. The tree is stopped and its
+/// pipes are drained before cancellation is reported, within the same grace used on timeout.
+///
+/// # Errors
+///
+/// The start, wait or kill fails, as with [`run`].
+pub async fn run_until(
+    spawner: &dyn Spawner,
+    spec: &VerdictSpec,
+    cancel: impl Future<Output = ()> + Send,
+) -> io::Result<Option<VerdictRun>> {
+    tokio::pin!(cancel);
+    tokio::select! {
+        biased;
+        () = &mut cancel => return Ok(None),
+        () = ready(()) => {}
+    }
     let child = ChildSpec {
         program: spec.shell.clone(),
         args: vec!["-c".into(), spec.command.clone().into()],
@@ -422,14 +445,28 @@ pub async fn run(spawner: &dyn Spawner, spec: &VerdictSpec) -> io::Result<Verdic
     };
     let ended = {
         let mut wait = tree.wait();
-        pipes
-            .pump(&mut capture, Some(&mut wait), started + timeout)
-            .await
+        tokio::select! {
+            biased;
+            () = &mut cancel => None,
+            ended = pipes.pump(&mut capture, Some(&mut wait), started + timeout) => Some(ended),
+        }
     };
     let duration = started.elapsed();
     let killed = tree.kill_tree();
+    if matches!(ended, None | Some(Pumped::Deadline)) {
+        killed?;
+        let mut wait = tree.wait();
+        pipes
+            .pump(&mut capture, Some(&mut wait), Instant::now() + KILL_GRACE)
+            .await;
+    }
+    // The tree is gone, or going: the pipes close once every holder of them has exited.
+    pipes
+        .pump(&mut capture, None, Instant::now() + KILL_GRACE)
+        .await;
     let (outcome, exit) = match ended {
-        Pumped::Exited(status) => {
+        None => return Ok(None),
+        Some(Pumped::Exited(status)) => {
             let code = status?.code();
             let outcome = if spec
                 .unready_exit
@@ -443,28 +480,19 @@ pub async fn run(spawner: &dyn Spawner, spec: &VerdictSpec) -> io::Result<Verdic
             };
             (outcome, ProcessExit { code })
         }
-        Pumped::Deadline => {
-            killed?;
-            let mut wait = tree.wait();
-            pipes
-                .pump(&mut capture, Some(&mut wait), Instant::now() + KILL_GRACE)
-                .await;
-            (Outcome::Timeout, ProcessExit { code: None })
+        Some(Pumped::Deadline) => (Outcome::Timeout, ProcessExit { code: None }),
+        Some(Pumped::Closed) => {
+            unreachable!("a pump with a wait returns on the exit or the deadline")
         }
-        Pumped::Closed => unreachable!("a pump with a wait returns on the exit or the deadline"),
     };
-    // The tree is gone, or going: the pipes close once every holder of them has exited.
-    pipes
-        .pump(&mut capture, None, Instant::now() + KILL_GRACE)
-        .await;
-    Ok(VerdictRun {
+    Ok(Some(VerdictRun {
         outcome,
         exit,
         duration,
         stdout: capture.stdout.finish(),
         stderr: capture.stderr.finish(),
         interleaved: capture.interleaved.finish(),
-    })
+    }))
 }
 
 #[cfg(test)]

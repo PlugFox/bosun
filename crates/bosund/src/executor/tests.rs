@@ -25,6 +25,7 @@ use harness::{build::*, fakes::*, scene::*, support::*, waits::*};
 mod artifacts;
 mod auto_pause;
 mod background;
+mod batch_check;
 mod blocked;
 mod census;
 mod commit_tool;

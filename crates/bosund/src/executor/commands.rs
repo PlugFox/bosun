@@ -295,6 +295,8 @@ impl Loop {
                 return None;
             }
         }
+        self.observe_batch_queue(repo, &changes, &stored, acted)
+            .await;
         (!acted).then_some(Synced { changes, stored })
     }
 

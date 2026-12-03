@@ -175,6 +175,7 @@
 
 mod artifact;
 mod attempts;
+mod batch_check;
 pub(crate) mod board;
 mod breaker;
 mod census;
@@ -745,6 +746,7 @@ pub(crate) struct Loop {
     shared: Arc<Shared>,
     config: watch::Receiver<Arc<Config>>,
     current: Option<Current>,
+    batch_check: Option<Task>,
     done_tx: mpsc::UnboundedSender<Done>,
     done_rx: mpsc::UnboundedReceiver<Done>,
     cursor: Option<Cursor>,

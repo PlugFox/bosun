@@ -1,5 +1,8 @@
 # Repository settings API
 
+The daemon TOML also supports a trusted [post-batch verification recipe](post-batch-verification.md)
+for each repository.
+
 The loopback dashboard endpoint accepts the following JSON-RPC methods at `POST /rpc`.
 All three methods require the dashboard bearer token and identify an existing repo under
 the selected identity. The daemon checks the live repository binding, the served registry,

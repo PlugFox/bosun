@@ -1,0 +1,17 @@
+[[mutant]]
+name = "mutant_follow_batch_starts_during_work"
+breaks = "a post-batch recipe starts with Ready or active work"
+package = "bosund"
+test = "executor::tests::batch_check::post_batch_verification_waits_for_a_drained_queue"
+
+[[mutant]]
+name = "mutant_follow_batch_runs_same_commit_twice"
+breaks = "resume or restart can run the same interrupted commit again"
+package = "bosund"
+test = "executor::tests::batch_check::post_batch_verification_does_not_repeat_an_interrupted_commit_after_restart"
+
+[[mutant]]
+name = "mutant_follow_batch_keeps_secrets"
+breaks = "a post-batch recipe inherits secrets and daemon controls"
+package = "bosund"
+test = "executor::batch_check::tests::post_batch_verification_scrubs_the_recipe_process_environment"

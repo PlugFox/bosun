@@ -15,8 +15,9 @@ use crate::validate;
 use crate::{
     ADB_EVERY, ADB_EVERY_MAX, ADB_EVERY_MIN, ARTIFACT_TIMEOUT, AdbDevice, Artifact, Budget,
     DEFAULT_DEVICE_SAMPLES, Daemon, ItemBudget, Landing, LandingMode, Limit, McpServer, Metric,
-    PRESET_PROVIDERS, PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, Preset, PullRequest, QUARANTINE_GRACE,
-    QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, TelegramAccess, TelegramBot, Verdict, WebToken,
+    PRESET_PROVIDERS, PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, PostBatch, Preset, PullRequest,
+    QUARANTINE_GRACE, QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, TelegramAccess, TelegramBot,
+    Verdict, WebToken,
 };
 
 /// Sections of #4 that this version accepts and does not read.
@@ -93,6 +94,7 @@ pub(crate) struct DraftRepo {
     pub(crate) effort: Option<String>,
     pub(crate) budget: Option<ItemBudget>,
     pub(crate) verdict: Verdict,
+    pub(crate) post_batch: Option<PostBatch>,
     pub(crate) policy: Policy,
     pub(crate) build_dirs: BTreeSet<String>,
     pub(crate) landing: DraftLanding,
@@ -586,6 +588,7 @@ impl Reader<'_> {
             effort: None,
             budget: None,
             verdict: Verdict::default(),
+            post_batch: None,
             policy: Policy::default(),
             build_dirs: BTreeSet::new(),
             landing: DraftLanding::default(),
@@ -630,6 +633,11 @@ impl Reader<'_> {
                 "verdict" => {
                     if let Some(table) = self.table(item, &what, key_at) {
                         self.verdict(table, &what, &mut repo.verdict);
+                    }
+                }
+                "post_batch" => {
+                    if let Some(table) = self.table(item, &what, key_at) {
+                        repo.post_batch = self.post_batch(table, &what, key_at);
                     }
                 }
                 "policy" => {
@@ -831,6 +839,46 @@ impl Reader<'_> {
                 _ => self.ignored(key_at, &path),
             }
         }
+    }
+
+    fn post_batch(
+        &mut self,
+        table: &dyn TableLike,
+        what: &str,
+        at: Option<Location>,
+    ) -> Option<PostBatch> {
+        let mut command = None;
+        let mut timeout = Duration::from_mins(30);
+        for (key, item) in table.iter() {
+            let key_at = self.key_at(table, key, item);
+            let path = format!("{what}.{key}");
+            match key {
+                "command" => {
+                    command = self.string(item, &path).and_then(|(value, at)| {
+                        if value.trim().is_empty() || value.contains('\0') {
+                            self.problem(at, format!("`{path}` must be a non-empty command"));
+                            None
+                        } else {
+                            Some(value.to_owned())
+                        }
+                    });
+                }
+                "timeout" => {
+                    if let Some(value) = self.duration(item, &path) {
+                        if value <= Duration::from_hours(2) {
+                            timeout = value;
+                        } else {
+                            self.problem(key_at, format!("`{path}` must be at most 2h"));
+                        }
+                    }
+                }
+                _ => self.ignored(key_at, &path),
+            }
+        }
+        if table.get("command").is_none() {
+            self.problem(at, format!("`{what}` has no `command`"));
+        }
+        command.map(|command| PostBatch { command, timeout })
     }
 
     /// Reads a policy. An unknown key is a problem, not a notice: a misspelt `protected` must

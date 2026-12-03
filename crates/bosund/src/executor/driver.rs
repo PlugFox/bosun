@@ -70,6 +70,7 @@ impl Loop {
             }),
             config,
             current: None,
+            batch_check: None,
             done_tx,
             done_rx,
             cursor: None,
@@ -140,6 +141,7 @@ impl Loop {
                 Ok(()) = self.control.changed() => self.on_control().await,
             }
         }
+        self.stop_batch_check().await;
         // A graceful stop detaches (E22): a session under its shim goes on for the next daemon;
         // every other task is killed. A task killed already stays killed, and a loop the store
         // halted kills.
@@ -218,14 +220,16 @@ impl Loop {
         {
             return Err(e);
         }
-        self.shared
-            .deps
-            .writer
-            .write(vec![Write::Transition {
-                stepped: stepped.clone(),
-                at_ms: now_ms(),
-            }])
-            .await?;
+        let mut writes = vec![Write::Transition {
+            stepped: stepped.clone(),
+            at_ms: now_ms(),
+        }];
+        if stepped.transition.cause == Event::Landed.name()
+            && let Some(candidate) = self.batch_check_candidate(stepped).await?
+        {
+            writes.push(candidate);
+        }
+        self.shared.deps.writer.write(writes).await?;
         self.board.wake();
         for body in events::transition(&stepped.item.id, &stepped.transition) {
             self.shared.publish(body);

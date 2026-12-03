@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.commit_sha FROM repo r JOIN batch_check_candidate c ON c.repo_id = r.id\n             WHERE r.name = ?1 AND r.path = ?2 AND NOT EXISTS (\n                 SELECT 1 FROM batch_check_record b\n                 WHERE b.repo_id = r.id AND b.commit_sha = c.commit_sha\n                     AND (?3 OR b.state <> 'interrupted')\n             )\n             ORDER BY c.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "commit_sha",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "batch_check_candidate",
+            "name": "commit_sha"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8bdeff189263ca1116a845d2812a8ff9a62d18bae0877231c8456c37e6721f82"
+}

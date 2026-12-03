@@ -307,6 +307,7 @@ impl Loop {
     }
 
     pub(super) async fn on_config(&mut self) {
+        self.stop_batch_check().await;
         let Some(cur) = self.current.as_ref() else {
             return;
         };

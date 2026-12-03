@@ -10,7 +10,7 @@ use bosun_api::{
     SessionSlots, StreamStatus, Wide, method,
 };
 use bosun_config::Queue;
-use bosun_store::StoredItem;
+use bosun_store::{BatchCheckCommit, BatchCheckHistory, StoredItem};
 use serde_json::Value;
 
 use crate::api::{call, failed};
@@ -79,19 +79,14 @@ async fn batch_check(
             "no such repository for this identity",
         ));
     }
-    let commit = bosun_store::BatchCheckCommit::parse(&p.commit)
+    let commit = BatchCheckCommit::parse(&p.commit)
         .ok_or_else(|| ErrorObject::new(code::INVALID_PARAMS, "expected a full Git commit ID"))?;
-    let history = served
-        .store
-        .reader()
-        .batch_checks(&p.repo, &commit)
-        .await
-        .map_err(failed)?;
+    let history = batch_check_history(served, &snapshot, &p.repo, Some(&commit)).await?;
     // Mutant (`mutant_follow_batch_stable_wrong_commit`): present the last successful commit's
     // check as the requested commit's check, even if the commit IDs differ.
     let exact = if bosun_mutant::mutant!("mutant_follow_batch_stable_wrong_commit")
         && let Some(previous) = &history.last_successful_commit
-        && let Some(previous) = bosun_store::BatchCheckCommit::parse(previous)
+        && let Some(previous) = BatchCheckCommit::parse(previous)
     {
         served
             .store
@@ -109,6 +104,27 @@ async fn batch_check(
         last_attempt: history.last_attempt.map(batch_check_view),
         last_successful_commit: history.last_successful_commit,
     })
+}
+
+pub(crate) async fn batch_check_history(
+    served: &Served,
+    repos: &Snapshot,
+    repo: &str,
+    commit: Option<&BatchCheckCommit>,
+) -> Result<BatchCheckHistory, ErrorObject> {
+    // Mutant (`mutant_next_pilot_batch_reads_wrong_repository`): read the first repository's
+    // batch history when the operator explicitly selects a sibling in the same identity.
+    let name = if bosun_mutant::mutant!("mutant_next_pilot_batch_reads_wrong_repository") {
+        repos.list.first().map_or(repo, |(name, _)| name.as_str())
+    } else {
+        repo
+    };
+    served
+        .store
+        .reader()
+        .batch_check_history(name, commit)
+        .await
+        .map_err(failed)
 }
 
 pub(crate) fn batch_check_view(row: bosun_store::BatchCheckRow) -> BatchCheckView {

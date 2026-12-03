@@ -32,8 +32,28 @@ async fn with_server_parts(
     settings: Option<SettingsFile>,
     test: impl AsyncFnOnce(SocketAddr, &str),
 ) {
+    let config = world.config();
+    let state = Arc::new(world.state);
+    with_server_state(&state, config, assets, settings, test).await;
+    crate::state::shut_down(Arc::try_unwrap(state).unwrap().identities).await;
+}
+
+pub(crate) async fn with_rpc_server(
+    state: &Arc<State>,
+    config: Config,
+    test: impl AsyncFnOnce(SocketAddr, &str),
+) {
+    with_server_state(state, config, None, None, test).await;
+}
+
+async fn with_server_state(
+    state: &Arc<State>,
+    mut config: Config,
+    assets: Option<Bundle>,
+    settings: Option<SettingsFile>,
+    test: impl AsyncFnOnce(SocketAddr, &str),
+) {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = world.config();
     config.daemon.web_port = Some(0);
     let mut server = Server::configured(&config, &dir.path().join("operator.token"))
         .await
@@ -52,17 +72,15 @@ async fn with_server_parts(
     let file = std::fs::read_to_string(&path).unwrap();
     let token = file.trim();
     assert!(token.starts_with("bosun-web-"));
-    let state = Arc::new(world.state);
     let (stop, stopped) = oneshot::channel();
     tokio::join!(
-        server.serve(&state, TOKEN.to_owned(), async { stopped.await.unwrap() }),
+        server.serve(state, TOKEN.to_owned(), async { stopped.await.unwrap() }),
         async {
             test(addr, token).await;
             stop.send(()).unwrap();
         }
     );
     assert!(!path.exists());
-    crate::state::shut_down(Arc::try_unwrap(state).unwrap().identities).await;
 }
 
 async fn exchange(addr: SocketAddr, request: String) -> String {
@@ -117,6 +135,10 @@ fn rpc_response(reply: &str) -> Value {
     assert_eq!(value["jsonrpc"], "2.0");
     assert_eq!(value["id"], 7);
     value
+}
+
+pub(crate) async fn read_rpc(addr: SocketAddr, token: &str, method: &str, params: Value) -> Value {
+    rpc_response(&post(addr, "/rpc", &auth(addr, token), &call(method, params)).await)
 }
 
 #[tokio::test]

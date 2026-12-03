@@ -203,14 +203,6 @@ impl Scene {
     /// The configuration file's text, with `protected` as the policy's list.
     pub(crate) fn config_text(&self, protected: &str) -> String {
         let d = self.dir.path();
-        let queue = if self.own_board {
-            "{ kind = 'board' }".to_owned()
-        } else {
-            format!(
-                "{{ kind = 'local_file', file = '{}' }}",
-                self.board.display()
-            )
-        };
         format!(
             "[identity.test]\n\
              claude_config_dir = '{claude}'\n\
@@ -221,7 +213,35 @@ impl Scene {
              remote_allowlist = ['synthetic-owner']\n\
              author_allowlist = [{authors}]\n\
              {identity_more}\n\
-             [repo.{name}]\n\
+             {repo_config}{more}",
+            more = self.config_more,
+            identity_more = self.identity_more,
+            claude = d.join("claude").display(),
+            db = d.join("db").join("bosun.db").display(),
+            gh = d.join("gh").display(),
+            gitconfig = self.gitconfig.display(),
+            authors = self
+                .authors()
+                .iter()
+                .map(|a| format!("'{a}'"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            repo_config = self.repo_config_text(protected),
+        )
+    }
+
+    /// A repository entry that can also be added to another scene's identity configuration.
+    pub(crate) fn repo_config_text(&self, protected: &str) -> String {
+        let queue = if self.own_board {
+            "{ kind = 'board' }".to_owned()
+        } else {
+            format!(
+                "{{ kind = 'local_file', file = '{}' }}",
+                self.board.display()
+            )
+        };
+        format!(
+            "[repo.{name}]\n\
              path = '{repo}'\n\
              identity = 'test'\n\
              queue = {queue}\n\
@@ -230,24 +250,11 @@ impl Scene {
              build_dirs = ['target']\n\
              {repo_more}{worktree}\n\
              [repo.{name}.policy]\n\
-             protected = [{protected}]\n\
-             {more}",
+             protected = [{protected}]\n",
             name = self.name,
-            more = self.config_more,
-            identity_more = self.identity_more,
             repo_more = self.repo_more,
-            claude = d.join("claude").display(),
-            db = d.join("db").join("bosun.db").display(),
-            gh = d.join("gh").display(),
-            gitconfig = self.gitconfig.display(),
             repo = self.repo.display(),
             worktree = self.worktree_line(),
-            authors = self
-                .authors()
-                .iter()
-                .map(|a| format!("'{a}'"))
-                .collect::<Vec<_>>()
-                .join(", "),
         )
     }
 
@@ -301,9 +308,7 @@ impl Scene {
     /// Open the scene's stores through the daemon. The scene, API and loop share the same
     /// writer. A test can reopen them after shutting down the previous daemon state.
     pub(crate) async fn open_api(&mut self) -> crate::state::State {
-        if let Some(store) = self.store.owner.take() {
-            store.close().await.unwrap();
-        }
+        self.close_owned_store().await;
         let mut api = crate::state::State::empty();
         api.identities = crate::state::open(&self.config(), "scene-queue", EventOptions::default())
             .await
@@ -311,6 +316,18 @@ impl Scene {
             .unwrap();
         self.store = SceneStore::handles(&api.identities["test"].store);
         api
+    }
+
+    /// Use the daemon's store for a second repository served by the same identity.
+    pub(crate) async fn use_store(&mut self, store: &Store) {
+        self.close_owned_store().await;
+        self.store = SceneStore::handles(store);
+    }
+
+    async fn close_owned_store(&mut self) {
+        if let Some(store) = self.store.owner.take() {
+            store.close().await.unwrap();
+        }
     }
 
     /// A scene in worktree mode (#8): the same configuration plus `repo.demo.worktree`, its
@@ -322,12 +339,16 @@ impl Scene {
     /// gives them it.
     pub(crate) async fn with_worktrees(setup: Option<&str>) -> Self {
         let mut scene = Self::new().await;
-        scene.git(&["config", "user.name", "Synthetic Agent"]);
-        scene.git(&["config", "user.email", "agent@example.com"]);
-        scene.worktrees = true;
+        scene.enable_worktrees();
         scene.setup = setup.map(str::to_owned);
         std::fs::write(&scene.config_path, scene.config_text("'docs/frozen'")).unwrap();
         scene
+    }
+
+    pub(crate) fn enable_worktrees(&mut self) {
+        self.git(&["config", "user.name", "Synthetic Agent"]);
+        self.git(&["config", "user.email", "agent@example.com"]);
+        self.worktrees = true;
     }
 
     /// A scene whose board is a fake Projects v2 board: one project with the six columns,

@@ -138,7 +138,9 @@ pub(crate) fn terminal(state: Option<State>) -> bool {
 pub(crate) async fn drained(scene: &Scene) {
     let deadline = Instant::now() + scaled(Duration::from_secs(60));
     loop {
-        let rows = outbox::pending(scene.store.reader(), "demo").await.unwrap();
+        let rows = outbox::pending(scene.store.reader(), &scene.name)
+            .await
+            .unwrap();
         if rows.is_empty() {
             return;
         }

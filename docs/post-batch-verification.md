@@ -92,3 +92,47 @@ exact landed commit and reported status. A retry with the same commit and status
 key even after delivery or restart. A different status, such as a pass after an interruption, gets
 its own row. Subscriptions apply at completion, so subscribing later does not replay past checks.
 Pending rows use the channel's usual delivery and retry policy.
+
+## Private pilot on a Windows host
+
+Run the pilot from the source checkout in PowerShell. The scenario creates its configuration,
+databases, local board and repositories under disposable Windows temporary paths. It uses a
+fake agent, a fake notification sink, a temporary loopback web listener and a private local
+endpoint for stdio MCP. Both Git stores use synthetic origin URLs on `pilot.invalid` for the
+identity check and disable Git's HTTPS transport. The fixture needs no live credentials or
+configuration.
+
+```powershell
+cargo nextest run --locked -p bosund --features web -E 'test(/executor::tests::.*two_repository_pilot/)'
+```
+
+1. Start with two independent repositories, `demo` (A) and `sibling` (B), under the same
+   operator identity. Record both starting tips and B's existing worktree inventory. Keep A's
+   starting tip under the local `pilot-rollback` ref. A separate identity has its own database,
+   one synthetic inbox card and a separate fake notification subscription.
+2. Opt A in to a recipe that checks for the two fixture files and records the tested commit.
+   Queue two one-file cards in A for local landing and pause B with one Ready card. Hold the
+   second verdict open long enough to confirm the first landing has no check or notification.
+   Release it and require one passing check of A's final tip while B's card is still Ready.
+   Confirm B's tip and worktree inventory match the snapshot, and A's attempt worktrees have
+   been removed.
+3. Read Progress over the fixture's loopback web RPC. Select A to see its exact result and B
+   to see its own tip with empty batch history. Check the same scoping with the local
+   `status.batch_check` RPC. Call `board_page_cards` over the local stdio
+   MCP host with each repository explicitly selected and compare the returned card IDs. The
+   repository argument selects among the identity's repositories. The daemon reads from the
+   named identity's store, and the MCP host fixes that identity at launch. Confirm the other
+   identity's synthetic inbox card is visible in its own scope and unavailable in A and B's
+   scope.
+4. Resume B for one local landing with no recipe configured. Confirm B's worktree closes, its
+   existing operator worktree survives, and the fake sink has only A's batch notice. Stop both
+   loops after these observations. Stop at the first unexpected landing, check, notice, or
+   worktree change before releasing any remaining queued work.
+
+For rollback, stop the fixture loops and retain A's `pilot-rollback` tip and the recorded B
+baseline for comparison. A fresh checkout from the rollback ref restores A's pre-batch files
+inside the disposable fixture. Discard both temporary roots with their local board and stores
+to reset the pilot completely.
+
+The registered mutant reads A's batch history when a batch status request selects B. The
+assertion that B's batch history is empty must fail with that mutant enabled.

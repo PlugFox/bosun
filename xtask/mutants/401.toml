@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_next_pilot_batch_reads_wrong_repository"
+breaks = "Batch status reads the first repository's history when a sibling is selected"
+package = "bosund"
+test = "executor::tests::batch_check::pilot::two_repository_pilot_lands_and_reports_only_in_the_selected_repository"

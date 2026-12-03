@@ -60,7 +60,7 @@ pub(super) async fn rows(scene: &Scene, card: u64) -> Vec<bosun_store::WorktreeR
     scene
         .store
         .reader()
-        .worktrees(&item(card))
+        .worktrees(&ItemId::new(format!("{}#{card}", scene.name)))
         .await
         .unwrap()
         .into_iter()

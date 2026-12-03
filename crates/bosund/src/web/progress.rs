@@ -7,11 +7,15 @@ use bosun_api::rpc::{ErrorObject, code};
 use bosun_config::Repo;
 use bosun_core::ItemId;
 use bosun_git::Git;
-use bosun_store::{BatchCheckCommit, Reader};
+use bosun_store::BatchCheckCommit;
 use serde_json::{Value, json};
 
-use crate::overview::batch_check_view;
-use crate::{api, state::State};
+use crate::overview::{batch_check_history, batch_check_view};
+use crate::repo_set::Snapshot;
+use crate::{
+    api,
+    state::{Served, State},
+};
 
 pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, ErrorObject> {
     let wanted = match params
@@ -79,22 +83,20 @@ pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, 
         result["progress"] = json!({
             "repo": repo.repo, "model": model, "next_ready": next_ready,
             "recent_verifications": recent_verifications,
-            "batch_verification": batch_verification(reader, name, batch_config).await?,
+            "batch_verification": batch_verification(served, &repos, name, batch_config).await?,
         });
     }
     Ok(result)
 }
 
 async fn batch_verification(
-    reader: &Reader,
+    served: &Served,
+    repos: &Snapshot,
     name: &str,
     repo: &Repo,
 ) -> Result<Value, ErrorObject> {
     let tip = local_tip(repo).await;
-    let history = reader
-        .batch_check_history(name, tip.as_ref())
-        .await
-        .map_err(api::failed)?;
+    let history = batch_check_history(served, repos, name, tip.as_ref()).await?;
     Ok(json!({
         "enabled": repo.post_batch.is_some(),
         "current_commit": tip.as_ref().map(BatchCheckCommit::as_str),

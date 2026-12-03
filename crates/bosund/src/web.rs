@@ -5,7 +5,7 @@ mod progress;
 mod reflect;
 mod repo_settings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod write;
 
 use std::convert::Infallible;

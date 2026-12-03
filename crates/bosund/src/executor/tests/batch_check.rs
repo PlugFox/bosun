@@ -7,6 +7,8 @@ use serde_json::json;
 
 use super::*;
 
+mod pilot;
+
 const LIMIT: Duration = Duration::from_secs(90);
 const NOTIFY_TOKEN: &str = "synthetic-batch-notification-operator";
 

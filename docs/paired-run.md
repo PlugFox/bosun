@@ -93,3 +93,52 @@ card. The synthetic trial has two attempts and one first-verdict pass. Its paire
 wait and eqv deltas use only `lookup` (−140 ms, −60 ms and −20 eqv). The prompt share still uses
 both cards (+0.5 percentage points). Noise estimates for the single-card deltas require a repeat
 comparison on `lookup`. These fixture numbers illustrate the calculation only.
+
+## Tool-output fixture
+
+Run `cargo xtask tool-output-fixture compare` to compare both presentations of the same
+settings check, before and after a deterministic repair. Both arms use the same input bytes
+and the same verdict. The verbose arm returns the original bounded stdout and stderr of
+each check. The compact arm summarizes a successful check and returns the same bounded
+stdout and stderr on failure. Both preserve the check's exit status (3 before the repair,
+0 after it). Each stream has a shared 1,024-byte tail limit in this fixture.
+
+The report counts exact bytes for the source view (the fixture file in full), the captured
+command streams before bounding, and the stdout and stderr delivered by each arm. Its context
+total is one source view plus one command response per case, excluding tool envelopes and
+provider serialization. The source view is 20 bytes in both cases. Each arm delivers 2,048
+response bytes for the failed check. For the successful check, verbose delivers 2,048 bytes
+and compact delivers 32 bytes, a saving of 2,016 bytes in the modeled context.
+Provider eqv and accuracy remain unmeasured until a live paired trial.
+
+### Operator procedure for a later provider trial
+
+1. Build the harness once (`cargo build --locked -p xtask`) and put the resulting binary
+   in a disposable runner's tool directory. In a new disposable repository, commit
+   `xtask/fixtures/tool-output/before.txt` from this repository as `settings.txt`. Use its
+   commit as the common base and use the pairing ID `repair-worker-settings` and shape
+   `settings-repair-v1` in the captures. Keep the harness and the repaired example outside
+   the repository used for the trial.
+2. Give the agent the same task each time. “Read `settings.txt` and run `fixture-check
+   settings.txt`. Set `workers` to 4, preserving `mode=safe`. Run the check again to confirm
+   the repair.” Expose one command called `fixture-check` through the disposable runner's
+   tool directory. For example, use a shell wrapper that runs
+   `exec /path/to/xtask tool-output-fixture check verbose "$@"`. On Windows, use
+   `fixture-check.cmd` with `"C:\path\to\xtask.exe" tool-output-fixture check verbose %*`
+   as its last line. For the compact run change the wrapper's `verbose` argument to
+   `compact`, keeping its path and all other arguments fixed. In either run, invoke the
+   binary by absolute path with `tool-output-fixture verdict settings.txt` as the verdict
+   command.
+3. Use a scratch runner and queue for this trial. Fix the effort to **high in every run**,
+   including both repeat baselines. Keep provider, resolved model, identity, pricing, prompt,
+   repository base, setup, permissions, cache policy, concurrency, and the runner's view and
+   output limits fixed as in the paired-run contract above. Keep the same provider-facing
+   tool invocation in both arms. Record `variable: "tool-output"` and `setting: "verbose"`
+   for the two independent baselines, then `setting: "compact"` for the trial. Start each
+   run from a fresh copy at the same base.
+4. Collect sanitized captures as described above. Compare the verbose repeats with
+   `cargo xtask paired-run repeat BASELINE_1 BASELINE_2`, then compare compact with each
+   verbose baseline using `cargo xtask paired-run trial BASELINE COMPACT`. Use recorded eqv
+   and first-verdict pass for the cost and accuracy comparison, with the coverage checks and
+   repeat variation above. Check whether the failed call exposed both diagnostic streams
+   and whether the agent confirmed the repair. Record those checks alongside the report.

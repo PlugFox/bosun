@@ -13,6 +13,7 @@ mod mutants;
 mod paired_run;
 mod sqlx;
 mod test_setup;
+mod tool_output_fixture;
 mod unsafe_code;
 mod web;
 
@@ -43,6 +44,8 @@ tasks:
   test-setup <helpers|daemon>
                       nextest's setup scripts: build the binaries a set of tests runs, once
                       per run, and export their paths through $NEXTEST_ENV
+  tool-output-fixture <compare|check|verdict>
+                      exercise the paired tool-output fixture (docs/paired-run.md)
   web [--gen-wire]    install the frozen web dependencies, check the wire types, test and build
                       the shell, or regenerate the committed TypeScript wire types";
 
@@ -56,6 +59,10 @@ fn main() -> ExitCode {
         Some("paired-run") => paired_run::run(&args[1..]),
         Some("sqlx-prepare") => sqlx::run(&args[1..]),
         Some("test-setup") => test_setup::run(&args[1..]),
+        Some("tool-output-fixture") => match tool_output_fixture::run(&args[1..]) {
+            Ok(status) => return ExitCode::from(status),
+            Err(error) => Err(error),
+        },
         Some("web") => web::run(&args[1..]),
         Some("help" | "-h" | "--help") => {
             println!("{USAGE}");

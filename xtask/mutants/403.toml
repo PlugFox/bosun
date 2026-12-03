@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_next_context_arm_discards_failure_evidence"
+breaks = "the compact tool-output fixture still fails the check but discards both diagnostic streams"
+package = "xtask"
+test = "compact_arm_preserves_failure_evidence"

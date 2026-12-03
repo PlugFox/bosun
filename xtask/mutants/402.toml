@@ -1,0 +1,5 @@
+[[mutant]]
+name = "mutant_next_budget_stop_uses_slow_verdict_remedy"
+breaks = "B1 proposes faster_verdict for items stopped by their budget"
+package = "bosun-heat"
+test = "detect::loops::tests::budget_stop_uses_budget_remedy"

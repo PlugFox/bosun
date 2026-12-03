@@ -4,7 +4,7 @@
 
 use bosun_core::{Attempt, AttemptState, Outcome, RunResult};
 use bosun_store::{
-    AttemptRow, AttemptTimingRow, DenialRow, DenialSource, ItemHistory, StepSum, VerdictRow,
+    AttemptRow, AttemptTimingRow, DenialRow, DenialSource, ItemHistory, StepSum, VerdictRow, Write,
 };
 
 use crate::detect::{
@@ -363,7 +363,6 @@ fn a_verdict_slower_than_the_threshold_fires() {
     assert_eq!(found.len(), 1, "{found:#?}");
     let finding = found[0];
     assert_eq!(finding.detector.metric, "budget_stops");
-    assert_eq!(finding.detector.remedy, "faster_verdict");
     assert_eq!(
         (finding.subject_kind, finding.subject.as_str()),
         ("repo", ".")
@@ -378,6 +377,43 @@ fn a_verdict_slower_than_the_threshold_fires() {
     budget_stop(&mut scene, 1);
     let detection = run(&scene);
     assert!(detection.findings.is_empty(), "{:#?}", detection.findings);
+}
+
+/// #402: budget stops and slow verdicts get distinct remedies in their proposal rows
+/// (`mutant_next_budget_stop_uses_slow_verdict_remedy` gives the budget stop V1's advice).
+#[test]
+fn budget_stop_uses_budget_remedy() {
+    let mut scene = items(5);
+    budget_stop(&mut scene, 1);
+    budget_stop(&mut scene, 4);
+    verdict(&mut scene, 2, "cargo test -q", 700_000, RunResult::Pass);
+    verdict(&mut scene, 3, "cargo test -q", 300_000, RunResult::Timeout);
+    let detection = run(&scene);
+    let proposals = crate::reconcile(&detection.findings, &[], scope().to_ms);
+    let opened = |detector: Detector| {
+        proposals
+            .writes
+            .iter()
+            .find_map(|write| match write {
+                Write::ProposalOpened(new) if new.detector == detector.id => Some(new),
+                _ => None,
+            })
+            .unwrap()
+    };
+
+    let budget = opened(BUDGET_STOPS);
+    assert_eq!(budget.remedy, "review_budget_stop");
+    assert_eq!(budget.repo, REPO);
+    assert_eq!(budget.provider, "claude");
+    assert_eq!(budget.subject_kind, bosun_core::proposal::SubjectKind::Repo);
+    assert_eq!(
+        budget.evidence_json,
+        r#"["2 items stopped by their budget","item local:demo#1","item local:demo#4"]"#
+    );
+
+    let slow = opened(SLOW_VERDICT);
+    assert_eq!(slow.remedy, "faster_verdict");
+    assert_eq!(slow.subject, "cargo test -q");
 }
 
 fn slow_closes(wall_ms: u64) -> Vec<ItemHistory> {

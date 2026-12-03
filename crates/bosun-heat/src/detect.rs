@@ -127,11 +127,16 @@ pub const SLOW_STEP: Detector = Detector {
     unit: "ms_per_attempt",
 };
 
-/// B1 (#210): items stopped by their budget cap (a detector of its own, for its own metric).
+/// B1 (#210): items stopped by their budget cap. Review the stop evidence and card scope.
 pub const BUDGET_STOPS: Detector = Detector {
     id: "budget_stops",
     version: 1,
-    remedy: "faster_verdict",
+    // Mutant (`mutant_next_budget_stop_uses_slow_verdict_remedy`): B1 shares V1's remedy.
+    remedy: if bosun_mutant::mutant!("mutant_next_budget_stop_uses_slow_verdict_remedy") {
+        SLOW_VERDICT.remedy
+    } else {
+        "review_budget_stop"
+    },
     metric: "budget_stops",
     unit: "items",
 };

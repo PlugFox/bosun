@@ -38,7 +38,7 @@ use bosun_core::publish::redact;
 use bosun_core::{canonical_path, style_of};
 use bosun_store::{NewProposal, ProposalRow, ProposalStep, Write};
 
-use crate::detect::{Finding, MIN_PARSER_VERSION, is_tool};
+use crate::detect::{BUDGET_STOPS, Finding, MIN_PARSER_VERSION, is_tool};
 use crate::estimate::BYTES_PER_TOKEN;
 
 /// The proposals one evaluation of a repository promotes at most.
@@ -314,6 +314,17 @@ fn opened(finding: &Finding, kind: SubjectKind, dedup: &str, now_ms: i64) -> New
         params_json,
         evidence_json: evidence_json(&finding.evidence.lines()),
         at_ms: now_ms,
+    }
+}
+
+/// The remedy shown for a stored proposal. B1 originally shared V1's class. Show the corrected
+/// advice for those rows while retaining their stored evidence, detector version and key.
+#[must_use]
+pub fn proposal_remedy(row: &ProposalRow) -> &str {
+    if row.detector == BUDGET_STOPS.id && row.remedy == "faster_verdict" {
+        BUDGET_STOPS.remedy
+    } else {
+        &row.remedy
     }
 }
 

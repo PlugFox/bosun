@@ -1098,6 +1098,84 @@ async fn a_promoted_proposal_becomes_one_draft_in_backlog_and_a_sighting_none() 
     world.close().await;
 }
 
+/// #402: a persisted B1 proposal uses the corrected wording when it is published. Reloading
+/// the same observation preserves the stored proposal and its draft.
+#[tokio::test]
+async fn a_reloaded_budget_stop_uses_budget_remedy_in_one_draft() {
+    use bosun_heat::{BUDGET_STOPS, BudgetEvidence, Evidence, Finding, reconcile, reconcile_fresh};
+
+    let mut world = World::with_boards(&[("b", &[("beta", Some(true))])]).await;
+    let now = crate::overview::now_ms();
+    let served = &world.state.identities["b"];
+    let repo = served.repos.snapshot().list[0].1.key.clone();
+    let finding = Finding {
+        detector: BUDGET_STOPS,
+        repo,
+        provider: "claude".to_owned(),
+        subject_kind: "repo",
+        subject: ".".to_owned(),
+        value: 2,
+        threshold: 2,
+        target: 0,
+        sample: 5,
+        sample_unit: "item",
+        window_from_ms: now - 14 * DAY,
+        window_to_ms: now,
+        impact_bytes: 0,
+        impact_eqv_estimate: None,
+        evidence: Evidence::Budget(BudgetEvidence {
+            items: vec!["beta#4".to_owned(), "beta#6".to_owned()],
+            items_total: 2,
+        }),
+    };
+    let findings = [finding];
+    let mut first = reconcile(&findings, &[], now);
+    let [Write::ProposalOpened(previous)] = first.writes.as_mut_slice() else {
+        panic!("{:?}", first.writes);
+    };
+    previous.detector_version = 1;
+    previous.remedy = "faster_verdict".to_owned();
+    let key = previous.key.clone();
+    first.writes.push(Write::ProposalSeen {
+        key: key.clone(),
+        at_ms: now + 1,
+    });
+    served.store.writer().write(first.writes).await.unwrap();
+    world.restart().await;
+
+    let legacy = row(&world, "b", &key).await;
+    let listed = only(&world).await;
+    assert_eq!(listed["key"], key);
+    assert_eq!(listed["remedy"], "review_budget_stop");
+    assert_eq!(legacy.remedy, "faster_verdict");
+    assert_eq!(legacy.detector_version, 1);
+
+    let heat = &world.state.identities["b"].heat;
+    assert_eq!(heat.publish("beta", now + 2, false).await, Ok(1));
+    let drafts = cards(&world, "beta");
+    assert_eq!(drafts.len(), 1);
+    let draft = &drafts[0];
+    assert!(draft.draft && names(&draft.body, &key));
+    assert!(draft.title.contains("review_budget_stop"), "{draft:?}");
+    assert!(
+        draft.body.contains(
+            "Inspect the budget-stop evidence and review the scope of the stopped cards."
+        )
+    );
+    assert!(draft.body.contains("2 items stopped by their budget"));
+    assert!(!draft.body.contains("faster_verdict"), "{draft:?}");
+
+    world.restart().await;
+    let published = row(&world, "b", &key).await;
+    assert_eq!(published.evidence_json, legacy.evidence_json);
+    let repeat = reconcile_fresh(&findings, &[published], now + 3, false);
+    assert!(repeat.writes.is_empty(), "{:?}", repeat.writes);
+    let heat = &world.state.identities["b"].heat;
+    assert_eq!(heat.publish("beta", now + 3, false).await, Ok(0));
+    assert_eq!(cards(&world, "beta").len(), 1);
+    world.close().await;
+}
+
 /// #252: at most three drafts per repository in any 24 hours, counted from the stored
 /// publication times: the three highest impacts first, none an hour later, the other two once
 /// the first three are more than a day old (`mutant_heat_publish_no_rate_limit`).

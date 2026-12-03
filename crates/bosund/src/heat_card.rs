@@ -69,7 +69,8 @@ fn duration(ms: u128) -> String {
 pub(crate) fn draft(row: &ProposalRow, subject: &str) -> (String, String, String) {
     let key = format!("proposal:{}", row.key);
     let subject = one_line(subject);
-    let title = format!("Heat: {} for {subject} ({})", row.remedy, row.detector);
+    let remedy = bosun_heat::proposal_remedy(row);
+    let title = format!("Heat: {remedy} for {subject} ({})", row.detector);
     let title: String = bosun_core::publish::redact(&title)
         .chars()
         .take(TITLE_CHARS)
@@ -90,9 +91,15 @@ pub(crate) fn draft(row: &ProposalRow, subject: &str) -> (String, String, String
     );
     lines.push(String::new());
     lines.push(format!(
-        "- Detector: `{}` v{} ({}), remedy class `{}`",
-        row.detector, row.detector_version, row.provider, row.remedy
+        "- Detector: `{}` v{} ({}), remedy class `{remedy}`",
+        row.detector, row.detector_version, row.provider
     ));
+    if row.detector == bosun_heat::BUDGET_STOPS.id {
+        lines.push(
+            "- Inspect the budget-stop evidence and review the scope of the stopped cards."
+                .to_owned(),
+        );
+    }
     lines.push(format!(
         "- Subject ({}): `{subject}`",
         row.subject_kind.as_str()
@@ -213,7 +220,10 @@ pub(crate) fn followup(row: &ProposalRow, subject: &str) -> (String, String) {
         String::new(),
         format!(
             "- Detector: `{}` v{} ({}), remedy class `{}`",
-            row.detector, row.detector_version, row.provider, row.remedy
+            row.detector,
+            row.detector_version,
+            row.provider,
+            bosun_heat::proposal_remedy(row)
         ),
         format!("- Subject ({}): `{subject}`", row.subject_kind.as_str()),
         format!(

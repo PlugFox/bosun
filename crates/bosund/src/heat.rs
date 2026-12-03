@@ -1051,6 +1051,7 @@ fn view(served: &Served, row: ProposalRow) -> ProposalView {
     let evidence = serde_json::from_str(&row.evidence_json).unwrap_or_default();
     let params: Value = serde_json::from_str(&row.params_json).unwrap_or(Value::Null);
     let subject = shown_subject(&row, &params);
+    let remedy = bosun_heat::proposal_remedy(&row).to_owned();
     let state = if is_sighting(&row) {
         "sighting"
     } else {
@@ -1062,7 +1063,7 @@ fn view(served: &Served, row: ProposalRow) -> ProposalView {
         provider: row.provider,
         detector: row.detector,
         detector_version: row.detector_version,
-        remedy: row.remedy,
+        remedy,
         subject_kind: row.subject_kind.as_str().to_owned(),
         subject,
         metric: row.metric,

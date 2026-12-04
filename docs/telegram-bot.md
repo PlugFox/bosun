@@ -39,7 +39,8 @@ and reset at restart. Outbound alert delivery remains available through `bosun n
 | `/attention [repo]` | Local cards in Needs you |
 | `/queue [repo]` | Ready cards on the local board. With no argument, also shows the existing board column counts for up to 20 repositories |
 | `/batch [repo]` | Full check status for the repository's exact local landing tip |
-| `/menu [repo]` | Inline reports. The optional repository scopes the Batch check button |
+| `/menu [repo]` | Inline reports. The optional repository scopes the Batch check and Delivery buttons |
+| `/delivery 7d\|30d [repo]` | First-pass, verified Done and sampled delivery cost for one repository |
 | `/status` | Item counts by recorded state and observed provider limits |
 | `/tokens` | Token counts for recorded messages in that database, or usage unavailable |
 | `/chart 1h [repo]` | Recorded token usage over the last hour |
@@ -60,6 +61,15 @@ budget, after which unfinished reads are shown as unavailable.
 For multiple repositories, give its exact name in `/batch [repo]` or `/menu [repo]`.
 The reply shows a short commit ID and the exact tip's check state and timing when available.
 
+`/delivery` and the Delivery buttons use rolling windows of seven or thirty days. They select the
+sole repository by default. For multiple repositories, give its exact name in the command or in
+`/menu [repo]`. The report uses the same delivery cohorts as `reflect`. First-pass counts passing
+first verdicts over observed first verdicts, even for cards that have yet to land. Verified Done
+counts successful deliveries in the window, including those that passed after retry. Sampled cost
+coverage counts billed cards over verified Done and shows the median input-equivalent tokens per
+sampled card when available. The menu sends the report as a separate reply. The caption or text
+reply gives the same figures, and `/status` continues to show observed provider limits.
+
 Card replies show the ID, column, and relevant recorded run state, attempt and a short
 blocker or next action. Set `report_include_titles = true` in `[daemon.telegram_bot]` to also
 show redacted titles. This defaults to `false` and is independent of the draft planner's
@@ -78,7 +88,7 @@ daily bins on the delivery chart. An optional repository must belong to the bot'
 Omit it for the same identity-wide scope as the dashboard.
 
 The usage charts sum all five raw token categories from `/tokens`. An interval without
-records leaves a gap. The delivery chart counts each card once at its latest successful
+records leaves a gap. `/chart 7d` counts each card once at its latest successful
 Done transition in the range. It excludes manual closes and historical imports. Retried
 cards had more than one attempt. Queue, agent and checks medians use recorded durations
 in milliseconds. Unknown medians appear as `unknown`, and measured zero appears as `0`.

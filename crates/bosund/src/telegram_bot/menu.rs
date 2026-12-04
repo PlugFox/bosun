@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use bosun_notify::telegram::{IncomingCallback, InlineButton};
 use bosun_store::BoardPagePosition;
 
-use super::{Command, random_hex, report};
+use super::{Command, delivery_report::Window, random_hex, report};
 
 const MAX_MENUS: usize = 64;
 const LIFETIME: Duration = Duration::from_mins(5);
@@ -26,6 +26,7 @@ pub(super) enum View {
     Status,
     Tokens,
     Batch,
+    Delivery(Window),
 }
 
 impl View {
@@ -36,6 +37,7 @@ impl View {
             Self::Status => Command::Status,
             Self::Tokens => Command::Tokens,
             Self::Batch => Command::Batch(repo),
+            Self::Delivery(window) => Command::Delivery(window, repo),
         }
     }
 }
@@ -65,6 +67,11 @@ impl Keyboard {
             (Action::Select(View::Attention), "Attention"),
             (Action::Select(View::Status), "Status"),
             (Action::Select(View::Tokens), "Tokens"),
+            (Action::Select(View::Delivery(Window::Week)), "Delivery 7d"),
+            (
+                Action::Select(View::Delivery(Window::ThirtyDays)),
+                "Delivery 30d",
+            ),
             (Action::Select(View::Batch), "Batch check"),
             (Action::Refresh, "Refresh"),
             (Action::Next, "Next page"),

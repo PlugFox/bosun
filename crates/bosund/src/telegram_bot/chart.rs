@@ -190,7 +190,7 @@ fn append_provider_usage(caption: &mut String, groups: BTreeMap<Group, Bill>) {
     caption.push_str(". Local coverage may be incomplete.");
 }
 
-async fn chart_reply(
+pub(super) async fn chart_reply(
     caption: String,
     render: impl FnOnce() -> Result<Vec<u8>, EncodingError> + Send + 'static,
 ) -> Reply {
@@ -341,6 +341,48 @@ fn compact(value: u64) -> String {
     } else {
         format!("{value:.1e}")
     }
+}
+
+pub(super) fn render_delivery_report(
+    window: &str,
+    first_pass: Option<usize>,
+    completed: usize,
+    cost_coverage: Option<usize>,
+) -> Result<Vec<u8>, EncodingError> {
+    let mut pixels = vec![255; WIDTH as usize * HEIGHT as usize * 3];
+    text(
+        &mut pixels,
+        LEFT,
+        20,
+        2,
+        &format!("Delivery report ({window})"),
+    );
+    text(
+        &mut pixels,
+        LEFT,
+        62,
+        2,
+        &format!("Verified Done: {completed}"),
+    );
+    for (y, label, value) in [
+        (114, "First-pass", first_pass),
+        (200, "Sampled cost coverage", cost_coverage),
+    ] {
+        let value_label = value.map_or_else(|| "unavailable".to_owned(), |n| format!("{n}%"));
+        text(&mut pixels, LEFT, y, 2, &format!("{label}: {value_label}"));
+        if let Some(value) = value {
+            rectangle(&mut pixels, LEFT, y + 28, PLOT_WIDTH, 24, [227, 234, 241]);
+            rectangle(
+                &mut pixels,
+                LEFT,
+                y + 28,
+                PLOT_WIDTH * value.min(100) / 100,
+                24,
+                BAR,
+            );
+        }
+    }
+    encode(&pixels)
 }
 
 fn encode(pixels: &[u8]) -> Result<Vec<u8>, EncodingError> {

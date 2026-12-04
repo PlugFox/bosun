@@ -20,6 +20,7 @@ use crate::state::{LiveConfig, Served, State};
 
 mod batch;
 mod chart;
+mod delivery_report;
 mod draft;
 mod health;
 mod menu;
@@ -37,7 +38,8 @@ const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_mins(1);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 const HELP: &str = "/help /status /tokens\n/chart 1h|24h|7d [repo]\n\
-                    /card C-ID [repo]\n/attention [repo]\n/queue [repo]\n/batch [repo]\n/menu [repo]";
+                    /delivery 7d|30d [repo]\n/card C-ID [repo]\n/attention [repo]\n\
+                    /queue [repo]\n/batch [repo]\n/menu [repo]";
 const CHART_HELP: &str =
     "Usage: /chart 1h, /chart 24h or /chart 7d. Add an optional repository name.";
 
@@ -366,6 +368,10 @@ impl Poller {
                 None => draft::UNAVAILABLE.to_owned(),
             }),
         };
+        self.send_reply(chat_id, reply, stop).await;
+    }
+
+    async fn send_reply(&self, chat_id: i64, reply: Reply, stop: &mut watch::Receiver<bool>) {
         let fallback = match &reply {
             Reply::Chart { caption, .. } => Some(caption.clone()),
             _ => None,
@@ -451,16 +457,19 @@ impl Poller {
         };
         self.menus.record_tap(owner);
         let repo = self.menus.entry(index).repo.clone();
-        let (text, page) = match self
+        let reply = self
             .query(
                 view.command(repo.as_deref()),
                 report::Pagination::Menu(after),
             )
-            .await
-        {
-            Reply::Report(report) => (report.text, report.page),
-            Reply::Text(text) => (text, report::Page::default()),
-            Reply::Chart { .. } => return,
+            .await;
+        let (text, page) = match (view, reply) {
+            (menu::View::Delivery(_), reply) | (_, reply @ Reply::Chart { .. }) => {
+                self.send_reply(owner.chat_id, reply, stop).await;
+                return;
+            }
+            (_, Reply::Report(report)) => (report.text, report.page),
+            (_, Reply::Text(text)) => (text, report::Page::default()),
         };
         let selected = Some(menu::Selection { view, page });
         let keyboard = self.menus.entry(index).keyboard.clone();
@@ -589,6 +598,8 @@ enum Command<'a> {
     Tokens,
     Chart(chart::Range, Option<&'a str>),
     ChartHelp,
+    Delivery(delivery_report::Window, Option<&'a str>),
+    DeliveryHelp,
     Batch(Option<&'a str>),
     BatchHelp,
 }
@@ -596,11 +607,14 @@ enum Command<'a> {
 impl Command<'_> {
     fn unavailable(self) -> &'static str {
         match self {
-            Self::Help | Self::ChartHelp | Self::BatchHelp => "Commands unavailable.",
+            Self::Help | Self::ChartHelp | Self::BatchHelp | Self::DeliveryHelp => {
+                "Commands unavailable."
+            }
             Self::Board(query) => query.unavailable(),
             Self::Status => "Status unavailable.",
             Self::Chart(chart::Range::Week, _) => "Delivery unavailable.",
             Self::Tokens | Self::Chart(..) => "Usage unavailable.",
+            Self::Delivery(..) => delivery_report::UNAVAILABLE,
             Self::Batch(_) => batch::UNAVAILABLE,
         }
     }
@@ -672,6 +686,12 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
             _ => Command::ChartHelp,
         },
         ("/chart", _, _) => Command::ChartHelp,
+        ("/delivery", Some(window), repo) if words.next().is_none() => match window {
+            "7d" => Command::Delivery(delivery_report::Window::Week, repo),
+            "30d" => Command::Delivery(delivery_report::Window::ThirtyDays, repo),
+            _ => Command::DeliveryHelp,
+        },
+        ("/delivery", _, _) => Command::DeliveryHelp,
         ("/batch", repo, None) => Command::Batch(repo),
         ("/batch", _, _) => Command::BatchHelp,
         (name, first, second) => Command::Board(report::Command::parse(
@@ -705,6 +725,7 @@ impl Queries {
             query,
             Command::Help
                 | Command::ChartHelp
+                | Command::DeliveryHelp
                 | Command::BatchHelp
                 | Command::Board(report::Command::Usage(_))
         ) {
@@ -736,6 +757,17 @@ impl Queries {
                 help
             }
             Command::ChartHelp => CHART_HELP.to_owned(),
+            Command::Delivery(window, repo) => {
+                return delivery_report::answer(
+                    &self.reader,
+                    &self.repos.snapshot(),
+                    window,
+                    repo,
+                    crate::overview::now_ms().saturating_add(1),
+                )
+                .await;
+            }
+            Command::DeliveryHelp => "Usage: /delivery 7d|30d [repo].".to_owned(),
             Command::Batch(repo) => {
                 batch::answer(
                     &self.reader,

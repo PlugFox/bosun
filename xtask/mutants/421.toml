@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_tg_delivery_uses_wrong_denominator"
+breaks = "Telegram divides first passes by verified Done instead of observed first verdicts"
+package = "bosund"
+test = "telegram_bot::tests::delivery_report_tests::telegram_delivery_report_matches_reflect_and_sends_inline_webp"
+
+[[mutant]]
+name = "mutant_expand_tg_delivery_uses_document"
+breaks = "Telegram sends the delivery report chart as a document instead of a photo"
+package = "bosund"
+test = "telegram_bot::tests::delivery_report_tests::telegram_delivery_report_matches_reflect_and_sends_inline_webp"

@@ -12,7 +12,7 @@ use crate::view_tests::batch_check::fixture_commit;
 
 const MENU_MESSAGE: i64 = 404;
 
-fn callback(id: i64, chat: i64, sender: i64, data: &str) -> Value {
+pub(super) fn callback(id: i64, chat: i64, sender: i64, data: &str) -> Value {
     json!({
         "update_id": id,
         "callback_query": {
@@ -30,7 +30,7 @@ fn callback(id: i64, chat: i64, sender: i64, data: &str) -> Value {
     })
 }
 
-fn buttons(body: &Value) -> BTreeMap<String, String> {
+pub(super) fn buttons(body: &Value) -> BTreeMap<String, String> {
     assert_eq!(body["link_preview_options"], json!({"is_disabled": true}));
     assert!(body.get("parse_mode").is_none());
     assert!(body["text"].as_str().unwrap().encode_utf16().count() <= telegram::TEXT_CAP);
@@ -48,7 +48,7 @@ fn buttons(body: &Value) -> BTreeMap<String, String> {
     handles
 }
 
-async fn menu_reply(api: &FakeApi, chat: i64) -> Request {
+pub(super) async fn menu_reply(api: &FakeApi, chat: i64) -> Request {
     let reply = api.request("sendMessage").await;
     assert_eq!(reply.body["chat_id"], chat);
     assert_eq!(reply.body["text"], "Choose a report.");
@@ -57,12 +57,20 @@ async fn menu_reply(api: &FakeApi, chat: i64) -> Request {
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["Attention", "Batch check", "Queue", "Status", "Tokens"],
+        [
+            "Attention",
+            "Batch check",
+            "Delivery 30d",
+            "Delivery 7d",
+            "Queue",
+            "Status",
+            "Tokens",
+        ],
     );
     reply
 }
 
-async fn delivered(reply: Request, chat: i64) {
+pub(super) async fn delivered(reply: Request, chat: i64) {
     reply
         .send(
             200,
@@ -81,7 +89,7 @@ async fn ack(api: &FakeApi, update: i64, notice: Option<&str>) -> Request {
     ack
 }
 
-async fn accepted(api: &FakeApi, update: i64, notice: Option<&str>) {
+pub(super) async fn accepted(api: &FakeApi, update: i64, notice: Option<&str>) {
     ack(api, update, notice)
         .await
         .send(200, json!({"ok": true, "result": true}))

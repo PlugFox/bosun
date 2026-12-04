@@ -503,7 +503,10 @@ impl Telegram {
             return Err(BotError::PhotoPreparation);
         }
         // Mutant (`mutant_follow_tg_chart_sends_document`): upload outside the inline photo path.
-        let (method, field) = if bosun_mutant::mutant!("mutant_follow_tg_chart_sends_document") {
+        // Mutant (`mutant_expand_tg_delivery_uses_document`): send the report as a document.
+        let (method, field) = if bosun_mutant::mutant!("mutant_follow_tg_chart_sends_document")
+            || bosun_mutant::mutant!("mutant_expand_tg_delivery_uses_document")
+        {
             ("sendDocument", "document")
         } else {
             ("sendPhoto", "photo")

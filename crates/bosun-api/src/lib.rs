@@ -190,8 +190,9 @@ pub use lease::{
 };
 pub use notify::{
     ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelStatus, ChannelTested,
-    ChannelView, Channels, HookAnswer, HookParams, NotifyStatus, TelegramHealth,
-    TelegramHealthError, TelegramWorkerState,
+    ChannelView, Channels, HookAnswer, HookParams, NotificationDeliveryHold, NotificationRoute,
+    NotificationRouteState, NotificationRoutingParams, NotificationRoutingPreview, NotifyStatus,
+    TelegramHealth, TelegramHealthError, TelegramWorkerState,
 };
 pub use pace::{Pace, PaceParams, PaceReference};
 pub use queue::{
@@ -769,6 +770,14 @@ pub mod method {
          Reads only and needs no operator token."
     );
     method!(
+        NotificationRoutingPreview,
+        "notify.routing.preview",
+        crate::NotificationRoutingParams,
+        crate::NotificationRoutingPreview,
+        "Dashboard HTTP only. Previews outbound routing and known delivery holds for one \
+         repository and event. Reads local state only."
+    );
+    method!(
         NotifyTelegramHealth,
         "notify.telegram.health",
         crate::IdentityParams,
@@ -916,6 +925,7 @@ pub const METHODS: &[&str] = &[
     method::NotifyChannelAdd::NAME,
     method::NotifyChannelList::NAME,
     method::NotifyChannelStatus::NAME,
+    method::NotificationRoutingPreview::NAME,
     method::NotifyTelegramHealth::NAME,
     method::NotifyChannelRemove::NAME,
     method::NotifyChannelTest::NAME,
@@ -1253,6 +1263,17 @@ fn add_method<M: Method>(generator: &mut SchemaGenerator, methods: &mut Map<Stri
     );
 }
 
+fn add_notify_methods(generator: &mut SchemaGenerator, methods: &mut Map<String, Value>) {
+    add_method::<method::NotifyChannelAdd>(generator, methods);
+    add_method::<method::NotifyChannelList>(generator, methods);
+    add_method::<method::NotifyChannelStatus>(generator, methods);
+    add_method::<method::NotificationRoutingPreview>(generator, methods);
+    add_method::<method::NotifyTelegramHealth>(generator, methods);
+    add_method::<method::NotifyChannelRemove>(generator, methods);
+    add_method::<method::NotifyChannelTest>(generator, methods);
+    add_method::<method::NotifyHook>(generator, methods);
+}
+
 /// The JSON Schema (draft 2020-12) of the API: `x-api-version` is [`API_VERSION`],
 /// `x-methods` maps each method name to the schemas of its params and result,
 /// `x-notifications` maps each notification the daemon sends to the schema of its params, and
@@ -1329,13 +1350,7 @@ pub fn schema() -> Value {
     add_method::<method::LeaseList>(&mut generator, &mut methods);
     add_method::<method::LeaseClear>(&mut generator, &mut methods);
     add_method::<method::DoctorProbe>(&mut generator, &mut methods);
-    add_method::<method::NotifyChannelAdd>(&mut generator, &mut methods);
-    add_method::<method::NotifyChannelList>(&mut generator, &mut methods);
-    add_method::<method::NotifyChannelStatus>(&mut generator, &mut methods);
-    add_method::<method::NotifyTelegramHealth>(&mut generator, &mut methods);
-    add_method::<method::NotifyChannelRemove>(&mut generator, &mut methods);
-    add_method::<method::NotifyChannelTest>(&mut generator, &mut methods);
-    add_method::<method::NotifyHook>(&mut generator, &mut methods);
+    add_notify_methods(&mut generator, &mut methods);
     let notifications = json!({
         event::EVENT: {
             "description": "One event of the subscribed identity, in sequence order.",

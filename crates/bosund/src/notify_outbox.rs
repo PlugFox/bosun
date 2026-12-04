@@ -96,17 +96,61 @@ pub(crate) struct Drainer {
     /// The daemon's control, once the daemon attached it; none in tests that serve no API.
     pub(crate) control: Arc<OnceLock<Control>>,
     pub(crate) everyone: Everyone,
+    pub(crate) memory: Arc<Memory>,
     #[cfg(test)]
     pub(crate) faults: Arc<Faults>,
 }
 
 /// What a drainer keeps across its passes, per channel name.
-#[derive(Debug, Default)]
-struct Memory {
+#[derive(Default)]
+pub(crate) struct Memory {
+    channels: Mutex<ChannelMemory>,
+}
+
+impl std::fmt::Debug for Memory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Memory").finish_non_exhaustive()
+    }
+}
+
+impl Memory {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ChannelMemory> {
+        self.channels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "web")]
+    pub(crate) fn delivery_hold(
+        &self,
+        channel: &str,
+        now: i64,
+    ) -> Option<bosun_api::NotificationDeliveryHold> {
+        use bosun_api::NotificationDeliveryHold;
+
+        let memory = self.lock();
+        if memory.unmarked.contains_key(channel) {
+            Some(NotificationDeliveryHold::PendingMark)
+        } else if memory.service_holds(channel, now) {
+            Some(NotificationDeliveryHold::ServiceBackoff)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct ChannelMemory {
     /// The mark of a send the store refused, to write before anything else is sent.
     unmarked: BTreeMap<String, Write>,
     /// The end of the wait the channel's service asked for, in ms.
     held_until: BTreeMap<String, i64>,
+}
+
+impl ChannelMemory {
+    fn service_holds(&self, channel: &str, now: i64) -> bool {
+        self.held_until
+            .get(channel)
+            .is_some_and(|until| *until > now)
+    }
 }
 
 impl Drainer {
@@ -114,9 +158,8 @@ impl Drainer {
     pub(crate) fn spawn(self) -> (JoinHandle<()>, Stop) {
         let (stop, mut stopping) = watch::channel(false);
         let task = tokio::spawn(async move {
-            let mut memory = Memory::default();
             loop {
-                self.pass(&mut memory, &stopping).await;
+                self.pass(&stopping).await;
                 if *stopping.borrow() {
                     break;
                 }
@@ -125,7 +168,7 @@ impl Drainer {
                     _ = stopping.changed() => break,
                 }
             }
-            self.last_marks(&mut memory).await;
+            self.last_marks().await;
         });
         (task, stop)
     }
@@ -134,12 +177,12 @@ impl Drainer {
     /// refused are logged again, as their rows, pending in the store, may be sent again at the
     /// next start. The first lines come before any try: the daemon aborts this task after
     /// [`STOP_DEADLINE`], and an abort inside the tries would drop the marks untried and unsaid.
-    async fn last_marks(&self, memory: &mut Memory) {
+    async fn last_marks(&self) {
         // Mutant (`mutant_outbox_stop_drops_pending_marks`): the marks are dropped untried.
         if bosun_mutant::mutant!("mutant_outbox_stop_drops_pending_marks") {
             return;
         }
-        let pending = std::mem::take(&mut memory.unmarked);
+        let pending = std::mem::take(&mut self.memory.lock().unmarked);
         for (channel, mark) in &pending {
             self.warn(&format!(
                 "channel {channel}: the mark of notice(s) {:?} is pending at the stop and is \
@@ -190,7 +233,7 @@ impl Drainer {
     }
 
     /// One look at every live channel; a stop asked for ends it before the next channel.
-    async fn pass(&self, memory: &mut Memory, stopping: &watch::Receiver<bool>) {
+    async fn pass(&self, stopping: &watch::Receiver<bool>) {
         if self.stopped() {
             return;
         }
@@ -205,7 +248,7 @@ impl Drainer {
             if self.stopped() || *stopping.borrow() {
                 return;
             }
-            self.drain(&channel, memory).await;
+            self.drain(&channel).await;
         }
     }
 
@@ -240,9 +283,12 @@ impl Drainer {
 
     /// Writes the mark of a send on `channel`; a refused one is kept in `memory`, and the
     /// channel sends nothing until it lands.
-    async fn mark(&self, channel: &ChannelRow, memory: &mut Memory, write: Write) {
+    async fn mark(&self, channel: &ChannelRow, write: Write) {
         if !self.write(write.clone()).await {
-            memory.unmarked.insert(channel.name.clone(), write);
+            self.memory
+                .lock()
+                .unmarked
+                .insert(channel.name.clone(), write);
         }
     }
 
@@ -266,26 +312,24 @@ impl Drainer {
     /// Drops, sends or leaves the pending rows of `channel`.
     // Long: the mark and the hold first, then one arm per outcome of the send.
     #[allow(clippy::too_many_lines)]
-    async fn drain(&self, channel: &ChannelRow, memory: &mut Memory) {
+    async fn drain(&self, channel: &ChannelRow) {
         // Mutant (`mutant_outbox_send_before_mark_lands`): a refused mark is forgotten, so the
         // rows it marks, still pending in the store, are sent again.
         if bosun_mutant::mutant!("mutant_outbox_send_before_mark_lands") {
-            memory.unmarked.remove(&channel.name);
+            self.memory.lock().unmarked.remove(&channel.name);
         }
-        if let Some(mark) = memory.unmarked.get(&channel.name) {
-            if !self.write(mark.clone()).await {
+        let unmarked = self.memory.lock().unmarked.get(&channel.name).cloned();
+        if let Some(mark) = unmarked {
+            if !self.write(mark).await {
                 return;
             }
-            memory.unmarked.remove(&channel.name);
+            self.memory.lock().unmarked.remove(&channel.name);
         }
         let now = now_ms();
         // Mutant (`mutant_outbox_hold_only_failed_rows`): the service's wait holds only the
         // rows it refused, and a row queued meanwhile goes out at once.
         if !bosun_mutant::mutant!("mutant_outbox_hold_only_failed_rows")
-            && memory
-                .held_until
-                .get(&channel.name)
-                .is_some_and(|until| *until > now)
+            && self.memory.lock().service_holds(&channel.name, now)
         {
             return;
         }
@@ -354,7 +398,7 @@ impl Drainer {
                     ids,
                     at_ms: now_ms(),
                 };
-                self.mark(channel, memory, mark).await;
+                self.mark(channel, mark).await;
             }
             Err(SendError::Retry { after, error }) => {
                 let tries = send.iter().map(|r| r.tries).max().unwrap_or(0) + 1;
@@ -362,7 +406,8 @@ impl Drainer {
                 let at = now_ms();
                 let retry_at_ms = at.saturating_add(ms(wait));
                 if let Some(after) = after {
-                    memory
+                    self.memory
+                        .lock()
                         .held_until
                         .insert(channel.name.clone(), at.saturating_add(ms(after)));
                 }
@@ -378,12 +423,12 @@ impl Drainer {
                     at_ms: at,
                     retry_at_ms,
                 };
-                self.mark(channel, memory, failed).await;
+                self.mark(channel, failed).await;
             }
             Err(SendError::Permanent(why)) => {
                 let why = format!("refused: {why}");
                 self.log_dropped(channel, &send, &why);
-                self.mark(channel, memory, dropped(&send, &why)).await;
+                self.mark(channel, dropped(&send, &why)).await;
             }
         }
     }

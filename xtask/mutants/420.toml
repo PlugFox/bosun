@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_routes_ignore_repo_opt_in"
+breaks = "The routing preview admits full batch outcomes for repositories without a recipe."
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::notifications::notification_routing_preview_matches_admission_for_each_repo_and_event"]
+
+[[mutant]]
+name = "mutant_expand_routes_return_channel_params"
+breaks = "The routing preview returns raw webhook addresses and Telegram chat IDs."
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::notifications::notification_routing_preview_is_scoped_sanitized_and_read_only"]

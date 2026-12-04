@@ -19,6 +19,12 @@ const CHECKOUT_TIMEOUT: Duration = Duration::from_mins(5);
 const PINNED_HEAD: &str = "git rev-parse --verify HEAD^{commit}";
 const FAILED: BatchCheckOutcome = BatchCheckOutcome::Failed { exit_code: None };
 
+/// A repository opts into exact batch results through a recipe on its executor queue.
+pub(crate) fn recipe(repo: &Repo) -> Option<&PostBatch> {
+    repo.queue.as_ref()?;
+    repo.post_batch.as_ref()
+}
+
 impl Loop {
     /// A local landing is evidence only when its item actually takes the Landed arrow.
     pub(super) async fn batch_check_candidate(
@@ -33,7 +39,7 @@ impl Loop {
         ) else {
             return Ok(None);
         };
-        if repo.post_batch.is_none()
+        if recipe(repo).is_none()
             || repo.key != claimed.repo_at_claim.key
             || repo.identity != claimed.repo_at_claim.identity
         {
@@ -106,7 +112,7 @@ impl Loop {
         acted: bool,
     ) {
         let name = &self.shared.options.repo;
-        let Some(recipe) = &repo.post_batch else {
+        let Some(recipe) = recipe(repo) else {
             return;
         };
         let clock = &self.shared.deps.clock;

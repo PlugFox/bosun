@@ -176,6 +176,8 @@
 mod artifact;
 mod attempts;
 mod batch_check;
+#[cfg(feature = "web")]
+pub(crate) use batch_check::recipe as exact_batch_recipe;
 pub(crate) mod board;
 mod breaker;
 mod census;

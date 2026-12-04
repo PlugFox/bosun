@@ -147,6 +147,56 @@ pub struct NotifyStatus {
     pub channels: Vec<ChannelStatus>,
 }
 
+/// Selects one event in a repository served by the identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationRoutingParams {
+    pub identity: String,
+    pub repo: String,
+    /// One of the outbound notification events.
+    pub event: String,
+}
+
+/// Read-only routing projection for a hypothetical event, in channel name order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotificationRoutingPreview {
+    pub identity: String,
+    pub repo: String,
+    pub event: String,
+    pub channels: Vec<NotificationRoute>,
+}
+
+/// Routing and known delivery conditions of one live channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotificationRoute {
+    pub name: String,
+    pub kind: String,
+    pub state: NotificationRouteState,
+    pub hold: Option<NotificationDeliveryHold>,
+}
+
+/// Admission of a new event and presence of the credential used to deliver it.
+/// Eligible routes match and have a credential. Routes missing a credential still match.
+/// Successful delivery depends on the destination and current delivery conditions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationRouteState {
+    Eligible,
+    NotSubscribed,
+    RepoOptedOut,
+    MissingCredential,
+}
+
+/// A locally known reason a routable notice would have to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDeliveryHold {
+    Paused,
+    PendingMark,
+    ServiceBackoff,
+    MinimumGap,
+}
+
 /// In-memory observations of the identity's Telegram command worker.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

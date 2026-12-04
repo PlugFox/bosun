@@ -13,6 +13,7 @@ export function readSubject(method: ReadMethod | "hello") {
   if (method === "repo.settings.get" || method === "repo.settings.preview") return "repository settings";
   if (method === "identity.model_default.get") return "model defaults";
   if (method === "notify.channel.status") return "outbound notifications";
+  if (method === "notify.routing.preview") return "notification routing";
   if (method === "notify.telegram.health") return "Telegram command health";
   if (method === "tokens.by_model" || method === "tokens.usage" || method === "tokens.pace" || method === "status.overview") return "usage";
   return "board";
@@ -137,7 +138,7 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
       throw new ReportRepositoryUnavailable(params.repo);
     }
     if (reply.error?.code === -32005) {
-      throw new RpcFailure(subject === "repository settings" ? "The repository is unavailable in this identity."
+      throw new RpcFailure(subject === "repository settings" || method === "notify.routing.preview" ? "The repository is unavailable in this identity."
         : subject === "model defaults" ? "Model defaults are unavailable for this identity." : "The requested card could not be found.");
     }
     if (method === "repo.settings.preview") checkRepoSettingsError(reply.error?.code);
@@ -187,6 +188,11 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
         }
         if (method === "notify.channel.status" && (!("channels" in result) || !Array.isArray(result.channels))) {
           throw new RpcFailure(failed);
+        }
+        if (method === "notify.routing.preview" && (!("repo" in result) || !("repo" in params) || result.repo !== params.repo
+          || !("event" in result) || !("event" in params) || result.event !== params.event
+          || !("channels" in result) || !Array.isArray(result.channels))) {
+          throw new RpcFailure("The daemon returned routing outside the selected repository and event.");
         }
         if (method === "repo.settings.preview" && (!("revision" in result) || !("revision" in params)
             || result.revision !== params.revision)) {

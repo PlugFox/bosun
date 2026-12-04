@@ -16,7 +16,7 @@ const writeFields = {
 const methods = [
   "hello", "card.list", "card.page", "card.show", "tokens.by_model", "tokens.usage", "tokens.pace", "status.overview", "reflect.get",
   "cleanup.inventory", "cleanup.apply",
-  "notify.channel.status", "notify.telegram.health",
+  "notify.channel.status", "notify.telegram.health", "notify.routing.preview",
   "repo.settings.get", "repo.settings.preview", "repo.settings.apply",
   "identity.model_default.get", "identity.model_default.preview", "identity.model_default.apply",
   ...Object.keys(writeFields),

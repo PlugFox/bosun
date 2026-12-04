@@ -62,7 +62,7 @@ use tokio::task::JoinHandle;
 use crate::api::{call, failed};
 use crate::control::Control;
 use crate::executor::{blocking, now_ms};
-use crate::notify_outbox::{Drainer, Everyone, STOP_DEADLINE, Stop};
+use crate::notify_outbox::{Drainer, Everyone, Memory, STOP_DEADLINE, Stop};
 use crate::state::{Served, State};
 
 /// The notification side of one identity: its credential store and the drainer of its
@@ -76,6 +76,7 @@ pub(crate) struct Handle {
     control: Arc<OnceLock<Control>>,
     /// The drainer's task and its stop; stopped at shutdown.
     drainer: StdMutex<Option<(JoinHandle<()>, Stop)>>,
+    delivery: Arc<Memory>,
     /// The turn of each interactive session `notify.hook` saw, by session id, and when it was
     /// last seen: at most [`TURNS`], none unseen for [`TURN_AGE_MS`].
     turns: StdMutex<BTreeMap<String, (Turn, i64)>>,
@@ -102,6 +103,7 @@ impl Handle {
             writes: tokio::sync::Mutex::new(()),
             control: Arc::default(),
             drainer: StdMutex::new(None),
+            delivery: Arc::default(),
             turns: StdMutex::default(),
             raised: StdMutex::default(),
             #[cfg(test)]
@@ -135,6 +137,7 @@ impl Handle {
             secrets: self.secrets.clone(),
             control: self.control.clone(),
             everyone,
+            memory: self.delivery.clone(),
             #[cfg(test)]
             faults: self.faults.clone(),
         }
@@ -206,9 +209,39 @@ impl Handle {
         blocking(move || secrets.get(&entry)).await.map_err(failed)
     }
 
-    async fn present(&self, entry: String) -> Result<bool, ErrorObject> {
+    pub(crate) async fn present(&self, entry: String) -> Result<bool, ErrorObject> {
         // The value is dropped here, unread.
         Ok(self.get(entry).await?.is_some())
+    }
+
+    #[cfg(feature = "web")]
+    pub(crate) fn delivery_hold(
+        &self,
+        row: &bosun_store::ChannelRoute,
+        now: i64,
+    ) -> Option<bosun_api::NotificationDeliveryHold> {
+        use bosun_api::NotificationDeliveryHold;
+        use bosun_notify::policy::{Pending, decide};
+
+        if self
+            .control
+            .get()
+            .is_some_and(Control::board_writes_stopped)
+        {
+            return Some(NotificationDeliveryHold::Paused);
+        }
+        self.delivery.delivery_hold(&row.name, now).or_else(|| {
+            // A fresh event has no per-notice retry deadline. The gap can hold the entire channel.
+            let fresh = Pending {
+                id: 0,
+                created_ms: now,
+                retry_at_ms: None,
+            };
+            decide(&[fresh], row.last_sent_ms, row.min_gap_ms, now)
+                .send
+                .is_empty()
+                .then_some(NotificationDeliveryHold::MinimumGap)
+        })
     }
 
     async fn delete(&self, entry: String) -> Result<(), ErrorObject> {

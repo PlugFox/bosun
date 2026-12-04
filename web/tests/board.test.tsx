@@ -4849,3 +4849,44 @@ test("uses the observed Progress repository for notification context and setting
   expect(find(".notifications-view").textContent).not.toContain("standby");
   expect(host.querySelector('.dashboard-nav a[href="#progress/standby"]')).toBeNull();
 });
+
+test("previews only the selected repository and event on the narrow layout", async () => {
+  resizeBoard(false);
+  progressPath("#notifications");
+  connect("alpha");
+  const methods = () => calls.map(({ body }) => body.method);
+  const overview = progressStatus(progressRepo("sample"));
+  call(methods().lastIndexOf("status.overview"), "status.overview", { identity: "alpha" }).respond(overview);
+  await showNotifications(worker("disabled"), []);
+
+  const routing = () => find('[aria-labelledby="notifications-routing"]');
+  const previewCall = (repo: string, event: string) => call(methods().lastIndexOf("notify.routing.preview"),
+    "notify.routing.preview", { identity: "alpha", repo, event });
+  expect(methods()).not.toContain("notify.routing.preview");
+  changeSelect(find(".notification-filters label:nth-child(2) select"), "needs_you");
+  const first = previewCall("sample", "needs_you");
+  changeSelect(find(".notification-filters label:first-child select"), "standby");
+  expect(first.init.signal?.aborted).toBe(true);
+  const waiting = previewCall("standby", "needs_you");
+  changeSelect(find(".notification-filters label:nth-child(2) select"), "repo_batch_result");
+  expect(waiting.init.signal?.aborted).toBe(true);
+  previewCall("standby", "repo_batch_result").respond({
+    identity: "alpha", repo: "standby", event: "repo_batch_result", channels: [
+      { name: "batch-webhook", kind: "webhook", state: "eligible", hold: "service_backoff" },
+      { name: "attention", kind: "telegram", state: "not_subscribed", hold: null },
+      { name: "missing-key", kind: "webhook", state: "missing_credential", hold: null },
+    ],
+  });
+  first.respond({ identity: "alpha", repo: "sample", event: "needs_you",
+    channels: [{ name: "previous-repository", kind: "telegram", state: "eligible", hold: null }] });
+  waiting.respond({ identity: "alpha", repo: "standby", event: "needs_you",
+    channels: [{ name: "previous-event", kind: "telegram", state: "eligible", hold: null }] });
+  await settle();
+  expect(routing().textContent).toContain("batch-webhook");
+  expect(routing().textContent).toContain("Destination requested a delay");
+  expect(routing().textContent).toContain("Disabled");
+  expect(routing().textContent).toContain("Missing credential");
+  expect(routing().textContent).not.toMatch(/previous-repository|previous-event/);
+  expect(find<HTMLAnchorElement>('[aria-labelledby="notifications-repository"] a[href^="#progress"]').hash)
+    .toBe("#progress/standby");
+});

@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
 import { dateOf, ObservedTime, progressHash, type ObservedRepository } from "./progress";
-import type { ChannelStatus, TelegramHealth, TelegramHealthError } from "./wire";
+import type { ChannelStatus, NotificationDeliveryHold, NotificationRouteState, TelegramHealth, TelegramHealthError } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
@@ -30,6 +30,30 @@ const DELIVERY_HINT = new Map([
   ["terminal", "A notice was dropped after a permanent delivery failure."],
 ]);
 
+const EVENTS = [
+  ["needs_you", "Needs you"],
+  ["repo_batch_result", "Full batch outcome"],
+  ["repo_paused", "Repository paused"],
+  ["ready_drained", "Ready queue drained"],
+  ["resource_unhealthy", "Resource unhealthy"],
+  ["session_needs_you", "Interactive session needs you"],
+  ["session_done", "Interactive session done"],
+] as const;
+
+const ROUTE_STATE: Record<NotificationRouteState, string> = {
+  eligible: "Eligible",
+  not_subscribed: "Disabled · Channel does not subscribe to this event",
+  repo_opted_out: "Disabled · Post-batch verification is off for this repository",
+  missing_credential: "Missing credential · Route matches",
+};
+
+const DELIVERY_HOLD: Record<NotificationDeliveryHold, string> = {
+  paused: "Delivery paused by the daemon",
+  pending_mark: "Waiting for the previous delivery to be recorded",
+  service_backoff: "Destination requested a delay",
+  minimum_gap: "Waiting for the channel’s minimum interval",
+};
+
 export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToken" | "visible"> & {
   connection: { identity: string; token: string };
   disconnect: () => void;
@@ -53,6 +77,19 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
   const params = { identity };
   const telegram = createBoardRead(scope, "notify.telegram.health", () => params);
   const outbound = createBoardRead(scope, "notify.channel.status", () => params);
+  const overview = createBoardRead(scope, "status.overview", () => params);
+  const repositories = createMemo(() => overview.data()?.repos.map(({ repo }) => repo) ?? []);
+  const [selectedRepo, setSelectedRepo] = createSignal("");
+  const [event, setEvent] = createSignal("");
+  const repo = createMemo(() => {
+    const names = repositories();
+    const preferred = props.observedRepo?.repo;
+    return names.includes(selectedRepo()) ? selectedRepo()
+      : preferred && names.includes(preferred) ? preferred : names[0] ?? "";
+  });
+  const routeParams = createMemo(() => ({ identity, repo: repo(), event: event() }));
+  const routing = createBoardRead({ ...scope, visible: () => scope.visible() && !!repo() && !!event() },
+    "notify.routing.preview", routeParams);
   const channels = () => outbound.data()?.channels ?? [];
   const channelsByName = createMemo(() => new Map(channels().map((channel) => [channel.name, channel])));
   const totals = createMemo(() => channels().reduce((total, channel) => ({
@@ -80,6 +117,8 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
   const refresh = () => {
     telegram.retry();
     outbound.retry();
+    overview.retry();
+    routing.retry();
   };
 
   return (
@@ -116,6 +155,44 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
           </Show>
         </section>
       </div>
+      <section class="progress-panel" aria-labelledby="notifications-routing">
+        <h2 id="notifications-routing">Routing preview</h2>
+        <Show when={overview.error()}>{(error) => <p class="read-error" role="alert">{error()}</p>}</Show>
+        <Show when={repositories().length > 0} fallback={<>
+          <Show when={overview.loading()}><p role="status">Loading repositories…</p></Show>
+          <Show when={overview.data()}><p role="status">No repositories are served for this identity.</p></Show>
+        </>}>
+          <div class="notification-filters">
+            <label>Repository
+              <select value={repo()} onChange={(e) => setSelectedRepo(e.currentTarget.value)}>
+                <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
+              </select>
+            </label>
+            <label>Event
+              <select value={event()} onChange={(e) => setEvent(e.currentTarget.value)}>
+                <option value="">Select an event</option>
+                <For each={EVENTS}>{([value, label]) => <option value={value}>{label}</option>}</For>
+              </select>
+            </label>
+          </div>
+          <p>Matching routes allow queueing. Delivery depends on the destination and current conditions.</p>
+          <ReadStatus read={routing} online={online()} />
+          <Show when={routing.loading() && !routing.data()}><p role="status">Loading routing preview…</p></Show>
+          <Show when={routing.data()}>{(preview) => (
+            <Show when={preview().channels.length} fallback={<p role="status">No outbound channels configured.</p>}>
+              <ul class="notification-routes" aria-label="Channel routes">
+                <For each={preview().channels}>{(channel) => (
+                  <li class="notification-channel">
+                    <strong>{channel.name}</strong> · {channel.kind}
+                    <div>{ROUTE_STATE[channel.state]}</div>
+                    <Show when={channel.hold}>{(hold) => <div>Hold · {DELIVERY_HOLD[hold()]}</div>}</Show>
+                  </li>
+                )}</For>
+              </ul>
+            </Show>
+          )}</Show>
+        </Show>
+      </section>
       <section class="progress-panel" aria-labelledby="notifications-repository">
         <h2 id="notifications-repository">Repository context</h2>
         <Show when={props.observedRepo}>{(repo) => (
@@ -127,7 +204,7 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
         )}</Show>
         <div class="toolbar">
           <a href="#repositories" onClick={props.followRoute}>Repository settings</a>
-          <a href={progressHash(props.observedRepo?.repo)} onClick={props.followRoute}>Open Progress</a>
+          <a href={progressHash(repo() || props.observedRepo?.repo)} onClick={props.followRoute}>Open Progress</a>
         </div>
       </section>
     </div>

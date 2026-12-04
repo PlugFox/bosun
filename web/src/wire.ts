@@ -127,6 +127,16 @@ export type TelegramHealthError =
  * Current lifecycle of the Telegram command worker.
  */
 export type TelegramWorkerState = "disabled" | "unavailable" | "starting" | "backoff" | "healthy";
+/**
+ * A locally known reason a routable notice would have to wait.
+ */
+export type NotificationDeliveryHold = "paused" | "pending_mark" | "service_backoff" | "minimum_gap";
+/**
+ * Admission of a new event and presence of the credential used to deliver it.
+ * Eligible routes match and have a credential. Routes missing a credential still match.
+ * Successful delivery depends on the destination and current delivery conditions.
+ */
+export type NotificationRouteState = "eligible" | "not_subscribed" | "repo_opted_out" | "missing_credential";
 export type RepoSettingsLanding =
   | {
       type: "local";
@@ -278,6 +288,10 @@ export interface BoardRpc {
   "notify.telegram.health": {
     params: IdentityParams;
     result: TelegramHealth;
+  };
+  "notify.routing.preview": {
+    params: NotificationRoutingParams;
+    result: NotificationRoutingPreview;
   };
   "repo.settings.get": {
     params: RepoSettingsParams;
@@ -1715,6 +1729,35 @@ export interface TelegramHealth {
    */
   reply_successes: number;
   state: TelegramWorkerState;
+}
+/**
+ * Selects one event in a repository served by the identity.
+ */
+export interface NotificationRoutingParams {
+  /**
+   * One of the outbound notification events.
+   */
+  event: string;
+  identity: string;
+  repo: string;
+}
+/**
+ * Read-only routing projection for a hypothetical event, in channel name order.
+ */
+export interface NotificationRoutingPreview {
+  channels: NotificationRoute[];
+  event: string;
+  identity: string;
+  repo: string;
+}
+/**
+ * Routing and known delivery conditions of one live channel.
+ */
+export interface NotificationRoute {
+  hold?: NotificationDeliveryHold | null;
+  kind: string;
+  name: string;
+  state: NotificationRouteState;
 }
 export interface RepoSettingsParams {
   identity: string;

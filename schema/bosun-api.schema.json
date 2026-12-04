@@ -6539,6 +6539,105 @@
       ],
       "type": "object"
     },
+    "NotificationDeliveryHold": {
+      "description": "A locally known reason a routable notice would have to wait.",
+      "enum": [
+        "paused",
+        "pending_mark",
+        "service_backoff",
+        "minimum_gap"
+      ],
+      "type": "string"
+    },
+    "NotificationRoute": {
+      "description": "Routing and known delivery conditions of one live channel.",
+      "properties": {
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationDeliveryHold"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/NotificationRouteState"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "state"
+      ],
+      "type": "object"
+    },
+    "NotificationRouteState": {
+      "description": "Admission of a new event and presence of the credential used to deliver it.\nEligible routes match and have a credential. Routes missing a credential still match.\nSuccessful delivery depends on the destination and current delivery conditions.",
+      "enum": [
+        "eligible",
+        "not_subscribed",
+        "repo_opted_out",
+        "missing_credential"
+      ],
+      "type": "string"
+    },
+    "NotificationRoutingParams": {
+      "additionalProperties": false,
+      "description": "Selects one event in a repository served by the identity.",
+      "properties": {
+        "event": {
+          "description": "One of the outbound notification events.",
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "event"
+      ],
+      "type": "object"
+    },
+    "NotificationRoutingPreview": {
+      "description": "Read-only routing projection for a hypothetical event, in channel name order.",
+      "properties": {
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/NotificationRoute"
+          },
+          "type": "array"
+        },
+        "event": {
+          "type": "string"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "event",
+        "channels"
+      ],
+      "type": "object"
+    },
     "NotifyStatus": {
       "description": "Result of `notify.channel.status`.",
       "properties": {
@@ -11734,6 +11833,15 @@
       },
       "result": {
         "$ref": "#/$defs/HookAnswer"
+      }
+    },
+    "notify.routing.preview": {
+      "description": "Dashboard HTTP only. Previews outbound routing and known delivery holds for one repository and event. Reads local state only.",
+      "params": {
+        "$ref": "#/$defs/NotificationRoutingParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NotificationRoutingPreview"
       }
     },
     "notify.telegram.health": {

@@ -90,6 +90,34 @@ pub struct ChannelRow {
     pub changed_ms: i64,
 }
 
+/// A live channel's route for one event. The credential entry is for internal lookup only.
+#[derive(sqlx::FromRow)]
+#[allow(
+    missing_debug_implementations,
+    reason = "the credential entry is private"
+)]
+pub struct ChannelRoute {
+    pub name: String,
+    pub kind: String,
+    pub subscribed: bool,
+    pub secret_entry: String,
+    pub min_gap_ms: i64,
+    pub last_sent_ms: Option<i64>,
+}
+
+// Keep the same live-channel and subscription predicates for outbox admission and a route read.
+macro_rules! channel_routes {
+    ($prefix:literal, $middle:literal, $suffix:literal) => {
+        concat!(
+            $prefix,
+            "EXISTS (SELECT 1 FROM json_each(c.events) e WHERE e.value = ?)",
+            $middle,
+            "c.removed_ms IS NULL",
+            $suffix,
+        )
+    };
+}
+
 /// Stored outbox totals and timing for one live channel.
 #[derive(sqlx::FromRow)]
 #[allow(
@@ -229,21 +257,20 @@ pub(crate) async fn queue(conn: &mut SqliteConnection, notice: &NewNotice) -> Re
         // live channels even when they did not subscribe to it.
         let unsubscribed = bosun_mutant::mutant!("mutant_follow_digest_sends_without_optin")
             && notice.event == REPO_BATCH_RESULT;
-        sqlx::query!(
-            "INSERT OR IGNORE INTO notify_outbox (channel_id, key, event, repo, item, facts,
-                                                  created_ms)
-             SELECT c.id, ?, ?, ?, ?, ?, ? FROM notify_channel c
-             WHERE c.removed_ms IS NULL
-               AND (? OR EXISTS (SELECT 1 FROM json_each(c.events) e WHERE e.value = ?))",
-            key,
-            notice.event,
-            notice.repo,
-            notice.item,
-            facts,
-            notice.at_ms,
-            unsubscribed,
-            notice.event,
-        )
+        sqlx::query(channel_routes!(
+            "INSERT OR IGNORE INTO notify_outbox (channel_id, key, event, repo, item, facts, created_ms)
+             SELECT c.id, ?, ?, ?, ?, ?, ? FROM notify_channel c WHERE (? OR ",
+            ") AND ",
+            ""
+        ))
+        .bind(key)
+        .bind(&notice.event)
+        .bind(&notice.repo)
+        .bind(&notice.item)
+        .bind(facts)
+        .bind(notice.at_ms)
+        .bind(unsubscribed)
+        .bind(&notice.event)
         .execute(conn)
         .await?;
     }
@@ -366,6 +393,22 @@ pub(crate) async fn dropped(
 }
 
 impl Reader {
+    /// Live routes in the identity's store for `event`, in channel name order.
+    ///
+    /// # Errors
+    ///
+    /// The channels could not be read.
+    pub async fn channel_routes(&self, event: &str) -> Result<Vec<ChannelRoute>, Error> {
+        Ok(sqlx::query_as(channel_routes!(
+            "SELECT c.name, c.kind, c.secret_entry, c.min_gap_ms, c.last_sent_ms, ",
+            " AS subscribed FROM notify_channel c WHERE ",
+            " ORDER BY c.name"
+        ))
+        .bind(event)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Outbox summaries for the identity's live channels, by name, in one SQLite snapshot.
     ///
     /// # Errors

@@ -1,7 +1,9 @@
-//! Extra observations for one repository on the dashboard's `status.overview` read.
+//! The dashboard's selected repository observations and queue pause commands.
 
 use bosun_api::rpc::{ErrorObject, code};
-use bosun_api::{CurrentBatchCheckState, ReadyWaitReason as Reason, RepoOverview, method};
+use bosun_api::{
+    CurrentBatchCheckState, Method as _, ReadyWaitReason as Reason, RepoOverview, method,
+};
 use bosun_core::ItemId;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -9,9 +11,37 @@ use serde_json::{Value, json};
 use crate::{
     api,
     blockers::{observed_ready, ready_control_wait},
+    control::{self, repo_pause_state},
     overview::now_ms,
     state::{Served, State},
 };
+
+pub(super) async fn change_pause(
+    state: &State,
+    operator: &str,
+    params: Value,
+    pause: bool,
+) -> Result<Value, ErrorObject> {
+    if pause {
+        return api::call::<method::ProgressPause, _, _>(params, |p| {
+            control::set_repo_pause(state, p, true)
+        })
+        .await;
+    }
+    // Mutant (`mutant_more_web_resume_defaults_to_all`): resume the whole identity
+    // when the browser omitted its repository.
+    if bosun_mutant::mutant!("mutant_more_web_resume_defaults_to_all")
+        && params.get("repo").is_none()
+        && let Some(object) = params.as_object()
+    {
+        let mut unscoped = object.clone();
+        unscoped.insert("operator".to_owned(), Value::String(operator.to_owned()));
+        return control::dispatch(state, method::ControlResume::NAME, Value::Object(unscoped))
+            .await;
+    }
+    api::call::<method::ProgressResume, _, _>(params, |p| control::set_repo_pause(state, p, false))
+        .await
+}
 
 pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, ErrorObject> {
     let wanted = match params
@@ -71,10 +101,11 @@ pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, 
             })
             .collect::<Vec<_>>();
         let batch = crate::overview::observed_batch_check(served, &repos, name).await?;
-        let ready_wait = ready_wait(state, served, repo).await;
+        let (ready_wait, control) = ready_wait(state, served, repo).await;
         result["progress"] = json!({
             "repo": repo.repo, "model": model, "next_ready": next_ready,
             "ready_wait": ready_wait,
+            "queue_control": repo_pause_state(control),
             "recent_verifications": recent_verifications,
             "batch_verification": {
                 "enabled": batch.state != CurrentBatchCheckState::Disabled,
@@ -107,7 +138,11 @@ impl ReadyWait {
     }
 }
 
-async fn ready_wait(state: &State, served: &Served, repo: &RepoOverview) -> ReadyWait {
+async fn ready_wait(
+    state: &State,
+    served: &Served,
+    repo: &RepoOverview,
+) -> (ReadyWait, bosun_api::ControlStatus) {
     let name = &repo.repo;
     let board_revision = if repo.queue == "board" {
         served
@@ -123,13 +158,35 @@ async fn ready_wait(state: &State, served: &Served, repo: &RepoOverview) -> Read
     let control = state
         .control
         .status(&served.name, std::slice::from_ref(name), now_ms());
-    if let Some(reason) = ready_control_wait(&control) {
+    (
+        ready_wait_at(
+            state,
+            served,
+            repo,
+            &control,
+            &board_revision,
+            control_revision,
+        ),
+        control,
+    )
+}
+
+fn ready_wait_at(
+    state: &State,
+    served: &Served,
+    repo: &RepoOverview,
+    control: &bosun_api::ControlStatus,
+    board_revision: &Result<Option<i64>, bosun_store::Error>,
+    control_revision: u64,
+) -> ReadyWait {
+    let name = &repo.repo;
+    if let Some(reason) = ready_control_wait(control) {
         return ReadyWait::reason(reason);
     }
     if repo.current.is_some() {
         return ReadyWait::reason(Reason::Active);
     }
-    let Ok(board_revision) = board_revision else {
+    let &Ok(board_revision) = board_revision else {
         return ReadyWait::reason(Reason::Unavailable);
     };
     let (poll, remaining) =

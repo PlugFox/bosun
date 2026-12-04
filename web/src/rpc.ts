@@ -3,7 +3,7 @@ import type { BoardRpc, LintFinding } from "./wire";
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
 export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "card.archive" | "repo.settings.apply" | "cleanup.apply"
-  | "identity.model_default.preview" | "identity.model_default.apply";
+  | "identity.model_default.preview" | "identity.model_default.apply" | "progress.pause" | "progress.resume";
 export type UsageMethod = "tokens.usage" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
@@ -219,8 +219,10 @@ export async function boardWrite<Method extends WriteMethod>(
 ): Promise<BoardRpc[Method]["result"]> {
   const preview = method === "identity.model_default.preview";
   const settings = method === "repo.settings.apply" || method === "identity.model_default.apply";
+  const queue = method === "progress.pause" || method === "progress.resume";
   const refused = preview ? "The daemon refused the model default preview."
     : settings ? "The daemon refused the settings change."
+    : queue ? "The daemon refused the repository queue change."
     : method === "cleanup.apply" ? "The daemon refused the removal." : "The daemon refused the board change.";
   const unknown = new WriteFailure(method === "card.rank"
     ? "The write outcome is unknown. Check the refreshed order before trying again."
@@ -232,6 +234,8 @@ export async function boardWrite<Method extends WriteMethod>(
       ? "The removal outcome is unknown. Refresh the inventory before submitting again."
       : method === "card.archive"
       ? "The archive or restore outcome is unknown. Check the refreshed history before trying again."
+      : queue
+      ? "The queue change could not be confirmed. Check the refreshed state before trying again."
       : WRITE_UNKNOWN, [], false, true);
   const failed = preview ? new WriteFailure("Could not preview the model default.") : unknown;
   const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw failed; });
@@ -256,6 +260,10 @@ export async function boardWrite<Method extends WriteMethod>(
       throw new WriteFailure("The card or anchor changed. Wait for the board to refresh, then start the move again.");
     }
     if (method === "card.archive" && reply.error.code === -32007) throw new HistoryConflict();
+    if (queue && reply.error.code === -32007) {
+      throw new WriteFailure("The repository pause changed. Progress is refreshing.");
+    }
+    if (queue && reply.error.code === -32603) throw unknown;
     if ((method === "card.move" || method === "card.place") && reply.error.code === -32002 && Array.isArray(data)
         && data.every((finding) => (finding?.severity === "error" || finding?.severity === "warning")
           && typeof finding.message === "string")) {
@@ -273,6 +281,11 @@ export async function boardWrite<Method extends WriteMethod>(
     || reply.result.identity !== params.identity)) throw failed;
   if (method === "repo.settings.apply" && (!("repo" in reply.result) || !("repo" in params)
     || reply.result.repo !== params.repo)) throw failed;
+  if (queue && (!("identity" in reply.result) || reply.result.identity !== params.identity
+    || !("repo" in reply.result) || !("repo" in params) || reply.result.repo !== params.repo
+    || !("paused" in reply.result) || reply.result.paused !== (method === "progress.pause")
+    || !("identity_paused" in reply.result) || typeof reply.result.identity_paused !== "boolean"
+    || ("hold" in reply.result && reply.result.hold != null && typeof reply.result.hold !== "string"))) throw unknown;
   if (preview && (!("revision" in reply.result) || !("revision" in params)
     || reply.result.revision !== params.revision)) throw failed;
   if (method === "cleanup.apply" && (!("type" in reply.result) || (reply.result.type === "removed"

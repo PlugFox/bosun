@@ -4558,6 +4558,95 @@ function progressPath(hash: string) {
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
+function queueObservation(repo: string, paused: boolean, hold?: string) {
+  const queue_control = { identity: "alpha", repo, paused, identity_paused: false, hold };
+  return progressStatus(progressRepo(repo, { queue: "local_file" }), { queue_control });
+}
+
+async function confirmProgressQueue(pause: boolean, repo: string) {
+  const label = pause ? "Pause repository" : "Resume repository";
+  const trigger = button(label);
+  expect(trigger.getAttribute("aria-disabled")).toBe("false");
+  trigger.focus();
+  trigger.click();
+  expect(find("dialog[open] h2").textContent).toBe(`${label} ${repo}?`);
+  expect(document.activeElement).toBe(button("Cancel"));
+  if (pause) expect(find("dialog[open] p").textContent).toContain("Any active attempt can finish.");
+  find<HTMLButtonElement>("dialog[open] .card-actions button:last-child").click();
+  const session = sessions.at(-1)!;
+  expect(session.init.credentials).toBe("same-origin");
+  session.respond();
+  await vi.advanceTimersByTimeAsync(0);
+  const request = call(calls.length - 1, pause ? "progress.pause" : "progress.resume", { identity: "alpha", repo });
+  expect(request.init.credentials).toBe("same-origin");
+  return { request, trigger };
+}
+
+test("confirms Progress pause and resume for the selected repository and reports a remaining hold", async () => {
+  vi.useFakeTimers();
+  progressPath("#progress/sample");
+  connect("alpha");
+  progressCall("sample").respond(queueObservation("sample", false));
+  await vi.advanceTimersByTimeAsync(0);
+  const panel = () => find('[aria-labelledby="progress-queue"]');
+  const pause = await confirmProgressQueue(true, "sample");
+  expect(panel().textContent).toContain("Repository queue unpaused.");
+  pause.request.respond({ identity: "alpha", repo: "sample", paused: true, identity_paused: false, hold: "pause" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel().textContent).toContain("Repository queue paused.");
+  expect(progressFact("Ready status").textContent).toBe("Manually paused");
+  expect(document.activeElement).toBe(button("Resume repository"));
+
+  progressCall("sample").respond(queueObservation("sample", true, "pause"));
+  await vi.advanceTimersByTimeAsync(0);
+  const resume = await confirmProgressQueue(false, "sample");
+  expect(panel().textContent).toContain("Repository queue paused.");
+  resume.request.respond({ identity: "alpha", repo: "sample", paused: false, identity_paused: false, hold: "reserve" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(panel().textContent).toContain("Provider reserve still blocks admission.");
+  expect(progressFact("Ready status").textContent).toBe("Held by the daemon");
+  expect(document.activeElement).toBe(button("Pause repository"));
+});
+
+test("recovers Progress queue confirmation after conflict, lost response and repository switch", async () => {
+  vi.useFakeTimers();
+  progressPath("#progress/sample");
+  connect("alpha");
+  progressCall("sample").respond(queueObservation("sample", false));
+  await vi.advanceTimersByTimeAsync(0);
+  const pause = await confirmProgressQueue(true, "sample");
+  pause.request.refuse(-32007);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find('.progress-view [role="alert"]').textContent).toContain("The repository pause changed");
+  expect(document.activeElement).toBe(pause.trigger);
+  expect(pause.trigger.getAttribute("aria-disabled")).toBe("true");
+  progressCall("sample").respond(queueObservation("sample", true, "pause"));
+  await vi.advanceTimersByTimeAsync(0);
+
+  const resume = await confirmProgressQueue(false, "sample");
+  resume.request.lose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(find('.progress-view [role="alert"]').textContent).toContain("could not be confirmed");
+  expect(document.activeElement).toBe(resume.trigger);
+  progressCall("sample").respond(queueObservation("sample", true, "pause"));
+  await vi.advanceTimersByTimeAsync(0);
+
+  const pending = await confirmProgressQueue(false, "sample");
+  const picker = find<HTMLSelectElement>(".progress-toolbar select");
+  changeSelect(picker, "standby");
+  expect(pending.request.init.signal?.aborted).toBe(true);
+  expect(document.activeElement).toBe(picker);
+  expect(host.querySelector("dialog[open]")).toBeNull();
+  progressCall("standby").respond(queueObservation("standby", false));
+  pending.request.respond({ identity: "alpha", repo: "sample", paused: false, identity_paused: false });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(button("Pause repository").getAttribute("aria-disabled")).toBe("false");
+  expect(host.querySelector('.progress-view [role="alert"]')).toBeNull();
+  button("Pause repository").click();
+  expect(find("dialog[open] h2").textContent).toBe("Pause repository standby?");
+  expect(document.activeElement).toBe(button("Cancel"));
+});
+
 test("follows idle, running, verifying and Done using observed progress", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(USAGE_NOW);

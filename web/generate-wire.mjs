@@ -19,6 +19,7 @@ const methods = [
   "cleanup.inventory", "cleanup.apply",
   "notify.channel.status", "notify.telegram.health", "notify.routing.preview",
   "repo.settings.get", "repo.settings.preview", "repo.settings.apply",
+  "progress.pause", "progress.resume",
   "identity.model_default.get", "identity.model_default.preview", "identity.model_default.apply",
   ...Object.keys(writeFields),
 ];
@@ -93,6 +94,7 @@ schema.$defs.Overview.properties.progress = {
     model: { type: ["string", "null"] },
     next_ready: { type: ["integer", "null"] },
     ready_wait: { $ref: "#/$defs/ReadyWait" },
+    queue_control: { $ref: "#/$defs/RepoPauseState" },
     batch_verification: { $ref: "#/$defs/ProgressBatchVerification" },
     recent_verifications: {
       description: "The selected repository's completed verdict runs, newest first.",

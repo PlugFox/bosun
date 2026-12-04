@@ -3,6 +3,7 @@
 mod cleanup;
 mod notifications;
 mod progress;
+mod queue_control;
 mod reflect;
 mod repo_settings;
 mod write;
@@ -140,6 +141,20 @@ fn rpc_response(reply: &str) -> Value {
 
 pub(crate) async fn read_rpc(addr: SocketAddr, token: &str, method: &str, params: Value) -> Value {
     rpc_response(&post(addr, "/rpc", &auth(addr, token), &call(method, params)).await)
+}
+
+pub(crate) async fn session_rpc(
+    addr: SocketAddr,
+    token: &str,
+    method: &str,
+    params: Value,
+) -> Value {
+    let cookie = write::sign_in(addr, token).await;
+    let headers = format!(
+        "{}Cookie: {cookie}\r\n",
+        write::browser_headers(addr, token)
+    );
+    write::browser_rpc(addr, &headers, method, params).await
 }
 
 #[tokio::test]

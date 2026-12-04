@@ -8367,6 +8367,56 @@
       ],
       "type": "object"
     },
+    "RepoPauseParams": {
+      "additionalProperties": false,
+      "description": "The explicit repository scope of a dashboard pause or resume.",
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "RepoPauseState": {
+      "description": "The confirmed pause and admission state of the selected repository.",
+      "properties": {
+        "hold": {
+          "description": "The effective admission hold, including interactive pauses and breaker trips.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity": {
+          "type": "string"
+        },
+        "identity_paused": {
+          "description": "An independent operator pause of the identity.",
+          "type": "boolean"
+        },
+        "paused": {
+          "description": "The repository's own durable operator pause.",
+          "type": "boolean"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "paused",
+        "identity_paused"
+      ],
+      "type": "object"
+    },
     "RepoQueue": {
       "description": "The board of one repository.",
       "properties": {
@@ -11865,6 +11915,24 @@
       },
       "result": {
         "$ref": "#/$defs/TelegramHealth"
+      }
+    },
+    "progress.pause": {
+      "description": "Dashboard HTTP only. Pauses one repository durably while letting its active attempt finish.",
+      "params": {
+        "$ref": "#/$defs/RepoPauseParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RepoPauseState"
+      }
+    },
+    "progress.resume": {
+      "description": "Dashboard HTTP only. Clears one repository's operator pause and reports any remaining hold.",
+      "params": {
+        "$ref": "#/$defs/RepoPauseParams"
+      },
+      "result": {
+        "$ref": "#/$defs/RepoPauseState"
       }
     },
     "queue.explain": {

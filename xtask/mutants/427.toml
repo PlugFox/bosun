@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_web_resume_defaults_to_all"
+breaks = "A dashboard resume without a repository can clear the identity pause"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::queue_control::web_repo_pause_resume_requires_a_repo_and_preserves_independent_holds"]
+
+[[mutant]]
+name = "mutant_more_web_pause_accepts_without_session"
+breaks = "A dashboard pause can change a queue without a browser session"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::queue_control::web_repo_pause_resume_requires_a_session_origin_and_matching_scope"]

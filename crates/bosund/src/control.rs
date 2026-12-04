@@ -51,6 +51,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{ControlStatus, EventBody, KillResult, Method, RepoControl, method};
+#[cfg(feature = "web")]
+use bosun_api::{RepoPauseParams, RepoPauseState};
 use bosun_core::{Gates, Hold};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -463,11 +465,19 @@ impl Control {
         let admission = self.admission(identity);
         let _guard = admission.write().await;
         writer.set_operator_pause(repo, paused).await?;
-        self.apply_pause(identity, repo, paused, now_ms());
+        self.apply_pause(identity, repo, paused, Some(now_ms()));
         Ok(())
     }
 
-    fn apply_pause(&self, identity: &str, repo: Option<&str>, paused: bool, at_ms: i64) {
+    // The native resume also resets automatic pauses and breaker trips. A dashboard queue
+    // change only edits the manual pause and leaves those independent holds in place.
+    fn apply_pause(
+        &self,
+        identity: &str,
+        repo: Option<&str>,
+        paused: bool,
+        resume_at: Option<i64>,
+    ) {
         {
             let mut flags = self.flags();
             flags
@@ -475,7 +485,7 @@ impl Control {
                 .entry(pause_identity(identity).to_owned())
                 .or_default()
                 .set(repo, paused);
-            if !paused {
+            if !paused && let Some(at_ms) = resume_at {
                 if let Some(repo) = repo {
                     flags.auto.remove(repo);
                     flags.tripped.remove(repo);
@@ -490,12 +500,12 @@ impl Control {
 
     #[cfg(test)]
     pub(crate) fn pause(&self, identity: &str, repo: Option<&str>) {
-        self.apply_pause(identity, repo, true, 0);
+        self.apply_pause(identity, repo, true, None);
     }
 
     #[cfg(test)]
     pub(crate) fn resume(&self, identity: &str, repo: Option<&str>, at_ms: i64) {
-        self.apply_pause(identity, repo, false, at_ms);
+        self.apply_pause(identity, repo, false, Some(at_ms));
     }
 
     /// Pauses `repo` of `identity` for the fast-death breaker (#7), with `reason`, until a
@@ -811,6 +821,68 @@ fn check_repo(served: &Served, repo: Option<&str>) -> Result<(), ErrorObject> {
         }
         _ => Ok(()),
     }
+}
+
+#[cfg(feature = "web")]
+pub(crate) fn repo_pause_state(status: ControlStatus) -> RepoPauseState {
+    let repo = status
+        .repos
+        .into_iter()
+        .next()
+        .expect("one selected repository");
+    let hold = match repo.hold.as_deref() {
+        Some("pause") if !repo.paused && !status.paused && repo.tripped.is_some() => {
+            Some("breaker".to_owned())
+        }
+        Some("pause") if !repo.paused && !status.paused && repo.auto_paused_until_ms.is_some() => {
+            Some("interactive_pause".to_owned())
+        }
+        _ => repo.hold,
+    };
+    RepoPauseState {
+        identity: status.identity,
+        repo: repo.repo,
+        paused: repo.paused,
+        identity_paused: status.paused,
+        hold,
+    }
+}
+
+#[cfg(feature = "web")]
+pub(crate) async fn set_repo_pause(
+    state: &State,
+    params: RepoPauseParams,
+    paused: bool,
+) -> Result<RepoPauseState, ErrorObject> {
+    let served = state.identity(&params.identity)?;
+    check_repo(served, Some(&params.repo))?;
+    let control = state.control.clone();
+    let writer = served.store.writer().clone();
+    let events = served.events.clone();
+    let identity = served.name.clone();
+    let repo = params.repo;
+    // Keep the durable and live gates in sync even if the HTTP connection goes away.
+    tokio::spawn(async move {
+        let admission = control.admission(&identity);
+        let _guard = admission.write().await;
+        let status = || control.status(&identity, std::slice::from_ref(&repo), now_ms());
+        if status().repos[0].paused == paused {
+            return Err(ErrorObject::new(code::CONFLICT, "Repository pause changed"));
+        }
+        writer
+            .set_operator_pause(Some(&repo), paused)
+            .await
+            .map_err(crate::api::failed)?;
+        control.apply_pause(&identity, Some(&repo), paused, None);
+        let confirmed = repo_pause_state(status());
+        events.publish(EventBody::ControlChanged {
+            state: if paused { "paused" } else { "running" }.to_owned(),
+            repo: Some(repo),
+        });
+        Ok(confirmed)
+    })
+    .await
+    .map_err(crate::api::failed)?
 }
 
 /// The `control.*` methods. The switches check the operator token before anything else, so a

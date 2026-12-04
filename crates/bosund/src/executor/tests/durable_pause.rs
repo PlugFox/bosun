@@ -12,6 +12,7 @@ const ROOT: &str = "BOSUN_TEST_DURABLE_PAUSE_ROOT";
 const ENDPOINT: &str = "BOSUN_TEST_DURABLE_PAUSE_ENDPOINT";
 const CHILD: &str = "executor::tests::durable_pause::daemon_process";
 const PATIENCE: Duration = Duration::from_secs(60);
+const VERDICT: &str = "verdict = 'test -f result.txt'";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn daemon_process() {
@@ -90,7 +91,7 @@ async fn new_card(
     operator: &str,
     repo: &str,
     column: &str,
-    extra: &str,
+    recipe: &str,
 ) -> u64 {
     client
         .call::<method::CardNew>(&CardNewParams {
@@ -98,9 +99,7 @@ async fn new_card(
             operator: operator.to_owned(),
             repo: Some(repo.to_owned()),
             title: "Synthetic card".to_owned(),
-            body: format!(
-                "Do the synthetic work.\n\n```bosun\nverdict = 'test -f result.txt'\n{extra}\n```\n"
-            ),
+            body: format!("Do the synthetic work.\n\n```bosun\n{recipe}\n```\n"),
             labels: Vec::new(),
             column: column.to_owned(),
             issue: None,
@@ -146,6 +145,19 @@ async fn wait_for_planned_blocker(
     .await;
 }
 
+async fn wait_for_done(client: &mut Client, card: &CardShowParams, what: &str) {
+    wait_for(what, PATIENCE, async || {
+        client
+            .call::<method::CardShow>(card)
+            .await
+            .unwrap()
+            .row
+            .column
+            == "Done"
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn durable_operator_pause_survives_restart_before_the_first_eligible_claim() {
     restart_with_pause(None).await;
@@ -154,10 +166,135 @@ async fn durable_operator_pause_survives_restart_before_the_first_eligible_claim
 #[cfg(feature = "web")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ready_wait_reason_reports_a_restored_manual_pause_before_any_claim() {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    restart_with_pause(Some(addr)).await;
+    restart_with_pause(Some(web_address())).await;
+}
+
+#[cfg(feature = "web")]
+fn web_address() -> std::net::SocketAddr {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+async fn prepare_daemon(scene: &mut Scene) -> Endpoint {
+    scene.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://board-smoke.invalid/synthetic-owner/demo.git",
+    ]);
+    let config = scene
+        .config_text("'docs/frozen'")
+        .replace(
+            "[identity.test]",
+            "[identity.test]\ngithub_host = 'board-smoke.invalid'",
+        )
+        .replace(
+            &format!("github_login = '{LOGIN}'"),
+            "github_login = 'board-fixture'",
+        );
+    std::fs::write(&scene.config_path, config).unwrap();
+    scene.agent();
+    scene.close_owned_store().await;
+    let daemon_dir = scene.path("daemon");
+    std::fs::create_dir(&daemon_dir).unwrap();
+    scene_endpoint(&daemon_dir)
+}
+
+#[cfg(feature = "web")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_repo_pause_resume_finishes_active_work_and_survives_restart() {
+    use crate::web::tests::{read_rpc, session_rpc};
+    use bosun_api::CardMoveParams;
+    use serde_json::json;
+
+    let mut scene = Scene::on_own_board().await;
+    let addr = web_address();
+    scene.config_more = format!("[daemon]\nweb_port = {}\n", addr.port());
+    let endpoint = prepare_daemon(&mut scene).await;
+    let token_path = bosun_client::operator::web_path(&scene.path("operator.token"));
+    let (first, mut client, operator) = Daemon::start(&scene, &endpoint).await;
+    let active = new_card(&mut client, &operator, "demo", "Backlog", VERDICT).await;
+    scene.script(
+        active,
+        &[
+            format!("write {} x", scene.path("active").display()),
+            format!("wait {}", scene.path("release").display()),
+            "commit result.txt first".to_owned(),
+        ],
+    );
+    let next = new_card(
+        &mut client,
+        &operator,
+        "demo",
+        "Backlog",
+        "verdict = 'test -f second.txt'",
+    )
+    .await;
+    scene.script(next, &["commit second.txt second".to_owned()]);
+    for card in [active, next] {
+        client
+            .call::<method::CardMove>(&CardMoveParams {
+                identity: "test".to_owned(),
+                operator: operator.clone(),
+                card,
+                column: "Ready".to_owned(),
+            })
+            .await
+            .unwrap();
+    }
+    wait_file(&scene.path("active")).await;
+    let selected = json!({"identity": "test", "repo": "demo"});
+    let query = json!({"identity": "test", "progress_repo": "demo"});
+    let token = std::fs::read_to_string(&token_path).unwrap();
+    let paused = session_rpc(addr, token.trim(), "progress.pause", selected.clone()).await;
+    assert_eq!(paused["result"]["paused"], true, "{paused}");
+
+    std::fs::write(scene.path("release"), "").unwrap();
+    let show = |card| CardShowParams {
+        identity: "test".to_owned(),
+        card,
+    };
+    wait_for_done(
+        &mut client,
+        &show(active),
+        "the active attempt to finish while paused",
+    )
+    .await;
+    let blocker = new_card(&mut client, &operator, "demo", "Backlog", VERDICT).await;
+    let witness = new_card(
+        &mut client,
+        &operator,
+        "demo",
+        "Ready",
+        &format!("{VERDICT}\nblocked-by = [{blocker}]"),
+    )
+    .await;
+    wait_for_planned_blocker(&mut client, "demo", witness, &show(next)).await;
+    drop(client);
+    drop(first);
+
+    let (_second, mut client, _) = Daemon::start(&scene, &endpoint).await;
+    let token = std::fs::read_to_string(&token_path).unwrap();
+    let restored = read_rpc(addr, token.trim(), "status.overview", query).await;
+    assert_eq!(
+        restored["result"]["progress"]["queue_control"]["paused"], true,
+        "{restored}"
+    );
+    assert_eq!(
+        restored["result"]["progress"]["ready_wait"]["reason"], "manual_pause",
+        "{restored}"
+    );
+    wait_for_planned_blocker(&mut client, "demo", witness, &show(next)).await;
+    let resumed = session_rpc(addr, token.trim(), "progress.resume", selected).await;
+    assert_eq!(resumed["result"]["paused"], false, "{resumed}");
+    wait_for_done(
+        &mut client,
+        &show(next),
+        "the next attempt to finish after resume",
+    )
+    .await;
 }
 
 #[allow(clippy::too_many_lines)]
@@ -181,28 +318,7 @@ async fn restart_with_pause(web: Option<std::net::SocketAddr>) {
     } else {
         None
     };
-    scene.git(&[
-        "remote",
-        "set-url",
-        "origin",
-        "https://board-smoke.invalid/synthetic-owner/demo.git",
-    ]);
-    let config = scene
-        .config_text("'docs/frozen'")
-        .replace(
-            "[identity.test]",
-            "[identity.test]\ngithub_host = 'board-smoke.invalid'",
-        )
-        .replace(
-            &format!("github_login = '{LOGIN}'"),
-            "github_login = 'board-fixture'",
-        );
-    std::fs::write(&scene.config_path, config).unwrap();
-    scene.agent();
-    scene.close_owned_store().await;
-    let daemon_dir = scene.path("daemon");
-    std::fs::create_dir(&daemon_dir).unwrap();
-    let endpoint = scene_endpoint(&daemon_dir);
+    let endpoint = prepare_daemon(&mut scene).await;
     let params = |operator| PauseParams {
         identity: "test".to_owned(),
         operator,
@@ -214,20 +330,20 @@ async fn restart_with_pause(web: Option<std::net::SocketAddr>) {
         .call::<method::ControlPause>(&params(operator.clone()))
         .await
         .unwrap();
-    let ready = new_card(&mut client, &operator, "demo", "Ready", "").await;
+    let ready = new_card(&mut client, &operator, "demo", "Ready", VERDICT).await;
     scene.script(ready, &["commit result.txt done".to_owned()]);
-    let blocker = new_card(&mut client, &operator, "demo", "Backlog", "").await;
-    let blocked_by = format!("blocked-by = [{blocker}]");
-    let witness = new_card(&mut client, &operator, "demo", "Ready", &blocked_by).await;
+    let blocker = new_card(&mut client, &operator, "demo", "Backlog", VERDICT).await;
+    let blocked_recipe = format!("{VERDICT}\nblocked-by = [{blocker}]");
+    let witness = new_card(&mut client, &operator, "demo", "Ready", &blocked_recipe).await;
     let sibling_waiting = if web.is_some() {
-        let blocker = new_card(&mut client, &operator, "sibling", "Backlog", "").await;
+        let blocker = new_card(&mut client, &operator, "sibling", "Backlog", VERDICT).await;
         Some(
             new_card(
                 &mut client,
                 &operator,
                 "sibling",
                 "Ready",
-                &format!("blocked-by = [{blocker}]"),
+                &format!("{VERDICT}\nblocked-by = [{blocker}]"),
             )
             .await,
         )
@@ -244,7 +360,7 @@ async fn restart_with_pause(web: Option<std::net::SocketAddr>) {
     };
     wait_for_planned_blocker(&mut client, "demo", witness, &card).await;
     // A later board plan proves the first eligible plan finished before this assertion.
-    let later = new_card(&mut client, &operator, "demo", "Ready", &blocked_by).await;
+    let later = new_card(&mut client, &operator, "demo", "Ready", &blocked_recipe).await;
     wait_for_planned_blocker(&mut client, "demo", later, &card).await;
     let before = client.call::<method::CardShow>(&card).await.unwrap();
     assert_eq!(
@@ -265,18 +381,10 @@ async fn restart_with_pause(web: Option<std::net::SocketAddr>) {
         .call::<method::ControlResume>(&params(operator))
         .await
         .unwrap();
-    wait_for(
+    wait_for_done(
+        &mut client,
+        &card,
         "the first Ready card to finish after resume",
-        PATIENCE,
-        async || {
-            client
-                .call::<method::CardShow>(&card)
-                .await
-                .unwrap()
-                .row
-                .column
-                == "Done"
-        },
     )
     .await;
     drop(client);

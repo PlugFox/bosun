@@ -107,6 +107,7 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
                 Some(
                     json!({"repo": "alpha", "model": "observed-model", "next_ready": null,
                     "ready_wait": {"reason": "active", "candidate": null, "dependencies": [], "valid_for_ms": null},
+                    "queue_control": {"identity": "a", "repo": "alpha", "paused": false, "identity_paused": false},
                     "recent_verifications": [], "batch_verification": empty_batch}),
                 ),
             ),
@@ -114,6 +115,7 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
                 json!({"identity": "a", "progress_repo": "gamma"}),
                 Some(json!({"repo": "gamma", "model": null, "next_ready": 19,
                     "ready_wait": {"reason": "unavailable", "candidate": null, "dependencies": [], "valid_for_ms": null},
+                    "queue_control": {"identity": "a", "repo": "gamma", "paused": false, "identity_paused": false},
                     "recent_verifications": [], "batch_verification": empty_batch})),
             ),
         ] {
@@ -133,6 +135,7 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
             reply["result"]["progress"],
             json!({"repo": "gamma", "model": null, "next_ready": null,
                 "ready_wait": {"reason": "manual_pause", "candidate": null, "dependencies": [], "valid_for_ms": null},
+                "queue_control": {"identity": "a", "repo": "gamma", "paused": true, "identity_paused": false, "hold": "pause"},
                 "recent_verifications": [], "batch_verification": empty_batch})
         );
     })

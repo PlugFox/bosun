@@ -1,7 +1,8 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { createRead, type ReadScope } from "./board-read";
-import { boardRpc, RpcFailure } from "./rpc";
-import type { BatchCheckView, CardPage, CardPageRow, Overview, ProgressBatchVerification, ReadyWait, RecentVerification, RepoOverview } from "./wire";
+import { DashboardDialog } from "./dialog";
+import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure } from "./rpc";
+import type { BatchCheckView, CardPage, CardPageRow, Overview, ProgressBatchVerification, ReadyWait, RecentVerification, RepoOverview, RepoPauseState } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 const READY_LIMIT = 20;
@@ -23,6 +24,10 @@ const waitLabel: Record<ReadyWait["reason"], string> = {
   no_candidate: "No eligible Ready card was observed",
   stale: "Ready observation is stale",
   unavailable: "Ready observation is unavailable",
+};
+const holdLabel: Record<string, string> = {
+  kill: "Kill switch", limit: "Provider window limit", reserve: "Provider reserve",
+  daily_cap: "Daily cap", breaker: "Fast-death breaker", interactive_pause: "Interactive session",
 };
 
 export function progressHash(repo?: string, card?: number) {
@@ -78,6 +83,11 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [tick, setTick] = createSignal(0);
   const [waitExpired, setWaitExpired] = createSignal(false);
+  const [confirmation, setConfirmation] = createSignal<{ repo: string; pause: boolean; trigger: HTMLButtonElement }>();
+  const [writing, setWriting] = createSignal(false);
+  const [queueMessage, setQueueMessage] = createSignal<{ text: string; error: boolean }>();
+  let pendingWrite: AbortController | undefined;
+  let queueDialog: HTMLDialogElement | undefined;
   let view!: HTMLDivElement;
   let picker!: HTMLSelectElement;
   const updateOnline = () => setOnline(navigator.onLine);
@@ -203,6 +213,95 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
   const readyTitle = (card: number) => board()?.candidate?.card === card
     ? board()?.candidate?.title : board()?.ready.rows.find((row) => row.card === card)?.title;
   const selectedName = () => props.repo ?? "";
+  const queueControl = () => {
+    const control = overview()?.progress?.queue_control;
+    if (control?.repo === selectedName() && control.identity === identity
+      && typeof control.paused === "boolean" && typeof control.identity_paused === "boolean"
+      && (control.hold == null || typeof control.hold === "string")) return control;
+  };
+  const queueDisabled = () => !visible() || stale() || read.loading() || writing();
+  const actionLabel = (pause: boolean) => pause ? "Pause repository" : "Resume repository";
+  const remainingHold = (control: RepoPauseState) => {
+    if (control.hold === "kill") return holdLabel.kill;
+    if (control.identity_paused) return "Identity-wide pause";
+    if (control.hold && control.hold !== "pause") return holdLabel[control.hold] ?? label(control.hold);
+  };
+  const reportedHold = () => {
+    const control = queueControl();
+    if (control) return (remainingHold(control) ?? label(control.hold)) || "None reported";
+    return label(repo()?.hold ?? repo()?.tripped) || "None reported";
+  };
+
+  function closeConfirmation(restoreFocus = true) {
+    const action = confirmation();
+    queueDialog?.close();
+    setConfirmation(undefined);
+    if (action && restoreFocus) {
+      (action.repo === selectedName() && action.trigger.isConnected ? action.trigger : picker).focus();
+    }
+  }
+
+  createEffect(on(() => [selectedName(), props.visible(), online()] as const,
+    ([name, shown, connected], previous) => {
+      if (previous && name !== previous[0]) setQueueMessage(undefined);
+      const action = confirmation();
+      if (!action || (action.repo === name && shown && connected)) return;
+      if (pendingWrite && action.repo === name) {
+        setQueueMessage({ error: true, text: "The queue change could not be confirmed. Check the refreshed state before trying again." });
+      }
+      pendingWrite?.abort();
+      pendingWrite = undefined;
+      setWriting(false);
+      closeConfirmation(shown);
+    },
+  ));
+  onCleanup(() => {
+    pendingWrite?.abort();
+    pendingWrite = undefined;
+  });
+
+  async function confirmQueueChange() {
+    const action = confirmation();
+    if (!action || queueDisabled() || action.repo !== selectedName()) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+    pendingWrite = controller;
+    setWriting(true);
+    try {
+      await openBoardSession(token, signal);
+      signal.throwIfAborted();
+      const confirmed = await boardWrite(token, action.pause ? "progress.pause" : "progress.resume",
+        { identity, repo: action.repo }, signal);
+      if (pendingWrite !== controller) return;
+      const reason = confirmed.hold === "kill" ? "hold"
+        : confirmed.paused || confirmed.identity_paused ? "manual_pause"
+        : confirmed.hold ? "hold" : undefined;
+      read.updateData((data) => {
+        const progress = data.overview.progress;
+        if (progress?.repo !== confirmed.repo) return data;
+        const ready_wait: ReadyWait | undefined = reason
+          ? { reason, candidate: null, dependencies: [], valid_for_ms: null } : undefined;
+        return { ...data, overview: { ...data.overview, progress: { ...progress, queue_control: confirmed, ready_wait } } };
+      });
+      setQueueMessage({ error: false, text: `${confirmed.repo} ${confirmed.paused ? "paused" : "resumed"}.` });
+    } catch (failure) {
+      if (pendingWrite !== controller) return;
+      if (failure instanceof RpcFailure && failure.unauthorized) {
+        props.rejectToken(failure.message);
+        return;
+      }
+      setQueueMessage({ error: true, text: failure instanceof WriteFailure ? failure.message : "Could not change the repository queue." });
+    } finally {
+      if (pendingWrite === controller) {
+        pendingWrite = undefined;
+        batch(() => {
+          setWriting(false);
+          read.retry();
+          closeConfirmation();
+        });
+      }
+    }
+  }
 
   function focusReadyCard(hash: string) {
     const readyLink = [...view.querySelectorAll<HTMLAnchorElement>("ol a")].find((link) => link.hash === hash);
@@ -227,7 +326,7 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
         <For each={[...blockers().keys()]}>{(item) => (
           <li>Waiting on <ItemLink item={item} /> · {label(blockers().get(item)?.state) || UNAVAILABLE}</li>
         )}</For>
-        <For each={wait()?.unhealthy}>{(probe) => <li>Probe failing for {probe.resource}</li>}</For>
+        <For each={wait()?.unhealthy}>{(probe) => <li>Failing probe for {probe.resource} blocks admission for this card.</li>}</For>
       </ul>
     </li>;
   }
@@ -303,11 +402,26 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
                 <dd><Show when={repository().last_verdict} fallback={UNAVAILABLE}>{(verdict) => (
                   <>{label(verdict().result)} · <ItemLink item={verdict().item} /> · attempt {verdict().attempt}, run {verdict().run}</>
                 )}</Show></dd>
-                <dt>Hold</dt><dd>{label(repository().hold ?? repository().tripped) || "None reported"}</dd>
+                <dt>Hold</dt><dd>{reportedHold()}</dd>
               </dl>
             </section>
             <section class="progress-panel" aria-labelledby="progress-queue">
               <h2 id="progress-queue">Queue</h2>
+              <Show when={queueControl()}>{(control) => (
+                <>
+                  <p>{control().paused ? "Repository queue paused." : "Repository queue unpaused."}
+                    <Show when={remainingHold(control())}>{(hold) => <> {hold()} still blocks admission.</>}</Show>
+                  </p>
+                  <button type="button" aria-disabled={queueDisabled()} onClick={(event) => {
+                    if (queueDisabled()) return;
+                    setQueueMessage(undefined);
+                    setConfirmation({ repo: control().repo, pause: !control().paused, trigger: event.currentTarget });
+                  }}>{actionLabel(!control().paused)}</button>
+                </>
+              )}</Show>
+              <Show when={queueMessage()}>{(message) => (
+                <p classList={{ "read-error": message().error }} role={message().error ? "alert" : "status"}>{message().text}</p>
+              )}</Show>
               <dl class="progress-facts">
                 <dt>Ready status</dt>
                 <dd><For each={next() ? [next()!] : []}>{(card) => (
@@ -338,6 +452,22 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
           </div>
         )}
       </Show>
+      <Show when={confirmation()}>{(action) => {
+        let cancel!: HTMLButtonElement;
+        return <DashboardDialog label="progress-queue-confirm" description="progress-queue-description" element={(dialog) => queueDialog = dialog}
+          initialFocus={() => cancel.focus()} dismiss={() => { if (!writing()) closeConfirmation(); }}>
+          <h2 id="progress-queue-confirm">{actionLabel(action().pause)} {action().repo}?</h2>
+          <p id="progress-queue-description">{action().pause
+            ? "Any active attempt can finish. New work waits for this repository to be resumed."
+            : "This clears the repository pause. Any other hold still blocks admission."}</p>
+          <div class="card-actions">
+            <button ref={cancel} type="button" aria-disabled={writing()} onClick={() => { if (!writing()) closeConfirmation(); }}>Cancel</button>
+            <button type="button" aria-disabled={queueDisabled()} onClick={() => void confirmQueueChange()}>
+              {writing() ? "Submitting…" : actionLabel(action().pause)}
+            </button>
+          </div>
+        </DashboardDialog>;
+      }}</Show>
     </div>
   );
 }

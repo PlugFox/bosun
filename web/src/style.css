@@ -175,6 +175,11 @@ a {
   margin: 0;
 }
 
+.progress-view button[aria-disabled="true"] {
+  opacity: .6;
+  cursor: default;
+}
+
 .progress-verifications, .progress-batch {
   grid-column: 1 / -1;
 }

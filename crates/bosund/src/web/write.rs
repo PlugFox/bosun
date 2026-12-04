@@ -158,6 +158,8 @@ pub(super) enum Write {
     Rank,
     Place,
     Archive,
+    ProgressPause,
+    ProgressResume,
     RepoSettings,
     IdentityDefaultPreview,
     IdentityDefaultApply,
@@ -173,6 +175,8 @@ impl Write {
             method::CardRank::NAME => Some(Self::Rank),
             method::CardPlace::NAME => Some(Self::Place),
             method::CardArchive::NAME => Some(Self::Archive),
+            method::ProgressPause::NAME => Some(Self::ProgressPause),
+            method::ProgressResume::NAME => Some(Self::ProgressResume),
             method::RepoSettingsApply::NAME => Some(Self::RepoSettings),
             method::IdentityModelDefaultPreview::NAME => Some(Self::IdentityDefaultPreview),
             method::IdentityModelDefaultApply::NAME => Some(Self::IdentityDefaultApply),
@@ -189,6 +193,15 @@ impl Write {
         params: Value,
     ) -> Result<Value, ErrorObject> {
         let (method, params) = match self {
+            Self::ProgressPause | Self::ProgressResume => {
+                return super::progress::change_pause(
+                    state,
+                    operator,
+                    params,
+                    matches!(self, Self::ProgressPause),
+                )
+                .await;
+            }
             Self::RepoSettings => {
                 return super::repo_settings::apply(state, settings, params).await;
             }

@@ -305,6 +305,14 @@ export interface BoardRpc {
     params: RepoSettingsEditParams;
     result: RepoSettingsApplied;
   };
+  "progress.pause": {
+    params: RepoPauseParams;
+    result: RepoPauseState;
+  };
+  "progress.resume": {
+    params: RepoPauseParams;
+    result: RepoPauseState;
+  };
   "identity.model_default.get": {
     params: IdentityModelDefaultParams;
     result: IdentityModelDefaultView;
@@ -1271,6 +1279,7 @@ export interface ProgressObservation {
   model?: string | null;
   next_ready?: number | null;
   ready_wait?: ReadyWait;
+  queue_control?: RepoPauseState;
   batch_verification?: ProgressBatchVerification;
   /**
    * The selected repository's completed verdict runs, newest first.
@@ -1308,6 +1317,25 @@ export interface ReadyWait {
    * Remaining freshness of a completed poll when the daemon answered.
    */
   valid_for_ms: number | null;
+}
+/**
+ * The confirmed pause and admission state of the selected repository.
+ */
+export interface RepoPauseState {
+  /**
+   * The effective admission hold, including interactive pauses and breaker trips.
+   */
+  hold?: string | null;
+  identity: string;
+  /**
+   * An independent operator pause of the identity.
+   */
+  identity_paused: boolean;
+  /**
+   * The repository's own durable operator pause.
+   */
+  paused: boolean;
+  repo: string;
 }
 /**
  * Full post-batch verification for the selected repository.
@@ -1933,6 +1961,13 @@ export interface RepoSettingsApplied {
    * The revision saved by this call.
    */
   revision: string;
+}
+/**
+ * The explicit repository scope of a dashboard pause or resume.
+ */
+export interface RepoPauseParams {
+  identity: string;
+  repo: string;
 }
 export interface IdentityModelDefaultParams {
   identity: string;

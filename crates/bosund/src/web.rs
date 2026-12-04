@@ -313,9 +313,11 @@ impl Access {
                 return refused(StatusCode::UNSUPPORTED_MEDIA_TYPE);
             }
             // Mutant (`mutant_board_web_write_no_cookie`): write without a browser session.
-            if !bosun_mutant::mutant!("mutant_board_web_write_no_cookie")
-                && !self.sessions.valid(&parts.headers)
-            {
+            // Mutant (`mutant_more_web_pause_accepts_without_session`): pause without a session.
+            let skip_session = bosun_mutant::mutant!("mutant_board_web_write_no_cookie")
+                || (matches!(write, Write::ProgressPause)
+                    && bosun_mutant::mutant!("mutant_more_web_pause_accepts_without_session"));
+            if !skip_session && !self.sessions.valid(&parts.headers) {
                 return refused(StatusCode::UNAUTHORIZED);
             }
             // Writes require a response so the browser can distinguish a refusal from a loss.

@@ -40,6 +40,28 @@ pub struct PauseParams {
     pub repo: Option<String>,
 }
 
+/// The explicit repository scope of a dashboard pause or resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RepoPauseParams {
+    pub identity: String,
+    pub repo: String,
+}
+
+/// The confirmed pause and admission state of the selected repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoPauseState {
+    pub identity: String,
+    pub repo: String,
+    /// The repository's own durable operator pause.
+    pub paused: bool,
+    /// An independent operator pause of the identity.
+    pub identity_paused: bool,
+    /// The effective admission hold, including interactive pauses and breaker trips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+}
+
 /// Params of `control.kill`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KillParams {

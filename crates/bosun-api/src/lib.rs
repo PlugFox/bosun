@@ -78,6 +78,8 @@
 //! | `repo.settings.get` (web) | [`RepoSettingsParams`] | [`RepoSettingsView`] |
 //! | `repo.settings.preview` (web) | [`RepoSettingsEditParams`] | [`RepoSettingsPreview`] |
 //! | `repo.settings.apply` (web) | [`RepoSettingsEditParams`] | [`RepoSettingsApplied`] |
+//! | `progress.pause` (web) | [`RepoPauseParams`] | [`RepoPauseState`] |
+//! | `progress.resume` (web) | [`RepoPauseParams`] | [`RepoPauseState`] |
 //! | `identity.model_default.get` (web) | [`IdentityModelDefaultParams`] | [`IdentityModelDefaultView`] |
 //! | `identity.model_default.preview` (web) | [`IdentityModelDefaultEditParams`] | [`IdentityModelDefaultPreview`] |
 //! | `identity.model_default.apply` (web) | [`IdentityModelDefaultEditParams`] | [`IdentityModelDefaultApplied`] |
@@ -155,7 +157,10 @@ pub use cleanup::{
     CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind,
     CleanupParams, CleanupReason, CleanupRefusal,
 };
-pub use control::{ControlStatus, KillParams, KillResult, PauseParams, RepoControl};
+pub use control::{
+    ControlStatus, KillParams, KillResult, PauseParams, RepoControl, RepoPauseParams,
+    RepoPauseState,
+};
 pub use doctor::ProbeResult;
 pub use estimates::{
     ByFile, ByTool, Estimates, FileRow, Finding, FindingRow, RepeatedRead, RepeatedReads,
@@ -823,6 +828,20 @@ pub mod method {
         "Dashboard HTTP only. Saves typed repository edits if the revision still matches."
     );
     method!(
+        ProgressPause,
+        "progress.pause",
+        crate::RepoPauseParams,
+        crate::RepoPauseState,
+        "Dashboard HTTP only. Pauses one repository durably while letting its active attempt finish."
+    );
+    method!(
+        ProgressResume,
+        "progress.resume",
+        crate::RepoPauseParams,
+        crate::RepoPauseState,
+        "Dashboard HTTP only. Clears one repository's operator pause and reports any remaining hold."
+    );
+    method!(
         IdentityModelDefaultGet,
         "identity.model_default.get",
         crate::IdentityModelDefaultParams,
@@ -909,6 +928,8 @@ pub const METHODS: &[&str] = &[
     method::RepoSettingsGet::NAME,
     method::RepoSettingsPreview::NAME,
     method::RepoSettingsApply::NAME,
+    method::ProgressPause::NAME,
+    method::ProgressResume::NAME,
     method::IdentityModelDefaultGet::NAME,
     method::IdentityModelDefaultPreview::NAME,
     method::IdentityModelDefaultApply::NAME,
@@ -1337,6 +1358,8 @@ pub fn schema() -> Value {
     add_method::<method::RepoSettingsGet>(&mut generator, &mut methods);
     add_method::<method::RepoSettingsPreview>(&mut generator, &mut methods);
     add_method::<method::RepoSettingsApply>(&mut generator, &mut methods);
+    add_method::<method::ProgressPause>(&mut generator, &mut methods);
+    add_method::<method::ProgressResume>(&mut generator, &mut methods);
     add_method::<method::IdentityModelDefaultGet>(&mut generator, &mut methods);
     add_method::<method::IdentityModelDefaultPreview>(&mut generator, &mut methods);
     add_method::<method::IdentityModelDefaultApply>(&mut generator, &mut methods);

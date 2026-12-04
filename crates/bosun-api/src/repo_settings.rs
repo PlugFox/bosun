@@ -109,6 +109,19 @@ pub enum RepoSettingsLanding {
     Pr,
 }
 
+/// Read-only post-batch settings observed on disk and in the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoSettingsPostBatch {
+    /// Absent while the file fails validation.
+    pub configured: Option<bool>,
+    pub configured_timeout_s: Option<Wide>,
+    /// The active configuration enables the recipe on a served queue.
+    pub active: bool,
+    pub active_timeout_s: Option<Wide>,
+    /// Unix milliseconds of the watcher's latest accepted settings, if observed.
+    pub last_successful_reload_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RepoSettingsView {
     pub identity: String,
@@ -126,6 +139,7 @@ pub struct RepoSettingsView {
     pub landing: RepoSettingsLanding,
     pub worktree_enabled: bool,
     pub notification_channels_configured: bool,
+    pub post_batch: RepoSettingsPostBatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

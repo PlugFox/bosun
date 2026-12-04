@@ -3,7 +3,7 @@ import { createBoardRead } from "./board-read";
 import { DashboardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { FallbackOrder } from "./fallback-order";
 import { ModelDefaults } from "./model-defaults";
-import { progressHash } from "./progress";
+import { dateOf, ObservedTime, progressHash } from "./progress";
 import {
   defaultPresetLabel, draftChanged, EFFORT_LEVELS, legacyPreset, Policy, rebaseDraft, reloadMessage, SETTINGS_TIMEOUT_MS,
   toDraft, toEdits, validateDraft, type EditorState, type Notice, type SettingsDraft,
@@ -383,6 +383,7 @@ function RepoEditor(props: {
         <p>Preset labels and contract overrides apply per claim. <a href={modelDefaultsHash} onClick={props.followRoute}>Shared model defaults</a></p>
         <Policy configured={props.view().configured} effective={props.view().effective} />
       </section>
+      <PostBatchSettings view={props.view()} followRoute={props.followRoute} />
       <section class="usage-panel" aria-labelledby="repository-status">
         <h3 id="repository-status">Repository status</h3>
         <dl class="repo-policy">
@@ -514,6 +515,40 @@ function OverrideInput(props: {
 
 function FieldError(props: { id: string; message?: string }) {
   return <Show when={props.message}><span id={props.id} class="repo-error">{props.message}</span></Show>;
+}
+
+function PostBatchSettings(props: { view: RepoSettingsView; followRoute: FollowRoute }) {
+  const recipe = () => props.view.post_batch;
+  const configured = () => recipe().configured;
+  return (
+    <section class="usage-panel" aria-labelledby="post-batch-settings">
+      <div class="repo-panel-heading">
+        <h3 id="post-batch-settings">Post-batch verification</h3>
+        <a href={progressHash(props.view.repo)} onClick={props.followRoute}>Exact-tip status in Progress</a>
+      </div>
+      <Show when={props.view.reload.type !== "effective"}>
+        <p role="status">{reloadMessage(props.view.reload)}</p>
+      </Show>
+      <dl class="repo-policy">
+        <div>
+          <dt>Configuration file</dt>
+          <dd>{configured() == null ? "Unavailable" : configured() ? "Configured" : "Not configured"}
+            <Show when={recipe().configured_timeout_s}>{(seconds) => <> · {seconds()} s timeout</>}</Show>
+          </dd>
+        </div>
+        <div>
+          <dt>Daemon snapshot</dt>
+          <dd>{recipe().active ? "Active" : "Inactive"}
+            <Show when={recipe().active_timeout_s}>{(seconds) => <> · {seconds()} s timeout</>}</Show>
+          </dd>
+        </div>
+        <div>
+          <dt>Last successful reload</dt>
+          <dd><ObservedTime date={dateOf(recipe().last_successful_reload_ms)} fallback="None observed" /></dd>
+        </div>
+      </dl>
+    </section>
+  );
 }
 
 function landingLabel(mode: RepoSettingsView["landing"]["type"]) {

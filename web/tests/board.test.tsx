@@ -4052,6 +4052,7 @@ function repoSettings(repo: string): RepoSettingsView {
       budget_wall_s: { source, value: "60" }, verdict_timeout_s: { source, value: "1800" },
     },
     landing: { type: standby ? "pr" : "local" }, worktree_enabled: standby, notification_channels_configured: true,
+    post_batch: { configured: false, active: false },
   };
 }
 
@@ -4403,6 +4404,48 @@ test("keeps settings and preview scoped to the selected repository", async () =>
   expect(host.querySelector(".repo-preview")).toBeNull();
   expect(repoField("Effort").value).toBe("");
   expect(button("Save changes").disabled).toBe(true);
+});
+
+test("shows post-batch file settings and daemon state separately on the narrow repository view", async () => {
+  resizeBoard(false);
+  const sample = repoSettings("sample");
+  const at = Date.UTC(2026, 4, 6, 12);
+  const recipe = { configured: true, configured_timeout_s: "120", active: true, active_timeout_s: "420", last_successful_reload_ms: at };
+  (await openRepositories()).respond({ ...sample, reload: { type: "pending" }, post_batch: recipe });
+  await settle();
+
+  const panel = () => find('[aria-labelledby="post-batch-settings"]');
+  const fields = () => [...panel().querySelectorAll(".repo-policy > div")].map((row) =>
+    [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent?.trim()]);
+  expect(fields().slice(0, 2)).toEqual([
+    ["Configuration file", "Configured · 120 s timeout"], ["Daemon snapshot", "Active · 420 s timeout"],
+  ]);
+  expect(panel().querySelector('[role="status"]')?.textContent).toContain("reload pending");
+  expect(panel().querySelector("time")?.dateTime).toBe(new Date(at).toISOString());
+
+  button("Refresh settings").click();
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "sample" }).respond({
+    ...sample, configured: null, reload: { type: "refused" },
+    post_batch: { ...recipe, configured: null, configured_timeout_s: null },
+  });
+  await settle();
+  expect(fields().slice(0, 2)).toEqual([
+    ["Configuration file", "Unavailable"], ["Daemon snapshot", "Active · 420 s timeout"],
+  ]);
+  expect(panel().querySelector('[role="status"]')?.textContent).toContain("rejecting the reload");
+
+  changeSelect(find(".repo-picker-narrow select"), "standby");
+  lastRepoCall("repo.settings.get", { identity: "alpha", repo: "standby" }).respond(repoSettings("standby"));
+  await settle();
+  expect(fields().slice(0, 2)).toEqual([
+    ["Configuration file", "Not configured"], ["Daemon snapshot", "Inactive"],
+  ]);
+  const link = panel().querySelector("a")!;
+  expect(link.hash).toBe("#progress/standby");
+  link.click();
+  await settle();
+  expect(location.hash).toBe("#progress/standby");
+  progressCall("standby");
 });
 
 function fallbackOrder() {

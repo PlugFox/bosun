@@ -1,5 +1,6 @@
 //! Repository settings over the real HTTP admission and config watcher, with synthetic files.
 
+mod batch;
 mod identity_default;
 
 use std::fs;
@@ -54,6 +55,14 @@ async fn with_settings(
     world: World,
     test: impl AsyncFnOnce(SocketAddr, &str, PathBuf, watch::Receiver<Arc<Config>>, Reported),
 ) {
+    with_settings_watcher(world, Some(Duration::from_millis(20)), test).await;
+}
+
+async fn with_settings_watcher(
+    world: World,
+    interval: Option<Duration>,
+    test: impl AsyncFnOnce(SocketAddr, &str, PathBuf, watch::Receiver<Arc<Config>>, Reported),
+) {
     let path = world.config_path();
     let start = world.config();
     let baseline = Baseline::new(start.clone());
@@ -68,18 +77,15 @@ async fn with_settings(
         probe.clone(),
         TOKEN,
     );
-    let watcher = config_watch::spawn(
-        path.clone(),
-        tx,
-        probe,
-        Duration::from_millis(20),
-        reported.clone(),
-        baseline,
-    );
+    let watcher = interval.map(|every| {
+        config_watch::spawn(path.clone(), tx, probe, every, reported.clone(), baseline)
+    });
     with_server_parts(world, None, Some(file), async |addr, token| {
         test(addr, token, path, rx, reported).await;
-        watcher.abort();
-        let _ = watcher.await;
+        if let Some(watcher) = watcher {
+            watcher.abort();
+            let _ = watcher.await;
+        }
     })
     .await;
 }
@@ -200,6 +206,7 @@ async fn repo_settings_returns_only_allowlisted_fields_and_presets() {
                 "identity_default",
                 "landing",
                 "notification_channels_configured",
+                "post_batch",
                 "presets",
                 "reload",
                 "repo",

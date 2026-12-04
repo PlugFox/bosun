@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_batch_settings_claims_failed_reload_active"
+breaks = "Repository settings report a refused post-batch edit as active"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::batch::web_batch_settings_inspection_keeps_the_active_recipe_after_a_refused_reload"]
+
+[[mutant]]
+name = "mutant_more_batch_settings_returns_command"
+breaks = "The read-only post-batch summary exposes the recipe command"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::repo_settings::batch::web_batch_settings_inspection_distinguishes_opt_in_and_redacts_the_recipe"]

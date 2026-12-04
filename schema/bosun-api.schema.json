@@ -9285,6 +9285,54 @@
       ],
       "type": "object"
     },
+    "RepoSettingsPostBatch": {
+      "description": "Read-only post-batch settings observed on disk and in the daemon.",
+      "properties": {
+        "active": {
+          "description": "The active configuration enables the recipe on a served queue.",
+          "type": "boolean"
+        },
+        "active_timeout_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "configured": {
+          "description": "Absent while the file fails validation.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "configured_timeout_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_successful_reload_ms": {
+          "description": "Unix milliseconds of the watcher's latest accepted settings, if observed.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "active"
+      ],
+      "type": "object"
+    },
     "RepoSettingsPreview": {
       "properties": {
         "configured": {
@@ -9402,6 +9450,9 @@
         "notification_channels_configured": {
           "type": "boolean"
         },
+        "post_batch": {
+          "$ref": "#/$defs/RepoSettingsPostBatch"
+        },
         "presets": {
           "items": {
             "$ref": "#/$defs/RepoSettingsCandidate"
@@ -9436,7 +9487,8 @@
         "presets",
         "landing",
         "worktree_enabled",
-        "notification_channels_configured"
+        "notification_channels_configured",
+        "post_batch"
       ],
       "type": "object"
     },

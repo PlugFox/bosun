@@ -213,8 +213,8 @@ pub use reflect::{
 pub use repo_settings::{
     RepoSetting, RepoSettingEdit, RepoSettingsApplied, RepoSettingsCandidate,
     RepoSettingsConfigured, RepoSettingsEditParams, RepoSettingsEdits, RepoSettingsEffective,
-    RepoSettingsLanding, RepoSettingsParams, RepoSettingsPreview, RepoSettingsReload,
-    RepoSettingsView,
+    RepoSettingsLanding, RepoSettingsParams, RepoSettingsPostBatch, RepoSettingsPreview,
+    RepoSettingsReload, RepoSettingsView,
 };
 pub use report::{
     AbsentModel, Agreement, CategoryRow, CheckTokens, CommitPeriod, CommitRow, CommitScan,

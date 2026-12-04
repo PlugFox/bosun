@@ -1863,6 +1863,7 @@ export interface RepoSettingsView {
   identity_default: RepoSetting1;
   landing: RepoSettingsLanding;
   notification_channels_configured: boolean;
+  post_batch: RepoSettingsPostBatch;
   presets: RepoSettingsCandidate[];
   reload: RepoSettingsReload;
   repo: string;
@@ -1966,6 +1967,25 @@ export interface RepoSetting1 {
    */
   source: string;
   value?: string | null;
+}
+/**
+ * Read-only post-batch settings observed on disk and in the daemon.
+ */
+export interface RepoSettingsPostBatch {
+  /**
+   * The active configuration enables the recipe on a served queue.
+   */
+  active: boolean;
+  active_timeout_s?: Wide | null;
+  /**
+   * Absent while the file fails validation.
+   */
+  configured?: boolean | null;
+  configured_timeout_s?: Wide | null;
+  /**
+   * Unix milliseconds of the watcher's latest accepted settings, if observed.
+   */
+  last_successful_reload_ms?: number | null;
 }
 export interface RepoSettingsEditParams {
   edits: RepoSettingsEdits;

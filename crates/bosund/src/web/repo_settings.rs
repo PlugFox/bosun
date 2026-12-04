@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use bosun_api::{
     Method as _, RepoSetting, RepoSettingsApplied, RepoSettingsCandidate, RepoSettingsConfigured,
-    RepoSettingsEditParams, RepoSettingsEffective, RepoSettingsLanding, RepoSettingsPreview,
-    RepoSettingsReload, RepoSettingsView, Wide, method,
+    RepoSettingsEditParams, RepoSettingsEffective, RepoSettingsLanding, RepoSettingsPostBatch,
+    RepoSettingsPreview, RepoSettingsReload, RepoSettingsView, Wide, method,
 };
 use bosun_config::{
     CardKeys, Config, DiskProbe, Identity, LandingMode, Place, Repo, Setting, Source,
@@ -112,10 +112,36 @@ impl SettingsFile {
         let bytes = edit::read(&self.path).map_err(|_| unavailable())?;
         let stamp = digest(&bytes);
         let disk = self.parsed(&bytes).ok();
-        let configured = disk
+        let disk_repo = disk
             .as_ref()
-            .map(|disk| scope.repo(disk).map(|(repo, _)| configured(repo)))
+            .map(|disk| scope.repo(disk).map(|(repo, _)| repo))
             .transpose()?;
+        let disk_recipe = disk_repo.and_then(|repo| repo.post_batch.as_ref());
+        let active_recipe = crate::executor::batch_recipe(repo).filter(|_| {
+            scope
+                .admitted
+                .snapshot()
+                .boards
+                .get(&scope.name)
+                .is_some_and(Result::is_ok)
+        });
+        let post_batch = RepoSettingsPostBatch {
+            configured: disk_repo.map(|repo| repo.post_batch.is_some()),
+            configured_timeout_s: disk_recipe.map(|recipe| Wide(recipe.timeout.as_secs())),
+            active: active_recipe.is_some(),
+            active_timeout_s: active_recipe.map(|recipe| Wide(recipe.timeout.as_secs())),
+            last_successful_reload_ms: observed.and_then(|now| now.last_successful_reload_ms),
+        };
+        let reload = reload(observed, stamp);
+        // Mutant (`mutant_more_batch_settings_claims_failed_reload_active`): rejected bytes are active.
+        let reload =
+            if bosun_mutant::mutant!("mutant_more_batch_settings_claims_failed_reload_active")
+                && reload == RepoSettingsReload::Refused
+            {
+                RepoSettingsReload::Effective
+            } else {
+                reload
+            };
         let landing = match repo.landing.mode {
             LandingMode::Local => RepoSettingsLanding::Local,
             LandingMode::Merge => RepoSettingsLanding::Merge,
@@ -124,15 +150,16 @@ impl SettingsFile {
         };
         Ok(RepoSettingsView {
             revision: self.revision(&scope, stamp),
-            reload: reload(observed, stamp),
+            reload,
             restart_pending: self.restart_pending(&scope, disk.as_ref().unwrap_or(&active)),
-            configured,
+            configured: disk_repo.map(configured),
             effective: effective(&scope.name, repo, identity, &active),
             identity_default: identity_default::effective_default(identity, &repo.identity),
             presets: catalog(identity).collect(),
             landing,
             worktree_enabled: repo.worktree.is_some(),
             notification_channels_configured: false,
+            post_batch,
             identity: scope.identity,
             repo: scope.name,
         })
@@ -333,6 +360,18 @@ pub(crate) async fn read(
                 // Mutant (`mutant_run_repo_settings_exposes_private_fields`): the configured path is returned too.
                 if bosun_mutant::mutant!("mutant_run_repo_settings_exposes_private_fields") {
                     view["config_path"] = Value::String(file.path.display().to_string());
+                }
+                // Mutant (`mutant_more_batch_settings_returns_command`): expose recipe text.
+                if bosun_mutant::mutant!("mutant_more_batch_settings_returns_command")
+                    && let Some(repo) = view["repo"].as_str()
+                    && let Some(recipe) = file
+                        .current()
+                        .0
+                        .repos
+                        .get(repo)
+                        .and_then(|repo| repo.post_batch.as_ref())
+                {
+                    view["post_batch"]["command"] = Value::String(recipe.command.clone());
                 }
                 view
             })

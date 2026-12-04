@@ -84,6 +84,7 @@ pub(crate) struct Seen {
 pub(crate) struct Observation {
     pub(crate) digest: [u8; 32],
     pub(crate) accepted: bool,
+    pub(crate) last_successful_reload_ms: Option<i64>,
 }
 
 impl Reported {
@@ -435,6 +436,12 @@ pub(crate) fn spawn(
                 let observation = Some(Observation {
                     digest: sha2::Sha256::digest(&now).into(),
                     accepted: error.is_none(),
+                    last_successful_reload_ms: if error.is_none() {
+                        Some(crate::overview::now_ms())
+                    } else {
+                        seen.observation
+                            .and_then(|last| last.last_successful_reload_ms)
+                    },
                 });
                 if config != *previous {
                     tx.send_replace(Arc::new(config));

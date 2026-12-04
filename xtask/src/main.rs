@@ -16,6 +16,8 @@ mod test_setup;
 mod tool_output_fixture;
 mod unsafe_code;
 mod web;
+#[cfg(all(test, windows))]
+mod windows_upgrade_readiness;
 
 use std::process::ExitCode;
 

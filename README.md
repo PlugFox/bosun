@@ -161,6 +161,9 @@ exact-values table below the chart.
 
 #### Windows packaged smoke
 
+Use the [Windows upgrade preflight](docs/windows-upgrade.md) to verify a staged package
+and inspect a selected installation before an upgrade.
+
 Build the Vite assets and the release executables from the same checkout. The smoke uses
 Node's built-in SQLite module to seed synthetic history. The `synthetic-smoke` feature enables the
 runner's explicit Bot API port argument. In that mode the daemon uses only the IPv4 loopback Bot

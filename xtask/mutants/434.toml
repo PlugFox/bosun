@@ -1,0 +1,13 @@
+[[mutant]]
+name = "mutant_more_upgrade_preflight_misses_active_work"
+breaks = "The Windows upgrade preflight refuses to clear an installation with active work"
+package = "xtask"
+test = "windows_upgrade_readiness::windows_upgrade_readiness_refuses_active_and_ready_work"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_more_upgrade_preflight_accepts_mismatched_shim"
+breaks = "The Windows upgrade preflight checks the exact packaged process shim hash"
+package = "xtask"
+test = "windows_upgrade_readiness::windows_upgrade_readiness_requires_the_exact_package_shim"
+platform = "windows"

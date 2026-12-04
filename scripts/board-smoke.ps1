@@ -9,6 +9,7 @@ param(
     [Parameter(ParameterSetName = 'Packaged')][string]$BrowserPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$EvidenceDirectory,
     [Parameter(ParameterSetName = 'Packaged')][ValidateRange(0, 180)][int]$ViewportSeconds = 0,
+    [Parameter(ParameterSetName = 'Packaged')][string]$PackageManifest,
     [Parameter(Mandatory, ParameterSetName = 'Fixtures')][switch]$SelfTest,
     [Parameter(ParameterSetName = 'Fixtures', DontShow)]
     [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard', 'SkipBotReply', 'SkipExactBatchAssertion')][string]$FixtureMutant
@@ -16,7 +17,6 @@ param(
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if (-not $WebDist) { $WebDist = Join-Path $PSScriptRoot '../target/web/dist' }
 
 function Assert-Smoke($Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
@@ -858,8 +858,21 @@ function Resolve-SmokeBinary([string]$Path) {
 
 function Invoke-PackagedSmoke {
     Assert-Smoke ($env:OS -eq 'Windows_NT') 'The packaged smoke uses a Windows named pipe.'
+    $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+    if ($PackageManifest) {
+        Assert-Smoke (-not ($BosundPath -or $BosunPath -or $McpPath -or $WebDist)) `
+            'Pass -PackageManifest or explicit package binary and web paths.'
+        & $node (Join-Path $PSScriptRoot 'windows-upgrade-readiness.mjs') --package-only --manifest $PackageManifest
+        Assert-Smoke ($LASTEXITCODE -eq 0) 'Package verification failed.'
+        $package = (Get-Item -LiteralPath $PackageManifest).DirectoryName
+        $BosundPath = Join-Path $package 'bosund.exe'
+        $BosunPath = Join-Path $package 'bosun.exe'
+        $McpPath = Join-Path $package 'bosun-mcp.exe'
+        $WebDist = Join-Path $package 'web'
+    }
+    if (-not $WebDist) { $WebDist = Join-Path $PSScriptRoot '../target/web/dist' }
     Assert-Smoke ($BosundPath -and $BosunPath -and $McpPath -and $FakeAgentPath) `
-        'Pass -BosundPath, -BosunPath, -McpPath and -FakeAgentPath for the packaged smoke.'
+        'Pass -FakeAgentPath and either -PackageManifest or -BosundPath, -BosunPath and -McpPath.'
     Assert-Smoke ($BrowserPath -and $EvidenceDirectory -or -not ($BrowserPath -or $EvidenceDirectory)) `
         'Pass -BrowserPath and -EvidenceDirectory together for an automated viewport check.'
     $id = [guid]::NewGuid().ToString('N')
@@ -873,7 +886,7 @@ function Invoke-PackagedSmoke {
         FakeAgent = (Resolve-SmokeBinary $FakeAgentPath); Bin = (Join-Path $root 'bin')
         VerifyGate = (Join-Path $root 'finish-short-verify'); BatchGate = (Join-Path $root 'finish-full-check')
         BatchRecord = (Join-Path $root 'checked-commits')
-        Node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+        Node = $node
         Git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
         Now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }

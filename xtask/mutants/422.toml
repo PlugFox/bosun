@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_backup_accepts_modified_card"
+breaks = "verification accepts a same-size edit to a card file"
+package = "bosun-cli"
+test = "card::backup::tests::board_backup_integrity_rejects_a_same_size_card_edit"
+
+[[mutant]]
+name = "mutant_expand_backup_ignores_identity_mismatch"
+breaks = "restore accepts a manifest for another identity without an override"
+package = "bosun-cli"
+test = "card::backup::tests::board_backup_integrity_requires_an_explicit_cross_identity_restore"

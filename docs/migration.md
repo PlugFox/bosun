@@ -149,10 +149,33 @@ A Done copy receives a Done item with outcome `user_closed` when its destination
 no item, so it satisfies blockers. With `--renumber`, a card from Needs you goes to Backlog
 with an import comment recording its old column.
 
-Keep a readable backup beside the database copy with `bosun card export --dir <dated directory>`.
-It writes one Markdown file per card, including archived cards. With several identities, pass
-`--identity <name>`. Use `bosun card restore --dir <dated directory> --dry-run` to check a
-backup against the destination identity before restoring it. Restore refuses occupied card ids.
+### Exporting and restoring Markdown cards
+
+A Markdown export keeps readable card bodies, board metadata, journals, and card history.
+It includes visible and archived cards, with their relative rank and dependency references.
+For a full recovery, keep the database backup, which also contains daemon state such as item
+runs and stored transcripts.
+
+```sh
+bosun card export --dir <dated-directory> --identity <source> --manifest
+bosun card verify --dir <dated-directory>
+bosun card restore --dir <dated-directory> --identity <source> --dry-run
+bosun card restore --dir <dated-directory> --identity <source>
+```
+
+`--manifest` adds a versioned `bosun-board-manifest.json` with the source identity and repository
+scope, the card count, and each card filename, byte count, and SHA-256 hash. The default scope
+includes the inbox and every repository in the identity. Add `--repo <name>` to export one repository.
+Keep the manifest with the export and preserve the card bytes, including line endings.
+`card verify` works without daemon access or configuration. It checks the full set of `C-*.md`
+card files and reports missing, extra, or changed cards.
+
+Restore and dry run verify the card set when a manifest is present. The dry run also checks
+that the destination accepts the cards. Restore refuses occupied card ids and validates
+the whole batch before writing. For an intentional cross-identity restore, pass the destination
+explicitly with `--identity <destination> --allow-identity-mismatch` to both commands, and
+complete the dry run before dropping `--dry-run`. Exports made without `--manifest` still
+restore through the existing dry-run and restore commands.
 
 ## Worktree mode
 

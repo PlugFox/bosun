@@ -32,6 +32,9 @@ async fn export_then_restore_then_export_gives_the_same_files() {
     let alpha = new_card(&world, Some("alpha"), body).await;
     let beta = new_card(&world, Some("beta"), VALID_BODY).await;
     let inbox = new_card(&world, None, "Inbox draft.").await;
+    let dependent_body =
+        format!("A dependent card.\n\n```bosun\nverdict = 'true'\nblocked-by = [{alpha}]\n```\n");
+    let dependent = new_card(&world, Some("alpha"), &dependent_body).await;
     for (method, params) in [
         (
             "card.edit",
@@ -40,6 +43,7 @@ async fn export_then_restore_then_export_gives_the_same_files() {
         ("card.close", json!({"card": alpha, "closed": true})),
         ("card.archive", json!({"card": beta, "archived": true})),
         ("card.rank", json!({"card": inbox, "before": alpha})),
+        ("card.move", json!({"card": alpha, "column": "Done"})),
         (
             "card.comment",
             json!({"card": alpha, "body": "A removed comment."}),
@@ -70,7 +74,7 @@ async fn export_then_restore_then_export_gives_the_same_files() {
             .iter()
             .map(|file| file.name.as_str())
             .collect::<Vec<_>>(),
-        ["C-1.md", "C-2.md", "C-3.md"]
+        ["C-1.md", "C-2.md", "C-3.md", "C-4.md"]
     );
     let first = &files[0].text;
     assert!(first.ends_with(&format!("+++\n{body}")));
@@ -88,21 +92,18 @@ async fn export_then_restore_then_export_gives_the_same_files() {
     );
     assert_eq!(
         export(&world, json!({"identity": "a", "archived": false})).await,
-        [files[0].clone(), files[2].clone()]
+        [files[0].clone(), files[2].clone(), files[3].clone()]
     );
-    let preview = world.ok("card.restore", restore_params(&files, true)).await;
-    assert_eq!(
-        preview,
-        json!({"cards": 3, "dry_run": true, "unconfigured_repos": ["alpha", "beta"]})
-    );
-    assert_eq!(export(&world, json!({"identity": "b"})).await, []);
-    let restored = world
-        .ok("card.restore", restore_params(&files, false))
-        .await;
-    assert_eq!(
-        restored,
-        json!({"cards": 3, "dry_run": false, "unconfigured_repos": ["alpha", "beta"]})
-    );
+    for dry_run in [true, false] {
+        let params = restore_params(&files, dry_run);
+        let result = world.ok("card.restore", params).await;
+        assert_eq!(result["cards"], 4);
+        assert_eq!(result["dry_run"], dry_run);
+        assert_eq!(result["unconfigured_repos"], json!(["alpha", "beta"]));
+        if dry_run {
+            assert_eq!(export(&world, json!({"identity": "b"})).await, []);
+        }
+    }
     assert_eq!(export(&world, json!({"identity": "b"})).await, files);
     for archived in [false, true] {
         assert_eq!(
@@ -114,11 +115,17 @@ async fn export_then_restore_then_export_gives_the_same_files() {
         .ok("card.show", json!({"identity": "b", "card": alpha}))
         .await;
     assert_eq!(detail["body"], body);
+    assert_eq!(detail["column"], "Done");
+    assert!(detail["closed_ms"].is_number());
     assert_eq!(detail["journal"][0]["body"], journal);
     assert_eq!(
         detail["history"].as_array().unwrap().last().unwrap()["kind"],
         "restored"
     );
+    let detail = world
+        .ok("card.show", json!({"identity": "b", "card": dependent}))
+        .await;
+    assert_eq!(detail["blocked_by"], json!([alpha]));
     world.close().await;
 }
 
@@ -174,15 +181,17 @@ async fn a_restore_over_an_existing_card_writes_nothing() {
         .await
         .unwrap();
     let before = export(&world, json!({"identity": "b"})).await;
-    let error = world
-        .call("card.restore", restore_params(&files, false))
-        .await
-        .unwrap_err();
-    assert!(
-        error["message"].as_str().unwrap().contains("C-2.md"),
-        "{error}"
-    );
-    assert_eq!(export(&world, json!({"identity": "b"})).await, before);
+    for dry_run in [true, false] {
+        let error = world
+            .call("card.restore", restore_params(&files, dry_run))
+            .await
+            .unwrap_err();
+        assert!(
+            error["message"].as_str().unwrap().contains("C-2.md"),
+            "{error}"
+        );
+        assert_eq!(export(&world, json!({"identity": "b"})).await, before);
+    }
     world.close().await;
 }
 

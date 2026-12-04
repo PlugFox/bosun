@@ -314,6 +314,26 @@ fn cleanup_repository_counts_unknown_sizes_separately() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn dashboard_reads_stay_in_scope() {
+    check(
+        "coalesces identical dashboard reads without crossing scope",
+        "mutant_more_dashboard_shares_across_scope",
+        bosun_mutant::mutant!("mutant_more_dashboard_shares_across_scope"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn dashboard_reads_keep_remaining_consumers() {
+    check(
+        "keeps the shared dashboard read alive for its remaining consumer",
+        "mutant_more_dashboard_cancels_remaining_reader",
+        bosun_mutant::mutant!("mutant_more_dashboard_cancels_remaining_reader"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"

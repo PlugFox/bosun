@@ -69,8 +69,7 @@ export interface ObservedRepository {
   at: number;
 }
 
-export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | "visible"> & {
-  connection: { identity: string; token: string };
+export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | "visible" | "connection"> & {
   repo?: string;
   chooseRepo: (repo: string, replace?: boolean) => void;
   disconnect: () => void;
@@ -100,9 +99,9 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
 
   const visible = () => props.visible() && online();
   const read = createRead({
-    token, visible, revision: () => 0, acceptToken: props.acceptToken, rejectToken: props.rejectToken,
+    connection: props.connection, visible, revision: () => 0, acceptToken: props.acceptToken, rejectToken: props.rejectToken,
   }, () => props.repo ?? "", async (name, signal): Promise<ProgressObservation> => {
-    const overview = await boardRpc(token, "status.overview", { identity, progress_repo: name }, signal);
+    const overview = await boardRpc(props.connection, "status.overview", { identity, progress_repo: name }, signal);
     signal.throwIfAborted();
     const receivedAt = performance.now();
     if (!Array.isArray(overview.repos) || (overview.progress && overview.progress.repo !== name)) {
@@ -112,7 +111,7 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
     if (repo?.queue !== "board") return { overview, repo, receivedAt };
 
     function page(column: string | undefined, limit: number, card?: number) {
-      return boardRpc(token, "card.page", { identity, repo: name, column, limit, search: card ? `C-${card}` : undefined }, signal).then((page) => {
+      return boardRpc(props.connection, "card.page", { identity, repo: name, column, limit, search: card ? `C-${card}` : undefined }, signal).then((page) => {
         if (!Array.isArray(page.rows) || page.rows.length > limit || !Number.isSafeInteger(page.total)
           || page.total < page.rows.length || page.rows.some((row) => row.repo !== name
             || (column && row.column !== column) || (card && row.card !== card))) {
@@ -270,7 +269,7 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
     try {
       await openBoardSession(token, signal);
       signal.throwIfAborted();
-      const confirmed = await boardWrite(token, action.pause ? "progress.pause" : "progress.resume",
+      const confirmed = await boardWrite(props.connection, action.pause ? "progress.pause" : "progress.resume",
         { identity, repo: action.repo }, signal);
       if (pendingWrite !== controller) return;
       const reason = confirmed.hold === "kill" ? "hold"

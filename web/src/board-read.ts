@@ -1,5 +1,5 @@
 import { batch, createEffect, createSignal, onCleanup, untrack, type Accessor } from "solid-js";
-import { boardRpc, PageChanged, readSubject, ReportRepositoryUnavailable, RpcFailure, type ReadMethod } from "./rpc";
+import { boardRpc, PageChanged, readSubject, ReportRepositoryUnavailable, RpcFailure, type DashboardConnection, type ReadMethod } from "./rpc";
 import type { BoardRpc, CardPage, CardPageParams, CardPageRow } from "./wire";
 
 const REFRESH_MS = 30_000;
@@ -8,7 +8,7 @@ const FIRST_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 
 export interface ReadScope {
-  token: string;
+  connection: DashboardConnection;
   visible: Accessor<boolean>;
   revision: Accessor<number>;
   acceptToken: () => void;
@@ -24,7 +24,7 @@ export function createBoardRead<Method extends ReadMethod>(
 ) {
   return createRead(scope, params, async (query, signal) => {
     try {
-      return await boardRpc(scope.token, method, typeof query === "function" ? query() : query, signal);
+      return await boardRpc(scope.connection, method, typeof query === "function" ? query() : query, signal);
     } catch (failure) {
       if (!signal.aborted && failure instanceof ReportRepositoryUnavailable) onMissingRepo?.(failure.repo);
       throw failure;
@@ -196,14 +196,14 @@ export function createBoardPages(scope: ReadScope, queries: Accessor<PageQuery[]
   });
 
   async function readPage(query: PageQuery, signal: AbortSignal, count: number): Promise<LoadedPage> {
-    let page = await boardRpc(scope.token, "card.page", query.params, signal);
+    let page = await boardRpc(scope.connection, "card.page", query.params, signal);
     const repositories = page.repositories;
     const rows = [...page.rows];
     let pageCount = 1;
     while (query.paged !== false && pageCount < count && page.next_cursor) {
       signal.throwIfAborted();
       const cursor = page.next_cursor;
-      page = await boardRpc(scope.token, "card.page", { ...query.params, cursor }, signal);
+      page = await boardRpc(scope.connection, "card.page", { ...query.params, cursor }, signal);
       rows.push(...page.rows);
       pageCount++;
       if (page.next_cursor === cursor) page = { ...page, next_cursor: undefined };
@@ -260,7 +260,7 @@ export function createBoardPages(scope: ReadScope, queries: Accessor<PageQuery[]
     }, REQUEST_TIMEOUT_MS);
     setExtension(key, { request, timeout });
     try {
-      const page = await boardRpc(scope.token, "card.page", { ...query.params, cursor }, request.signal);
+      const page = await boardRpc(scope.connection, "card.page", { ...query.params, cursor }, request.signal);
       // Mutant (`mutant_run_board_accepts_stale_page`): append a page after its query has been replaced.
       if (extensions().get(key)?.request !== request && TEST_MUTANT !== "mutant_run_board_accepts_stale_page") return;
       batch(() => {

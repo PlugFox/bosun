@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_dashboard_shares_across_scope"
+breaks = "Overlapping dashboard reads can share a response across authenticated connections"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "dashboard_reads_stay_in_scope"]
+
+[[mutant]]
+name = "mutant_more_dashboard_cancels_remaining_reader"
+breaks = "Abandoning one dashboard read cancels the upstream request for a remaining consumer"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "dashboard_reads_keep_remaining_consumers"]

@@ -9,7 +9,7 @@ import { cleanupHash, modelDefaultsHash, Repositories, type RequestLeave } from 
 import {
   dashboardHash, filterHash, parseFilterHash, scopeName, type AnalyticsRange, type DeferRoute, type FilterRoute, type FilterView, type ViewFilters,
 } from "./routes";
-import { boardRpc, boardWrite, HistoryConflict, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
+import { boardRpc, boardWrite, HistoryConflict, openBoardSession, RpcFailure, WriteFailure, type DashboardConnection, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardBlockerNode, CardDetail, CardListRow, CardPageRow,
   CleanupEntry, CleanupReason, CleanupRefusal, DeliveryBucket, DeliveryProfile, DeliverySample, LintFinding, Overview, Pace,
@@ -46,21 +46,16 @@ interface HistoryAction {
   trigger: HTMLButtonElement;
 }
 
-interface Connection {
-  identity: string;
-  token: string;
-}
-
 interface ConnectionActions extends Pick<ReadScope, "rejectToken" | "acceptToken"> {
-  connection: Connection;
+  connection: DashboardConnection;
   disconnect: () => void;
 }
 
-function storedConnection(): Connection | undefined {
+function storedConnection(): DashboardConnection | undefined {
   try {
     const raw = localStorage.getItem(CONNECTION_KEY);
     if (raw) {
-      const value: Partial<Connection> | null = JSON.parse(raw);
+      const value: Partial<DashboardConnection> | null = JSON.parse(raw);
       if (typeof value?.identity === "string" && value.identity.trim()
         && typeof value.token === "string" && value.token.trim()) {
         return { identity: value.identity, token: value.token };
@@ -71,7 +66,7 @@ function storedConnection(): Connection | undefined {
   }
 }
 
-function rememberConnection(connection?: Connection) {
+function rememberConnection(connection?: DashboardConnection) {
   try {
     if (connection) localStorage.setItem(CONNECTION_KEY, JSON.stringify(connection));
     else localStorage.removeItem(CONNECTION_KEY);
@@ -140,7 +135,7 @@ function cleanupRepoFromHash(hash: string) {
 
 export function BoardApp() {
   const restored = storedConnection();
-  const [connection, setConnection] = createSignal<Connection | undefined>(restored);
+  const [connection, setConnection] = createSignal<DashboardConnection | undefined>(restored);
   const [rejected, setRejected] = createSignal<{ identity: string; message: string }>();
   const initialHash = dashboardHash(window.location.hash, COLUMNS);
   let position = routePosition() ?? { trail: crypto.randomUUID(), index: 0 };
@@ -371,7 +366,7 @@ export function BoardApp() {
 
 function ConnectionForm(props: {
   rejected?: { identity: string; message: string };
-  connect: (connection: Connection) => void;
+  connect: (connection: DashboardConnection) => void;
 }) {
   let identityField!: HTMLInputElement;
   let tokenField!: HTMLInputElement;
@@ -467,7 +462,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
   const [uncertainCreate, setUncertainCreate] = createSignal(false);
   const [rejectedAccess, setRejectedAccess] = createSignal<string>();
   const scope: ReadScope = {
-    token, revision, visible: () => props.visible() && !rejectedAccess(),
+    connection: props.connection, revision, visible: () => props.visible() && !rejectedAccess(),
     acceptToken: () => { if (!rejectedAccess()) props.acceptToken(); }, rejectToken,
   };
   const lifetime = new AbortController();
@@ -728,7 +723,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
       }
       if (intent?.aborted || prepare?.() === false) return;
       submitted = true;
-      const result = await boardWrite(token, method, params, writeSignal());
+      const result = await boardWrite(props.connection, method, params, writeSignal());
       if (lifetime.signal.aborted || intent?.aborted) return;
       if (method === "card.place") return result;
       batch(() => {
@@ -890,7 +885,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
     },
     observe: async (row, intent) => {
       const signal = AbortSignal.any([intent, writeSignal()]);
-      const detail = await boardRpc(token, "card.show", { identity, card: row.card }, signal);
+      const detail = await boardRpc(props.connection, "card.show", { identity, card: row.card }, signal);
       signal.throwIfAborted();
       if (!samePlacementRow(row, detail) || !detail.placement_guard || detail.archived_ms != null
         || detail.closed_ms != null || detail.link?.state === "closed"
@@ -899,7 +894,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
       }
       return detail.placement_guard;
     },
-    preview: (request, intent) => boardRpc(token, "card.ready_preview", { identity, ...request },
+    preview: (request, intent) => boardRpc(props.connection, "card.ready_preview", { identity, ...request },
       AbortSignal.any([intent, writeSignal()])),
     readFailed: (failure, source, trigger) => {
       if (failure instanceof RpcFailure && failure.unauthorized) rejectToken(failure.message);
@@ -1401,10 +1396,10 @@ function Cleanup(props: ConnectionActions & {
   requestedRepo?: string;
   chooseRepo: (repo: string) => void;
 }) {
-  const { identity, token } = props.connection;
+  const { identity } = props.connection;
   const params = { identity };
   const scope = {
-    token, visible: props.visible, revision: () => 0, poll: false,
+    connection: props.connection, visible: props.visible, revision: () => 0, poll: false,
     acceptToken: props.acceptToken, rejectToken: props.rejectToken,
   };
   const overview = createBoardRead(scope, "status.overview", () => params);
@@ -1473,7 +1468,7 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
   const repo = props.repo;
   const params = { identity, repo };
   const inventory = createBoardRead({
-    token, visible: props.visible, revision: () => 0, poll: false,
+    connection: props.connection, visible: props.visible, revision: () => 0, poll: false,
     acceptToken: props.acceptToken, rejectToken: props.rejectToken,
   }, "cleanup.inventory", () => params);
   const [sort, setSort] = createSignal("path");
@@ -1658,7 +1653,7 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
       }
       if (preview() !== selected || !previewReady()) return;
       applyStarted = true;
-      const result = await boardWrite(token, "cleanup.apply", {
+      const result = await boardWrite(props.connection, "cleanup.apply", {
         identity, repo, candidate_id: selected.id, confirm: true,
       }, requestSignal());
       if (controller.signal.aborted) return;
@@ -1918,10 +1913,10 @@ function Usage(props: ConnectionActions & {
   visible: ReadScope["visible"];
   filters: AnalyticsFilters;
 }) {
-  const { identity, token } = props.connection;
+  const { identity } = props.connection;
   const [revision, setRevision] = createSignal(0);
   const transcriptProviders = () => props.filters.providers() ?? [];
-  const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
+  const scope: ReadScope = { connection: props.connection, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const usage = createBoardRead(scope, "tokens.usage", () => {
     const duration = RANGE_MS[props.filters.range()];
     const repo = props.filters.repo() || undefined;
@@ -2024,11 +2019,11 @@ function RunAnalysis(props: ConnectionActions & {
   visible: ReadScope["visible"];
   filters: AnalyticsFilters;
 }) {
-  const { identity, token } = props.connection;
+  const { identity } = props.connection;
   const [revision, setRevision] = createSignal(0);
   const [selectedGroup, setSelectedGroup] = createSignal<string>();
   const [selectedAttempt, setSelectedAttempt] = createSignal<string>();
-  const scope: ReadScope = { token, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
+  const scope: ReadScope = { connection: props.connection, visible: props.visible, revision, acceptToken: props.acceptToken, rejectToken: props.rejectToken };
   const report = createBoardRead(scope, "reflect.get", () => {
     const duration = RANGE_MS[props.filters.range()];
     const repo = props.filters.repo() || undefined;

@@ -7,6 +7,12 @@ export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" |
 export type UsageMethod = "tokens.usage" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
+/** A new object is created for each dashboard connection, including reconnects with the same token. */
+export interface DashboardConnection {
+  readonly token: string;
+  readonly identity: string;
+}
+
 export function readSubject(method: ReadMethod | "hello") {
   if (method === "card.blocker_chain") return "blocking chain";
   if (method === "reflect.get") return "run analysis";
@@ -115,7 +121,72 @@ interface RpcReply<Method extends keyof BoardRpc> {
   result?: BoardRpc[Method]["result"];
 }
 
-export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMethod>>(
+interface PendingRead<Result> {
+  controller: AbortController;
+  result: Promise<Result>;
+  consumers: number;
+}
+
+type PendingReads = Map<string, PendingRead<BoardRpc[ReadMethod | "hello"]["result"]>>;
+const pendingByConnection = new WeakMap<DashboardConnection, PendingReads>();
+// Mutant (`mutant_more_dashboard_shares_across_scope`): share across authenticated connections.
+const unscopedReads: PendingReads | undefined = TEST_MUTANT === "mutant_more_dashboard_shares_across_scope" ? new Map() : undefined;
+
+export async function boardRpc<Method extends ReadMethod | "hello">(
+  connection: DashboardConnection,
+  method: Method,
+  params: BoardRpc[Method]["params"],
+  signal: AbortSignal,
+): Promise<BoardRpc[Method]["result"]> {
+  signal.throwIfAborted();
+  if (method === "hello") return readRpc(connection.token, method, params, signal);
+
+  let pending = unscopedReads ?? pendingByConnection.get(connection);
+  if (!pending) pendingByConnection.set(connection, pending = new Map());
+
+  // Use the full wire request. Object member order is immaterial, while array order and nulls are significant.
+  const key = JSON.stringify([method, params], (_property, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map((name) => [name, value[name]])) : value);
+  // The method in the key ties this entry to its typed RPC result.
+  let read = pending.get(key) as PendingRead<BoardRpc[Method]["result"]> | undefined;
+  const forget = () => {
+    if (pending.get(key) === read) pending.delete(key);
+  };
+  if (!read) {
+    const controller = new AbortController();
+    const result = readRpc(connection.token, method, params, controller.signal).finally(forget);
+    read = { controller, result, consumers: 0 };
+    pending.set(key, read);
+  }
+
+  const entry = read;
+  entry.consumers++;
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      entry.consumers--;
+      // Mutant (`mutant_more_dashboard_cancels_remaining_reader`): abort the shared fetch on the first departure.
+      if (entry.consumers === 0 || TEST_MUTANT === "mutant_more_dashboard_cancels_remaining_reader") {
+        forget();
+        entry.controller.abort();
+      }
+      // The stale-response mutants also let a late transport reply reach the publication guards.
+      if (!(method === "card.page" && (TEST_MUTANT === "mutant_run_board_accepts_stale_page"
+        || TEST_MUTANT === "mutant_follow_progress_displays_stale_repo"))
+        && !(method === "repo.settings.get" && TEST_MUTANT === "mutant_run_repo_ui_uses_stale_repo")) reject(signal.reason);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    entry.result.then((result) => {
+      signal.removeEventListener("abort", abort);
+      resolve(result);
+    }, (failure) => {
+      signal.removeEventListener("abort", abort);
+      reject(failure);
+    });
+  });
+}
+
+async function readRpc<Method extends ReadMethod | "hello">(
   token: string,
   method: Method,
   params: BoardRpc[Method]["params"],
@@ -230,6 +301,20 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
 }
 
 export async function boardWrite<Method extends WriteMethod>(
+  connection: DashboardConnection,
+  method: Method,
+  params: BoardRpc[Method]["params"],
+  signal: AbortSignal,
+): Promise<BoardRpc[Method]["result"]> {
+  try {
+    return await writeRpc(connection.token, method, params, signal);
+  } finally {
+    // Reads started before a write settled cannot supply its post-write refresh.
+    pendingByConnection.delete(connection);
+  }
+}
+
+async function writeRpc<Method extends WriteMethod>(
   token: string,
   method: Method,
   params: BoardRpc[Method]["params"],

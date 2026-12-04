@@ -61,13 +61,12 @@ const DELIVERY_HOLD: Record<NotificationDeliveryHold, string> = {
   minimum_gap: "Waiting for the channel’s minimum interval",
 };
 
-export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToken" | "visible"> & {
-  connection: { identity: string; token: string };
+export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToken" | "visible" | "connection"> & {
   disconnect: () => void;
   observedRepo?: ObservedRepository;
   followRoute: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
 }) {
-  const { identity, token } = props.connection;
+  const { identity } = props.connection;
   const [online, setOnline] = createSignal(navigator.onLine);
   const updateOnline = () => setOnline(navigator.onLine);
   window.addEventListener("online", updateOnline);
@@ -78,7 +77,7 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
   });
 
   const scope: ReadScope = {
-    token, visible: () => props.visible() && online(), revision: () => 0,
+    connection: props.connection, visible: () => props.visible() && online(), revision: () => 0,
     acceptToken: props.acceptToken, rejectToken: props.rejectToken,
   };
   const params = { identity };

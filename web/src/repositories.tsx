@@ -8,7 +8,7 @@ import {
   defaultPresetLabel, draftChanged, EFFORT_LEVELS, legacyPreset, Policy, rebaseDraft, reloadMessage, SETTINGS_TIMEOUT_MS,
   toDraft, toEdits, validateDraft, type EditorState, type Notice, type SettingsDraft,
 } from "./repo-policy";
-import { boardRpc, boardWrite, openBoardSession, RepoSettingsFailure, RpcFailure, WriteFailure } from "./rpc";
+import { boardRpc, boardWrite, openBoardSession, RepoSettingsFailure, RpcFailure, WriteFailure, type DashboardConnection } from "./rpc";
 import type { DeferRoute } from "./routes";
 import type { RepoSettingsEditParams, RepoSettingsPreview, RepoSettingsView } from "./wire";
 
@@ -23,7 +23,7 @@ export function cleanupHash(repo: string) {
 }
 
 export function Repositories(props: {
-  connection: { identity: string; token: string };
+  connection: DashboardConnection;
   preferredRepo?: string;
   showModelDefaults: boolean;
   visible: Accessor<boolean>;
@@ -33,7 +33,7 @@ export function Repositories(props: {
   registerLeave: (handler?: RequestLeave) => void;
   followRoute: FollowRoute;
 }) {
-  const { identity, token } = props.connection;
+  const { identity } = props.connection;
   const [repo, setRepo] = createSignal("");
   const [denied, setDenied] = createSignal<string>();
   const [editor, setEditor] = createSignal<EditorState>();
@@ -41,7 +41,7 @@ export function Repositories(props: {
   let keepButton!: HTMLButtonElement;
   let repoHeading: HTMLHeadingElement | undefined;
   const scope = {
-    token, visible: () => props.visible() && !denied(), revision: () => 0, poll: false,
+    connection: props.connection, visible: () => props.visible() && !denied(), revision: () => 0, poll: false,
     acceptToken: props.acceptToken, rejectToken,
   };
   // Overview lists the served repositories, including those with no cards yet.
@@ -163,7 +163,7 @@ export function Repositories(props: {
                     </div>
                   </Show>
                   <Show when={view()} fallback={<Show when={!settings.error() && !denied()}><p role="status">Loading settings…</p></Show>}>
-                    {(current) => <RepoEditor view={current} token={token} denied={() => !!denied()} loading={settings.loading}
+                    {(current) => <RepoEditor view={current} connection={props.connection} denied={() => !!denied()} loading={settings.loading}
                       register={setEditor} rejectToken={rejectToken} refresh={settings.retry}
                       update={settings.updateData} followRoute={props.followRoute} />}
                   </Show>
@@ -188,7 +188,7 @@ export function Repositories(props: {
 
 function RepoEditor(props: {
   view: Accessor<RepoSettingsView>;
-  token: string;
+  connection: DashboardConnection;
   denied: Accessor<boolean>;
   loading: Accessor<boolean>;
   register: (state?: EditorState) => void;
@@ -291,7 +291,7 @@ function RepoEditor(props: {
     operation = controller;
     setPreparing(true);
     try {
-      const result = await boardRpc(props.token, "repo.settings.preview", request, requestSignal(controller));
+      const result = await boardRpc(props.connection, "repo.settings.preview", request, requestSignal(controller));
       if (controller.signal.aborted) return;
       setPreview({ request, result });
       feedback.querySelector<HTMLElement>("h3")?.focus();
@@ -315,12 +315,12 @@ function RepoEditor(props: {
     setNotice(undefined);
     try {
       if (!hasSession) {
-        await openBoardSession(props.token, requestSignal(controller));
+        await openBoardSession(props.connection.token, requestSignal(controller));
         if (controller.signal.aborted) return;
         hasSession = true;
       }
       // Mutant (`mutant_run_repo_ui_saves_implicit_order`): save inherited order after reviewing an explicit order.
-      const applied = await boardWrite(props.token, "repo.settings.apply",
+      const applied = await boardWrite(props.connection, "repo.settings.apply",
         TEST_MUTANT === "mutant_run_repo_ui_saves_implicit_order" && request.edits.fallback
           ? { ...request, edits: { ...request.edits, fallback: { type: "inherit" } } }
           : request, requestSignal(controller));

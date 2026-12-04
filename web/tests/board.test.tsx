@@ -1,6 +1,7 @@
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
+import * as dashboardRpc from "../src/rpc";
 import type { UsageMethod } from "../src/rpc";
 import { NOTIFICATION_HISTORY_LIMIT } from "../src/wire";
 import type {
@@ -557,27 +558,137 @@ function columnCards(column: string) {
 
 function answerPages(from: number, rows: CardPageRow[]) {
   for (const request of calls.slice(from)) {
-    if (request.body.method !== "card.page") continue;
-    const { archived, column, cursor, include_repositories, label, limit = 50, repo, search } = request.body.params;
-    const offset = cursor ? Number(cursor.split("-").at(-1)) : 0;
-    const matching = rows.filter((row) => !!archived === (row.archived_ms != null)
-      && (!column || row.column === column) && (!repo || row.repo === repo)
-      && (label == null || row.labels.includes(label)) && matchesSearch(row, search));
-    matching.sort((a, b) => {
-      if (a.column === "Done" && b.column === "Done") {
-        return (b.completed_ms ?? -1) - (a.completed_ms ?? -1) || b.card - a.card;
-      }
-      if (a.column !== b.column && (a.column === "Done" || b.column === "Done")) return a.column === "Done" ? 1 : -1;
-      return a.rank - b.rank || a.card - b.card;
-    });
-    const end = offset + limit;
-    request.respond({
-      rows: matching.slice(offset, end), total: matching.length,
-      next_cursor: end < matching.length ? `fixture-${end}` : undefined,
-      repositories: include_repositories && !cursor ? [...new Set(rows.flatMap((row) => row.repo ? [row.repo] : []))].sort() : undefined,
-    });
+    if (request.body.method === "card.page") request.respond(fixturePage(request.body.params, rows));
   }
 }
+
+function fixturePage(params: CardPageParams, rows: CardPageRow[]): BoardRpc["card.page"]["result"] {
+  const { archived, column, cursor, include_repositories, label, limit = 50, repo, search } = params;
+  const offset = cursor ? Number(cursor.split("-").at(-1)) : 0;
+  const matching = rows.filter((row) => !!archived === (row.archived_ms != null)
+    && (!column || row.column === column) && (!repo || row.repo === repo)
+    && (label == null || row.labels.includes(label)) && matchesSearch(row, search));
+  matching.sort((a, b) => {
+    if (a.column === "Done" && b.column === "Done") {
+      return (b.completed_ms ?? -1) - (a.completed_ms ?? -1) || b.card - a.card;
+    }
+    if (a.column !== b.column && (a.column === "Done" || b.column === "Done")) return a.column === "Done" ? 1 : -1;
+    return a.rank - b.rank || a.card - b.card;
+  });
+  const end = offset + limit;
+  return {
+    rows: matching.slice(offset, end), total: matching.length,
+    next_cursor: end < matching.length ? `fixture-${end}` : undefined,
+    repositories: include_repositories && !cursor ? [...new Set(rows.flatMap((row) => row.repo ? [row.repo] : []))].sort() : undefined,
+  };
+}
+
+test("coalesces identical dashboard reads without crossing scope", async () => {
+  rawPages = true;
+  const connection = { identity: "alpha", token };
+  const signal = new AbortController().signal;
+  const params = { identity: "alpha", repo: "sample", cursor: "fixture-50", limit: 50 };
+  const scopes: [dashboardRpc.DashboardConnection, CardPageParams][] = [
+    [connection, params],
+    [{ ...connection }, params], // Reconnect using the same credentials.
+    [{ ...connection, token: "replacement-token" }, params],
+    [{ ...connection, identity: "beta" }, { ...params, identity: "beta" }],
+    [connection, { ...params, repo: "standby" }],
+    [connection, { ...params, cursor: "fixture-100" }],
+    [connection, { identity: "alpha", repo: "sample", limit: 50 }],
+    [connection, { ...params, cursor: null }],
+    [connection, { ...params, label: "run:fixture" }],
+    [connection, { ...params, limit: 20 }],
+  ];
+  const results = scopes.map(([scope, query]) => dashboardRpc.boardRpc(scope, "card.page", query, signal));
+  const same = dashboardRpc.boardRpc(connection, "card.page", {
+    cursor: params.cursor, limit: 50, identity: "alpha", repo: "sample", search: undefined,
+  }, signal);
+  const status = dashboardRpc.boardRpc(connection, "status.overview", { identity: "alpha" }, signal);
+  const pace = dashboardRpc.boardRpc(connection, "tokens.pace", { identity: "alpha" }, signal);
+
+  expect(calls).toHaveLength(scopes.length + 2);
+  const pages = scopes.map(([scope, query], index) => {
+    const request = call(index, "card.page", query);
+    expect(request.init.headers).toMatchObject({ Authorization: `Bearer ${scope.token}` });
+    const page = { rows: [row(index + 1, `Scoped page ${index}`, "Ready", 0, query.repo ?? undefined)], total: 1 };
+    request.respond(page);
+    return page;
+  });
+  call(scopes.length, "status.overview", { identity: "alpha" }).respond(USAGE_STATUS);
+  call(scopes.length + 1, "tokens.pace", { identity: "alpha" }).respond(USAGE_PACE);
+  await expect(Promise.all(results)).resolves.toEqual(pages);
+  await expect(same).resolves.toEqual(pages[0]);
+  await expect(status).resolves.toEqual(USAGE_STATUS);
+  await expect(pace).resolves.toEqual(USAGE_PACE);
+});
+
+test("keeps the shared dashboard read alive for its remaining consumer", async () => {
+  rawPages = true;
+  const connection = { identity: "alpha", token };
+  const params = { identity: "alpha", repo: "sample", column: "Ready", limit: 50 };
+  const first = new AbortController();
+  const second = new AbortController();
+  const abandoned = dashboardRpc.boardRpc(connection, "card.page", params, first.signal);
+  const kept = dashboardRpc.boardRpc(connection, "card.page", params, second.signal);
+  expect(calls).toHaveLength(1);
+  first.abort();
+  await expect(abandoned).rejects.toBe(first.signal.reason);
+  expect(calls[0].init.signal?.aborted).toBe(false);
+  const page = { rows: [], total: 0 };
+  calls[0].respond(page);
+  await expect(kept).resolves.toEqual(page);
+
+  // A settled read gets a new fetch. Both consumers can abandon it without waiting for transport.
+  const third = new AbortController();
+  const fourth = new AbortController();
+  const abandonedAgain = dashboardRpc.boardRpc(connection, "card.page", params, third.signal);
+  const last = dashboardRpc.boardRpc(connection, "card.page", params, fourth.signal);
+  expect(calls).toHaveLength(2);
+  third.abort();
+  expect(calls[1].init.signal?.aborted).toBe(false);
+  fourth.abort();
+  expect(calls[1].init.signal?.aborted).toBe(true);
+  await expect(abandonedAgain).rejects.toBe(third.signal.reason);
+  await expect(last).rejects.toBe(fourth.signal.reason);
+
+  const failed = dashboardRpc.boardRpc(connection, "card.page", params, second.signal);
+  const alsoFailed = dashboardRpc.boardRpc(connection, "card.page", params, second.signal);
+  expect(calls).toHaveLength(3);
+  calls[1].respond(page); // Even a transport that ignores abort cannot retire its replacement.
+  await settle();
+  const stillPending = dashboardRpc.boardRpc(connection, "card.page", params, second.signal);
+  expect(calls).toHaveLength(3);
+  calls[2].fail(503);
+  const failures = await Promise.allSettled([failed, alsoFailed, stillPending]);
+  expect(failures.map(({ status }) => status)).toEqual(["rejected", "rejected", "rejected"]);
+  const retry = dashboardRpc.boardRpc(connection, "card.page", params, second.signal);
+  expect(calls).toHaveLength(4);
+  calls[3].respond(page);
+  await expect(retry).resolves.toEqual(page);
+});
+
+test("sends each write and refreshes without joining a pre-write dashboard read", async () => {
+  const connection = { identity: "alpha", token };
+  const signal = new AbortController().signal;
+  const params = { identity: "alpha", card: 1 };
+  const before = dashboardRpc.boardRpc(connection, "card.show", params, signal);
+  const edit = { ...params, title: "Edited title" };
+  const writes = [dashboardRpc.boardWrite(connection, "card.edit", edit, signal),
+    dashboardRpc.boardWrite(connection, "card.edit", edit, signal)];
+  expect(calls).toHaveLength(3);
+  call(1, "card.edit", edit).respond({ card: 1, edit_pending: false });
+  call(2, "card.edit", edit).respond({ card: 1, edit_pending: false });
+  await Promise.all(writes);
+
+  const after = dashboardRpc.boardRpc(connection, "card.show", params, signal);
+  const edited = detail(row(1, edit.title, "Ready", 1), "Synthetic details");
+  const original = detail(row(1, "Original title", "Ready", 1), "Synthetic details");
+  call(3, "card.show", params).respond(edited);
+  await expect(after).resolves.toEqual(edited);
+  call(0, "card.show", params).respond(original);
+  await expect(before).resolves.toEqual(original);
+});
 
 test("caps Done at fifty and finds older and archived cards in paged history", async () => {
   rawPages = true;
@@ -3576,6 +3687,25 @@ test("ends the connection and cancels other retries when a current read is unaut
   expect(calls).toHaveLength(3);
 });
 
+test("discards a late dashboard result after another read rejects authentication", async () => {
+  vi.useFakeTimers();
+  const task = row(16, "Prepare notes", "Ready", 1);
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond([task]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const polling = call(1, "board", { identity: "alpha" });
+  button("#16 Prepare notes").click();
+  const late = call(2, "card.show", { identity: "alpha", card: 16 });
+  polling.fail(401);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(late.init.signal?.aborted).toBe(true);
+  expect(find("[role=alert]").textContent).toContain("token was rejected");
+  late.respond(detail(task, "Superseded private notes"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(host.querySelector(".columns, .preview, time")).toBeNull();
+  expect(host.textContent).not.toContain("Superseded private notes");
+});
+
 test("keeps an open draft available when a background read rejects the connection", async () => {
   vi.useFakeTimers();
   connect("alpha");
@@ -4805,6 +4935,155 @@ function progressPath(hash: string) {
   window.history.replaceState(null, "", hash);
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
+
+test("replays delayed Board, Progress and Reports reads with the same renders and page order", async () => {
+  rawPages = true;
+  vi.useFakeTimers();
+  const read = dashboardRpc.boardRpc;
+  const fixtureFetch = globalThis.fetch;
+  const delayMs = 120;
+  const original = Array.from({ length: 52 }, (_, index) => row(index + 1, `Replay ${index + 1}`, "Ready", index, "sample"));
+  const revised = [{ ...original[0], title: "Replay updated" }, ...original.slice(1)];
+
+  async function replay(coalesce: boolean) {
+    unmount();
+    localStorage.clear();
+    window.history.replaceState(null, "", window.location.pathname);
+    unmount = render(() => <BoardApp />, host);
+    calls.length = 0;
+    resizeBoard(true);
+    vi.setSystemTime(USAGE_NOW);
+    const started = Date.now();
+    const latencies: number[] = [];
+    const renders: { heading: string | null; timeMs: number; visible: unknown }[] = [];
+    const successfulByStep: number[] = [];
+    const observers: Promise<unknown>[] = [];
+    let rows = original;
+
+    // Replay a second overlapping consumer for selected RPCs through the real dashboard client.
+    // The baseline gives that consumer a separate pool with the same credentials and wire params.
+    const observe = vi.spyOn(dashboardRpc, "boardRpc").mockImplementation((connection, method, params, signal) => {
+      const primary = read(connection, method, params, signal);
+      if ((method === "card.page" && "column" in params && params.column === "Ready" && "search" in params && params.search)
+        || (method === "status.overview" && "progress_repo" in params)
+        || method === "tokens.usage" || method === "reflect.get") {
+        observers.push(read<dashboardRpc.ReadMethod | "hello">(coalesce ? connection : { ...connection }, method, params, signal).catch((failure) => {
+          if (!signal.aborted) throw failure;
+          return undefined;
+        }));
+      }
+      return primary;
+    });
+    vi.stubGlobal("fetch", (url: RequestInfo | URL, init: RequestInit) => {
+      const sent = Date.now();
+      const response = fixtureFetch(url, init);
+      const request = calls.at(-1)!;
+      const timer = window.setTimeout(() => {
+        const { body } = request;
+        if (body.method === "card.page") request.respond(fixturePage(body.params, rows));
+        else if (body.method === "status.overview") request.respond(body.params.progress_repo
+          ? progressStatus(progressRepo(body.params.progress_repo)) : USAGE_STATUS);
+        else if (body.method === "tokens.usage") {
+          const { from_ms, to_ms } = body.params;
+          request.respond({ ...USAGE, summary: { ...USAGE.summary, from_ms, to_ms } });
+        } else if (body.method === "tokens.pace") request.respond(USAGE_PACE);
+        else if (body.method === "reflect.get") {
+          const { from_ms, to_ms } = body.params;
+          request.respond({ ...RUN_REPORT, from_ms, to_ms });
+        } else throw new Error(`Unexpected fixture request ${body.method}`);
+      }, delayMs);
+      init.signal?.addEventListener("abort", () => {
+        window.clearTimeout(timer);
+        request.lose();
+      }, { once: true });
+      return response.then((reply) => {
+        if (reply.ok) latencies.push(Date.now() - sent);
+        return reply;
+      });
+    });
+
+    function snapshot(visible: unknown) {
+      renders.push({ heading: find("main h1").textContent, timeMs: Date.now() - started, visible });
+      successfulByStep.push(latencies.length);
+    }
+
+    function follow(view: "usage" | "run-analysis" | "board") {
+      const link = find<HTMLAnchorElement>(`nav a[data-view="${view}"]`);
+      link.click();
+      expect(link.getAttribute("aria-current")).toBe("page");
+    }
+
+    try {
+      connect("alpha");
+      await vi.advanceTimersByTimeAsync(30);
+      expect(latencies).toEqual([]);
+      const search = find<HTMLInputElement>('.board-filters input[type="search"]');
+      search.focus();
+      input('.board-filters input[type="search"]', "Replay");
+      resizeBoard(false);
+      const picker = find<HTMLSelectElement>(".status-picker select");
+      expect([...picker.options].some(({ value }) => value === "")).toBe(false);
+      expect(document.activeElement).toBe(search);
+      expect(search.value).toBe("Replay");
+      expect(host.textContent).toContain("Loading board");
+      changeSelect(picker, "Ready");
+      await vi.advanceTimersByTimeAsync(delayMs);
+      expect(columnCards("Ready")).toEqual(original.slice(0, 50).map(({ card, title }) => `#${card} ${title}`));
+      snapshot(columnCards("Ready"));
+      button("Load more Ready").click();
+      const backlog = find<HTMLElement>('[data-column="backlog"]');
+      expect(backlog.hidden).toBe(true);
+      resizeBoard(true);
+      changeSelect(picker, "");
+      expect(backlog.hidden).toBe(false);
+      expect(columnCards("Ready")).toHaveLength(50);
+      resizeBoard(false);
+      changeSelect(picker, "Ready");
+      expect(backlog.hidden).toBe(true);
+      await vi.advanceTimersByTimeAsync(delayMs);
+      expect(columnCards("Ready")).toEqual(original.map(({ card, title }) => `#${card} ${title}`));
+      snapshot(columnCards("Ready"));
+
+      progressPath("#progress/sample");
+      await vi.advanceTimersByTimeAsync(2 * delayMs);
+      const queue = find(".progress-view ol");
+      expect(queue.textContent).toContain("Replay 20");
+      snapshot(queue.textContent);
+      follow("usage");
+      await vi.advanceTimersByTimeAsync(delayMs);
+      expect(find(".usage-chart").isConnected).toBe(true);
+      snapshot(find(".usage-chart").textContent);
+      follow("run-analysis");
+      await vi.advanceTimersByTimeAsync(delayMs);
+      expect(find("#run-group-heading").textContent).toBe("sample / claude");
+      snapshot(find('[aria-label="Attempt groups table"]').textContent);
+
+      rows = revised;
+      follow("board");
+      await vi.advanceTimersByTimeAsync(2 * delayMs);
+      expect(columnCards("Ready")).toEqual(revised.map(({ card, title }) => `#${card} ${title}`));
+      snapshot(columnCards("Ready"));
+      return { renders, observers: await Promise.all(observers), successfulByStep, successfulReads: latencies.length,
+        rpcLatencyMs: [...new Set(latencies)], elapsedMs: Date.now() - started };
+    } finally {
+      observe.mockRestore();
+      vi.stubGlobal("fetch", fixtureFetch);
+    }
+  }
+
+  const baseline = await replay(false);
+  const coalesced = await replay(true);
+  expect(coalesced.renders.map(({ heading }) => heading)).toEqual(["Board", "Board", "Progress", "Usage", "Run analysis", "Board"]);
+  expect(coalesced.renders).toEqual(baseline.renders);
+  expect(coalesced.observers).toEqual(baseline.observers);
+  expect([baseline.successfulReads, coalesced.successfulReads]).toEqual([31, 24]);
+  expect(coalesced.rpcLatencyMs).toEqual([delayMs]);
+  expect(coalesced.rpcLatencyMs).toEqual(baseline.rpcLatencyMs);
+  expect(coalesced.elapsedMs).toBe(baseline.elapsedMs);
+  console.info("Synthetic dashboard replay", { baseline: baseline.successfulReads, coalesced: coalesced.successfulReads,
+    baselineByStep: baseline.successfulByStep, coalescedByStep: coalesced.successfulByStep,
+    renderMs: coalesced.renders.map(({ timeMs }) => timeMs), rpcLatencyMs: coalesced.rpcLatencyMs, elapsedMs: coalesced.elapsedMs });
+});
 
 function queueObservation(repo: string, paused: boolean, hold?: string) {
   const queue_control = { identity: "alpha", repo, paused, identity_paused: false, hold };

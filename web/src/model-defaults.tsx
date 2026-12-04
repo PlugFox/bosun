@@ -95,7 +95,7 @@ function ModelDefaultsEditor(props: {
 
   async function withSession(signal: AbortSignal) {
     if (hasSession) return;
-    await openBoardSession(props.scope.token, signal);
+    await openBoardSession(props.scope.connection.token, signal);
     signal.throwIfAborted();
     hasSession = true;
   }
@@ -124,7 +124,7 @@ function ModelDefaultsEditor(props: {
     try {
       await withSession(signal);
       signal.throwIfAborted();
-      const result = await boardWrite(props.scope.token, "identity.model_default.preview", proposed, signal);
+      const result = await boardWrite(props.scope.connection, "identity.model_default.preview", proposed, signal);
       if (controller.signal.aborted) return;
       if (result.configured !== selected()) throw new RpcFailure("The daemon returned a different model default choice.");
       setReview({ request: proposed, result });
@@ -153,7 +153,7 @@ function ModelDefaultsEditor(props: {
     try {
       await withSession(signal);
       signal.throwIfAborted();
-      const applied = await boardWrite(props.scope.token, "identity.model_default.apply", reviewed, signal);
+      const applied = await boardWrite(props.scope.connection, "identity.model_default.apply", reviewed, signal);
       if (controller.signal.aborted) return;
       setReview(undefined);
       if (applied.reload.type === "superseded") {

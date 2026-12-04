@@ -440,6 +440,131 @@
       ],
       "type": "object"
     },
+    "AttemptTimeline": {
+      "properties": {
+        "attempts": {
+          "description": "Up to 20 attempts, newest first.",
+          "items": {
+            "$ref": "#/$defs/AttemptTimelineEntry"
+          },
+          "type": "array"
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "older_attempts": {
+          "type": "boolean"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "card",
+        "attempts",
+        "older_attempts"
+      ],
+      "type": "object"
+    },
+    "AttemptTimelineEntry": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "older_verifications": {
+          "type": "boolean"
+        },
+        "parked_ms": {
+          "description": "Recorded outermost parked time, when available.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resource_wait_ms": {
+          "description": "Completed lease waits observed during the attempt. This can overlap the other timings.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session_ms": {
+          "description": "Recorded outermost session time, when available.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "started_ms": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/TimelineAttemptState"
+        },
+        "verdict_ms": {
+          "description": "Recorded outermost short verification time across all runs, when available.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "verifications": {
+          "description": "The latest 10 recorded verification runs, in run order.",
+          "items": {
+            "$ref": "#/$defs/TimelineVerification"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "attempt",
+        "started_ms",
+        "state",
+        "verifications",
+        "older_verifications"
+      ],
+      "type": "object"
+    },
+    "AttemptTimelineParams": {
+      "additionalProperties": false,
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "card"
+      ],
+      "type": "object"
+    },
     "AttemptView": {
       "description": "One attempt of an item.",
       "properties": {
@@ -11014,6 +11139,55 @@
       ],
       "type": "string"
     },
+    "TimelineAttemptState": {
+      "enum": [
+        "running",
+        "waiting",
+        "pending",
+        "passed",
+        "passed_on_repeat",
+        "failed",
+        "timed_out",
+        "stopped"
+      ],
+      "type": "string"
+    },
+    "TimelineVerification": {
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/TimelineVerificationResult"
+        },
+        "run": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run",
+        "result"
+      ],
+      "type": "object"
+    },
+    "TimelineVerificationResult": {
+      "enum": [
+        "pass",
+        "fail",
+        "timeout",
+        "unready",
+        "pending",
+        "incomplete"
+      ],
+      "type": "string"
+    },
     "TokenSums": {
       "description": "Sums over a set of messages. Raw token counts are exact whatever the prices; the cost and\neqv cover the priced messages only.",
       "properties": {
@@ -11907,6 +12081,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.attempt_timeline": {
+      "description": "Dashboard HTTP only. Reads bounded timings and verification results for one card.",
+      "params": {
+        "$ref": "#/$defs/AttemptTimelineParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AttemptTimeline"
       }
     },
     "card.blocker_chain": {

@@ -5386,6 +5386,112 @@ test("keeps a full check pass on its exact commit and repository", async () => {
   expect(fact("Last passed commit")).toBeUndefined();
 });
 
+test("opens the exact attempt timeline from Progress and verification links", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(USAGE_NOW);
+  resizeBoard(false);
+  rawPages = true;
+  progressPath("#progress/sample");
+  connect("alpha");
+  const card = row(28, "Current card", "Verify", 1, "sample");
+  const run = { item: "sample#28", attempt: 1, run: 1, result: "fail", ended_ms: Date.now(), duration_ms: null } as const;
+  const working = progressRepo("sample", { state: "working", current: {
+    item: run.item, state: "verifying", attempt: 1, since_ms: Date.now() - 1_000,
+  } });
+  progressCall("sample").respond(progressStatus(working, { recent_verifications: [run] }));
+  (await progressPages("sample", [], 0, "alpha", card)).respond();
+  await vi.advanceTimersByTimeAsync(0);
+
+  const trigger = find<HTMLAnchorElement>('#progress-verifications + ul a[href$="/attempts"]');
+  expect(trigger.hash).toBe("#progress/sample/card-28/attempts");
+  expect(find<HTMLAnchorElement>('[aria-labelledby="progress-current"] a[href$="/attempts"]').hash).toBe(trigger.hash);
+  trigger.focus();
+  trigger.click();
+  call(calls.length - 1, "card.show", { identity: "alpha", card: 28 }).respond(detail(card, "Current body"));
+  await vi.advanceTimersByTimeAsync(0);
+  call(calls.length - 1, "card.attempt_timeline", { identity: "alpha", repo: "sample", card: 28 }).respond({
+    identity: "alpha", repo: "sample", card: 28, older_attempts: false, attempts: [
+      {
+        attempt: 2, started_ms: Date.now(), state: "pending", session_ms: null, parked_ms: null, verdict_ms: null,
+        older_verifications: false, verifications: [{ run: 3, result: "pending", duration_ms: null }],
+      },
+      {
+        attempt: 1, started_ms: Date.now() - 12_000, state: "passed_on_repeat",
+        session_ms: 700, resource_wait_ms: 30, parked_ms: 0, verdict_ms: 150,
+        older_verifications: false, verifications: [
+          { run: 1, result: "fail", duration_ms: 50 }, { run: 2, result: "pass", duration_ms: 100 },
+        ],
+      },
+    ],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const tableRegion = find('[role="region"][aria-label="Attempt timeline table"]');
+  expect(tableRegion.tabIndex).toBe(0);
+  tableRegion.focus();
+  expect(document.activeElement).toBe(tableRegion);
+  const [pending, completed] = tableRegion.querySelectorAll("tbody tr");
+  expect(pending.textContent).toContain("Pending");
+  expect(pending.textContent).toContain("Run 3 · Pending · Unavailable");
+  expect(completed.textContent).toContain("700 ms");
+  expect(completed.textContent).toContain("30 ms");
+  expect(completed.textContent).toContain("0 ms");
+  expect(completed.textContent).toContain("Run 1 · Failed · 50 ms");
+  expect(completed.textContent).toContain("Run 2 · Passed · 100 ms");
+
+  button("Edit card").click();
+  const draft = input(".editor textarea", "Unsaved draft");
+  button("Attempt timeline").click();
+  expect(draft.value).toBe("Unsaved draft");
+  expect(host.querySelector('[aria-label="Attempt timeline table"]')).toBeNull();
+  button("Cancel").click();
+  button("Discard changes").click();
+  button("Attempt timeline").click();
+  call(calls.length - 1, "card.attempt_timeline", { identity: "alpha", repo: "sample", card: 28 }).respond({
+    identity: "alpha", repo: "sample", card: 28, older_attempts: false, attempts: [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dialog().textContent).toContain("No recorded attempts.");
+  button("Attempt timeline").focus();
+  press("Escape");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(location.hash).toBe("#progress/sample");
+  expect(document.activeElement).toBe(trigger);
+});
+
+test("discards a late attempt timeline after switching repositories or cards", async () => {
+  vi.useFakeTimers();
+  progressPath("#progress/sample/card-28/attempts");
+  connect("alpha");
+  const first = row(28, "First details", "Done", 1, "sample");
+  call(0, "card.show", { identity: "alpha", card: 28 }).respond(detail(first, "First body"));
+  await vi.advanceTimersByTimeAsync(0);
+  const oldRepo = call(calls.length - 1, "card.attempt_timeline", { identity: "alpha", repo: "sample", card: 28 });
+
+  progressPath("#progress/standby/card-28/attempts");
+  expect(oldRepo.init.signal?.aborted).toBe(true);
+  call(calls.length - 1, "card.show", { identity: "alpha", card: 28 }).respond(detail({ ...first, repo: "standby" }, "Next body"));
+  await vi.advanceTimersByTimeAsync(0);
+  const oldCard = call(calls.length - 1, "card.attempt_timeline", { identity: "alpha", repo: "standby", card: 28 });
+
+  progressPath("#progress/standby/card-32/attempts");
+  expect(oldCard.init.signal?.aborted).toBe(true);
+  const current = row(32, "Current details", "Done", 1, "standby");
+  call(calls.length - 1, "card.show", { identity: "alpha", card: 32 }).respond(detail(current, "Current body"));
+  await vi.advanceTimersByTimeAsync(0);
+  call(calls.length - 1, "card.attempt_timeline", { identity: "alpha", repo: "standby", card: 32 }).respond({
+    identity: "alpha", repo: "standby", card: 32, older_attempts: false, attempts: [],
+  });
+  for (const [request, repo] of [[oldRepo, "sample"], [oldCard, "standby"]] as const) {
+    request.respond({ identity: "alpha", repo, card: 28, older_attempts: false, attempts: [
+      { attempt: 123, started_ms: Date.now(), state: "stopped", older_verifications: false, verifications: [] },
+    ] });
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dialog().textContent).toContain("Current body");
+  expect(dialog().textContent).toContain("No recorded attempts.");
+  expect(dialog().textContent).not.toContain("123");
+});
+
 test("shows stored verification results after Verify or when the browser misses it", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(USAGE_NOW);

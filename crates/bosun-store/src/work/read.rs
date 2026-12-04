@@ -290,7 +290,7 @@ pub struct LandingRow {
     pub updated_ms: i64,
 }
 
-fn number(value: i64, what: &'static str) -> Result<u32, Error> {
+pub(super) fn number(value: i64, what: &'static str) -> Result<u32, Error> {
     u32::try_from(value).map_err(|_| Error::Corrupt(format!("{what} out of range: {value}")))
 }
 

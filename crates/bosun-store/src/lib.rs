@@ -99,12 +99,13 @@ pub use proposal::{Guard, NewProposal, ProposalRow, ProposalStep};
 pub use read::{Bill, By, Group, Reader, RepoRow};
 pub use report::{CheckRow, SessionToolRow, ToolRow, UsageRow, VersionHealth, WindowSums};
 pub use work::{
-    AgentCall, AgentCallKind, AgentCallRow, AttemptRow, AttemptTiming, AttemptTimingRow,
-    CompletionRun, CompletionSample, DeliveryRows, DeliveryVerdict, DenialRow, DenialSource,
-    DeniedCall, ItemHistory, LandingRow, LeaseWaitRow, NewItem, NewProcess, NewWorktree, OutboxOp,
-    OutboxRow, PrState, ProcessRow, RecentVerdict, RecordedChild, RunCommitRow, RunCommits,
-    RunDenials, RunEnd, RunProfile, RunRow, RunStart, Snapshot, StepSum, StoredItem, TransitionRow,
-    VerdictEnd, VerdictRow, VerdictStart, WorktreeKind, WorktreeRow, WorktreeState, reason_name,
+    AgentCall, AgentCallKind, AgentCallRow, AttemptRow, AttemptTimelineRow, AttemptTiming,
+    AttemptTimingRow, CompletionRun, CompletionSample, DeliveryRows, DeliveryVerdict, DenialRow,
+    DenialSource, DeniedCall, ItemHistory, LandingRow, LeaseWaitRow, NewItem, NewProcess,
+    NewWorktree, OutboxOp, OutboxRow, PrState, ProcessRow, RecentVerdict, RecordedChild,
+    RunCommitRow, RunCommits, RunDenials, RunEnd, RunProfile, RunRow, RunStart, Snapshot, StepSum,
+    StoredItem, TimelineStep, TimelineVerdictRow, TransitionRow, VerdictEnd, VerdictRow,
+    VerdictStart, WorktreeKind, WorktreeRow, WorktreeState, reason_name,
 };
 pub use writer::{Configured, PriceChange, Repo, SourceFile, Write, Writer};
 

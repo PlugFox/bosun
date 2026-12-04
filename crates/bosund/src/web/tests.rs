@@ -1,5 +1,6 @@
 //! HTTP requests to temporary loopback listeners backed by synthetic stores.
 
+mod attempt_timeline;
 mod cleanup;
 mod notifications;
 mod progress;

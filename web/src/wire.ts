@@ -56,6 +56,9 @@ export type CardPlaceTarget =
  * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
  */
 export type Wide = string;
+export type TimelineAttemptState =
+  "running" | "waiting" | "pending" | "passed" | "passed_on_repeat" | "failed" | "timed_out" | "stopped";
+export type TimelineVerificationResult = "pass" | "fail" | "timeout" | "unready" | "pending" | "incomplete";
 /**
  * Where the reference pace came from.
  */
@@ -286,6 +289,10 @@ export interface BoardRpc {
   "card.ready_preview": {
     params: CardReadyPreviewParams;
     result: CardReadyPreview;
+  };
+  "card.attempt_timeline": {
+    params: AttemptTimelineParams;
+    result: AttemptTimeline;
   };
   "tokens.by_model": {
     params: TokensParams;
@@ -799,6 +806,52 @@ export interface LintFinding {
    * `error` or `warning`.
    */
   severity: string;
+}
+export interface AttemptTimelineParams {
+  card: number;
+  identity: string;
+  repo: string;
+}
+export interface AttemptTimeline {
+  /**
+   * Up to 20 attempts, newest first.
+   */
+  attempts: AttemptTimelineEntry[];
+  card: number;
+  identity: string;
+  older_attempts: boolean;
+  repo: string;
+}
+export interface AttemptTimelineEntry {
+  attempt: number;
+  older_verifications: boolean;
+  /**
+   * Recorded outermost parked time, when available.
+   */
+  parked_ms?: number | null;
+  /**
+   * Completed lease waits observed during the attempt. This can overlap the other timings.
+   */
+  resource_wait_ms?: number | null;
+  /**
+   * Recorded outermost session time, when available.
+   */
+  session_ms?: number | null;
+  started_ms: number;
+  state: TimelineAttemptState;
+  /**
+   * Recorded outermost short verification time across all runs, when available.
+   */
+  verdict_ms?: number | null;
+  /**
+   * The latest 10 recorded verification runs, in run order.
+   */
+  verifications: TimelineVerification[];
+}
+export interface TimelineVerification {
+  duration_ms?: number | null;
+  result: TimelineVerificationResult;
+  run: number;
 }
 /**
  * Params of `tokens.*`: an identity and a half-open time range of message timestamps.

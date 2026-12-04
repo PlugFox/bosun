@@ -1,7 +1,7 @@
 import { batch, createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show, type Accessor } from "solid-js";
 import { DeliveryTrends, formatEqv, ModelChart, usageEqv, UsageTrends } from "./analytics-charts";
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
-import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
+import { createBoardPages, createBoardRead, createRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { Notifications } from "./notifications";
 import { parseProgressHash, Progress, progressHash, RECENT_VERIFICATIONS, waitLabel, type ObservedRepository } from "./progress";
@@ -13,7 +13,8 @@ import { boardRpc, boardWrite, HistoryConflict, openBoardSession, RpcFailure, Wr
 import type {
   AccountLimit, BoardRpc, CardBlockerNode, CardDetail, CardListRow, CardPageRow,
   CleanupEntry, CleanupReason, CleanupRefusal, DeliveryBucket, DeliveryProfile, DeliverySample, LintFinding, Overview, Pace,
-  ReflectAttempt, ReflectDelivery, ReflectDeliveryGroup, ReflectGroup, TokenSums, UsageReport,
+  ReflectAttempt, ReflectDelivery, ReflectDeliveryGroup, ReflectGroup, TimelineAttemptState,
+  TimelineVerificationResult, TokenSums, UsageReport,
 } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
@@ -325,6 +326,7 @@ export function BoardApp() {
                   <Board {...actions} {...routeFilters} viewHref={viewHref}
                     active={workspaceActive} visible={() => visible() && (workspaceActive() || progressCardActive())} history={historyActive}
                     progressReturnHash={progressRoute() ? progressHash(progressRepo()) : undefined}
+                    progressRepo={progressRepo()} timelineRequested={progressRoute()?.timeline}
                     initialCard={cardFromHash(hash())} setRouteHash={setRouteHash}
                     followRoute={followRoute}
                     registerRoute={(handler) => requestRoute = handler}
@@ -401,6 +403,8 @@ function Board(props: ConnectionActions & RoutedFilters & {
   history: () => boolean;
   initialCard?: number;
   progressReturnHash?: string;
+  progressRepo?: string;
+  timelineRequested?: boolean;
   setRouteHash: (hash: string, mode: "push" | "replace") => void;
   viewHref: (view: FilterView) => string;
   followRoute: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
@@ -480,10 +484,11 @@ function Board(props: ConnectionActions & RoutedFilters & {
   const columnHeadings = new Map<string, HTMLHeadingElement>();
   onMount(() => { if (props.active() && !dialogOpen()) filter.focus(); });
   props.registerRoute((card, apply, defer, trigger) => {
+    const previousProgressRepo = props.progressRepo;
     requestLeave(() => apply(() => {
       cancelHistoryAction();
       if (card === undefined) closeDialog();
-      else if (card !== selected()) showCard(card, trigger);
+      else if (card !== selected() || props.progressRepo !== previousProgressRepo) showCard(card, trigger);
       else if (draft()) endEdit();
     }), defer);
   });
@@ -1315,6 +1320,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
                 <CardPreview
                   scope={scope}
                   identity={identity} card={visit.card} href={routeUrl(detailHash(visit.card))} active={active()} busy={busy()}
+                  timelineRepo={props.progressRepo} timelineRequested={active() && props.timelineRequested}
                   placeFromBoard={props.active() && !props.history() && cards().has(visit.card)}
                   historyArchived={props.active() && props.history() && visits().length === 1 ? archived() : undefined}
                   startHistoryAction={(detail, guard, trigger) => setHistoryAction({
@@ -2491,6 +2497,8 @@ function CardPreview(props: {
   busy: boolean;
   placeFromBoard: boolean;
   historyArchived?: boolean;
+  timelineRepo?: string;
+  timelineRequested?: boolean;
   startHistoryAction: (detail: CardDetail, guard: string, trigger: HTMLButtonElement) => void;
   draft?: CardDraft;
   feedback?: WriteNotice;
@@ -2508,6 +2516,10 @@ function CardPreview(props: {
   const params = { identity: props.identity, card: props.card };
   const preview = createBoardRead({ ...props.scope, visible: () => props.scope.visible() && props.active },
     "card.show", () => params);
+  const [timelineOpen, setTimelineOpen] = createSignal(!!props.timelineRequested);
+  const timelineRepo = () => props.timelineRepo && (props.timelineRequested ? props.timelineRepo : preview.data()?.repo);
+  const timelineId = createUniqueId();
+  createEffect(() => { if (props.timelineRequested) setTimelineOpen(true); });
   const [confirmReady, setConfirmReady] = createSignal(false);
   let heading!: HTMLHeadingElement;
   onMount(() => heading.focus());
@@ -2558,6 +2570,15 @@ function CardPreview(props: {
                   </Show>
                 </dl>
               )}
+            </Show>
+            <Show when={timelineRepo()}>
+              <button type="button" aria-expanded={timelineOpen()} aria-controls={timelineId}
+                onClick={() => setTimelineOpen(!timelineOpen())}>Attempt timeline</button>
+              <div id={timelineId} hidden={!timelineOpen()}>
+                <Show when={props.active && timelineOpen() && timelineRepo()} keyed>{(repo) => (
+                  <CardAttemptTimeline scope={props.scope} repo={repo} card={props.card} />
+                )}</Show>
+              </div>
             </Show>
             <Show when={props.draft} fallback={
               <div class="card-actions">
@@ -2613,6 +2634,67 @@ function CardPreview(props: {
         )}
       </Show>
     </section>
+  );
+}
+
+const attemptState: Record<TimelineAttemptState, string> = {
+  running: "Running", waiting: "Waiting", pending: "Pending", passed: "Passed",
+  passed_on_repeat: "Passed on repeat", failed: "Attempt failed", timed_out: "Timed out", stopped: "Stopped",
+};
+const timelineVerification: Record<TimelineVerificationResult, string> = {
+  pass: "Passed", fail: "Failed", timeout: "Timed out", unready: "Not ready",
+  pending: "Pending", incomplete: "Incomplete",
+};
+
+function CardAttemptTimeline(props: { scope: ReadScope; repo: string; card: number }) {
+  const params = { identity: props.scope.connection.identity, repo: props.repo, card: props.card };
+  const read = createRead(props.scope, () => params, async (query, signal) => {
+    const result = await boardRpc(props.scope.connection, "card.attempt_timeline", query, signal);
+    if (result.repo !== query.repo || result.card !== query.card || !Array.isArray(result.attempts)) {
+      throw new RpcFailure("The daemon returned a timeline outside the selected card.");
+    }
+    return result;
+  }, "attempt timeline");
+  const duration = (ms?: number | null) => ms == null ? "Unavailable" : wallTime(ms);
+
+  return (
+    <div class="card-attempt-timeline">
+      <Show when={read.error()}>{(error) => (
+        <p class="read-error" role="alert">{error()} <button type="button" onClick={read.retry}>Retry timeline</button></p>
+      )}</Show>
+      <Show when={read.data()} fallback={<Show when={!read.error()}><p role="status">Loading attempt timeline…</p></Show>}>
+        {(data) => (
+          <Show when={data().attempts.length} fallback={<p>No recorded attempts.</p>}>
+            <div class="usage-scroll" role="region" aria-label="Attempt timeline table" tabIndex={0}>
+              <table>
+                <caption>Attempt timeline for {props.repo} #{props.card}</caption>
+                <thead><tr>
+                  <th scope="col">Attempt</th><th scope="col">Started (UTC)</th><th scope="col">State</th>
+                  <th scope="col">Agent time</th><th scope="col">Resource wait</th><th scope="col">Parked wait</th>
+                  <th scope="col">Short verification total</th><th scope="col">Verification runs</th>
+                </tr></thead>
+                <tbody><For each={data().attempts}>{(entry) => (
+                  <tr>
+                    <th scope="row">{entry.attempt}</th>
+                    <td><UtcTime ms={entry.started_ms} precise /></td>
+                    <td>{attemptState[entry.state]}</td>
+                    <td>{duration(entry.session_ms)}</td><td>{duration(entry.resource_wait_ms)}</td>
+                    <td>{duration(entry.parked_ms)}</td><td>{duration(entry.verdict_ms)}</td>
+                    <td><Show when={entry.verifications.length} fallback="None recorded">
+                      <Show when={entry.older_verifications}><span>Earlier runs omitted</span></Show>
+                      <ul><For each={entry.verifications}>{(run) => (
+                        <li>Run {run.run} · {timelineVerification[run.result]} · {duration(run.duration_ms)}</li>
+                      )}</For></ul>
+                    </Show></td>
+                  </tr>
+                )}</For></tbody>
+              </table>
+            </div>
+            <Show when={data().older_attempts}><p>Earlier attempts omitted.</p></Show>
+          </Show>
+        )}
+      </Show>
+    </div>
   );
 }
 

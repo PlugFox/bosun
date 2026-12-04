@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_timeline_sums_nested_steps"
+breaks = "The card timeline adds nested spans to outermost attempt timings"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::attempt_timeline::web_attempt_timeline_matches_reflect_after_wait_and_retry"]
+
+[[mutant]]
+name = "mutant_more_timeline_labels_pending_as_passed"
+breaks = "The card timeline shows an unfinished attempt as passed"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::attempt_timeline::web_attempt_timeline_preserves_pending_and_stopped_observations"]

@@ -1444,6 +1444,20 @@ html:has(.card-dialog[open]) {
   overflow-wrap: anywhere;
 }
 
+.card-attempt-timeline {
+  margin-block: 0.5rem;
+  min-width: 0;
+}
+
+.card-attempt-timeline table {
+  font-size: 0.875rem;
+}
+
+.card-attempt-timeline ul {
+  padding-inline-start: 1rem;
+  margin: 0;
+}
+
 .card-dialog::backdrop {
   background: rgb(10 17 28 / 65%);
 }

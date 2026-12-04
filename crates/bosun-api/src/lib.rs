@@ -112,6 +112,7 @@
 //! no identity: its holder is a process.
 
 pub mod agent;
+mod attempt_timeline;
 pub mod card;
 mod cleanup;
 pub mod control;
@@ -132,6 +133,11 @@ mod report;
 pub mod rpc;
 pub mod status;
 mod wire;
+
+pub use attempt_timeline::{
+    AttemptTimeline, AttemptTimelineEntry, AttemptTimelineParams, TimelineAttemptState,
+    TimelineVerification, TimelineVerificationResult,
+};
 
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, SchemaGenerator};
@@ -870,6 +876,13 @@ pub mod method {
         "Dashboard HTTP only. Clears one repository's operator pause and reports any remaining hold."
     );
     method!(
+        CardAttemptTimeline,
+        "card.attempt_timeline",
+        crate::AttemptTimelineParams,
+        crate::AttemptTimeline,
+        "Dashboard HTTP only. Reads bounded timings and verification results for one card."
+    );
+    method!(
         IdentityModelDefaultGet,
         "identity.model_default.get",
         crate::IdentityModelDefaultParams,
@@ -960,6 +973,7 @@ pub const METHODS: &[&str] = &[
     method::RepoSettingsApply::NAME,
     method::ProgressPause::NAME,
     method::ProgressResume::NAME,
+    method::CardAttemptTimeline::NAME,
     method::IdentityModelDefaultGet::NAME,
     method::IdentityModelDefaultPreview::NAME,
     method::IdentityModelDefaultApply::NAME,
@@ -1394,6 +1408,7 @@ pub fn schema() -> Value {
     add_method::<method::RepoSettingsApply>(&mut generator, &mut methods);
     add_method::<method::ProgressPause>(&mut generator, &mut methods);
     add_method::<method::ProgressResume>(&mut generator, &mut methods);
+    add_method::<method::CardAttemptTimeline>(&mut generator, &mut methods);
     add_method::<method::IdentityModelDefaultGet>(&mut generator, &mut methods);
     add_method::<method::IdentityModelDefaultPreview>(&mut generator, &mut methods);
     add_method::<method::IdentityModelDefaultApply>(&mut generator, &mut methods);

@@ -66,6 +66,6 @@ export function dashboardHash(hash: string, columns: readonly string[]) {
   if (route) return hash ? filterHash(route) : "";
   // These routes use their existing path format and have no filter parameters.
   const path = hash.split("?", 1)[0];
-  return /^(?:#notifications|#repositories(?:\/model-defaults)?|#cleanup(?:\/[^/]+)?|#progress(?:\/[^/]+(?:\/card-[1-9][0-9]*)?)?)$/.test(path)
+  return /^(?:#notifications|#repositories(?:\/model-defaults)?|#cleanup(?:\/[^/]+)?|#progress(?:\/[^/]+(?:\/card-[1-9][0-9]*(?:\/attempts)?)?)?)$/.test(path)
     ? path : "#board";
 }

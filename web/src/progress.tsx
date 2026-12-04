@@ -30,17 +30,17 @@ const holdLabel: Record<string, string> = {
   daily_cap: "Daily cap", breaker: "Fast-death breaker", interactive_pause: "Interactive session",
 };
 
-export function progressHash(repo?: string, card?: number) {
+export function progressHash(repo?: string, card?: number, timeline = false) {
   const base = repo ? `#progress/${encodeURIComponent(repo)}` : "#progress";
-  return card === undefined ? base : `${base}/card-${card}`;
+  return card === undefined ? base : `${base}/card-${card}${timeline ? "/attempts" : ""}`;
 }
 
 export function parseProgressHash(hash: string) {
-  const match = /^#progress(?:\/([^/]+)(?:\/card-([1-9][0-9]*))?)?$/.exec(hash);
+  const match = /^#progress(?:\/([^/]+)(?:\/card-([1-9][0-9]*)(\/attempts)?)?)?$/.exec(hash);
   if (!match) return;
   try {
     const card = Number(match[2]);
-    return { repo: match[1] ? decodeURIComponent(match[1]) : undefined, card: Number.isSafeInteger(card) ? card : undefined };
+    return { repo: match[1] ? decodeURIComponent(match[1]) : undefined, card: Number.isSafeInteger(card) ? card : undefined, timeline: !!match[3] };
   } catch {
     return {};
   }
@@ -317,6 +317,14 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
     return <Show when={card()} fallback={props.item}>{(found) => <BoardCard card={found()} title={props.title} />}</Show>;
   }
 
+  function TimelineLink(props: { item: string }) {
+    const card = () => repo()?.queue === "board" ? itemNumber(selectedName(), props.item) : undefined;
+    return <Show when={card()}>{(found) => (
+      <a href={progressHash(selectedName(), found(), true)} onClick={followRoute}
+        aria-haspopup="dialog" aria-label={`Attempt timeline for card #${found()}`}>Attempt timeline</a>
+    )}</Show>;
+  }
+
   function ReportedWait(props: { item: string }) {
     const wait = () => waits().get(props.item);
     const blockers = createMemo(() => new Map(wait()?.blockers?.map((blocker) => [blocker.item, blocker])));
@@ -370,6 +378,7 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
                       <Show when={run().duration_ms != null}>
                         {" · "}<Elapsed seconds={Math.floor(run().duration_ms! / 1000)} />
                       </Show>
+                      {" "}<TimelineLink item={run().item} />
                     </li>
                   )}</Show>
                 )}</For></ul>
@@ -379,7 +388,7 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
             <section class="progress-panel" aria-labelledby="progress-current">
               <h2 id="progress-current">Current work</h2>
               <Show when={current()} fallback={<p>{repository().state === "idle" ? "Idle" : UNAVAILABLE}</p>}>
-                {(active) => (
+                {(active) => (<>
                   <dl class="progress-facts">
                     <dt>Active card</dt><dd><ItemLink item={active().item} title={board()?.active?.title} /></dd>
                     <dt>Phase</dt><dd>{label(active().state)}</dd>
@@ -391,7 +400,8 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
                       <dt>Waiting for resources</dt><dd>{active().waiting!.map(({ resource }) => resource).join(", ")}</dd>
                     </Show>
                   </dl>
-                )}
+                  <TimelineLink item={active().item} />
+                </>)}
               </Show>
               <dl class="progress-facts">
                 <dt>Repository slot</dt><dd>{repository().slot === "held" ? "Held"

@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT run, result, duration_ms, (pid IS NOT NULL) AS \"has_child!: bool\"\n                   FROM verdict_run WHERE attempt_id = ? ORDER BY run DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "run",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "verdict_run",
+            "name": "run"
+          }
+        }
+      },
+      {
+        "name": "result",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "verdict_run",
+            "name": "result"
+          }
+        }
+      },
+      {
+        "name": "duration_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "verdict_run",
+            "name": "duration_ms"
+          }
+        }
+      },
+      {
+        "name": "has_child!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "4f33f1d2415432bf55b1f8a7647cfe6636ebfc7e40a6a62eb460aa112571c8bf"
+}

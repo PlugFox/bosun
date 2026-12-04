@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT step, nested AS \"nested!: bool\", elapsed_ms FROM attempt_step\n                   WHERE attempt_id = ? AND step IN ('session', 'parked', 'verdict')",
+  "describe": {
+    "columns": [
+      {
+        "name": "step",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attempt_step",
+            "name": "step"
+          }
+        }
+      },
+      {
+        "name": "nested!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attempt_step",
+            "name": "nested"
+          }
+        }
+      },
+      {
+        "name": "elapsed_ms",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "attempt_step",
+            "name": "elapsed_ms"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "70980ef0c1f71495b2e6095d2d0186270cb4408160b47381852b9681b33ff2a1"
+}

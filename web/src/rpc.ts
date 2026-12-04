@@ -15,6 +15,7 @@ export interface DashboardConnection {
 
 export function readSubject(method: ReadMethod | "hello") {
   if (method === "card.blocker_chain") return "blocking chain";
+  if (method === "card.attempt_timeline") return "attempt timeline";
   if (method === "reflect.get") return "run analysis";
   if (method === "cleanup.inventory") return "workspace cleanup";
   if (method === "repo.settings.get" || method === "repo.settings.preview") return "repository settings";

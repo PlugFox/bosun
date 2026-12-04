@@ -15,7 +15,7 @@ const writeFields = {
   "card.archive": ["identity", "card", "archived", "guard"],
 };
 const methods = [
-  "hello", "card.list", "card.page", "card.show", "card.blocker_chain", "card.ready_preview",
+  "hello", "card.list", "card.page", "card.show", "card.blocker_chain", "card.ready_preview", "card.attempt_timeline",
   "tokens.by_model", "tokens.usage", "tokens.pace", "status.overview", "reflect.get",
   "cleanup.inventory", "cleanup.apply",
   "notify.channel.status", "notify.telegram.health", "notify.routing.preview", "notify.history",

@@ -18,6 +18,7 @@ mod read;
 mod report;
 #[cfg(test)]
 mod tests;
+mod timeline;
 pub(crate) mod write;
 
 pub use codec::reason as reason_name;
@@ -30,6 +31,7 @@ pub use report::{
     CompletionRun, CompletionSample, DeliveryRows, DeliveryVerdict, ItemHistory, RunCommitRow,
     RunProfile,
 };
+pub use timeline::{AttemptTimelineRow, TimelineStep, TimelineVerdictRow};
 
 use bosun_core::{Exit, ItemId, RunResult, SpawnMode};
 

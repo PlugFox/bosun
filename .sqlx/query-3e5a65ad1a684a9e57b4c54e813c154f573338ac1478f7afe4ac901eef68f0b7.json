@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT sum(granted_ms - filed_ms) AS \"wait_ms?: i64\"\n           FROM (\n               SELECT DISTINCT filed_ms, granted_ms FROM lease_wait\n               WHERE holder = ? AND item_id = ? AND filed_ms >= ?\n                 AND granted_ms >= filed_ms AND granted_ms <= ?\n           )",
+  "describe": {
+    "columns": [
+      {
+        "name": "wait_ms?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "3e5a65ad1a684a9e57b4c54e813c154f573338ac1478f7afe4ac901eef68f0b7"
+}

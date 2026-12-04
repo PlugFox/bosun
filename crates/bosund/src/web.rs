@@ -1,6 +1,7 @@
 //! The optional IPv4-loopback HTTP listener for the dashboard and its RPC subset.
 
 mod assets;
+mod attempt_timeline;
 mod notifications;
 mod progress;
 mod reflect;
@@ -415,6 +416,7 @@ pub(super) async fn read(state: &State, name: &str, params: Value) -> Result<Val
             .await
         }
         method::StatusOverview::NAME => progress::overview(state, params).await,
+        method::CardAttemptTimeline::NAME => attempt_timeline::get(state, params).await,
         _ => Err(ErrorObject::new(code::METHOD_NOT_FOUND, "")),
     }
 }

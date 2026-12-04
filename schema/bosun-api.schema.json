@@ -744,6 +744,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "guard": {
+          "description": "When supplied, change only a Done card observed in the opposite archive state.\nUse the opaque placement guard returned by `card.show`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "identity": {
           "type": "string"
         },
@@ -972,7 +979,7 @@
           ]
         },
         "placement_guard": {
-          "description": "Opaque observation of this card for `card.place`.",
+          "description": "Opaque observation of this card for `card.place` and guarded `card.archive`.",
           "type": [
             "string",
             "null"

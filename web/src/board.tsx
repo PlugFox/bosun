@@ -9,7 +9,7 @@ import { cleanupHash, modelDefaultsHash, Repositories, type RequestLeave } from 
 import {
   dashboardHash, filterHash, parseFilterHash, scopeName, type AnalyticsRange, type DeferRoute, type FilterRoute, type FilterView, type ViewFilters,
 } from "./routes";
-import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
+import { boardRpc, boardWrite, HistoryConflict, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
   CleanupEntry, CleanupReason, CleanupRefusal, DeliveryBucket, DeliveryProfile, DeliverySample, LintFinding, Overview, Pace,
@@ -39,6 +39,12 @@ type SubmitWrite = <Method extends WriteMethod>(
   method: Method, params: BoardRpc[Method]["params"], saved?: () => void, intent?: AbortSignal,
   prepare?: () => boolean,
 ) => Promise<BoardRpc[Method]["result"] | undefined>;
+
+interface HistoryAction {
+  params: BoardRpc["card.archive"]["params"];
+  title: string;
+  trigger: HTMLButtonElement;
+}
 
 interface Connection {
   identity: string;
@@ -445,6 +451,8 @@ function Board(props: ConnectionActions & RoutedFilters & {
   const creating = () => draft()?.kind === "new";
   const dialogOpen = () => creating() || selected() !== undefined;
   const [pending, setPending] = createSignal<{ apply: () => void; focus?: HTMLElement }>();
+  const [historyAction, setHistoryAction] = createSignal<HistoryAction>();
+  const [historyNotice, setHistoryNotice] = createSignal<WriteNotice>();
   const [busy, setBusy] = createSignal(false);
   const [feedback, setFeedback] = createSignal<WriteNotice>();
   const [uncertainCreate, setUncertainCreate] = createSignal(false);
@@ -459,6 +467,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
   let lastDialogFocus: HTMLElement | undefined;
   let rootTrigger: HTMLElement | undefined;
   let keepButton!: HTMLButtonElement;
+  let cancelArchive!: HTMLButtonElement;
   let filter!: HTMLSelectElement;
   let search!: HTMLInputElement;
   let historySearch!: HTMLInputElement;
@@ -467,6 +476,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
   onMount(() => { if (props.active() && !dialogOpen()) filter.focus(); });
   props.registerRoute((card, apply, defer, trigger) => {
     requestLeave(() => apply(() => {
+      cancelHistoryAction();
       if (card === undefined) closeDialog();
       else if (card !== selected()) showCard(card, trigger);
       else if (draft()) endEdit();
@@ -479,6 +489,10 @@ function Board(props: ConnectionActions & RoutedFilters & {
 
   createEffect(() => {
     if (pending()) keepButton.focus();
+  });
+
+  createEffect(() => {
+    if (historyAction()) cancelArchive.focus();
   });
 
   createEffect(() => {
@@ -546,14 +560,15 @@ function Board(props: ConnectionActions & RoutedFilters & {
     transition.apply();
   }
 
-  function closeDialog() {
+  function closeDialog(focusHistory = false) {
     if (!dialogOpen()) return;
-    const trigger = rootTrigger;
+    const trigger = focusHistory ? undefined : rootTrigger;
     rootTrigger = undefined;
     batch(() => {
       setDraft(undefined);
       setVisits([]);
       setFeedback(undefined);
+      setHistoryAction(undefined);
     });
     finishRejectedConnection();
     queueMicrotask(() => {
@@ -565,6 +580,10 @@ function Board(props: ConnectionActions & RoutedFilters & {
   }
 
   function dismissDialog() {
+    if (historyAction()) {
+      cancelHistoryAction();
+      return;
+    }
     if (pending()) {
       keepEditing();
       return;
@@ -573,6 +592,31 @@ function Board(props: ConnectionActions & RoutedFilters & {
       if (selected() !== undefined) props.setRouteHash(returnHash(), "replace");
       closeDialog();
     });
+  }
+
+  function cancelHistoryAction() {
+    const action = historyAction();
+    if (!action || busy()) return;
+    setHistoryAction(undefined);
+    queueMicrotask(() => {
+      if (!historyAction()) focusDialog(action.trigger);
+    });
+  }
+
+  async function confirmHistoryAction() {
+    const action = historyAction();
+    if (!action || busy()) return;
+    await write("card.archive", action.params, () => finishHistoryAction({
+      message: action.params.archived ? "Card archived." : "Card restored to Done.", findings: [],
+    }));
+    if (historyAction() === action) cancelHistoryAction();
+  }
+
+  function finishHistoryAction(notice: WriteNotice) {
+    props.setRouteHash(returnHash(), "replace");
+    closeDialog(true);
+    setHistoryNotice(notice);
+    history.retry();
   }
 
   function changeBoardFilters(filters: ViewFilters, resetSearch = false) {
@@ -675,6 +719,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
       if (method === "card.place") return result;
       batch(() => {
         saved?.();
+        if (method === "card.archive") return;
         refresh();
         if ("warnings" in result && result.warnings.length) {
           setFeedback({ findings: result.warnings });
@@ -690,7 +735,10 @@ function Board(props: ConnectionActions & RoutedFilters & {
       } else if (failure instanceof WriteFailure) {
         if (failure.sessionExpired) hasSession = false;
         if (method === "card.new" && failure.outcomeUnknown) setUncertainCreate(true);
-        setFeedback({ error: failure.message, findings: failure.findings });
+        const notice = { error: failure.message, findings: failure.findings };
+        if (method === "card.archive" && submitted && (failure instanceof HistoryConflict || failure.outcomeUnknown)) {
+          batch(() => finishHistoryAction(notice));
+        } else setFeedback(notice);
       } else {
         if (method === "card.new") setUncertainCreate(true);
         setFeedback({ error: "The write outcome is unknown. Refresh the board before submitting again.", findings: [] });
@@ -720,12 +768,17 @@ function Board(props: ConnectionActions & RoutedFilters & {
     return queries;
   });
   const list = createBoardPages({ ...scope, visible: () => scope.visible() && props.active() && !props.history() }, boardQueries);
-  const history = createBoardPages({ ...scope, visible: () => scope.visible() && props.history() }, createMemo(() => [{
+  const historyQueries = createMemo(() => [{
     key: "history", params: {
       identity, column: archived() ? undefined : "Done", archived: archived() || undefined,
       repo: repo() || undefined, search: historyTerm() || undefined, limit: PAGE_SIZE, include_repositories: true,
     },
-  }]));
+  }]);
+  const history = createBoardPages({ ...scope, visible: () => scope.visible() && props.history() }, historyQueries);
+  createEffect(() => {
+    historyQueries();
+    setHistoryNotice(undefined);
+  });
   const historyPage = () => history.page("history");
   const historyIds = createMemo(() => historyPage()?.rows.map((row) => row.card) ?? []);
   const historyCards = createMemo(() => new Map(historyPage()?.rows.map((row) => [row.card, row])));
@@ -1123,6 +1176,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
       </div>
       <Show when={props.history()}>
         <section class="done-history" aria-label="History results">
+          <WriteFeedback notice={historyNotice()} />
           <div class="board-summary">
             <Show when={historyPage()}>{(page) => (
               <p class="shown-count" role="status">Showing {historyIds().length} of {page().total} {page().total === 1 ? "card" : "cards"}</p>
@@ -1180,11 +1234,12 @@ function Board(props: ConnectionActions & RoutedFilters & {
 
       <Show when={dialogOpen()}>
         <CardDialog element={(value) => dialog = value} dismiss={dismissDialog} focused={(target) => {
-          if (!pending()) lastDialogFocus = target;
+          if (!pending() && !historyAction()) lastDialogFocus = target;
         }}
-          label={pending() ? "discard-heading" : "card-dialog-heading"}
-          description={pending() ? "discard-description" : undefined} initialFocus={focusDialog}>
-          <div hidden={!!pending()}>
+          label={pending() ? "discard-heading" : historyAction() ? "history-action-heading" : "card-dialog-heading"}
+          description={pending() ? "discard-description" : historyAction() ? "history-action-description" : undefined}
+          initialFocus={focusDialog}>
+          <div hidden={!!pending() || !!historyAction()}>
             <Show when={creating() && draft()}>
               {(creation) => (
                 <>
@@ -1210,6 +1265,10 @@ function Board(props: ConnectionActions & RoutedFilters & {
                   scope={{ ...scope, visible: () => scope.visible() && active() }}
                   identity={identity} card={visit.card} href={routeUrl(detailHash(visit.card))} active={active()} busy={busy()}
                   placeFromBoard={props.active() && !props.history() && cards().has(visit.card)}
+                  historyArchived={props.active() && props.history() && visits().length === 1 ? archived() : undefined}
+                  startHistoryAction={(detail, guard, trigger) => setHistoryAction({
+                    params: { identity, card: detail.card, archived: !archived(), guard }, title: detail.title, trigger,
+                  })}
                   draft={active() ? draft() : undefined} feedback={active() ? feedback() : undefined}
                   saveBlocked={!!rejectedAccess()} write={write}
                   startEdit={(detail) => {
@@ -1223,6 +1282,21 @@ function Board(props: ConnectionActions & RoutedFilters & {
               );
             }}</For>
           </div>
+          <Show when={historyAction()}>{(action) => (
+            <div class="placement-confirmation" aria-busy={busy()}>
+              <h2 id="history-action-heading">{action().params.archived ? "Archive card?" : "Restore card to Done?"}</h2>
+              <p id="history-action-description">
+                #{action().params.card} {action().title} will {action().params.archived
+                  ? "move to Archived. You can restore it from that view." : "return to Done history."}
+              </p>
+              <div class="card-actions">
+                <button ref={cancelArchive} type="button" aria-disabled={busy()} onClick={cancelHistoryAction}>Cancel</button>
+                <button class="primary-action" type="button" aria-disabled={busy()} onClick={() => void confirmHistoryAction()}>
+                  {action().params.archived ? "Confirm archive" : "Confirm restore"}
+                </button>
+              </div>
+            </div>
+          )}</Show>
           <Show when={pending()}>
             <DiscardPrompt keepButton={(button) => keepButton = button} keep={keepEditing} discard={discardChanges} />
           </Show>
@@ -2364,6 +2438,8 @@ function CardPreview(props: {
   active: boolean;
   busy: boolean;
   placeFromBoard: boolean;
+  historyArchived?: boolean;
+  startHistoryAction: (detail: CardDetail, guard: string, trigger: HTMLButtonElement) => void;
   draft?: CardDraft;
   feedback?: WriteNotice;
   saveBlocked: boolean;
@@ -2431,6 +2507,16 @@ function CardPreview(props: {
             </Show>
             <Show when={props.draft} fallback={
               <div class="card-actions">
+                <Show when={props.historyArchived !== undefined && detail().column === "Done"
+                  && (detail().state == null || ["done", "cancelled", "needs_you"].includes(detail().state!))
+                  && props.historyArchived === (detail().archived_ms != null) && detail().placement_guard}>
+                  {(guard) => (
+                    <button type="button" disabled={props.busy || confirmReady()} onClick={(event) =>
+                      props.startHistoryAction(detail(), guard(), event.currentTarget)}>
+                      {props.historyArchived ? "Restore card" : "Archive card"}
+                    </button>
+                  )}
+                </Show>
                 <button class="edit-card" type="button" disabled={props.busy || confirmReady()} onClick={() => props.startEdit(detail())}>
                   Edit card
                 </button>

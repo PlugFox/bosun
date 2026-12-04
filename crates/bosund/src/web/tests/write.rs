@@ -1,6 +1,7 @@
 //! The browser's session exchange and operator actions against synthetic cards.
 
 use super::*;
+use bosun_store::{CardActor, CardColumn, Write};
 
 pub(super) fn browser_headers(addr: SocketAddr, token: &str) -> String {
     format!("{}Origin: http://{addr}\r\n", auth(addr, token))
@@ -488,6 +489,228 @@ async fn board_place_http_requires_the_browser_write_credentials() {
                 .as_str()
                 .unwrap()
                 .contains("Refresh")
+        );
+    })
+    .await;
+}
+
+async fn history_card(world: &World, column: CardColumn, body: &str, at_ms: i64) -> u64 {
+    let card = world
+        .ok(
+            "card.new",
+            json!({
+                "identity": "a", "operator": TOKEN, "repo": "alpha",
+                "title": "Synthetic history", "body": body,
+            }),
+        )
+        .await["card"]
+        .as_u64()
+        .unwrap();
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(vec![Write::CardMoved {
+            card,
+            column,
+            note: None,
+            actor: CardActor::Bosun,
+            at_ms,
+        }])
+        .await
+        .unwrap();
+    card
+}
+
+fn archive_params(detail: &Value, archived: bool) -> Value {
+    json!({
+        "identity": "a", "card": detail["card"], "archived": archived, "guard": detail["placement_guard"],
+    })
+}
+
+async fn history_detail(addr: SocketAddr, headers: &str, card: u64) -> Value {
+    browser_rpc(
+        addr,
+        headers,
+        "card.show",
+        json!({"identity": "a", "card": card}),
+    )
+    .await["result"]
+        .clone()
+}
+
+async fn claim_history_item(world: &World, card: u64) {
+    let served = &world.state.identities["a"];
+    let repo = &served.repos.snapshot().list[0].1;
+    let item = bosun_core::ItemId::new(format!("alpha#{card}"));
+    let step = bosun_core::step(
+        &bosun_core::Item::new(item.clone()),
+        &bosun_core::Event::Claim,
+        &bosun_core::Ctx::at(110),
+    )
+    .unwrap();
+    served
+        .store
+        .writer()
+        .write(vec![
+            Write::Item(bosun_store::NewItem {
+                item,
+                name: "alpha".into(),
+                repo: repo.key.clone(),
+                card_key: Some(card.to_string()),
+                at_ms: 110,
+            }),
+            Write::Transition {
+                stepped: step,
+                at_ms: 110,
+            },
+        ])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn history_archive_refuses_stale_and_ineligible_cards() {
+    let world = World::with_queue("", true).await;
+    let done = history_card(&world, CardColumn::Done, "Completed work.", 100).await;
+    let observed = world
+        .ok("card.show", json!({"identity": "a", "card": done}))
+        .await;
+    world
+        .ok(
+            "card.edit",
+            json!({"identity": "a", "operator": TOKEN, "card": done, "title": "Edited elsewhere"}),
+        )
+        .await;
+    let mut ineligible = Vec::new();
+    for column in [
+        CardColumn::Backlog,
+        CardColumn::Ready,
+        CardColumn::InProgress,
+        CardColumn::Verify,
+    ] {
+        ineligible.push(history_card(&world, column, "Unfinished work.", 100).await);
+    }
+    let claimed = history_card(
+        &world,
+        CardColumn::Done,
+        "Claimed work with a stale column.",
+        100,
+    )
+    .await;
+    claim_history_item(&world, claimed).await;
+    ineligible.push(claimed);
+    let archived_ready =
+        history_card(&world, CardColumn::Ready, "Legacy archived Ready.", 100).await;
+    world
+        .ok(
+            "card.archive",
+            json!({"identity": "a", "operator": TOKEN, "card": archived_ready, "archived": true}),
+        )
+        .await;
+
+    with_server(world, async |addr, token| {
+        let browser = browser_headers(addr, token);
+        let cookie = sign_in(addr, token).await;
+        let headers = format!("{browser}Cookie: {cookie}\r\n");
+        let stale = archive_params(&observed, true);
+        status(
+            &post(addr, "/rpc", &browser, &call("card.archive", stale.clone())).await,
+            401,
+        );
+        let mut bypass = stale.clone();
+        bypass.as_object_mut().unwrap().remove("guard");
+        let refused = browser_rpc(addr, &headers, "card.archive", bypass).await;
+        assert_eq!(refused["error"]["code"], code::INVALID_PARAMS);
+        let mut supplied_operator = stale.clone();
+        supplied_operator["operator"] = json!(TOKEN);
+        let refused = browser_rpc(addr, &headers, "card.archive", supplied_operator).await;
+        assert_eq!(refused["error"]["code"], code::INVALID_PARAMS);
+
+        let refused = browser_rpc(addr, &headers, "card.archive", stale).await;
+        assert_eq!(refused["error"]["code"], code::CONFLICT, "{refused}");
+        let current = history_detail(addr, &headers, done).await;
+        assert_eq!(current["title"], "Edited elsewhere");
+        assert!(current["archived_ms"].is_null());
+
+        for card in ineligible {
+            let detail = history_detail(addr, &headers, card).await;
+            let refused = browser_rpc(
+                addr,
+                &headers,
+                "card.archive",
+                archive_params(&detail, true),
+            )
+            .await;
+            assert_eq!(refused["error"]["code"], code::CONFLICT, "{detail}");
+            assert_eq!(history_detail(addr, &headers, card).await, detail);
+        }
+        let legacy = history_detail(addr, &headers, archived_ready).await;
+        let refused = browser_rpc(
+            addr,
+            &headers,
+            "card.archive",
+            archive_params(&legacy, false),
+        )
+        .await;
+        assert_eq!(refused["error"]["code"], code::CONFLICT);
+        assert_eq!(history_detail(addr, &headers, archived_ready).await, legacy);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn history_restore_preserves_done_card_across_paged_views() {
+    let world = World::with_queue("", true).await;
+    let blocker = history_card(&world, CardColumn::Done, "Completed prerequisite.", 200).await;
+    let body =
+        format!("Completed task.\n\n```bosun\nverdict = 'true'\nblocked-by = [{blocker}]\n```\n");
+    let card = history_card(&world, CardColumn::Done, &body, 100).await;
+    with_server(world, async |addr, token| {
+        let cookie = sign_in(addr, token).await;
+        let headers = format!("{}Cookie: {cookie}\r\n", browser_headers(addr, token));
+        let done = json!({"identity": "a", "repo": "alpha", "column": "Done", "limit": 1});
+        let archived = json!({"identity": "a", "repo": "alpha", "archived": true, "limit": 1});
+        let read_page =
+            async |params| browser_rpc(addr, &headers, "card.page", params).await["result"].clone();
+        let first = read_page(done.clone()).await;
+        assert_eq!(first["total"], 2);
+        assert_eq!(first["rows"][0]["card"], blocker);
+        let mut next = done.clone();
+        next["cursor"] = first["next_cursor"].clone();
+        let second = read_page(next.clone()).await;
+        assert_eq!(second["rows"][0]["card"], card);
+        assert_eq!(second["rows"][0]["completed_ms"], 100);
+        let original = history_detail(addr, &headers, card).await;
+        assert_eq!(original["blocked_by"], json!([blocker]));
+        let archive = archive_params(&original, true);
+        let result = browser_rpc(addr, &headers, "card.archive", archive.clone()).await;
+        assert_eq!(result["result"]["card"], card);
+        let replay = browser_rpc(addr, &headers, "card.archive", archive).await;
+        assert_eq!(replay["error"]["code"], code::CONFLICT);
+        assert_eq!(read_page(done.clone()).await["total"], 1);
+        let archived_page = read_page(archived.clone()).await;
+        assert_eq!(archived_page["total"], 1);
+        assert_eq!(archived_page["rows"][0]["card"], card);
+        assert_eq!(archived_page["rows"][0]["completed_ms"], 100);
+
+        let hidden = history_detail(addr, &headers, card).await;
+        let restore = archive_params(&hidden, false);
+        let result = browser_rpc(addr, &headers, "card.archive", restore).await;
+        assert_eq!(result["result"]["card"], card);
+        let restored = history_detail(addr, &headers, card).await;
+        assert_eq!(restored["column"], "Done");
+        assert_eq!(restored["card"], card);
+        assert_eq!(restored["blocked_by"], original["blocked_by"]);
+        assert!(restored["archived_ms"].is_null());
+        assert_eq!(read_page(archived).await["total"], 0);
+        let first = read_page(done).await;
+        assert_eq!(first["total"], 2);
+        next["cursor"] = first["next_cursor"].clone();
+        let restored_page = read_page(next).await;
+        assert_eq!(restored_page["rows"][0]["card"], second["rows"][0]["card"]);
+        assert_eq!(
+            restored_page["rows"][0]["completed_ms"],
+            second["rows"][0]["completed_ms"]
         );
     })
     .await;

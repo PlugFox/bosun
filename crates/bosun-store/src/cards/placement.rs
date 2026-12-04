@@ -81,7 +81,7 @@ impl Reader {
     }
 }
 
-async fn placement_guard(
+pub(super) async fn placement_guard(
     conn: &mut SqliteConnection,
     identity: &str,
     row: &StoredCard,
@@ -128,9 +128,13 @@ async fn live_card(
     Ok(row)
 }
 
-async fn require_available(conn: &mut SqliteConnection, row: &StoredCard) -> Result<(), Error> {
+pub(super) async fn item_allows_card_change(
+    conn: &mut SqliteConnection,
+    row: &StoredCard,
+    allowed: &[&str],
+) -> Result<bool, Error> {
     if row.repo.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let item = format!("{}#{}", row.repo, row.id);
     let status = sqlx::query!(
@@ -141,10 +145,11 @@ async fn require_available(conn: &mut SqliteConnection, row: &StoredCard) -> Res
     )
     .fetch_optional(conn)
     .await?;
-    let state = status.as_ref().map(|row| row.state.as_str());
-    if status.as_ref().is_some_and(|row| row.pending)
-        || !matches!(state, None | Some("ready" | "cancelled" | "needs_you"))
-    {
+    Ok(status.is_none_or(|row| !row.pending && allowed.contains(&row.state.as_str())))
+}
+
+async fn require_available(conn: &mut SqliteConnection, row: &StoredCard) -> Result<(), Error> {
+    if !item_allows_card_change(conn, row, &["ready", "cancelled", "needs_you"]).await? {
         return Err(conflict(format!(
             "C-{} cannot be placed while the daemon owns it or is updating its column. Refresh the board",
             row.id

@@ -930,6 +930,7 @@ async fn archive(global: &Global, args: &ArchiveArgs) -> Result<String, Failure>
             operator,
             card: args.card.0,
             archived: !args.restore,
+            guard: None,
         })
         .await?;
     Ok(format!("{}\n", CardId(result.card)))

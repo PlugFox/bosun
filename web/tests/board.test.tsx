@@ -689,6 +689,129 @@ test("caps Done at fifty and finds older and archived cards in paged history", a
     .toEqual(["card.move"]);
 });
 
+test.each(["success", "conflict"] as const)("refreshes history after a guarded archive (%s)", async (outcome) => {
+  rawPages = true;
+  resizeBoard(false);
+  const done = Array.from({ length: 51 }, (_, index) => ({
+    ...row(index + 1, `Completion ${index + 1}`, "Done", index, "sample"),
+    completed_ms: index + 100,
+  }));
+  const oldest = done[0];
+  const archivedOldest = { ...oldest, archived_ms: 500 };
+  const legacy = { ...row(52, "Completion draft", "Ready", 1, "sample"), archived_ms: 500 };
+  const fixture = [...done, legacy];
+  connect("alpha");
+  answerPages(0, fixture);
+  await settle();
+
+  let next = calls.length;
+  find<HTMLAnchorElement>('[data-view="history"]').click();
+  answerPages(next, fixture);
+  await settle();
+  next = calls.length;
+  const repo = find<HTMLSelectElement>(".board-filters select");
+  repo.value = "sample";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  const search = input('label:not([hidden]) input[type="search"]', "Completion");
+  const params = { identity: "alpha", repo: "sample", search: "Completion", limit: 50, include_repositories: true };
+  const historyParams = { ...params, column: "Done" };
+  call(calls.length - 1, "card.page", historyParams);
+  answerPages(next, fixture);
+  await settle();
+  expect(find(".done-history .shown-count").textContent).toBe("Showing 50 of 51 cards");
+  next = calls.length;
+  button("Load more history").click();
+  call(next, "card.page", { ...historyParams, cursor: "fixture-50" });
+  answerPages(next, fixture);
+  await settle();
+
+  next = calls.length;
+  button("#1 Completion 1").click();
+  const observed = { ...detail(oldest, "Completed fixture."), blocked_by: [2], placement_guard: "visible-observation" };
+  const detailParams = { identity: "alpha", card: 1 };
+  call(next++, "card.show", detailParams).respond(observed);
+  await settle();
+  const trigger = button("Archive card");
+  trigger.click();
+  expect(dialog().getAttribute("aria-labelledby")).toBe("history-action-heading");
+  expect(dialog().textContent).toContain("#1 Completion 1");
+  expect(document.activeElement).toBe(button("Cancel"));
+  press("Tab", true);
+  expect(document.activeElement).toBe(button("Confirm archive"));
+  press("Tab");
+  expect(document.activeElement).toBe(button("Cancel"));
+  press("Escape");
+  await settle();
+  expect(document.activeElement).toBe(trigger);
+  expect(location.hash).toBe("#history/card-1?repo=sample");
+  expect(sessions).toHaveLength(0);
+  expect(calls).toHaveLength(next);
+
+  trigger.click();
+  button("Confirm archive").click();
+  sessions[0].respond();
+  await settle();
+  const request = call(next++, "card.archive", { ...detailParams, archived: true, guard: "visible-observation" });
+  expect(request.init.credentials).toBe("same-origin");
+  if (outcome === "conflict") request.refuse(-32007);
+  else request.respond({ card: 1 });
+  await settle();
+  expect(host.querySelector("dialog[open]")).toBeNull();
+  expect(location.hash).toBe("#history?repo=sample");
+  expect(document.activeElement).toBe(search);
+  expect(search.value).toBe("Completion");
+  const refreshed = [outcome === "conflict" ? { ...oldest, column: "Backlog" } : archivedOldest, ...fixture.slice(1)];
+  expect(calls).toHaveLength(next + 1);
+  call(next, "card.page", historyParams);
+  answerPages(next, refreshed);
+  await settle();
+  expect(find(".done-history .shown-count").textContent).toBe("Showing 50 of 50 cards");
+  expect(host.querySelector("#history-card-1-heading")).toBeNull();
+  expect(document.activeElement).toBe(search);
+  if (outcome === "conflict") {
+    expect(find(".done-history [role=alert]").textContent).toContain("The card changed");
+    expect(calls.filter(({ body }) => body.method === "card.archive")).toHaveLength(1);
+    return;
+  }
+
+  next = calls.length;
+  const archivedParams = { ...params, archived: true };
+  find<HTMLInputElement>(".archive-filter input").click();
+  call(next, "card.page", archivedParams);
+  answerPages(next++, refreshed);
+  await settle();
+  button("#52 Completion draft").click();
+  call(next++, "card.show", { identity: "alpha", card: 52 })
+    .respond({ ...detail(legacy, "Legacy fixture."), archived_ms: 500, placement_guard: "legacy-observation" });
+  await settle();
+  expect(Array.from(dialog().querySelectorAll("button")).map((control) => control.textContent)).not.toContain("Restore card");
+  button("Close").click();
+  button("#1 Completion 1").click();
+  call(next++, "card.show", detailParams)
+    .respond({ ...observed, archived_ms: archivedOldest.archived_ms, placement_guard: "archived-observation" });
+  await settle();
+  expect(dialog().textContent).toContain("#2");
+  button("Restore card").click();
+  expect(document.activeElement).toBe(button("Cancel"));
+  button("Confirm restore").click();
+  call(next++, "card.archive", { ...detailParams, archived: false, guard: "archived-observation" }).respond({ card: 1 });
+  await settle();
+  expect(location.hash).toBe("#history?repo=sample&archived=1");
+  expect(document.activeElement).toBe(search);
+  call(next, "card.page", archivedParams);
+  answerPages(next++, fixture);
+  await settle();
+  expect(find(".done-history .shown-count").textContent).toBe("Showing 1 of 1 card");
+  find<HTMLInputElement>(".archive-filter input").click();
+  call(next, "card.page", historyParams);
+  answerPages(next++, fixture);
+  await settle();
+  button("Load more history").click();
+  answerPages(next, fixture);
+  await settle();
+  expect(button("#1 Completion 1")).toBeDefined();
+});
+
 test("extends each active column with stable rows, focus and scroll", async () => {
   rawPages = true;
   const columns = [["Backlog", "Backlog"], ["Ready", "Ready"], ["Needs you", "Attention"],

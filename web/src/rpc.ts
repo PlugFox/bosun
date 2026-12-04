@@ -2,7 +2,7 @@ import type { BoardRpc, LintFinding } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
-export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "repo.settings.apply" | "cleanup.apply"
+export type WriteMethod = "card.new" | "card.edit" | "card.move" | "card.rank" | "card.place" | "card.archive" | "repo.settings.apply" | "cleanup.apply"
   | "identity.model_default.preview" | "identity.model_default.apply";
 export type UsageMethod = "tokens.usage" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
@@ -57,6 +57,12 @@ export class WriteFailure extends Error {
   constructor(message: string, readonly findings: LintFinding[] = [], readonly sessionExpired = false,
     readonly outcomeUnknown = false) {
     super(message);
+  }
+}
+
+export class HistoryConflict extends WriteFailure {
+  constructor() {
+    super("The card changed before the action could be applied. History is refreshing.");
   }
 }
 
@@ -224,6 +230,8 @@ export async function boardWrite<Method extends WriteMethod>(
       ? "The write outcome is unknown. Read the settings before submitting again."
       : method === "cleanup.apply"
       ? "The removal outcome is unknown. Refresh the inventory before submitting again."
+      : method === "card.archive"
+      ? "The archive or restore outcome is unknown. Check the refreshed history before trying again."
       : WRITE_UNKNOWN, [], false, true);
   const failed = preview ? new WriteFailure("Could not preview the model default.") : unknown;
   const { id, response } = await rpc(token, method, params, signal, true).catch(() => { throw failed; });
@@ -247,6 +255,7 @@ export async function boardWrite<Method extends WriteMethod>(
     if (method === "card.place" && reply.error.code === -32007) {
       throw new WriteFailure("The card or anchor changed. Wait for the board to refresh, then start the move again.");
     }
+    if (method === "card.archive" && reply.error.code === -32007) throw new HistoryConflict();
     if ((method === "card.move" || method === "card.place") && reply.error.code === -32002 && Array.isArray(data)
         && data.every((finding) => (finding?.severity === "error" || finding?.severity === "warning")
           && typeof finding.message === "string")) {
@@ -257,6 +266,9 @@ export async function boardWrite<Method extends WriteMethod>(
   if (reply.result == null || typeof reply.result !== "object") throw failed;
   if ((method === "card.new" || method === "card.place") && (!("card" in reply.result) || !Number.isSafeInteger(reply.result.card)
     || reply.result.card < 1 || !("warnings" in reply.result) || !Array.isArray(reply.result.warnings))) throw unknown;
+  if (method === "card.archive" && (!("card" in reply.result) || !("card" in params) || reply.result.card !== params.card)) {
+    throw unknown;
+  }
   if ((settings || preview) && (!("identity" in reply.result) || !("identity" in params)
     || reply.result.identity !== params.identity)) throw failed;
   if (method === "repo.settings.apply" && (!("repo" in reply.result) || !("repo" in params)

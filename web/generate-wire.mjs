@@ -12,6 +12,7 @@ const writeFields = {
   "card.move": ["identity", "card", "column"],
   "card.rank": ["identity", "card", "guard"],
   "card.place": ["identity", "card", "source", "source_guard", "column", "target"],
+  "card.archive": ["identity", "card", "archived", "guard"],
 };
 const methods = [
   "hello", "card.list", "card.page", "card.show", "tokens.by_model", "tokens.usage", "tokens.pace", "status.overview", "reflect.get",
@@ -131,6 +132,10 @@ const properties = Object.fromEntries(
       if (name === "card.rank") {
         browserParams.required.push("guard");
         browserParams.properties.guard = { $ref: "#/$defs/CardRankGuard" };
+      }
+      if (name === "card.archive") {
+        browserParams.required.push("guard");
+        browserParams.properties.guard = { type: "string" };
       }
     }
     return [

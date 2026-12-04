@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use bosun_api::{
-    CardEditParams, CardLinkRole, CardMoveParams, CardNewParams, CardPlaceParams, CardRankGuard,
-    CardRankParams, CleanupApplyOutcome, CleanupRefusal, Method as _, method,
+    CardArchiveParams, CardEditParams, CardLinkRole, CardMoveParams, CardNewParams,
+    CardPlaceParams, CardRankGuard, CardRankParams, CleanupApplyOutcome, CleanupRefusal,
+    Method as _, method,
 };
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -141,12 +142,22 @@ struct Rank {
     guard: CardRankGuard,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    identity: String,
+    card: u64,
+    archived: bool,
+    guard: String,
+}
+
 pub(super) enum Write {
     New,
     Edit,
     Move,
     Rank,
     Place,
+    Archive,
     RepoSettings,
     IdentityDefaultPreview,
     IdentityDefaultApply,
@@ -161,6 +172,7 @@ impl Write {
             method::CardMove::NAME => Some(Self::Move),
             method::CardRank::NAME => Some(Self::Rank),
             method::CardPlace::NAME => Some(Self::Place),
+            method::CardArchive::NAME => Some(Self::Archive),
             method::RepoSettingsApply::NAME => Some(Self::RepoSettings),
             method::IdentityModelDefaultPreview::NAME => Some(Self::IdentityDefaultPreview),
             method::IdentityModelDefaultApply::NAME => Some(Self::IdentityDefaultApply),
@@ -243,6 +255,19 @@ impl Write {
                 let mut p: CardPlaceParams = parse(params)?;
                 operator.clone_into(&mut p.operator);
                 (method::CardPlace::NAME, api::result(&p)?)
+            }
+            Self::Archive => {
+                let p: Archive = parse(params)?;
+                (
+                    method::CardArchive::NAME,
+                    api::result(&CardArchiveParams {
+                        identity: p.identity,
+                        operator: operator.to_owned(),
+                        card: p.card,
+                        archived: p.archived,
+                        guard: Some(p.guard),
+                    })?,
+                )
             }
         };
         crate::cards::dispatch(state, method, params).await

@@ -930,6 +930,43 @@ pub(crate) async fn close(
     change.record(conn, card, kind, &json!({})).await
 }
 
+pub(crate) async fn archive_observed(
+    conn: &mut SqliteConnection,
+    identity: &str,
+    card: u64,
+    archived: bool,
+    guard: &str,
+    at_ms: i64,
+) -> Result<(), Error> {
+    let id = write_id(card).map_err(|_| Error::CardArchiveConflict)?;
+    let row = find_stored_card(conn, Some(id), None, None)
+        .await?
+        .ok_or(Error::CardArchiveConflict)?;
+    if row.column_name != CardColumn::Done.as_str()
+        || row.archived_ms.is_some() == archived
+        || !placement::item_allows_card_change(conn, &row, &["done", "cancelled", "needs_you"])
+            .await?
+    {
+        return Err(Error::CardArchiveConflict);
+    }
+    // Mutant (`mutant_expand_history_archive_ignores_state_guard`): accept a stale archive observation.
+    if !(archived && bosun_mutant::mutant!("mutant_expand_history_archive_ignores_state_guard"))
+        && placement::placement_guard(conn, identity, &row).await? != guard
+    {
+        return Err(Error::CardArchiveConflict);
+    }
+    let change = Change {
+        actor: CardActor::User,
+        at_ms,
+    };
+    archive(conn, card, archived, change).await?;
+    // Mutant (`mutant_expand_history_restore_promotes_to_ready`): make a restored card runnable.
+    if !archived && bosun_mutant::mutant!("mutant_expand_history_restore_promotes_to_ready") {
+        move_card(conn, card, CardColumn::Ready, row.note.as_deref(), change).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn archive(
     conn: &mut SqliteConnection,
     card: u64,

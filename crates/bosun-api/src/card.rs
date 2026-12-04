@@ -256,6 +256,10 @@ pub struct CardArchiveParams {
     pub operator: String,
     pub card: u64,
     pub archived: bool,
+    /// When supplied, change only a Done card observed in the opposite archive state.
+    /// Use the opaque placement guard returned by `card.show`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<String>,
 }
 
 /// Params of `card.show`.
@@ -628,7 +632,7 @@ pub struct CardDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migrated_from: Option<String>,
     pub revision: u64,
-    /// Opaque observation of this card for `card.place`.
+    /// Opaque observation of this card for `card.place` and guarded `card.archive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_guard: Option<String>,
     pub created_ms: i64,

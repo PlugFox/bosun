@@ -428,6 +428,14 @@ pub enum Write {
         actor: CardActor,
         at_ms: i64,
     },
+    /// Archive or restore an observed Done card under the writer transaction.
+    CardArchiveObserved {
+        identity: String,
+        card: u64,
+        archived: bool,
+        guard: String,
+        at_ms: i64,
+    },
     /// Post a comment. A keyed upsert may edit it and revive it once after removal.
     CardCommented {
         card: u64,
@@ -1059,6 +1067,13 @@ async fn apply(conn: &mut SqliteConnection, write: Write) -> Result<(), Error> {
             actor,
             at_ms,
         } => cards::archive(conn, card, archived, CardChange { actor, at_ms }).await,
+        Write::CardArchiveObserved {
+            identity,
+            card,
+            archived,
+            guard,
+            at_ms,
+        } => cards::archive_observed(conn, &identity, card, archived, &guard, at_ms).await,
         Write::CardCommented {
             card,
             author,

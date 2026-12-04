@@ -366,6 +366,15 @@ export interface BoardRpc {
     };
     result: CardPlacement;
   };
+  "card.archive": {
+    params: {
+      identity: string;
+      card: number;
+      archived: boolean;
+      guard: string;
+    };
+    result: CardChanged;
+  };
 }
 /**
  * Params of `hello`: none yet.
@@ -563,7 +572,7 @@ export interface CardDetail {
   origin: string;
   origin_key?: string | null;
   /**
-   * Opaque observation of this card for `card.place`.
+   * Opaque observation of this card for `card.place` and guarded `card.archive`.
    */
   placement_guard?: string | null;
   rank: number;

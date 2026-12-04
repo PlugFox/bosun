@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_history_archive_ignores_state_guard"
+breaks = "History archive accepts a stale observation of a Done card"
+package = "bosun-store"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::write::history_archive_refuses_stale_and_ineligible_cards", "--exact"]
+
+[[mutant]]
+name = "mutant_expand_history_restore_promotes_to_ready"
+breaks = "History restore makes a Done card runnable"
+package = "bosun-store"
+cargo = ["test", "-p", "bosund", "--locked", "--bin", "bosund", "--features", "web", "--", "web::tests::write::history_restore_preserves_done_card_across_paged_views", "--exact"]

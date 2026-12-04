@@ -225,7 +225,9 @@ async fn change(served: &Served, card: u64, batch: Vec<Write>) -> Result<CardCha
     served.store.writer().write(batch).await.map_err(|error| {
         if matches!(
             error,
-            bosun_store::Error::CardRankConflict | bosun_store::Error::CardPlaceConflict(_)
+            bosun_store::Error::CardRankConflict
+                | bosun_store::Error::CardPlaceConflict(_)
+                | bosun_store::Error::CardArchiveConflict
         ) {
             ErrorObject::new(code::CONFLICT, error.to_string())
         } else {
@@ -496,6 +498,20 @@ async fn archive(
     served: &Served,
     p: CardArchiveParams,
 ) -> Result<CardChanged, ErrorObject> {
+    if let Some(guard) = p.guard {
+        return change(
+            served,
+            p.card,
+            vec![Write::CardArchiveObserved {
+                identity: served.name.clone(),
+                card: p.card,
+                archived: p.archived,
+                guard,
+                at_ms: now_ms(),
+            }],
+        )
+        .await;
+    }
     let row = get(state, served, p.card).await?;
     if in_flight(row.column) {
         return Err(failed(

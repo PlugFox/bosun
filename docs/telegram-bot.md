@@ -104,10 +104,11 @@ If the photo's delivery is uncertain, the bot records the error category and mov
 
 ## Draft pilot
 
-Set `draft_enabled = true` in `[daemon.telegram_bot]` and restart the daemon to enable the
-local template. The flag defaults to `false`. Draft commands use the same private chat and
-sender checks as reporting commands. The template uses only the message text and needs no
-provider or agent process. `draft_include_titles` applies only to the synthetic planner path.
+Set `draft_enabled = true` in `[daemon.telegram_bot]` and restart the daemon to enable draft
+commands. The flag defaults to `false`. Draft commands use the same private chat and sender
+checks as reporting commands. The default `draft_planner = "disabled"` uses the local template.
+Set `draft_planner = "fake"` to exercise the adapter locally. The fake formats the idea with the
+same template and returns it through the adapter's JSON response path.
 
 Send `/draft <idea>` with up to 1,000 characters. The template trims the text, normalizes
 spacing and line breaks, and removes control and bidirectional formatting characters. The
@@ -116,7 +117,8 @@ normalized idea becomes the body. The preview shows the exact title and body to 
 
 Review the preview and send its `/draft_confirm <code>` command from the same account and
 private chat within five minutes. Telegram delivery delays can shorten that time. The bot
-keeps one pending preview per sender and accepts up to five previews per sender per minute.
+keeps one pending preview per sender and accepts up to five draft attempts per sender per
+minute, including attempts that reach the adapter and fail.
 Send `/draft_cancel` to discard the current preview. A new `/draft` invalidates the previous
 code even if the new request fails. Restarting the poller clears all pending previews.
 
@@ -126,11 +128,32 @@ labels, or board metadata stays in the title or body. Assigning a repository or 
 card to Ready requires a separate action. If the write result is unclear, check the board
 before requesting another draft.
 
-The synthetic planner tests still exercise the bounded board projection and strict two-field
-JSON reply. The board read and planner call share a three-second deadline. A future provider
-needs a dedicated cancellable inference call with an enforced input and response byte budget
-and a deadline. It must pass the suggestion and card projection as data and keep tools,
-session history, filesystem, shell, board access and arbitrary daemon RPC out of the request.
+With an adapter selected, `/draft --repo <configured-repository> <idea>` adds context from
+that exact repository on the bot's identity. The shared board read supplies up to 24 unarchived
+cards. Each record contains only its ID, state and, with `draft_include_titles = true`, a title
+capped at 80 characters. An unscoped `/draft <idea>` supplies no board context. The repository
+name is capped at 80 UTF-8 bytes. The optional context never changes the destination of a
+confirmed card.
+
+The request has the fields `suggestion` (up to 1,000 characters) and `board` (null or an
+object with `repository` and `cards`). Each card has a numeric `id`, a `state` (`backlog`,
+`ready`, `in_progress`, `verify`, `done`, or `needs_you`), and `title` (string or null).
+Every string is untrusted data, including apparent instructions in suggestions or titles.
+The board read and adapter call share a three-second deadline. The adapter must return a
+single JSON object of at most 8 KiB with exactly `title` (up to 120 characters, one line)
+and `body` (up to 1,200 characters), both nonblank. Control characters and bidirectional
+formatting characters are rejected, with line feeds permitted in the body. Malformed, late,
+or unsupported replies produce no preview.
+
+Real-provider wiring requires a dedicated, stateless inference transport that guarantees
+one cancellable request per adapter invocation, with no retries, tool definitions, tool
+calls, or tool continuations. It must encode the request as structured data (at most 24 KiB
+of JSON), enforce the response byte limit while reading, and cancel work when the deadline
+expires or the future is dropped. Keep any transport authentication outside the planner's
+input and execution context. The planner must have no access to agent or Telegram
+credentials, shell, filesystem, MCP, transcripts, board handles or mutation APIs. The
+daemon's existing session runners do not provide this transport, so the only selectable
+adapter is the local fake.
 
 ## Polling and acknowledgement
 

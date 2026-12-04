@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, TelegramDraftCard};
+use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -10,11 +10,13 @@ use super::*;
 const VALID: &str = r#"{"title":"Synthetic draft","body":"First step.\nSecond step."}"#;
 const CREATED: &str = "Backlog draft created.";
 const REJECTED: &str = "No current draft matches that confirmation.";
+const BODY_SENTINEL: &str = "synthetic existing body sentinel";
+const HISTORY_SENTINEL: &str = "synthetic previous Telegram message sentinel";
 
 enum Response {
     Json(String),
     Error,
-    Stall,
+    Delayed,
 }
 
 struct FakePlanner {
@@ -30,7 +32,10 @@ impl draft::Planner for FakePlanner {
             match response {
                 Response::Json(json) => Ok(json),
                 Response::Error => Err(draft::Unavailable),
-                Response::Stall => std::future::pending().await,
+                Response::Delayed => {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    Ok(VALID.to_owned())
+                }
             }
         })
     }
@@ -63,6 +68,20 @@ fn pilot() -> TelegramBot {
     }
 }
 
+fn adapter() -> TelegramBot {
+    TelegramBot {
+        draft_planner: TelegramDraftPlanner::Fake,
+        ..pilot()
+    }
+}
+
+fn from(id: i64, user: i64, text: &str) -> Value {
+    let mut update = message(id, text);
+    update["message"]["chat"]["id"] = json!(user);
+    update["message"]["from"]["id"] = json!(user);
+    update
+}
+
 fn reader(world: &World) -> &Reader {
     world.state.identities["a"].store.reader()
 }
@@ -81,9 +100,9 @@ async fn seed(world: &World, identity: &str, count: u64, title: &str) {
                     Write::CardCreated(NewCard {
                         key: format!("fixture-{id}"),
                         id: Some(id),
-                        repo: "synthetic-repo".to_owned(),
+                        repo: "alpha".to_owned(),
                         title: title.to_owned(),
-                        body: "Synthetic instructions from an existing card.".to_owned(),
+                        body: BODY_SENTINEL.to_owned(),
                         column: CardColumn::Ready,
                         labels: vec!["synthetic-label".to_owned()],
                         origin: CardOrigin::User,
@@ -138,7 +157,7 @@ async fn telegram_draft_preview_does_not_write() {
     let api = FakeApi::new().await;
     let (planner, mut inputs) = fake([valid()]);
     let bot = api
-        .launch_with_planner(&world, Some(&pilot()), Some(planner))
+        .launch_with_planner(&world, Some(&adapter()), Some(planner))
         .await
         .unwrap();
 
@@ -154,14 +173,9 @@ async fn telegram_draft_preview_does_not_write() {
     world.close().await;
 
     assert_eq!(before, after, "preview must leave the board intact");
-    assert_eq!(input.suggestion, suggestion);
     assert_eq!(
-        input.cards,
-        [TelegramDraftCard {
-            id: 1,
-            column: CardColumn::Ready,
-            title: None
-        }]
+        serde_json::to_value(input).unwrap(),
+        json!({"suggestion": suggestion, "board": null})
     );
 }
 
@@ -172,7 +186,7 @@ async fn telegram_draft_confirmation_is_single_use() {
     let api = FakeApi::new().await;
     let (planner, _) = fake([valid()]);
     let bot = api
-        .launch_with_planner(&world, Some(&pilot()), Some(planner))
+        .launch_with_planner(&world, Some(&adapter()), Some(planner))
         .await
         .unwrap();
     api.poll(-32)
@@ -236,6 +250,7 @@ async fn telegram_follow_draft_requires_explicit_opt_in() {
     let (planner, _) = fake([]);
     let off = TelegramBot {
         draft_include_titles: true,
+        draft_planner: TelegramDraftPlanner::Fake,
         ..config()
     };
     let bot = api
@@ -258,16 +273,20 @@ async fn telegram_follow_draft_requires_explicit_opt_in() {
 }
 
 #[tokio::test]
-async fn telegram_draft_requires_a_private_allowlisted_sender_for_both_messages() {
+async fn telegram_tool_free_planner_requires_current_confirmation_from_its_owner() {
     let world = World::new().await;
     add_channel(&world).await;
     let api = FakeApi::new().await;
     let (planner, mut inputs) = fake([valid()]);
+    let config = TelegramBot {
+        access: TelegramAccess::Users([CHAT, CHAT + 1].into_iter().collect()),
+        ..adapter()
+    };
     let bot = api
-        .launch_with_planner(&world, Some(&pilot()), Some(planner))
+        .launch_with_planner(&world, Some(&config), Some(planner))
         .await
         .unwrap();
-    let mut group = message(1, "/draft Group suggestion");
+    let mut group = from(1, CHAT, "/draft Group suggestion");
     group["message"]["chat"]["type"] = json!("group");
     let mut foreign = message(2, "/draft Foreign suggestion");
     foreign["message"]["from"]["id"] = json!(SENDER + 1);
@@ -276,43 +295,84 @@ async fn telegram_draft_requires_a_private_allowlisted_sender_for_both_messages(
         .updates(vec![
             group,
             foreign,
-            message(3, "/draft Private suggestion"),
+            from(3, CHAT, "/draft Private suggestion"),
         ])
         .await;
     let code = preview(&api).await;
-    let mut wrong_sender = message(4, &format!("/draft_confirm {code}"));
-    wrong_sender["message"]["from"]["id"] = json!(SENDER + 1);
-    let mut wrong_chat = message(5, &format!("/draft_confirm {code}"));
+    let command = format!("/draft_confirm {code}");
+    let mut wrong_chat = from(5, CHAT, &command);
     wrong_chat["message"]["chat"]["id"] = json!(CHAT + 1);
     api.poll(4)
         .await
-        .updates(vec![wrong_sender, wrong_chat])
+        .updates(vec![
+            from(4, CHAT + 1, &command),
+            wrong_chat,
+            from(6, CHAT, "/draft_confirm bad"),
+        ])
         .await;
-    let next = api.poll(6).await;
-    assert_eq!(cards(&world).await, []);
+    let rejected = api.request("sendMessage").await;
+    assert_eq!(rejected.body["chat_id"], CHAT + 1);
+    assert_eq!(rejected.body["text"], REJECTED);
+    rejected.send(200, json!({"ok": true})).await;
+    api.reply(REJECTED).await;
+    let next = api.poll(7).await;
+    assert!(
+        cards(&world).await.is_empty(),
+        "adapter preview wrote before confirmation"
+    );
     let input = inputs.try_recv().unwrap();
     assert_eq!(input.suggestion, "Private suggestion");
     assert!(inputs.try_recv().is_err());
-    next.updates(vec![message(6, &format!("/draft_confirm {code}"))])
+    next.updates(vec![from(7, CHAT, &command), from(8, CHAT, &command)])
         .await;
     api.reply(CREATED).await;
-    api.poll(7).await.stop(bot).await;
-    assert_eq!(cards(&world).await.len(), 1);
+    api.reply(REJECTED).await;
+    api.poll(9).await.stop(bot).await;
+    let saved = cards(&world).await;
+    let [card] = saved.as_slice() else {
+        panic!("expected one saved card: {saved:?}")
+    };
+    assert_eq!(card.column, CardColumn::Backlog);
+    assert_eq!(card.repo, "");
+    assert_eq!(card.title, "Synthetic draft");
+    assert_eq!(card.body, "First step.\nSecond step.");
     world.close().await;
 }
 
 #[tokio::test]
-async fn telegram_draft_projects_bounded_titles_for_the_configured_identity_only() {
-    let world = World::new().await;
+async fn telegram_tool_free_planner_receives_only_bounded_selected_board_fields() {
+    let world = World::with(&[("a", &["alpha", "alpine"]), ("b", &["beta"])]).await;
     let title = "界".repeat(100);
     seed(&world, "a", 26, &title).await;
     seed(&world, "b", 1, "Synthetic other identity title").await;
+    query_tests::seed(
+        &world,
+        "a",
+        vec![
+            query_tests::card(
+                27,
+                "alpine",
+                CardColumn::Backlog,
+                "Synthetic other repository title",
+            ),
+            Write::CardCommented {
+                card: 1,
+                author: "synthetic".to_owned(),
+                key: None,
+                body: "synthetic comment history sentinel".to_owned(),
+                upsert: false,
+                actor: CardActor::User,
+                at_ms: 2,
+            },
+        ],
+    )
+    .await;
     add_channel(&world).await;
     let api = FakeApi::new().await;
-    let (planner, mut inputs) = fake([valid()]);
+    let (planner, mut inputs) = fake([valid(), valid()]);
     let config = TelegramBot {
         draft_include_titles: true,
-        ..pilot()
+        ..adapter()
     };
     let bot = api
         .launch_with_planner(&world, Some(&config), Some(planner))
@@ -320,25 +380,43 @@ async fn telegram_draft_projects_bounded_titles_for_the_configured_identity_only
         .unwrap();
     api.poll(-32)
         .await
-        .updates(vec![message(1, "/draft Draft a note")])
+        .updates(vec![
+            message(1, &format!("/draft {HISTORY_SENTINEL}")),
+            message(2, "/draft --repo beta Outside this identity"),
+            message(3, "/draft --repo alpha Draft a note"),
+        ])
         .await;
     preview(&api).await;
-    api.poll(2).await.stop(bot).await;
-    let input = inputs.try_recv().unwrap();
+    api.reply("Unknown repository. Use its exact configured name.")
+        .await;
+    preview(&api).await;
+    api.poll(4).await.stop(bot).await;
+    let first = serde_json::to_value(inputs.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        first,
+        json!({"suggestion": HISTORY_SENTINEL, "board": null})
+    );
+    let selected = serde_json::to_value(inputs.try_recv().unwrap()).unwrap();
+    assert!(inputs.try_recv().is_err());
     world.close().await;
 
     let expected = (1..=24)
-        .map(|id| TelegramDraftCard {
-            id,
-            column: CardColumn::Ready,
-            title: Some("界".repeat(80)),
-        })
+        .map(|id| json!({"id": id, "state": "ready", "title": "界".repeat(80)}))
         .collect::<Vec<_>>();
-    assert_eq!(input.cards, expected);
+    let wire = selected.to_string();
+    assert!(
+        !wire.contains(BODY_SENTINEL),
+        "an existing card body reached the adapter"
+    );
+    assert!(!wire.contains(HISTORY_SENTINEL));
+    assert_eq!(
+        selected,
+        json!({"suggestion": "Draft a note", "board": {"repository": "alpha", "cards": expected}})
+    );
 }
 
 #[tokio::test]
-async fn telegram_draft_rejects_injected_ready_and_unsupported_output() {
+async fn telegram_tool_free_planner_rejects_promotion_and_unsupported_output() {
     let world = World::new().await;
     seed(&world, "a", 1, "Synthetic existing title").await;
     let before = cards(&world).await;
@@ -357,18 +435,27 @@ async fn telegram_draft_rejects_injected_ready_and_unsupported_output() {
         json!({"title": "Draft", "body": "A".repeat(1201)}).to_string(),
         format!("{}{VALID}", " ".repeat(8192)),
     ];
+    let senders = [CHAT, CHAT + 1, CHAT + 2];
     let updates = (1..=i64::try_from(invalid.len()).unwrap())
-        .map(|id| message(id, "/draft Draft a note"))
+        .zip(senders.into_iter().cycle())
+        .map(|(id, user)| from(id, user, "/draft Draft a note"))
         .collect::<Vec<_>>();
     let count = updates.len();
     let (planner, _) = fake(invalid.into_iter().map(Response::Json));
+    let config = TelegramBot {
+        access: TelegramAccess::Users(senders.into_iter().collect()),
+        ..adapter()
+    };
     let bot = api
-        .launch_with_planner(&world, Some(&pilot()), Some(planner))
+        .launch_with_planner(&world, Some(&config), Some(planner))
         .await
         .unwrap();
     api.poll(-32).await.updates(updates).await;
-    for _ in 0..count {
-        api.reply(draft::UNAVAILABLE).await;
+    for sender in senders.into_iter().cycle().take(count) {
+        let reply = api.request("sendMessage").await;
+        assert_eq!(reply.body["chat_id"], sender);
+        assert_eq!(reply.body["text"], draft::UNAVAILABLE);
+        reply.send(200, json!({"ok": true})).await;
     }
     api.poll(i64::try_from(count).unwrap() + 1)
         .await
@@ -379,13 +466,13 @@ async fn telegram_draft_rejects_injected_ready_and_unsupported_output() {
 }
 
 #[tokio::test]
-async fn telegram_draft_failures_are_bounded_and_discard_an_older_preview() {
+async fn telegram_tool_free_planner_discards_failed_and_late_results() {
     let world = World::new().await;
     add_channel(&world).await;
     let api = FakeApi::new().await;
-    let (planner, _) = fake([valid(), Response::Error, Response::Stall]);
+    let (planner, _) = fake([valid(), Response::Error, Response::Delayed]);
     let bot = api
-        .launch_with_planner(&world, Some(&pilot()), Some(planner))
+        .launch_with_planner(&world, Some(&adapter()), Some(planner))
         .await
         .unwrap();
     api.poll(-32)
@@ -413,6 +500,75 @@ async fn telegram_draft_failures_are_bounded_and_discard_an_older_preview() {
     api.reply(&format!("Status: 0 recorded items{NO_OBSERVATIONS}"))
         .await;
     api.poll(7).await.stop(bot).await;
+    assert_eq!(cards(&world).await, []);
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_tool_free_planner_limits_attempts_per_sender_before_calling_the_adapter() {
+    let world = World::new().await;
+    seed(&world, "a", 1, "Synthetic hidden title").await;
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let config = TelegramBot {
+        access: TelegramAccess::Users([CHAT, CHAT + 1].into_iter().collect()),
+        ..adapter()
+    };
+    let (planner, mut inputs) = fake((0..5).map(|_| Response::Error).chain([valid()]));
+    let bot = api
+        .launch_with_planner(&world, Some(&config), Some(planner))
+        .await
+        .unwrap();
+    let mut updates = (1..=6)
+        .map(|id| from(id, CHAT, "/draft Sample"))
+        .collect::<Vec<_>>();
+    updates.push(from(7, CHAT + 1, "/draft --repo alpha Another sender"));
+    api.poll(-32).await.updates(updates).await;
+    for _ in 0..5 {
+        api.reply(draft::UNAVAILABLE).await;
+        assert_eq!(inputs.try_recv().unwrap().suggestion, "Sample");
+    }
+    api.reply("Draft limit reached. Try again in a minute.")
+        .await;
+    let reply = api.request("sendMessage").await;
+    assert_eq!(reply.body["chat_id"], CHAT + 1);
+    confirmation(reply.body["text"].as_str().unwrap());
+    reply.send(200, json!({"ok": true})).await;
+    let input = serde_json::to_value(inputs.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        input,
+        json!({"suggestion": "Another sender", "board": {"repository": "alpha", "cards": [{"id": 1, "state": "ready", "title": null}]}})
+    );
+    assert!(inputs.try_recv().is_err());
+    api.poll(8).await.stop(bot).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_tool_free_planner_selects_the_builtin_fake_only_when_configured() {
+    let world = World::new().await;
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let message_text = "/draft --repo alpha Check the note";
+    let bot = api.launch(&world, Some(&adapter())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![message(1, message_text)])
+        .await;
+    preview_text(&api, "Check the note", "Check the note").await;
+    api.poll(2).await.stop(bot).await;
+    let bot = api.launch(&world, Some(&pilot())).await.unwrap();
+    api.poll(2)
+        .await
+        .updates(vec![message(2, message_text)])
+        .await;
+    preview_text(
+        &api,
+        "--repo alpha Check the note",
+        "--repo alpha Check the note",
+    )
+    .await;
+    api.poll(3).await.stop(bot).await;
     assert_eq!(cards(&world).await, []);
     world.close().await;
 }

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_draft_adapter_passes_existing_body"
+breaks = "existing card bodies reach the planner in its board context"
+package = "bosund"
+test = "telegram_bot::tests::draft_tests::telegram_tool_free_planner_receives_only_bounded_selected_board_fields"
+
+[[mutant]]
+name = "mutant_more_draft_adapter_skips_confirmation"
+breaks = "an adapter preview creates a card before its owner confirms"
+package = "bosund"
+test = "telegram_bot::tests::draft_tests::telegram_tool_free_planner_requires_current_confirmation_from_its_owner"

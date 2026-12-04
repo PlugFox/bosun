@@ -1,21 +1,30 @@
 //! An opt-in, two-message pilot for creating an unassigned Backlog card.
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
 use bosun_store::{
-    CardActor, CardColumn, CardOrigin, NewCard, Reader, TelegramDraftCard, Write, Writer,
+    BoardPageQuery, CardActor, CardColumn, CardOrigin, NewCard, Reader, Write, Writer,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout_at};
 
 use super::menu::Owner;
 use super::random_hex;
+use crate::repo_set::RepoSet;
+
+mod planner;
+pub(super) use planner::Unavailable;
+use planner::{BoardContext, CardContext};
+#[cfg(test)]
+pub(super) use planner::{Input, Plan};
+pub(super) use planner::{Planner, fake};
 
 const SUGGESTION_CAP: usize = 1_000;
+const REPO_CAP: usize = 80;
+const CARD_LIMIT: u16 = 24;
+const CARD_TITLE_CAP: usize = 80;
 const JSON_CAP: usize = 8 * 1024;
 const TITLE_CAP: usize = 120;
 const BODY_CAP: usize = 1_200;
@@ -27,6 +36,8 @@ const PREVIEW_LIMIT: usize = 5;
 pub(super) const UNAVAILABLE: &str = "Draft planner unavailable.";
 const REJECTED: &str = "No current draft matches that confirmation.";
 const USAGE: &str = "Usage: /draft <idea of up to 1000 characters>.";
+const REPO_USAGE: &str = "Usage: /draft --repo <configured repository> <idea>.";
+const UNKNOWN_REPO: &str = "Unknown repository. Use its exact configured name.";
 const THROTTLED: &str = "Draft limit reached. Try again in a minute.";
 pub(super) const HELP: &str = "\n/draft <idea> (up to 1000 characters) previews a Backlog card.\n\
     /draft_confirm <code> saves the current preview within 5 minutes.\n\
@@ -51,25 +62,7 @@ impl<'a> Request<'a> {
     }
 }
 
-/// Data only. Neither free-form suggestion text nor board titles carry authority.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the synthetic planner is wired")
-)]
-pub(super) struct Input {
-    pub(super) suggestion: String,
-    pub(super) cards: Vec<TelegramDraftCard>,
-}
-
-pub(super) struct Unavailable;
-pub(super) type Plan<'a> = Pin<Box<dyn Future<Output = Result<String, Unavailable>> + Send + 'a>>;
-
-/// Implementations must bound response reads and issue a cancellable, tool-free request.
-pub(super) trait Planner: Send + Sync {
-    fn suggest(&mut self, input: Input) -> Plan<'_>;
-}
-
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Proposal {
     title: String,
@@ -143,6 +136,7 @@ pub(super) struct Drafts {
     planner: Option<Box<dyn Planner>>,
     reader: Reader,
     writer: Writer,
+    repos: RepoSet,
     include_titles: bool,
     pending: BTreeMap<i64, Pending>,
     recent: BTreeMap<i64, Vec<Instant>>,
@@ -153,12 +147,14 @@ impl Drafts {
         planner: Option<Box<dyn Planner>>,
         reader: Reader,
         writer: Writer,
+        repos: RepoSet,
         include_titles: bool,
     ) -> Self {
         Self {
             planner,
             reader,
             writer,
+            repos,
             include_titles,
             pending: BTreeMap::new(),
             recent: BTreeMap::new(),
@@ -189,24 +185,57 @@ impl Drafts {
     async fn suggest(&mut self, text: &str, owner: Owner, now: Instant) -> String {
         // A new request supersedes this sender's previous preview, including on failure.
         self.pending.remove(&owner.sender_id);
-        if text.is_empty() || text.chars().count() > SUGGESTION_CAP {
+        let (flag, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let (repo, suggestion) = if self.planner.is_some() && flag == "--repo" {
+            let Some((repo, suggestion)) = rest.trim_start().split_once(char::is_whitespace) else {
+                return REPO_USAGE.to_owned();
+            };
+            if repo.len() > REPO_CAP
+                || self
+                    .repos
+                    .snapshot()
+                    .list
+                    .binary_search_by(|(name, _)| name.as_str().cmp(repo))
+                    .is_err()
+            {
+                return UNKNOWN_REPO.to_owned();
+            }
+            (Some(repo), suggestion.trim())
+        } else {
+            (None, text)
+        };
+        if suggestion.is_empty() || suggestion.chars().count() > SUGGESTION_CAP {
             return USAGE.to_owned();
         }
+        let recent = self.recent.entry(owner.sender_id).or_default();
+        recent.retain(|&at| now.duration_since(at) < PREVIEW_WINDOW);
+        if recent.len() >= PREVIEW_LIMIT {
+            return THROTTLED.to_owned();
+        }
+        recent.push(now);
+
+        let uses_adapter = self.planner.is_some();
         let proposal = if let Some(planner) = self.planner.as_mut() {
-            let planned = timeout(PLAN_TIMEOUT, async {
-                let cards = self
-                    .reader
-                    .telegram_draft_cards(self.include_titles)
-                    .await
-                    .ok()?;
+            let deadline = Instant::now() + PLAN_TIMEOUT;
+            let planned = timeout_at(deadline, async {
+                let board = match repo {
+                    Some(repo) => {
+                        Some(board_context(&self.reader, repo, self.include_titles).await?)
+                    }
+                    None => None,
+                };
+                if Instant::now() >= deadline {
+                    return None;
+                }
                 let raw = planner
-                    .suggest(Input {
-                        suggestion: text.to_owned(),
-                        cards,
+                    .suggest(planner::Input {
+                        suggestion: suggestion.to_owned(),
+                        board,
                     })
                     .await
                     .ok()?;
-                Proposal::parse(&raw)
+                let proposal = Proposal::parse(&raw)?;
+                (Instant::now() < deadline).then_some(proposal)
             })
             .await;
             let Ok(Some(proposal)) = planned else {
@@ -217,12 +246,6 @@ impl Drafts {
             let Some(proposal) = Proposal::from_text(text) else {
                 return USAGE.to_owned();
             };
-            let recent = self.recent.entry(owner.sender_id).or_default();
-            recent.retain(|&at| now.duration_since(at) < PREVIEW_WINDOW);
-            if recent.len() >= PREVIEW_LIMIT {
-                return THROTTLED.to_owned();
-            }
-            recent.push(now);
             proposal
         };
         let Ok(code) = random_hex() else {
@@ -230,7 +253,11 @@ impl Drafts {
         };
 
         // Mutant (`mutant_night_tg_draft_skips_approval`): a preview persists an unconfirmed card.
-        if bosun_mutant::mutant!("mutant_night_tg_draft_skips_approval") {
+        // Mutant (`mutant_more_draft_adapter_skips_confirmation`): the adapter preview writes a card.
+        if bosun_mutant::mutant!("mutant_night_tg_draft_skips_approval")
+            || (uses_adapter
+                && bosun_mutant::mutant!("mutant_more_draft_adapter_skips_confirmation"))
+        {
             let _ = create_backlog_draft(&self.writer, proposal.clone()).await;
         }
         let preview = format!(
@@ -285,6 +312,38 @@ impl Drafts {
             "Draft creation failed. Check the board before requesting another draft.".to_owned()
         }
     }
+}
+
+async fn board_context(reader: &Reader, repo: &str, include_titles: bool) -> Option<BoardContext> {
+    let page = reader
+        .board_page(BoardPageQuery {
+            column: None,
+            repo: Some(repo),
+            archived: false,
+            search: None,
+            label: None,
+            limit: CARD_LIMIT,
+            after: None,
+        })
+        .await
+        .ok()?;
+    let mut cards = Vec::with_capacity(page.rows.len());
+    for row in page.rows {
+        let mut title = include_titles.then(|| row.title.chars().take(CARD_TITLE_CAP).collect());
+        // Mutant (`mutant_more_draft_adapter_passes_existing_body`): pass existing card text.
+        if bosun_mutant::mutant!("mutant_more_draft_adapter_passes_existing_body") {
+            title = reader.card(row.id).await.ok()?.map(|card| card.body);
+        }
+        cards.push(CardContext {
+            id: row.id,
+            state: row.column.as_str(),
+            title,
+        });
+    }
+    Some(BoardContext {
+        repository: repo.to_owned(),
+        cards,
+    })
 }
 
 async fn create_backlog_draft(writer: &Writer, proposal: Proposal) -> Result<(), Unavailable> {

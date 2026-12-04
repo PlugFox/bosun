@@ -36,7 +36,13 @@ async fn telegram_follow_draft_refuses_changed_preview_content() {
     let store = Store::open(dir.path().join("draft.db"), Options::default())
         .await
         .unwrap();
-    let mut drafts = Drafts::new(None, store.reader().clone(), store.writer().clone(), false);
+    let mut drafts = Drafts::new(
+        None,
+        store.reader().clone(),
+        store.writer().clone(),
+        RepoSet::new(Vec::new(), BTreeMap::new()),
+        false,
+    );
 
     for change_title in [true, false] {
         drafts
@@ -64,7 +70,13 @@ async fn telegram_follow_draft_confirmation_expires_and_is_bound_to_the_preview_
     let store = Store::open(dir.path().join("draft.db"), Options::default())
         .await
         .unwrap();
-    let mut drafts = Drafts::new(None, store.reader().clone(), store.writer().clone(), false);
+    let mut drafts = Drafts::new(
+        None,
+        store.reader().clone(),
+        store.writer().clone(),
+        RepoSet::new(Vec::new(), BTreeMap::new()),
+        false,
+    );
     drafts.answer(Request::Suggest("Draft a note"), OWNER).await;
     let pending = &drafts.pending[&OWNER.sender_id];
     let code = pending.code.clone();

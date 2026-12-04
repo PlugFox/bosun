@@ -17,7 +17,7 @@ use crate::{
     DEFAULT_DEVICE_SAMPLES, Daemon, ItemBudget, Landing, LandingMode, Limit, McpServer, Metric,
     PRESET_PROVIDERS, PROBE_TIMEOUT, PROBE_TIMEOUT_MAX, PostBatch, Preset, PullRequest,
     QUARANTINE_GRACE, QUARANTINE_GRACE_MAX, Queue, Resource, Sweep, TelegramAccess, TelegramBot,
-    Verdict, WebToken,
+    TelegramDraftPlanner, Verdict, WebToken,
 };
 
 /// Sections of #4 that this version accepts and does not read.
@@ -374,6 +374,7 @@ impl Reader<'_> {
         let mut allowed_user_ids = None;
         let mut report_include_titles = false;
         let mut draft_enabled = false;
+        let mut draft_planner = TelegramDraftPlanner::default();
         let mut draft_include_titles = false;
         for (key, item) in table.iter() {
             let what = format!("{path}.{key}");
@@ -382,6 +383,14 @@ impl Reader<'_> {
                 "channel" => channel = self.word(item, &what),
                 "report_include_titles" => set(&mut report_include_titles, self.bool(item, &what)),
                 "draft_enabled" => set(&mut draft_enabled, self.bool(item, &what)),
+                "draft_planner" => match item.as_str() {
+                    Some("disabled") => draft_planner = TelegramDraftPlanner::Disabled,
+                    Some("fake") => draft_planner = TelegramDraftPlanner::Fake,
+                    _ => self.problem(
+                        self.at(item.span()),
+                        format!("`{what}` must be 'disabled' or 'fake'"),
+                    ),
+                },
                 "draft_include_titles" => set(&mut draft_include_titles, self.bool(item, &what)),
                 "allowed_user_ids" => {
                     allowed_user_ids = item.as_str().and_then(telegram_user_ids);
@@ -445,6 +454,7 @@ impl Reader<'_> {
             access,
             report_include_titles,
             draft_enabled,
+            draft_planner,
             draft_include_titles,
         })
     }

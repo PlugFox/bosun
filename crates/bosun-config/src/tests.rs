@@ -138,6 +138,7 @@ fn telegram_commands_require_an_explicit_identity_channel_chat_and_sender() {
             },
             report_include_titles: false,
             draft_enabled: false,
+            draft_planner: TelegramDraftPlanner::Disabled,
             draft_include_titles: false,
         })
     );
@@ -232,6 +233,31 @@ fn telegram_reporting_and_draft_settings_require_explicit_booleans() {
                 .any(|error| error.contains(&format!(
                     "`daemon.telegram_bot.{key}` must be true or false"
                 )))
+        );
+    }
+}
+
+#[test]
+fn telegram_draft_planner_defaults_to_disabled_and_accepts_only_the_local_fake() {
+    let text = with_repo(
+        "[daemon.telegram_bot]\nidentity = 'personal'\nchannel = 'ops'\nchat_id = 1\nsender_id = 2\n",
+    );
+    for (setting, expected) in [
+        ("", TelegramDraftPlanner::Disabled),
+        (
+            "draft_planner = 'disabled'\n",
+            TelegramDraftPlanner::Disabled,
+        ),
+        ("draft_planner = 'fake'\n", TelegramDraftPlanner::Fake),
+    ] {
+        let parsed = parse(&format!("{text}{setting}"), &Local).unwrap();
+        assert_eq!(parsed.daemon.telegram_bot.unwrap().draft_planner, expected);
+    }
+    for invalid in ["true", "'codex'"] {
+        assert!(
+            problems(&format!("{text}draft_planner = {invalid}\n"))
+                .iter()
+                .any(|error| error.contains("must be 'disabled' or 'fake'"))
         );
     }
 }

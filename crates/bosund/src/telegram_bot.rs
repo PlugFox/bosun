@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bosun_config::{TelegramAccess, TelegramBot};
+use bosun_config::{TelegramAccess, TelegramBot, TelegramDraftPlanner};
 use bosun_notify::telegram::{self, BotError, IncomingCallback, Telegram, UPDATE_BATCH, Update};
 use bosun_store::{ChannelRow, Reader, Writer};
 use tokio::sync::watch;
@@ -69,7 +69,6 @@ pub(crate) async fn start(state: &State, config: Option<&TelegramBot>) -> Option
             }
             Telegram::new(&row.params, Some(secret))
         },
-        // The daemon uses the local draft template.
         None,
         menu::Menus::default(),
     )
@@ -126,10 +125,15 @@ async fn launch(
             writer: served.store.writer().clone(),
             menus,
             drafts: config.draft_enabled.then(|| {
+                let planner = match config.draft_planner {
+                    TelegramDraftPlanner::Disabled => None,
+                    TelegramDraftPlanner::Fake => Some(planner.unwrap_or_else(draft::fake)),
+                };
                 draft::Drafts::new(
                     planner,
                     reader.clone(),
                     served.store.writer().clone(),
+                    served.repos.clone(),
                     config.draft_include_titles,
                 )
             }),

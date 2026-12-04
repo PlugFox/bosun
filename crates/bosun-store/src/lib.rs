@@ -98,7 +98,6 @@ pub use notify::{
 pub use proposal::{Guard, NewProposal, ProposalRow, ProposalStep};
 pub use read::{Bill, By, Group, Reader, RepoRow};
 pub use report::{CheckRow, SessionToolRow, ToolRow, UsageRow, VersionHealth, WindowSums};
-pub use telegram::TelegramDraftCard;
 pub use work::{
     AgentCall, AgentCallKind, AgentCallRow, AttemptRow, AttemptTiming, AttemptTimingRow,
     CompletionRun, CompletionSample, DeliveryRows, DeliveryVerdict, DenialRow, DenialSource,

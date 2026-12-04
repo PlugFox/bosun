@@ -1045,8 +1045,18 @@ pub struct TelegramBot {
     pub report_include_titles: bool,
     /// Enable local Telegram draft previews and confirmations. Defaults to false.
     pub draft_enabled: bool,
+    /// Select the optional draft planner adapter. Defaults to the local template.
+    pub draft_planner: TelegramDraftPlanner,
     /// Include truncated board titles in the planner's context. Defaults to false.
     pub draft_include_titles: bool,
+}
+
+/// Adapter used for Telegram draft previews when drafting is enabled.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramDraftPlanner {
+    #[default]
+    Disabled,
+    Fake,
 }
 
 /// Access to a bot's commands in private chats.

@@ -46,6 +46,7 @@ fn config() -> TelegramBot {
         },
         report_include_titles: false,
         draft_enabled: false,
+        draft_planner: TelegramDraftPlanner::Disabled,
         draft_include_titles: false,
     }
 }

@@ -26,6 +26,26 @@ fn batch_dashboard_keeps_the_pass_on_its_commit() {
 
 #[test]
 #[ignore = "requires the pinned web toolchain"]
+fn profile_verdict_coverage_uses_recorded_verdicts() {
+    check(
+        "displays profile verdict and cost coverage",
+        "mutant_next_web_profile_uses_completion_denominator",
+        bosun_mutant::mutant!("mutant_next_web_profile_uses_completion_denominator"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn profile_cost_coverage_preserves_missing_samples() {
+    check(
+        "displays profile verdict and cost coverage",
+        "mutant_next_web_profile_treats_missing_as_zero",
+        bosun_mutant::mutant!("mutant_next_web_profile_treats_missing_as_zero"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
 fn dependencies_open_outside_filters() {
     check(
         "opens a dependency outside the current filter",

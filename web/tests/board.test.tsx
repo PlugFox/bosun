@@ -3124,6 +3124,24 @@ const ABSENT_PHASE = { median: null, samples: 0 };
 const EMPTY_DELIVERY = {
   completed: 0, retried: 0, queue_ms: ABSENT_PHASE, agent_ms: ABSENT_PHASE, checks_ms: ABSENT_PHASE, tokens: ABSENT_PHASE,
 };
+const RUN_PROFILES: NonNullable<Reflect["delivery_groups"]> = [
+  {
+    repo: { name: "sample", path: "/fixture/sample" },
+    profile: { type: "run", provider: "claude", model: "fixture-model", effort: "low", preset: "economy" },
+    first_verdicts: { passed: 1, total: 2 }, completed: 1,
+    eqv_per_completed_card: { median: 100, total: 100, samples: 1 },
+  },
+  {
+    repo: { name: "sample", path: "/fixture/sample" }, profile: { type: "mixed" },
+    first_verdicts: { passed: 0, total: 0 }, completed: 1,
+    eqv_per_completed_card: { median: null, total: null, samples: 0 },
+  },
+  {
+    repo: { name: "standby", path: "/fixture/standby" }, profile: { type: "run" },
+    first_verdicts: { passed: 0, total: 0 }, completed: 1,
+    eqv_per_completed_card: { median: null, total: null, samples: 0 },
+  },
+];
 
 function lastReflectCall(from_ms: number, repo?: string) {
   const index = calls.map((request) => request.body.method).lastIndexOf("reflect.get");
@@ -3202,6 +3220,39 @@ test("shows measured zero, missing phases and retry coverage for the same comple
   expect(retry.querySelector("tbody tr:last-child td")?.textContent).toBe("Unavailable · 0 of 0 completed cards");
 });
 
+test("displays profile verdict and cost coverage in the keyboard-focusable table", async () => {
+  const reflection = await openRunAnalysis();
+  reflection.respond({ ...RUN_REPORT, delivery_groups: [...RUN_PROFILES, {
+    repo: { name: "standby", path: "/fixture/standby" },
+    profile: { type: "run", provider: "codex", model: "fixture-model" },
+    first_verdicts: { passed: 0, total: 1 }, completed: 1,
+    eqv_per_completed_card: { median: 0, total: 0, samples: 1 },
+  }] });
+  await settle();
+
+  const region = find('[aria-label="Execution profiles table"]');
+  expect(region.tabIndex).toBe(0);
+  region.focus();
+  expect(document.activeElement).toBe(region);
+  const table = region.querySelector("table")!;
+  const description = document.getElementById(table.getAttribute("aria-describedby")!);
+  expect(description?.textContent).toContain("earliest recorded verdict. Verified Done and cost use the completion time");
+  const rows = Array.from(table.tBodies[0].rows);
+  expect(rows.map((row) => row.querySelector('th[scope="row"] span')?.textContent)).toEqual([
+    "claude / fixture-model · low effort · economy preset", "Mixed profiles", "Unknown profile",
+    "codex / fixture-model · Unknown effort · Unknown preset",
+  ]);
+  const values = (row: HTMLTableRowElement) => Array.from(row.querySelectorAll("td"), (cell) => cell.textContent?.trim());
+  expect(values(rows[0])).toEqual(["1 / 2", "1", "1 / 1", "100"]);
+  expect(values(rows[1])).toEqual(["0 / 0", "1", "0 / 1", "Unavailable"]);
+  expect(values(rows[2])).toEqual(["0 / 0", "1", "0 / 1", "Unavailable"]);
+  expect(values(rows[3])).toEqual(["0 / 1", "1", "1 / 1", "0"]);
+  const verdictMeter = (row: HTMLTableRowElement) => row.cells[1].querySelector("meter");
+  expect(verdictMeter(rows[0])).toMatchObject({ value: 1, max: 2 });
+  expect(verdictMeter(rows[1])).toBeNull();
+  expect(verdictMeter(rows[3])).toMatchObject({ value: 0, max: 1 });
+});
+
 test("shows reflected coverage, step percentiles and selectable attempt details", async () => {
   const reflection = await openRunAnalysis();
   expect(reflection.init).toMatchObject({ credentials: "omit", headers: { Authorization: `Bearer ${token}` } });
@@ -3250,12 +3301,13 @@ test("shows reflected coverage, step percentiles and selectable attempt details"
 
 test("clears run analysis and its selection on range or repository changes", async () => {
   const withDelivery = (from_ms: number) => ({
-    ...RUN_REPORT, from_ms, delivery: EMPTY_DELIVERY,
+    ...RUN_REPORT, from_ms, delivery: EMPTY_DELIVERY, delivery_groups: RUN_PROFILES,
     delivery_buckets: [{ from_ms, to_ms: USAGE_NOW, delivery: EMPTY_DELIVERY }],
   });
   (await openRunAnalysis()).respond(withDelivery(USAGE_NOW - DAY_MS));
   await settle();
   expect(trend("Completed cards over time").textContent).toContain("No successful completions in this range.");
+  expect(find(".profile-table").textContent).toContain("economy preset");
   find<HTMLButtonElement>('button[aria-label="sample#1, attempt 2"]').click();
   button("Refresh run analysis").click();
   const first = lastReflectCall(USAGE_NOW - DAY_MS);
@@ -3264,6 +3316,7 @@ test("clears run analysis and its selection on range or repository changes", asy
   range.dispatchEvent(new Event("change", { bubbles: true }));
   expect(first.init.signal?.aborted).toBe(true);
   expect(host.querySelector("#run-group-detail")).toBeNull();
+  expect(host.querySelector(".profile-table")).toBeNull();
   const week = lastReflectCall(USAGE_NOW - 7 * DAY_MS);
 
   repo.value = "standby";
@@ -3276,6 +3329,7 @@ test("clears run analysis and its selection on range or repository changes", asy
   expect(find('.run-analysis [role="status"]').textContent).toContain("Loading run analysis");
   expect(host.querySelector("#run-group-detail")).toBeNull();
   expect(host.querySelector(".trend-chart")).toBeNull();
+  expect(host.querySelector(".profile-table")).toBeNull();
 
   current.respond({ ...RUN_REPORT, from_ms: USAGE_NOW - 7 * DAY_MS });
   await settle();
@@ -3284,9 +3338,12 @@ test("clears run analysis and its selection on range or repository changes", asy
   button("Refresh run analysis").click();
   lastReflectCall(USAGE_NOW - 7 * DAY_MS, "standby").respond({
     ...RUN_REPORT, repo: { name: "standby", path: "/fixture/standby" }, from_ms: USAGE_NOW - 7 * DAY_MS, groups: [],
+    delivery_groups: [RUN_PROFILES[2]],
   });
   await settle();
   expect(find(".run-analysis").textContent).toContain("No attempts with a recorded run started in this range.");
+  expect(find(".profile-table").textContent).toContain("Unknown profile");
+  expect(find(".profile-table").textContent).not.toContain("economy preset");
   expect(repo.value).toBe("standby");
 });
 

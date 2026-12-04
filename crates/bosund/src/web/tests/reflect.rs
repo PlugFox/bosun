@@ -4,8 +4,8 @@ use bosun_core::{
     Ctx, Event, Exit, Item, ItemId, RunResult, SpawnMode, ToolCall, UserCommand, step,
 };
 use bosun_store::{
-    AttemptTiming, CardActor, CardColumn, CardOrigin, NewCard, NewItem, RunStart, StepSum,
-    VerdictStart, Write,
+    AttemptTiming, CardActor, CardColumn, CardOrigin, NewCard, NewItem, RunEnd, RunStart, Snapshot,
+    StepSum, VerdictEnd, VerdictStart, Write,
 };
 
 use super::*;
@@ -308,6 +308,137 @@ fn assert_group(web: &Value, cli: &Value) {
     assert!(web.get("done").is_none());
 }
 
+struct DeliveryFixture {
+    item: Item,
+    writes: Vec<Write>,
+}
+
+impl DeliveryFixture {
+    fn new(world: &World, repo: &str, card: u64, at_ms: i64) -> Self {
+        let id = ItemId::new(crate::board::item_id(repo, card));
+        let writes = vec![Write::Item(NewItem {
+            item: id.clone(),
+            name: repo.to_owned(),
+            repo: world.config().repos[repo].key.clone(),
+            card_key: Some(card.to_string()),
+            at_ms,
+        })];
+        Self {
+            item: Item::new(id),
+            writes,
+        }
+    }
+
+    fn apply(&mut self, event: &Event, at_ms: i64) {
+        let mut ctx = Ctx::at(at_ms);
+        ctx.rules.max_attempts = 1;
+        let stepped = step(&self.item, event, &ctx).unwrap();
+        self.item = stepped.item.clone();
+        self.writes.push(Write::Transition { stepped, at_ms });
+    }
+
+    fn run(&mut self, at_ms: i64, session: &str, preset: &str, results: &[RunResult]) {
+        self.apply(&Event::Claim, at_ms - 1);
+        let item = self.item.id.clone();
+        self.writes.push(Write::Snapshot(Snapshot {
+            item: item.clone(),
+            key: format!("{item}/{at_ms}"),
+            taken_ms: at_ms,
+            hash: format!("snapshot-{at_ms}"),
+            body: String::new(),
+            contract_json: json!({"preset_first": "priority", "preset": preset,
+                "session_model": bosun_core::DEFAULT_REFERENCE_MODEL, "session_effort": "low"})
+            .to_string(),
+            comments_json: "[]".to_owned(),
+            config_hash: None,
+            policy_hash: None,
+            base_sha: None,
+            branch: None,
+            base_refs_json: None,
+            base_stash_json: None,
+        }));
+        self.apply(&Event::ClaimConfirmed, at_ms);
+        let current = self.item.attempt.as_ref().unwrap();
+        let (attempt, spawn) = (current.number, current.spawn);
+        self.writes.push(Write::Run(RunStart {
+            item: item.clone(),
+            attempt,
+            spawn,
+            mode: SpawnMode::Fresh,
+            provider: "claude".to_owned(),
+            session_key: session.to_owned(),
+            started_ms: at_ms,
+            start_sha: None,
+            effort: None,
+            preset: Some(preset.to_owned()),
+        }));
+        let ended_ms = at_ms + 100;
+        self.writes.push(Write::RunEnded(RunEnd {
+            item: item.clone(),
+            attempt,
+            spawn,
+            exit: Exit::Ok,
+            ended_ms,
+            head_sha: None,
+            background_out: None,
+            reason: None,
+            resume_note: None,
+        }));
+        self.apply(
+            &Event::Exited {
+                attempt,
+                spawn,
+                exit: Exit::Ok,
+                text: String::new(),
+            },
+            ended_ms,
+        );
+        self.apply(
+            &Event::Preconditions {
+                attempt,
+                passed: true,
+            },
+            ended_ms,
+        );
+        for (index, &result) in results.iter().enumerate() {
+            let run = self.item.attempt.as_ref().unwrap().run;
+            let started_ms = at_ms + 200 + i64::try_from(index).unwrap() * 100;
+            let ended_ms = started_ms + 10;
+            self.writes.push(Write::VerdictStarted(VerdictStart {
+                item: item.clone(),
+                attempt,
+                run,
+                command: "fixture-check".to_owned(),
+                pid: 1,
+                pid_started_ms: started_ms,
+                started_ms,
+            }));
+            self.writes.push(Write::VerdictEnded(VerdictEnd {
+                item: item.clone(),
+                attempt,
+                run,
+                result,
+                ended_ms,
+                exit_code: None,
+                duration_ms: 10,
+                verdict_line: None,
+                tail: None,
+            }));
+            self.apply(
+                &Event::Verdict {
+                    attempt,
+                    run,
+                    result,
+                },
+                ended_ms,
+            );
+            if result == RunResult::Pass {
+                self.apply(&Event::Landed, ended_ms + 1);
+            }
+        }
+    }
+}
+
 fn completion_fixture(
     world: &World,
     repo: &str,
@@ -315,30 +446,14 @@ fn completion_fixture(
     at_ms: i64,
     manual: bool,
 ) -> Vec<Write> {
-    let id = ItemId::new(crate::board::item_id(repo, card));
-    let mut writes = vec![Write::Item(NewItem {
-        item: id.clone(),
-        name: repo.to_owned(),
-        repo: world.config().repos[repo].key.clone(),
-        card_key: Some(card.to_string()),
-        at_ms: at_ms - 1,
-    })];
-    let mut item = Item::new(id);
-    let mut apply = |event: Event, time| {
-        let stepped = step(&item, &event, &Ctx::at(time)).unwrap();
-        item = stepped.item.clone();
-        writes.push(Write::Transition {
-            stepped,
-            at_ms: time,
-        });
-    };
-    apply(Event::Claim, at_ms - 1);
-    apply(Event::ClaimConfirmed, at_ms - 1);
+    let mut fixture = DeliveryFixture::new(world, repo, card, at_ms - 1);
+    fixture.apply(&Event::Claim, at_ms - 1);
+    fixture.apply(&Event::ClaimConfirmed, at_ms - 1);
     if manual {
-        apply(Event::User(UserCommand::ManualDone), at_ms);
+        fixture.apply(&Event::User(UserCommand::ManualDone), at_ms);
     } else {
-        apply(
-            Event::Exited {
+        fixture.apply(
+            &Event::Exited {
                 attempt: 1,
                 spawn: 1,
                 exit: Exit::Ok,
@@ -346,24 +461,116 @@ fn completion_fixture(
             },
             at_ms,
         );
-        apply(
-            Event::Preconditions {
+        fixture.apply(
+            &Event::Preconditions {
                 attempt: 1,
                 passed: true,
             },
             at_ms,
         );
-        apply(
-            Event::Verdict {
+        fixture.apply(
+            &Event::Verdict {
                 attempt: 1,
                 run: 1,
                 result: RunResult::Pass,
             },
             at_ms,
         );
-        apply(Event::Landed, at_ms);
+        fixture.apply(&Event::Landed, at_ms);
     }
-    writes
+    fixture.writes
+}
+
+#[tokio::test]
+async fn web_execution_profiles_match_cli_delivery_across_ranges_and_repositories() {
+    let world = World::with_repos("", true, &[("sample", "a"), ("standby", "a")]).await;
+    let mut fallback = DeliveryFixture::new(&world, "sample", 1, FROM);
+    fallback.run(FROM + 1, "fallback", "economy", &[RunResult::Pass]);
+    fallback
+        .writes
+        .extend(claude_message(1, "fallback", FROM + 2));
+    let mut mixed = DeliveryFixture::new(&world, "sample", 2, FROM);
+    mixed.run(
+        FROM + 1,
+        "first",
+        "economy",
+        &[RunResult::Fail, RunResult::Fail],
+    );
+    mixed.apply(&Event::User(UserCommand::Requeue), FROM + 1_000);
+    let late = FROM + 2_000;
+    mixed.run(late, "second", "alternate", &[RunResult::Pass]);
+    world.state.identities["a"]
+        .store
+        .writer()
+        .write(
+            [
+                fallback.writes,
+                mixed.writes,
+                completion_fixture(&world, "standby", 3, late, false),
+            ]
+            .concat(),
+        )
+        .await
+        .unwrap();
+
+    let fallback = json!({
+        "profile": {"type": "run", "provider": "claude", "model": bosun_core::DEFAULT_REFERENCE_MODEL,
+            "effort": "low", "preset": "economy"},
+        "first_verdicts": {"passed": 1, "total": 2}, "completed": 1,
+        "eqv_per_completed_card": {"median": 100, "total": 100, "samples": 1},
+    });
+    let missing = json!({"median": null, "total": null, "samples": 0});
+    let mixed = json!({
+        "profile": {"type": "mixed"}, "first_verdicts": {"passed": 0, "total": 0},
+        "completed": 1, "eqv_per_completed_card": missing,
+    });
+    let unknown = json!({
+        "profile": {"type": "run", "provider": null, "model": null, "effort": null, "preset": null},
+        "first_verdicts": {"passed": 0, "total": 0}, "completed": 1, "eqv_per_completed_card": missing,
+    });
+    let mut cases = Vec::new();
+    for (from_ms, to_ms, repo, expected) in [
+        (
+            FROM,
+            TO,
+            None,
+            vec![
+                ("sample", &fallback),
+                ("sample", &mixed),
+                ("standby", &unknown),
+            ],
+        ),
+        (
+            FROM,
+            TO,
+            Some("sample"),
+            vec![("sample", &fallback), ("sample", &mixed)],
+        ),
+        (FROM, late, Some("sample"), vec![("sample", &fallback)]),
+        (late, TO, Some("sample"), vec![("sample", &mixed)]),
+    ] {
+        let params = json!({"identity": "a", "from_ms": from_ms, "to_ms": to_ms, "repo": repo});
+        let cli = world.ok("reflect.get", params.clone()).await;
+        let rows = cli["delivery_groups"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len(), "{params}");
+        for (row, (repo, expected)) in rows.iter().zip(expected) {
+            assert_eq!(row["repo"]["name"], repo);
+            for (key, value) in expected.as_object().unwrap() {
+                assert_eq!(&row[key], value, "{params}, {repo}, {key}");
+            }
+        }
+        cases.push((params, cli));
+    }
+    with_server(world, async move |addr, token| {
+        let headers = auth(addr, token);
+        for (params, cli) in cases {
+            let web = reflect(addr, &headers, params.clone()).await;
+            for key in ["identity", "from_ms", "to_ms", "repo", "delivery_groups"] {
+                assert_eq!(web["result"][key], cli[key], "{params}, {key}");
+            }
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

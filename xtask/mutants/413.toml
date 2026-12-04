@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_web_profile_uses_completion_denominator"
+breaks = "The first-verdict chart and count divide by verified Done instead of recorded first verdicts"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "profile_verdict_coverage_uses_recorded_verdicts"]
+
+[[mutant]]
+name = "mutant_next_web_profile_treats_missing_as_zero"
+breaks = "A missing cost per verified completion is displayed as a measured zero"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "profile_cost_coverage_preserves_missing_samples"]

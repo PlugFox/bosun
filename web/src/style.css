@@ -684,6 +684,26 @@ a {
   overflow-wrap: anywhere;
 }
 
+.profile-table th {
+  overflow-wrap: anywhere;
+}
+
+.profile-table th[scope="row"] span {
+  display: block;
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.profile-bar {
+  display: grid;
+  min-width: 4rem;
+}
+
+.profile-bar meter {
+  width: 100%;
+  height: 0.8rem;
+}
+
 .wall-bar {
   display: grid;
   min-width: 7rem;

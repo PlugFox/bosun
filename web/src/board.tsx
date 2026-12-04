@@ -12,8 +12,8 @@ import {
 import { boardRpc, boardWrite, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
   AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
-  CleanupEntry, CleanupReason, CleanupRefusal, DeliveryBucket, DeliverySample, LintFinding, Overview, Pace, ReflectAttempt, ReflectDelivery,
-  ReflectGroup, TokenSums, UsageReport,
+  CleanupEntry, CleanupReason, CleanupRefusal, DeliveryBucket, DeliveryProfile, DeliverySample, LintFinding, Overview, Pace,
+  ReflectAttempt, ReflectDelivery, ReflectDeliveryGroup, ReflectGroup, TokenSums, UsageReport,
 } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
@@ -1835,6 +1835,9 @@ function RunAnalysis(props: ConnectionActions & {
         <button type="button" onClick={props.disconnect}>Change connection</button>
       </div>
 
+      <Show when={report.data()}>
+        {(data) => <ExecutionProfiles groups={data().delivery_groups ?? []} />}
+      </Show>
       <Show when={report.data()?.delivery}>
         {(delivery) => <DeliveryMetrics data={delivery()} bins={report.data()?.delivery_buckets} />}
       </Show>
@@ -1878,6 +1881,63 @@ function RunAnalysis(props: ConnectionActions & {
         {(entry) => <RunGroup group={entry()} selectedAttempt={selectedAttempt()} selectAttempt={setSelectedAttempt} />}
       </Show>
     </div>
+  );
+}
+
+function profileLabel(profile: DeliveryProfile) {
+  if (profile.type === "mixed") return "Mixed profiles";
+  const { provider, model, effort, preset } = profile;
+  if (provider == null && model == null && effort == null && preset == null) return "Unknown profile";
+  return `${provider ?? "Unknown provider"} / ${model ?? "Unknown model"} · ${effort ?? "Unknown"} effort · ${preset ?? "Unknown"} preset`;
+}
+
+function ExecutionProfiles(props: { groups: ReflectDeliveryGroup[] }) {
+  return (
+    <section class="usage-panel" aria-labelledby="execution-profiles">
+      <h2 id="execution-profiles">Execution profiles</h2>
+      <Show when={props.groups.length} fallback={<p>No execution profile samples in this range.</p>}>
+        <p id="execution-profile-windows">First verdicts use the end time of each card’s earliest recorded verdict. Verified Done and cost use the completion time. Both are counted within the selected range.</p>
+        <div class="usage-scroll" role="region" aria-label="Execution profiles table" tabIndex={0}>
+          <table class="profile-table" aria-describedby="execution-profile-windows">
+            <caption>Delivery by repository and recorded profile</caption>
+            <thead><tr>
+              <th scope="col">Repository / profile</th>
+              <th scope="col">First-verdict successes / recorded</th>
+              <th scope="col">Verified Done</th>
+              <th scope="col">Known-cost samples</th>
+              <th scope="col">Median input-equivalent tokens per verified completion</th>
+            </tr></thead>
+            <tbody><For each={props.groups}>{(group) => {
+              // Mutant (`mutant_next_web_profile_uses_completion_denominator`): divide first-verdict successes by verified completions.
+              const total = TEST_MUTANT === "mutant_next_web_profile_uses_completion_denominator"
+                ? group.completed : group.first_verdicts.total;
+              const cost = group.eqv_per_completed_card;
+              // Mutant (`mutant_next_web_profile_treats_missing_as_zero`): display missing cost as a measured zero.
+              const median = cost.median ?? (TEST_MUTANT === "mutant_next_web_profile_treats_missing_as_zero" ? 0 : null);
+              return (
+                <tr>
+                  <th scope="row">{group.repo.name ?? group.repo.path}<span>{profileLabel(group.profile)}</span></th>
+                  <td><div class="profile-bar">
+                    <span>{number.format(group.first_verdicts.passed)} / {number.format(total)}</span>
+                    <Show when={total > 0}>
+                      <meter min={0} max={total} value={group.first_verdicts.passed} aria-hidden="true" />
+                    </Show>
+                  </div></td>
+                  <td>{number.format(group.completed)}</td>
+                  <td><div class="profile-bar">
+                    <span>{number.format(cost.samples)} / {number.format(group.completed)}</span>
+                    <Show when={group.completed > 0}>
+                      <meter min={0} max={group.completed} value={cost.samples} aria-hidden="true" />
+                    </Show>
+                  </div></td>
+                  <td>{formatEqv(median)}</td>
+                </tr>
+              );
+            }}</For></tbody>
+          </table>
+        </div>
+      </Show>
+    </section>
   );
 }
 

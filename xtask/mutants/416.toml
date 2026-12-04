@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_cleanup_reuses_rejected_preview"
+breaks = "a refused cleanup preview can be confirmed again without reinspection"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "cleanup_requires_reinspection_after_refusal"]
+
+[[mutant]]
+name = "mutant_next_cleanup_counts_unknown_bytes"
+breaks = "unknown candidate sizes enter the repository's known reclaimable byte total"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "cleanup_repository_counts_unknown_sizes_separately"]

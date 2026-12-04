@@ -363,11 +363,96 @@ a {
   padding: 0;
 }
 
-.cleanup .usage-scroll th[scope="row"] {
-  min-width: 10rem;
+.cleanup-entries {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
 }
 
-.cleanup .usage-scroll th[scope="row"], .cleanup-exclusion li {
+.cleanup-entries th, .cleanup-entries td {
+  padding: 0.45rem 0.65rem;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.cleanup-entries thead th:first-child {
+  width: 27%;
+}
+
+.cleanup-entries thead th:nth-child(2) {
+  width: 25%;
+}
+
+.cleanup-entries thead th:nth-child(4) {
+  width: 10%;
+}
+
+.cleanup-entry-label {
+  display: none;
+}
+
+@media (max-width: 48rem) {
+  .cleanup-entries {
+    display: block;
+  }
+
+  .cleanup-entries thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .cleanup-entries tbody {
+    display: grid;
+    gap: 0.75rem;
+  }
+
+  .cleanup-entries tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem 1rem;
+    padding: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+  }
+
+  .cleanup-entries th, .cleanup-entries td {
+    padding: 0;
+    border: 0;
+  }
+
+  .cleanup-entry-path, .cleanup-entry-assessment, .cleanup-entry-action {
+    grid-column: 1 / -1;
+  }
+
+  .cleanup-entry-action:empty {
+    display: none;
+  }
+
+  .cleanup-entry-label {
+    display: block;
+    color: var(--muted);
+  }
+}
+
+.cleanup-exclusion li {
+  overflow-wrap: anywhere;
+}
+
+.cleanup-outcome:not(:empty), .cleanup-preview-issue:not(:empty) {
+  padding-block: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.cleanup .toolbar button[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+
+#cleanup-preview-description {
   overflow-wrap: anywhere;
 }
 

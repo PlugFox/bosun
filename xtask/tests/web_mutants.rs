@@ -284,6 +284,26 @@ fn cleanup_counts_unknown_sizes_separately() {
     );
 }
 
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn cleanup_requires_reinspection_after_refusal() {
+    check(
+        "refreshes cleanup after a refused removal",
+        "mutant_next_cleanup_reuses_rejected_preview",
+        bosun_mutant::mutant!("mutant_next_cleanup_reuses_rejected_preview"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn cleanup_repository_counts_unknown_sizes_separately() {
+    check(
+        "cleanup shows repository reclaimable bytes and unknown sizes outside the inventory table",
+        "mutant_next_cleanup_counts_unknown_bytes",
+        bosun_mutant::mutant!("mutant_next_cleanup_counts_unknown_bytes"),
+    );
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a developer test, never a child of the daemon"

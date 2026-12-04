@@ -1318,17 +1318,15 @@ const cleanupReasons: Record<CleanupReason, string> = {
 function cleanupRefusal(reason: CleanupRefusal) {
   switch (reason.type) {
     case "confirmation_required": return "Removal requires explicit confirmation.";
-    case "candidate_changed": return "This candidate changed or is no longer available. Close the preview and refresh the inventory.";
+    case "candidate_changed": return "This candidate changed or is no longer available.";
     case "protected": return `The candidate is protected. ${cleanupReasons[reason.reason]}.`;
     case "unsupported_platform": return "Removal is unavailable on the daemon's platform.";
     default: return "The daemon could not remove this candidate.";
   }
 }
 
-function cleanupPlanSizes(entries: CleanupEntry[]) {
-  // Mutant (`mutant_follow_cleanup_sums_unknown`): include unmeasured entries in the byte sum.
-  const known = entries.flatMap(({ bytes }) => bytes == null && TEST_MUTANT !== "mutant_follow_cleanup_sums_unknown"
-    ? [] : [bytes ?? Number.NaN]);
+function cleanupSizes(entries: CleanupEntry[], countUnknown: boolean) {
+  const known = entries.flatMap(({ bytes }) => bytes == null && !countUnknown ? [] : [bytes ?? Number.NaN]);
   return { bytes: known.reduce((total, bytes) => total + bytes, 0), unknown: entries.length - known.length };
 }
 
@@ -1363,6 +1361,7 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
   let active = true;
   let refreshButton!: HTMLButtonElement;
   let cancelButton!: HTMLButtonElement;
+  let reinspectButton!: HTMLButtonElement;
   let status!: HTMLParagraphElement;
   onCleanup(() => {
     active = false;
@@ -1392,7 +1391,12 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
     const id = planCandidateId(entry);
     return id && id === selection().get(entry.path);
   }));
-  const planSizes = createMemo(() => cleanupPlanSizes(selectedEntries()));
+  // Mutant (`mutant_follow_cleanup_sums_unknown`): include unmeasured selections in the byte sum.
+  const planSizes = createMemo(() => cleanupSizes(selectedEntries(), TEST_MUTANT === "mutant_follow_cleanup_sums_unknown"));
+  // Mutant (`mutant_next_cleanup_counts_unknown_bytes`): include unmeasured candidates in the repository byte sum.
+  const repoSizes = createMemo(() => cleanupSizes(
+    entries().filter(planCandidateId), TEST_MUTANT === "mutant_next_cleanup_counts_unknown_bytes",
+  ));
   const exclusions = createMemo(() => {
     const groups = new Map<string, CleanupEntry[]>();
     for (const entry of entries()) {
@@ -1415,6 +1419,9 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
   };
   const previewReady = () => ready() && !removalExpired() && currentPreview();
   const canConfirm = () => previewReady() && !busy();
+  const canRefresh = () => !inventory.loading() && !busy();
+  const previewIssue = () => failure() ?? (removalExpired() ? "This removal preview has expired." : "");
+  const reinspection = `Refresh the inventory for ${repo} and open a new removal preview.`;
 
   createEffect(() => {
     if (inventory.loading()) setCopyStatus("");
@@ -1429,6 +1436,10 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
         setCopyStatus("");
       });
     }
+  });
+
+  createEffect(() => {
+    if (preview() && removalExpired() && !busy()) reinspectButton.focus();
   });
 
   function toggleEntry(path: string, id: string, checked: boolean) {
@@ -1474,11 +1485,29 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
     if (canReview() && showPlan() && ids === selection() && refreshedAt === inventory.updatedAt()) setCopyStatus(message);
   }
 
-  function dismiss() {
+  function refreshInventory() {
+    if (canRefresh()) inventory.retry();
+  }
+
+  function dismiss(refresh = false) {
     if (busy()) return;
-    const trigger = preview()?.trigger;
-    setPreview(undefined);
-    queueMicrotask(() => (trigger?.isConnected && !trigger.disabled ? trigger : refreshButton).focus());
+    const selected = preview();
+    const expired = removalExpired();
+    batch(() => {
+      if (expired && selected) setNotice(`${selected.entry.path}. ${previewIssue()}${refresh ? "" : ` ${reinspection}`}`);
+      setPreview(undefined);
+      if (refresh) refreshInventory();
+    });
+    queueMicrotask(() => {
+      if (!active) return;
+      const trigger = selected?.trigger;
+      (!expired && trigger?.isConnected && !trigger.disabled ? trigger : refreshButton).focus();
+    });
+  }
+
+  function expireInventory() {
+    setRemovalExpired(true);
+    setInvalidInventory(inventory.updatedAt());
   }
 
   async function confirm() {
@@ -1487,6 +1516,7 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
     const controller = new AbortController();
     operation = controller;
     const requestSignal = () => AbortSignal.any([controller.signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
+    let applyStarted = false;
     setBusy(true);
     setFailure(undefined);
     try {
@@ -1496,13 +1526,17 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
         hasSession = true;
       }
       if (preview() !== selected || !previewReady()) return;
+      applyStarted = true;
       const result = await boardWrite(token, "cleanup.apply", {
         identity, repo, candidate_id: selected.id, confirm: true,
       }, requestSignal());
       if (controller.signal.aborted) return;
       if (result.type === "refused") {
-        setFailure(cleanupRefusal(result.reason));
-        if (result.reason.type !== "unavailable") setInvalidInventory(inventory.updatedAt());
+        batch(() => {
+          setFailure(cleanupRefusal(result.reason));
+          // Mutant (`mutant_next_cleanup_reuses_rejected_preview`): allow another confirmation of the refused preview.
+          if (TEST_MUTANT !== "mutant_next_cleanup_reuses_rejected_preview") expireInventory();
+        });
         return;
       }
       batch(() => {
@@ -1522,14 +1556,17 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
         props.rejectToken(error.message);
         return;
       }
-      if (error instanceof WriteFailure && error.sessionExpired) hasSession = false;
-      setFailure(error instanceof WriteFailure ? error.message : "Could not remove this candidate.");
-      if (error instanceof WriteFailure && error.outcomeUnknown) setInvalidInventory(inventory.updatedAt());
+      const sessionExpired = error instanceof WriteFailure && error.sessionExpired;
+      if (sessionExpired) hasSession = false;
+      batch(() => {
+        setFailure(error instanceof WriteFailure ? error.message : "Could not remove this candidate.");
+        if (applyStarted && !sessionExpired) expireInventory();
+      });
     } finally {
       if (!controller.signal.aborted) {
         operation = undefined;
         setBusy(false);
-        if (preview()) cancelButton.focus();
+        if (preview() && !removalExpired()) cancelButton.focus();
       }
     }
   }
@@ -1537,7 +1574,7 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
   return (
     <>
       <div class="toolbar">
-        <button ref={refreshButton} type="button" disabled={inventory.loading() || busy()} onClick={inventory.retry}>Refresh inventory</button>
+        <button ref={refreshButton} type="button" aria-disabled={!canRefresh()} onClick={refreshInventory}>Refresh inventory</button>
         <label>
           Sort by
           <select class="cleanup-sort" value={sort()} onChange={(event) => setSort(event.currentTarget.value)}>
@@ -1547,7 +1584,7 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
           </select>
         </label>
       </div>
-      <p ref={status} role="status" tabindex="-1" hidden={!notice()}>{notice()}</p>
+      <p ref={status} class="cleanup-outcome" role="status" aria-atomic="true" tabindex="-1">{notice()}</p>
       <ReadStatus updatedAt={inventory.updatedAt()} updatedLabel="Last refreshed" error={inventory.error()} retry={inventory.retry} />
       <Show when={inventory.data()} fallback={
         <Show when={!inventory.error()}><p role="status">Loading inventory for {repo}…</p></Show>
@@ -1555,8 +1592,13 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
         <p>{supported() ? "This release can remove verified empty quarantine directories only. Worktrees and Git admin entries are read-only."
           : "Inventory is read-only here. Removal of verified empty quarantine directories requires a Windows daemon with cleanup apply support."}</p>
         <section class="usage-panel" aria-label={`Cleanup inventory for ${repo}`}>
-          <h2>Cleanup plan</h2>
-          <dl class="repo-policy" aria-live="polite" aria-atomic="true">
+          <h2 id="cleanup-inventory-heading">Workspace leftovers in {repo}</h2>
+          <dl class="repo-policy cleanup-repo-sizes">
+            <div><dt>Known reclaimable bytes (recorded)</dt><dd>{repoSizes().bytes} B</dd></div>
+            <div><dt>Eligible entries with unknown size</dt><dd>{repoSizes().unknown}</dd></div>
+          </dl>
+          <h3>Cleanup plan</h3>
+          <dl class="repo-policy cleanup-plan-sizes" aria-live="polite" aria-atomic="true">
             <div><dt>Selected eligible entries</dt><dd>{selectedEntries().length} of {eligible().size}</dd></div>
             <div><dt>Known reclaimable bytes (recorded)</dt><dd>{planSizes().bytes} B</dd></div>
             <div><dt>Selected entries with unknown size</dt><dd>{planSizes().unknown}</dd></div>
@@ -1584,43 +1626,54 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
             </div>
           </Show>
           <Show when={entries().length > 0} fallback={<p>No workspace leftovers found.</p>}>
-            <div class="usage-scroll" role="region" aria-label="Workspace leftovers" tabindex="0">
-              <table>
-                <caption>Workspace leftovers in {repo}</caption>
-                <thead><tr>
-                  <th scope="col">Path</th>
-                  <th scope="col">Assessment</th><th scope="col">Recorded size</th>
-                  <th scope="col">Age</th><th scope="col">Removal</th>
-                </tr></thead>
-                <tbody><For each={sorted()}>{(entry) => (
-                  <tr>
-                    <th scope="row">
-                      <Show when={planCandidateId(entry)} fallback={entry.path}>
-                        {(id) => <label class="cleanup-selection">
-                          <input type="checkbox" aria-label={`Include ${entry.path} in cleanup plan`}
-                            checked={selection().get(entry.path) === id()} disabled={!ready() || busy()}
-                            onChange={(event) => toggleEntry(entry.path, id(), event.currentTarget.checked)} />
-                          <span>{entry.path}</span>
-                        </label>}
-                      </Show>
-                    </th>
-                    <td>{entry.protected ? "Protected" : "Candidate"} · {cleanupReasons[entry.reason]}</td>
-                    <td>{entry.bytes == null ? "Unknown" : formatBytes(entry.bytes)}</td>
-                    <td>{cleanupAge(entry.age_ms)}</td>
-                    <td>
-                      <Show when={candidateId(entry)} fallback={entry.protected ? "—" : "Read-only"}>
-                        {(id) => <button type="button" disabled={!ready() || busy()}
-                          aria-label={`Preview removal of ${entry.path}`} onClick={(event) => {
+            <table class="cleanup-entries" aria-labelledby="cleanup-inventory-heading" role="table">
+              <thead role="rowgroup"><tr role="row">
+                <th scope="col" role="columnheader">Path</th>
+                <th scope="col" role="columnheader">Assessment</th>
+                <th scope="col" role="columnheader">Recorded size</th>
+                <th scope="col" role="columnheader">Age</th>
+                <th scope="col" role="columnheader">Removal</th>
+              </tr></thead>
+              <tbody role="rowgroup"><For each={sorted()}>{(entry) => (
+                <tr role="row">
+                  <th scope="row" role="rowheader" class="cleanup-entry-path">
+                    <Show when={planCandidateId(entry)} fallback={entry.path}>
+                      {(id) => <label class="cleanup-selection">
+                        <input type="checkbox" aria-label={`Include ${entry.path} in cleanup plan`}
+                          checked={selection().get(entry.path) === id()} disabled={!ready() || busy()}
+                          onChange={(event) => toggleEntry(entry.path, id(), event.currentTarget.checked)} />
+                        <span>{entry.path}</span>
+                      </label>}
+                    </Show>
+                  </th>
+                  <td role="cell" class="cleanup-entry-assessment">
+                    {entry.protected ? "Protected" : candidateId(entry) ? "Eligible" : "Read-only"} · {cleanupReasons[entry.reason]}
+                  </td>
+                  <td role="cell">
+                    <span class="cleanup-entry-label" aria-hidden="true">Recorded size</span>
+                    <span>{entry.bytes == null ? "Unknown" : formatBytes(entry.bytes)}</span>
+                  </td>
+                  <td role="cell">
+                    <span class="cleanup-entry-label" aria-hidden="true">Age</span>
+                    {cleanupAge(entry.age_ms)}
+                  </td>
+                  <td role="cell" class="cleanup-entry-action">
+                    <Show when={candidateId(entry)}>
+                      {(id) => <button type="button" disabled={!ready() || busy()}
+                        aria-label={`Preview removal of ${entry.path}`} onClick={(event) => {
+                          const trigger = event.currentTarget;
+                          batch(() => {
                             setFailure(undefined);
                             setRemovalExpired(false);
-                            setPreview({ entry, id: id(), trigger: event.currentTarget });
-                          }}>Preview removal</button>}
-                      </Show>
-                    </td>
-                  </tr>
-                )}</For></tbody>
-              </table>
-            </div>
+                            setNotice("");
+                            setPreview({ entry, id: id(), trigger });
+                          });
+                        }}>Preview removal</button>}
+                    </Show>
+                  </td>
+                </tr>
+              )}</For></tbody>
+            </table>
           </Show>
           <h3>Excluded from the plan</h3>
           <Show when={exclusions().length} fallback={<p>No entries excluded.</p>}>
@@ -1635,19 +1688,23 @@ function CleanupRepository(props: ConnectionActions & { visible: ReadScope["visi
       </Show>
       <Show when={preview()} keyed>{({ entry }) => (
         <CardDialog label="cleanup-preview-heading" description="cleanup-preview-description"
-          dismiss={dismiss} initialFocus={() => cancelButton.focus()}>
-          <h2 id="cleanup-preview-heading">Remove this empty quarantine directory?</h2>
-          <p id="cleanup-preview-description">Confirm permanent removal of this directory from {repo}.</p>
+          dismiss={() => dismiss()} initialFocus={() => cancelButton.focus()}>
+          <h2 id="cleanup-preview-heading">{removalExpired() ? "Removal preview expired" : "Remove this empty quarantine directory?"}</h2>
+          <p id="cleanup-preview-description">{removalExpired() ? reinspection : `Confirm permanent removal of this directory from ${repo}.`}</p>
           <dl class="repo-policy">
             <div class="cleanup-preview-path"><dt>Path</dt><dd>{entry.path}</dd></div>
             <div><dt>Age</dt><dd>{cleanupAge(entry.age_ms)}</dd></div>
             <div><dt>Recorded size</dt><dd>{entry.bytes == null ? "Unknown" : formatBytes(entry.bytes)}</dd></div>
           </dl>
-          <Show when={failure()}>{(message) => <p role="alert">{message()}</p>}</Show>
-          <Show when={!failure() && removalExpired()}><p role="alert">This preview has expired. Close it and review the current inventory.</p></Show>
+          <p class="cleanup-preview-issue" role="alert">{previewIssue()}</p>
           <div class="card-actions">
-            <button ref={cancelButton} type="button" disabled={busy()} onClick={dismiss}>Cancel</button>
-            <button type="button" disabled={!canConfirm()} onClick={() => void confirm()}>
+            <button ref={cancelButton} type="button" disabled={busy()} onClick={() => dismiss()}>
+              {removalExpired() ? "Close preview" : "Cancel"}
+            </button>
+            <Show when={removalExpired()}>
+              <button ref={reinspectButton} type="button" disabled={busy()} onClick={() => dismiss(true)}>Refresh this repository</button>
+            </Show>
+            <button type="button" hidden={removalExpired()} disabled={!canConfirm()} onClick={() => void confirm()}>
               {busy() ? "Removing…" : "Confirm removal"}
             </button>
           </div>

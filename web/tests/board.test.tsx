@@ -2390,8 +2390,8 @@ async function openCleanup(hash = "#cleanup", entries: CleanupEntry[] = [quarant
   await settle();
 }
 
-function cleanupSummary() {
-  return Object.fromEntries([...host.querySelectorAll(".cleanup .repo-policy > div")].map((item) => [
+function cleanupSummary(selector = ".cleanup-plan-sizes") {
+  return Object.fromEntries([...host.querySelectorAll(`${selector} > div`)].map((item) => [
     item.querySelector("dt")?.textContent, item.querySelector("dd")?.textContent,
   ]));
 }
@@ -2423,13 +2423,13 @@ test("cleanup shows protected and unsupported entries but only offers eligible p
   ]);
   const dirty = [...host.querySelectorAll(".cleanup-exclusion")].find((item) => item.textContent?.includes("Local changes"))!;
   expect([...dirty.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["sample/dirty-a", "sample/dirty-b"]);
-  expect(find(".cleanup tbody").textContent).toContain("Protected · Active work");
-  expect(find(".cleanup tbody").textContent).toContain("Stale Git admin entry");
-  expect(host.querySelectorAll(".cleanup tbody button")).toHaveLength(2);
-  expect([...host.querySelectorAll(".cleanup tbody input")].map((item) => item.getAttribute("aria-label"))).toEqual([
+  expect(find(".cleanup-entries").textContent).toContain("Protected · Active work");
+  expect(find(".cleanup-entries").textContent).toContain("Read-only · Stale Git admin entry");
+  expect(host.querySelectorAll(".cleanup-entries button")).toHaveLength(2);
+  expect([...host.querySelectorAll(".cleanup-entries input")].map((item) => item.getAttribute("aria-label"))).toEqual([
     "Include sample/quarantine in cleanup plan", "Include sample/unmeasured in cleanup plan",
   ]);
-  const paths = () => [...host.querySelectorAll(".cleanup tbody th")].map((value) => value.textContent?.trim());
+  const paths = () => [...host.querySelectorAll(".cleanup-entry-path")].map((value) => value.textContent?.trim());
   expect(paths()).toHaveLength(9);
   planCheckbox("sample/quarantine").focus();
   expect(document.activeElement).toBe(planCheckbox("sample/quarantine"));
@@ -2439,6 +2439,34 @@ test("cleanup shows protected and unsupported entries but only offers eligible p
   changeSelect(find(".cleanup-sort"), "size");
   expect(paths().slice(0, 3)).toEqual(["sample/active", "sample/dirty-a", "sample/clean"]);
   expect(planCheckbox("sample/quarantine").checked).toBe(true);
+  expect(cleanupRequests()).toHaveLength(1);
+});
+
+test("cleanup shows repository reclaimable bytes and unknown sizes outside the inventory table", async () => {
+  const protectedPath = `sample/${"retained".repeat(16)}`;
+  await openCleanup("#cleanup/sample", [
+    quarantine,
+    { ...quarantine, path: "sample/zero", bytes: 0, candidate_id: `a${cleanupId.slice(1)}` },
+    { ...quarantine, path: "sample/unmeasured", bytes: null, candidate_id: `b${cleanupId.slice(1)}` },
+    { ...quarantine, path: "sample/omitted", bytes: undefined, candidate_id: `c${cleanupId.slice(1)}` },
+    { ...quarantine, path: protectedPath, bytes: 4096, protected: true, reason: "retained" },
+    { ...quarantine, path: "sample/active", bytes: null, protected: true, reason: "active" },
+  ]);
+  const totals = {
+    "Known reclaimable bytes (recorded)": "512 B",
+    "Eligible entries with unknown size": "2",
+  };
+  expect(cleanupSummary(".cleanup-repo-sizes")).toEqual(totals);
+  expect(find(".cleanup-repo-sizes").closest("table")).toBeNull();
+  expect(find(".cleanup-entries").closest(".usage-scroll")).toBeNull();
+  const entries = [...host.querySelectorAll(".cleanup-entries tbody tr")];
+  const entry = (path: string) => entries.find((item) => item.querySelector(".cleanup-entry-path")?.textContent === path);
+  expect(entry("sample/zero")?.querySelector("td:nth-child(3) > :last-child")?.textContent).toBe("0 B");
+  expect(entry("sample/unmeasured")?.querySelector("td:nth-child(3) > :last-child")?.textContent).toBe("Unknown");
+  expect(entry(protectedPath)?.textContent).toContain("Protected · Retained work");
+  expect(entry(protectedPath)?.querySelector("button, input")).toBeNull();
+  planCheckbox("sample/zero").click();
+  expect(cleanupSummary(".cleanup-repo-sizes")).toEqual(totals);
   expect(cleanupRequests()).toHaveLength(1);
 });
 
@@ -2504,8 +2532,8 @@ test("cleanup on an unsupported daemon gives the platform reason and has no remo
   expect(find(".cleanup").textContent).toContain("requires a Windows daemon");
   expect(cleanupSummary()["Selected eligible entries"]).toBe("0 of 0");
   expect(find(".cleanup-exclusion summary").textContent).toBe("Removal unavailable on this daemon (1)");
-  expect(host.querySelector(".cleanup tbody input")).toBeNull();
-  expect(host.querySelector(".cleanup tbody button")).toBeNull();
+  expect(host.querySelector(".cleanup-entries input")).toBeNull();
+  expect(host.querySelector(".cleanup-entries button")).toBeNull();
 });
 
 test("cleanup shows zero totals and disables review for an empty inventory", async () => {
@@ -2545,7 +2573,7 @@ test("repository cleanup links and the picker scope reads and ignore a supersede
   });
   standby.respond({ identity: "alpha", apply_supported: true, entries: [{ ...quarantine, repo: "standby", path: "standby/other" }] });
   await settle();
-  expect(find(".cleanup tbody").textContent).toContain("sample/quarantine");
+  expect(find(".cleanup-entries").textContent).toContain("sample/quarantine");
   expect(find(".cleanup").textContent).not.toContain("standby/other");
   expect(cleanupRequests()).toHaveLength(2);
 
@@ -2584,7 +2612,8 @@ test("cleanup expires changed candidate IDs before sending removal after a refre
   expect(planCheckbox("sample/quarantine").checked).toBe(true);
   button("View plan preview").click();
   button("Preview removal of sample/quarantine").click();
-  button("Confirm removal").click();
+  const confirm = button("Confirm removal");
+  confirm.click();
   expect(sessions).toHaveLength(1);
 
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
@@ -2602,9 +2631,14 @@ test("cleanup expires changed candidate IDs before sending removal after a refre
   expect(planCheckbox("sample/quarantine").checked).toBe(false);
   sessions[0].respond();
   await settle();
-  expect(button("Confirm removal").disabled).toBe(true);
+  expect(confirm.disabled).toBe(true);
+  expect(confirm.hidden).toBe(true);
+  expect(document.activeElement).toBe(button("Refresh this repository"));
   expect(cleanupRequests().every(({ body }) => body.method === "cleanup.inventory")).toBe(true);
-  button("Cancel").click();
+  button("Close preview").click();
+  await settle();
+  expect(document.activeElement).toBe(button("Refresh inventory"));
+  expect(find(".cleanup-outcome[role=status]").textContent).toContain("open a new removal preview");
   planCheckbox("sample/quarantine").click();
   expect(find(".cleanup").textContent).not.toContain("Plan expired");
 });
@@ -2622,10 +2656,13 @@ test("cleanup clears the plan and aborts pending confirmation when switching rep
   expect(sessions[0].init.signal?.aborted).toBe(true);
   sessions[0].respond();
   cleanupCall("cleanup.inventory", { identity: "alpha", repo: "standby" }).respond({
-    identity: "alpha", apply_supported: true, entries: [{ ...quarantine, repo: "standby", path: "standby/quarantine" }],
+    identity: "alpha", apply_supported: true, entries: [{ ...quarantine, repo: "standby", path: "standby/quarantine", bytes: null }],
   });
   await settle();
   expect(planCheckbox("standby/quarantine").checked).toBe(false);
+  expect(cleanupSummary(".cleanup-repo-sizes")).toEqual({
+    "Known reclaimable bytes (recorded)": "0 B", "Eligible entries with unknown size": "1",
+  });
   expect(button("View plan preview").disabled).toBe(true);
   expect(host.querySelector("#cleanup-plan-text")).toBeNull();
   expect(host.querySelector("dialog[open]")).toBeNull();
@@ -2633,7 +2670,11 @@ test("cleanup clears the plan and aborts pending confirmation when switching rep
   expect(cleanupRequests().map(({ body }) => body.method)).toEqual(["cleanup.inventory", "cleanup.inventory"]);
 });
 
-test("cleanup previews one candidate, cancels before sending, and refreshes only its repository after removal", async () => {
+test.each([
+  { recorded: true, outcome: "Removed sample/quarantine." },
+  { recorded: false, outcome: "Removed sample/quarantine. The daemon could not update the cleanup ledger." },
+])("cleanup previews one candidate, cancels before sending, and reports removal with recorded=$recorded",
+async ({ recorded, outcome }) => {
   await openCleanup("#cleanup/sample");
   const trigger = button("Preview removal of sample/quarantine");
   trigger.focus();
@@ -2663,11 +2704,13 @@ test("cleanup previews one candidate, cancels before sending, and refreshes only
   expect(apply.init).toMatchObject({ credentials: "same-origin", mode: "same-origin" });
   expect(new Headers(apply.init.headers).get("Authorization")).toBe(`Bearer ${token}`);
   const before = calls.length;
-  apply.respond({ type: "removed", recorded: true });
+  apply.respond({ type: "removed", recorded });
   await settle();
   expect(calls).toHaveLength(before + 1);
   expect(host.querySelector("dialog[open]")).toBeNull();
-  expect(find(".cleanup [role=status]").textContent).toBe("Removed sample/quarantine.");
+  const status = find(".cleanup-outcome[role=status]");
+  expect(status.textContent).toBe(outcome);
+  expect(document.activeElement).toBe(status);
   cleanupCall("cleanup.inventory", { identity: "alpha", repo: "sample" }).respond({
     identity: "alpha", apply_supported: true, entries: [],
   });
@@ -2675,27 +2718,57 @@ test("cleanup previews one candidate, cancels before sending, and refreshes only
   expect(find(".cleanup").textContent).toContain("No workspace leftovers found.");
 });
 
-test("cleanup preserves the refused preview and repository without retrying a stale selection", async () => {
+test.each([
+  { type: "unavailable", message: "The daemon could not remove this candidate." },
+  { type: "candidate_changed", message: "This candidate changed or is no longer available." },
+] as const)("refreshes cleanup after a refused removal ($type) and requires a new preview", async ({ type, message }) => {
   await openCleanup("#cleanup/sample");
+  planCheckbox("sample/quarantine").click();
+  button("View plan preview").click();
   const trigger = button("Preview removal of sample/quarantine");
   trigger.click();
-  button("Confirm removal").click();
+  const confirm = button("Confirm removal");
+  confirm.click();
   sessions[0].respond();
   await settle();
   cleanupCall("cleanup.apply", { identity: "alpha", repo: "sample", candidate_id: cleanupId, confirm: true }).respond({
-    type: "refused", reason: { type: "candidate_changed" },
+    type: "refused", reason: { type },
   });
   await settle();
   expect(dialog().textContent).toContain("sample/quarantine");
-  expect(find("dialog [role=alert]").textContent).toContain("candidate changed");
-  expect(button("Confirm removal").disabled).toBe(true);
+  expect(find("dialog [role=alert]").textContent).toBe(message);
+  expect(confirm.disabled).toBe(true);
+  expect(confirm.hidden).toBe(true);
+  confirm.click();
   expect(cleanupRequests()).toHaveLength(2);
   expect(location.hash).toBe("#cleanup/sample");
-  button("Cancel").click();
+  expect(planCheckbox("sample/quarantine").checked).toBe(false);
+  expect(host.querySelector("#cleanup-plan-text")).toBeNull();
+  const reinspect = button("Refresh this repository");
+  expect(document.activeElement).toBe(reinspect);
+  expect(find("#cleanup-preview-description").textContent).toContain("Refresh the inventory for sample");
+  reinspect.click();
+  const refresh = cleanupCall("cleanup.inventory", { identity: "alpha", repo: "sample" });
   await settle();
-  expect(document.activeElement).toBe(button("Refresh inventory"));
-  expect(find(".cleanup tbody").textContent).toContain("sample/quarantine");
+  const refreshButton = button("Refresh inventory");
+  expect(document.activeElement).toBe(refreshButton);
+  expect(refreshButton.getAttribute("aria-disabled")).toBe("true");
+  refreshButton.click();
+  expect(cleanupRequests()).toHaveLength(3);
+  expect(host.querySelector("dialog[open]")).toBeNull();
+  expect(find(".cleanup-outcome[role=status]").textContent).toContain(message);
   expect(trigger.disabled).toBe(true);
+
+  refresh.respond({ identity: "alpha", apply_supported: true, entries: [{ ...quarantine }] });
+  await settle();
+  expect(location.hash).toBe("#cleanup/sample");
+  expect(document.activeElement).toBe(refreshButton);
+  expect(refreshButton.getAttribute("aria-disabled")).toBe("false");
+  expect(planCheckbox("sample/quarantine").checked).toBe(false);
+  button("Preview removal of sample/quarantine").click();
+  expect(button("Confirm removal").disabled).toBe(false);
+  expect(document.activeElement).toBe(button("Cancel"));
+  expect(cleanupRequests()).toHaveLength(3);
 });
 
 test("retries_rejected_credentials_and_renders_untrusted_content_as_text", async () => {

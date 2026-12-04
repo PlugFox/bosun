@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
 const alice = 101, bob = 102, unadmitted = 103, menuId = 404;
+const verification = process.argv[2] === "verification";
 const idea = "Draft from the synthetic bot.";
 const server = createServer();
 const requests = on(server, "request");
@@ -88,7 +89,7 @@ async function ack(id, text) {
   answer(response, true);
 }
 
-async function chart(root) {
+async function chart(root, name, expectedCaption) {
   const { type, bytes, response } = await request("sendPhoto");
   const boundary = /^multipart\/form-data; boundary=(.+)$/.exec(type)?.[1];
   assert(boundary, "Chart must arrive as an inline multipart photo");
@@ -102,7 +103,7 @@ async function chart(root) {
   const start = bytes.indexOf(photo, prefix.length);
   assert(start > prefix.length);
   const caption = bytes.toString("utf8", prefix.length, start);
-  assert.match(caption, /^Delivery \(last 7 days, demo\): 274 completed, 1 retried\./);
+  assert.match(caption, expectedCaption);
   assert(caption.length <= 1024);
   const webp = bytes.subarray(start + photo.length, -suffix.length);
   assert.equal(webp.toString("ascii", 0, 4), "RIFF");
@@ -112,16 +113,11 @@ async function chart(root) {
   const dimensions = webp.readUInt32LE(21);
   assert.equal((dimensions & 0x3fff) + 1, 720);
   assert.equal(((dimensions >>> 14) & 0x3fff) + 1, 300);
-  await writeFile(join(root, "telegram-chart.webp"), webp);
+  await writeFile(join(root, name), webp);
   answer(response, { message_id: menuId });
 }
 
-try {
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  port = server.address().port;
-  send({ port });
-
+async function boardCommands() {
   updates(await gate("exercise", await poll()),
     message(1, alice, "/card C-277 demo"), message(2, bob, "/card C-277 demo"),
     message(3, unadmitted, "/help"), message(4, alice, "/menu"));
@@ -130,7 +126,8 @@ try {
   assert.equal(menu.chat_id, alice);
   assert.equal(menu.text, "Choose a report.");
   const buttons = menu.reply_markup.inline_keyboard.flat();
-  assert.deepEqual(buttons.map((button) => button.text).sort(), ["Attention", "Batch check", "Queue", "Status", "Tokens"]);
+  assert.deepEqual(buttons.map((button) => button.text).sort(),
+    ["Attention", "Batch check", "Delivery 30d", "Delivery 7d", "Queue", "Status", "Tokens"]);
   assert.equal(new Set(buttons.map((button) => button.callback_data)).size, buttons.length);
   for (const button of buttons) assert.match(button.callback_data, /^[0-9a-f]{1,64}$/);
   const attention = buttons.find((button) => button.text === "Attention").callback_data;
@@ -142,7 +139,7 @@ try {
   assert.equal(edit.message_id, menuId);
 
   updates(await poll(), message(8, bob, "/chart 7d demo"), message(9, alice, `/draft ${idea}`));
-  await chart(process.cwd());
+  await chart(process.cwd(), "telegram-chart.webp", /^Delivery \(last 7 days, demo\): 274 completed, 1 retried\./);
   const preview = await reply();
   assert.equal(preview.chat_id, alice);
   assert.match(preview.text, /^Draft preview for Backlog\. To create it within 5 minutes, send:\n\/draft_confirm [a-f0-9]{32}\n\n>/);
@@ -159,6 +156,26 @@ try {
   const finalPoll = await poll();
   send({ stage: "complete", draftReplies, failedReply });
   answer(await gate("finish", finalPoll), []);
+}
+
+async function verificationCommands() {
+  updates(await gate("unchecked", await poll()), message(101, bob, "/batch demo"), message(102, bob, "/delivery 7d demo"));
+  const unchecked = await reply();
+  await chart(process.cwd(), "telegram-delivery.webp",
+    /^Delivery report \(last 7 days, demo\)\nFirst-pass: 1\/2 observed first verdicts \(50%\)\.\nVerified Done: 274\.\nSampled cost coverage: 1\/274 \(median 100 EQV\/card\)\.$/);
+  send({ stage: "unchecked", batch: unchecked });
+
+  updates(await gate("passed", await poll()), message(103, bob, "/batch demo"));
+  send({ stage: "passed", batch: await reply() });
+  answer(await gate("finish", await poll()), []);
+}
+
+try {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  port = server.address().port;
+  send({ port });
+  await (verification ? verificationCommands() : boardCommands());
 } finally {
   input.close();
   process.stdin.pause();

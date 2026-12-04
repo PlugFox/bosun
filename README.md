@@ -161,77 +161,58 @@ exact-values table below the chart.
 
 #### Windows packaged smoke
 
-Use the [Windows upgrade preflight](docs/windows-upgrade.md) to verify a staged package
-and inspect a selected installation before an upgrade.
-
-Build the Vite assets and the release executables from the same checkout. The smoke uses
-Node's built-in SQLite module to seed synthetic history. The `synthetic-smoke` feature enables the
-runner's explicit Bot API port argument. In that mode the daemon uses only the IPv4 loopback Bot
-API, keeps notification credentials in memory and leaves outbox delivery stopped. It also supplies
-an offline login probe for the synthetic Git host. The fixture's Claude command runs `fake-agent`
-with a script for each of the two disposable cards.
+From the repository root on Windows, use the repository's pinned Rust and Node toolchains,
+Git for Windows, and a Chromium installation that can start its normal sandbox. Build the
+lockfile-pinned Vite assets before embedding them in the executables. Use a fresh staging
+directory and keep the same checkout through the tests. Run the Cargo commands sequentially.
 
 ```powershell
-cargo xtask web
+cargo run --locked -p xtask -- web
 cargo build --locked --release -p bosund --features web,synthetic-smoke -p bosun-cli -p bosun-mcp -p bosun-proc -p fake-agent
+$release = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR release } else { 'target/release' }
+node scripts/stage-board-smoke.mjs $release target/board-smoke-package
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/board-smoke.ps1 `
-  -BosundPath target/release/bosund.exe -BosunPath target/release/bosun.exe `
-  -McpPath target/release/bosun-mcp.exe `
-  -FakeAgentPath target/release/fake-agent.exe `
+  -PackageManifest target/board-smoke-package/manifest.json `
+  -FakeAgentPath (Join-Path $release fake-agent.exe) `
   -BrowserPath 'C:/Program Files/Google/Chrome/Application/chrome.exe' `
-  -EvidenceDirectory target/board-smoke-evidence
+  -EvidenceDirectory target/board-smoke-evidence -CheckTests
 ```
 
-The smoke uses two disposable repositories, two temporary identity databases, an isolated named pipe
-and two OS-selected loopback ports. It compares the served HTML, JavaScript and CSS byte for byte
-with `target/web/dist` (or `-WebDist`). It checks guarded placement, 276 Done cards across page
-boundaries, report totals against the named-pipe CLI, settings preview and save, cleanup refusal,
-and read-only MCP stdio page parity with HTTP. The fake Bot API checks replies to two admitted
-senders, silence for a third, inline menu callback ownership and ACK, a weekly WebP chart, and a
-single Backlog draft after confirmation. After a rejected send and a rate-limited poll, it checks
-the web health counters.
+The [read-only package preflight](docs/windows-upgrade.md) checks the expected asset inventory,
+hashes and migration manifest before any fixture process starts. It verifies `bosun-shim.exe`
+beside the staged daemon. The smoke also hashes the served HTML, JavaScript and CSS and compares
+them with the staged bundle. The report directory includes `expected-package-manifest.json` and,
+with `-CheckTests`, `selected-tests.json`. Each named companion test must execute and pass once.
+Run `cargo xtask mutants mutant_next_gate_accepts_zero_tests mutant_next_gate_omits_pause_after_restart`
+to check the two refusal paths.
 
-After those checks, the runner resumes the two Ready cards in `demo`. It observes the first
-short pass and the second card in Verify while full checking is still idle. It releases the
-second verdict, observes the one full check go from Running to Passed, and matches the full
-SHA reported by Progress against both Git HEAD and the SHA recorded inside the recipe. The
-scoped read of `sibling` shows its own tip with empty verification history. The foreign identity
-has no `demo` Progress. The runner stops its own processes and deletes the fixture before exiting.
+The smoke uses two disposable repositories, two temporary identity databases, a private named
+pipe and OS-selected loopback ports. `synthetic-smoke` uses an offline Git login probe,
+in-memory notification credentials and a fake Bot API. Outbox delivery stays stopped. The
+fixture checks route eligibility and one pending notification for the exact verified commit.
+It captures Telegram's observed unchecked and passed replies and decodes the delivery WebP
+whose caption gives first-verdict and known-cost coverage.
 
-Chromium uses a fresh profile at 1440×900 and 390×844. It opens bookmarked Board and History
-scopes, exercises mouse, touch and keyboard gestures, keeps a modal draft on refused navigation,
-and checks Progress, shared Model defaults, Notifications, Cleanup plan and the chart image.
-After the fixture drains, it compares both recent passes and the full result with the daemon
-read at both widths, including full commit IDs and timestamps. The evidence directory contains
-`desktop-verification.png`, `narrow-recent-verifications.png`, `narrow-full-check.png`, and
-`narrow-sibling-verification.png`. The narrow run follows the link from the now-empty Verify
-column and switches repositories in Progress.
-Omit both browser arguments for the CLI, MCP, HTTP and Telegram checks alone. Set both `TMP` and
-`TEMP` to a writable directory whose ancestors the daemon can pin if the system temp directory
-does not yield an inventory-issued cleanup ID. In an already isolated CI environment that cannot
-start Chromium's nested sandbox, set
-`BOSUN_BOARD_SMOKE_CHROMIUM_NO_SANDBOX=1` for the synthetic browser run.
+The dashboard pauses `demo` before placing two cards in Ready. After the process restarts, a
+blocked Ready card in `sibling` witnesses a new scheduler tick. In `demo`, both Ready cards
+are still unclaimed and the unchecked tip is shown separately from the historical pass. A
+read-only MCP tool confirms the same commit state and the compact card confirms the Ready wait.
+After selecting and resuming `demo` in the dashboard, two short checks land and one full
+recipe records the final Git HEAD. The fixture runs `bosun reingest` on its own endpoint to
+refresh the daemon's background tip observation. Progress and MCP compare the full SHA and
+timestamps. Telegram displays the matching eight-character abbreviation.
 
-Run the companion checks one at a time from the repository root. Each nextest invocation must
-report executed tests and fails on an empty selection.
+Separate checks at 1440×900 and 390×844 capture the paused queue, unchecked tip and verified
+tip. Four explicit Progress refreshes use 16 successful reads within the C-433 bound of 24.
+The browser also checks responsive mouse, touch and keyboard placement, cleanup preview and
+cancellation, repo settings, an exact run-label filter, and archive then restore of a completed
+card. Reports compares completion, first-verdict and cost coverage with the fixture data.
+The evidence includes screenshots, `restart-refresh-reads.json`, `verification-results.json`
+and `telegram-delivery.webp`. If a fixture assertion fails, the runner saves at most 8 KiB of
+the synthetic daemon log plus a short failure message before removing the disposable fixture.
 
-```powershell
-$env:GIT_CONFIG_GLOBAL = 'NUL'
-$env:GIT_CONFIG_NOSYSTEM = '1'
-cargo nextest run --locked --no-tests fail -p bosun-cli -E 'binary(=bosun)'
-cargo nextest run --locked --no-tests fail -p bosun-mcp -E 'test(/::board_follow_page_/)'
-cargo nextest run --locked --no-tests fail -p bosund --features web,synthetic-smoke -E 'test(=web::tests::progress::progress_reads_five_completed_verdicts_even_after_landing)'
-cargo nextest run --locked --no-tests fail -p bosund --features web,synthetic-smoke -E 'test(=web::tests::progress::progress_batch_checks_use_the_local_target_and_scoped_history)'
-cargo nextest run --locked --no-tests fail -p bosund --features web,synthetic-smoke -E 'test(=executor::tests::batch_check::pilot::two_repository_pilot_lands_and_reports_only_in_the_selected_repository)'
-cargo nextest run --locked --no-tests fail -p xtask -E 'test(=board_smoke::smoke_fixtures_reject_the_stub_and_mismatched_cards)'
-cargo xtask mutants mutant_follow_smoke_skips_bot_reply_assertion mutant_next_packaged_smoke_skips_exact_batch_assertion
-```
-
-The exact-batch mutant proves that the scoped fixture test fails when the runner skips the
-assertion against a forged full SHA with a matching prefix. The fixture also rejects a missing
-exact result. The Telegram mutant tests the requirement for a matching Bot API reply. The
-packaged fixture uses local synthetic agent runs, preview and cancellation for Cleanup, and
-synthetic inbound Telegram.
+Set both `TMP` and `TEMP` to a writable directory whose ancestors the daemon can pin if the
+system temp directory does not yield an inventory-issued cleanup ID.
 
 For a manual viewport check, add `-ViewportSeconds 120` to the packaged smoke. Open the printed
 loopback URL and enter identity `primary` and the web token from the temporary file whose path the

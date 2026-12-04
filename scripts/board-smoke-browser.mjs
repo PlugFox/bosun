@@ -5,12 +5,13 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const [chrome, origin, tokenFile, evidence, verificationFile] = process.argv.slice(2);
+const [chrome, origin, tokenFile, evidence, phase, verificationFile] = process.argv.slice(2);
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-const profile = join(dirname(tokenFile), verificationFile ? "verification-browser" : "browser");
+assert(["pause", "board", "restart", "passed"].includes(phase));
+const profile = join(dirname(tokenFile), `browser-${phase}`);
 const nestedSandbox = process.env.BOSUN_BOARD_SMOKE_CHROMIUM_NO_SANDBOX === "1" ? ["--no-sandbox"] : [];
 const chromeProcess = spawn(chrome, [
-  ...nestedSandbox, "--headless", "--disable-gpu", "--in-process-gpu", "--disable-background-networking",
+  ...nestedSandbox, "--headless", "--disable-gpu", "--disable-background-networking",
   "--disable-breakpad", "--disable-crash-reporter",
   "--disable-extensions", "--no-first-run",
   "--no-default-browser-check", "--no-proxy-server", "--remote-debugging-port=0",
@@ -98,7 +99,7 @@ const point = (selector, fraction = 0.5) => evaluate((css, y) => {
 }, selector, fraction);
 
 const mouse = (type, position, pressed) => send("Input.dispatchMouseEvent", {
-  type, ...position, button: type === "mouseMoved" ? "none" : "left", buttons: pressed ? 1 : 0, clickCount: 1,
+  type, ...position, button: "left", buttons: pressed ? 1 : 0, ...(type === "mouseMoved" ? {} : { clickCount: 1 }),
 });
 const touch = (type, ...touchPoints) => send("Input.dispatchTouchEvent", { type, touchPoints });
 
@@ -131,9 +132,14 @@ async function desktop(token) {
   await screenshot("desktop-board.png");
 
   const source = await point(`${card(277)} .card`);
-  const target = await point(`${card(328)} .card`, 0.2);
   await mouse("mousePressed", source, true);
+  await mouse("mouseMoved", { ...source, x: source.x + 10 }, true);
+  await waitFor("active mouse placement", () => visible(".drag-controls"));
+  const target = await point(`${card(328)} .card`, 0.2);
+  assert.equal(await evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-drop-card]")?.dataset.dropCard, target),
+    "328", "The desktop pointer must hit the Ready card after drag controls appear");
   await mouse("mouseMoved", target, true);
+  await waitFor("the mouse insertion marker", () => visible(`${card(328)}.drop-before`));
   await mouse("mouseReleased", target, false);
   await waitFor("mouse Ready preview", () => visible("dialog .placement-confirmation .primary-action:enabled"));
   await screenshot("desktop-ready-confirmation.png");
@@ -279,20 +285,15 @@ async function repositories() {
   assert(await visible(preview));
 }
 
-async function progressAndNotifications() {
+async function progressAndNotifications(expected) {
   await viewport(1440, 900, false);
   await navigate("#progress/demo");
-  const ready = '[aria-labelledby="progress-queue"] .progress-list a';
+  const ready = '[aria-labelledby="progress-queue"] ol a';
   await waitFor("the observed Ready ranks", () => visible(ready));
   assert.equal(await evaluate(() => document.querySelector(".progress-toolbar select").value), "demo");
   assert.deepEqual(await evaluate((css) => Array.from(document.querySelectorAll(css), (link) => link.hash), ready),
     ["#progress/demo/card-328", "#progress/demo/card-329"]);
-  const batch = '[aria-labelledby="progress-batch"]';
-  const batchFacts = await evaluate((css) => Object.fromEntries(Array.from(document.querySelectorAll(`${css} dt`),
-    (term) => [term.textContent, term.nextElementSibling.textContent.trim()])), batch);
-  assert.equal(batchFacts.Recipe, "Enabled");
-  assert.match(batchFacts["Current local tip"], /^[0-9a-f]{12} · Unverified$/);
-  assert.equal(batchFacts["Latest attempt"], "No full check recorded");
+  await assertUncheckedVerification(expected);
   await screenshot("desktop-progress.png");
 
   await viewport(390, 844, true);
@@ -307,9 +308,20 @@ async function progressAndNotifications() {
   assert.equal(facts["Rate limits"], "1");
   assert.equal(facts["Most recent error"], "Telegram requested a delay before the next attempt.");
   assert.equal(await text('[aria-labelledby="notifications-repository"] dd'), "demo · Idle");
+  const routes = '[aria-labelledby="notifications-routing"]';
+  await select(`${routes} select`, "repo_batch_result");
+  const route = `${routes} .notification-routes li`;
+  await waitFor("the eligible batch route", async () => (await text(route)) === "fixture-bot · telegramEligible");
+  await select('.notification-filters select', "sibling");
+  await waitFor("the sibling's disabled batch route", async () =>
+    (await text(route))?.includes("Post-batch verification is off for this repository"));
   await screenshot("narrow-notifications.png");
 
-  const image = await readFile(join(dirname(tokenFile), "telegram-chart.webp"));
+  await assertTelegramPhoto("telegram-chart.webp");
+}
+
+async function assertTelegramPhoto(name) {
+  const image = await readFile(join(dirname(tokenFile), name));
   assert.deepEqual(await evaluate(async (data) => {
     const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: "image/webp" }));
     const dimensions = [bitmap.width, bitmap.height];
@@ -320,6 +332,8 @@ async function progressAndNotifications() {
 
 const recentSection = '[aria-labelledby="progress-verifications"]';
 const batchSection = '[aria-labelledby="progress-batch"]';
+const queueSection = '[aria-labelledby="progress-queue"]';
+const tipLabel = "Last observed local tip";
 const progressPicker = ".progress-toolbar select";
 
 const batchFacts = () => evaluate((css) => Object.fromEntries(Array.from(document.querySelectorAll(css + " dt"), (term) => {
@@ -332,10 +346,76 @@ function assertCommit(facts, name, commit, result) {
   assert.deepEqual(facts[name], { text: commit.slice(0, 12) + " · " + result, commit }, name);
 }
 
+async function assertUncheckedVerification(expected) {
+  const facts = await batchFacts();
+  assert.equal(facts.Recipe.text, "Enabled");
+  assertCommit(facts, tipLabel, expected.base, "Unverified");
+  assertCommit(facts, "Latest attempt", expected.historical, "Passed");
+  assert.equal(facts["Last passed commit"].commit, expected.historical);
+}
+
+async function queueChange(action, repo) {
+  assert.equal(await evaluate((css) => document.querySelector(css).value, progressPicker), repo);
+  const label = `${action} repository`;
+  await button(`${queueSection} button`, label);
+  await waitFor("repository confirmation", () => visible("dialog #progress-queue-confirm"));
+  assert.equal(await text("dialog #progress-queue-confirm"), `${label} ${repo}?`);
+  await button("dialog button", label);
+  await waitFor(`${repo} ${action.toLowerCase()}d`, async () =>
+    (await text(`${queueSection} > [role="status"]`)) === `${repo} ${action.toLowerCase()}d.`);
+}
+
+async function pausedRestart(token, expected) {
+  await connect(token, "#progress/demo");
+  await waitFor("restarted Progress", async () => (await batchFacts()).Recipe?.text === "Enabled");
+  await assertTelegramPhoto("telegram-delivery.webp");
+  await evaluate(() => {
+    const fetchRpc = window.fetch;
+    window.smokeReads = [];
+    window.fetch = async (url, init) => {
+      const method = String(url).endsWith("/rpc") && init?.body ? JSON.parse(init.body).method : undefined;
+      const response = await fetchRpc(url, init);
+      if (method && response.ok) window.smokeReads.push(method);
+      return response;
+    };
+  });
+  for (const [width, height, mobile] of [[1440, 900, false], [390, 844, true]]) {
+    await viewport(width, height, mobile);
+    for (let run = 0; run < 2; run++) {
+      const previous = await evaluate(() => document.querySelector(".progress-view .read-updated time").dateTime);
+      await button(".progress-toolbar button", "Refresh progress");
+      await waitFor("a new Progress observation", () => evaluate((previous) =>
+        document.querySelector(".progress-view .read-updated time")?.dateTime !== previous, previous));
+    }
+    await assertUncheckedVerification(expected);
+    assert.equal(await evaluate(() => innerWidth), width);
+    assert.match(await text(queueSection), /Repository queue paused\./);
+    assert.match(await text(queueSection), /Ready statusManually paused/);
+    assert.deepEqual(await evaluate((css) => [...document.querySelectorAll(`${css} ol a`)].map((link) => link.hash), queueSection),
+      ["#progress/demo/card-328", "#progress/demo/card-329"]);
+    await evaluate((css) => document.querySelector(css).scrollIntoView({ block: "center", behavior: "instant" }), batchSection);
+    await screenshot(`${mobile ? "narrow" : "desktop"}-unchecked-tip.png`);
+    await evaluate((css) => document.querySelector(css).scrollIntoView({ block: "center", behavior: "instant" }), queueSection);
+    await screenshot(`${mobile ? "narrow" : "desktop"}-paused-queue.png`);
+  }
+  const reads = await evaluate(() => window.smokeReads);
+  assert.equal(reads.filter((method) => method === "status.overview").length, 4);
+  assert.equal(reads.filter((method) => method === "card.page").length, 12);
+  assert(reads.length <= 24, "Progress refresh exceeded the C-433 replay bound");
+  await writeFile(join(evidence, "restart-refresh-reads.json"), JSON.stringify({ reads, bound: 24 }, null, 2));
+
+  await select(progressPicker, "sibling");
+  await waitFor("sibling's dependency wait", async () => (await text(queueSection))?.includes("Waiting on dependencies"));
+  await queueChange("Pause", "sibling");
+  await select(progressPicker, "demo");
+  await waitFor("the paused demo scope", async () => (await text(queueSection))?.includes("Repository queue paused."));
+  await queueChange("Resume", "demo");
+}
+
 async function assertCompletedVerification(expected) {
   const facts = await batchFacts();
   assert.equal(facts.Recipe.text, "Enabled");
-  assertCommit(facts, "Current local tip", expected.tip, "Passed");
+  assertCommit(facts, tipLabel, expected.tip, "Passed");
   assertCommit(facts, "Latest attempt", expected.tip, "Passed");
   assert.equal(facts["Queued at"].time, new Date(expected.attempt.queued_ms).toISOString());
   assert.equal(facts["Started at"].time, new Date(expected.attempt.started_ms).toISOString());
@@ -347,14 +427,14 @@ async function assertCompletedVerification(expected) {
     card: row.querySelector("a").hash,
     result: row.querySelector("strong").textContent,
     ended: row.querySelector("time").dateTime,
-    duration: row.querySelector("time:last-child").dateTime,
+    duration: row.querySelector('time[datetime^="PT"]')?.dateTime ?? null,
     run: row.textContent.match(/Attempt \d+, run \d+/)?.[0],
   })), recentSection);
   assert.deepEqual(rows, expected.recent.map((run) => ({
     card: "#progress/demo/card-" + run.item.split("#")[1],
-    result: "Passed",
+    result: { pass: "Passed", fail: "Failed" }[run.result],
     ended: new Date(run.ended_ms).toISOString(),
-    duration: "PT" + Math.floor(run.duration_ms / 1000) + "S",
+    duration: run.duration_ms == null ? null : "PT" + Math.floor(run.duration_ms / 1000) + "S",
     run: "Attempt " + run.attempt + ", run " + run.run,
   })));
 }
@@ -380,7 +460,7 @@ async function verification(token, expected) {
   await select(progressPicker, "sibling");
   await waitFor("the sibling Progress scope", async () => (await batchFacts()).Recipe?.text === "Disabled");
   const sibling = await batchFacts();
-  assertCommit(sibling, "Current local tip", expected.siblingTip, "Unverified");
+  assertCommit(sibling, tipLabel, expected.siblingTip, "Unverified");
   assert.equal(sibling["Latest attempt"].text, "No full check recorded");
   assert.equal(sibling["Last passed commit"], undefined);
   assert.equal(await text(recentSection + " p"), "No recent verifications.");
@@ -407,22 +487,61 @@ async function report(token) {
   });
   await waitFor("the seven-day completion count", async () =>
     (await text('[aria-labelledby="delivery-metrics"] dd')) === "274");
-  const apiBins = await evaluate(async (token, to) => {
+  const api = await evaluate(async (token, to) => {
     const response = await fetch("/rpc", {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "reflect.get",
         params: { identity: "primary", repo: "demo", from_ms: to - 7 * 86_400_000, to_ms: to } }),
     });
     const { result } = await response.json();
-    return result.delivery_buckets.map((bin) => bin.delivery.completed);
+    return result;
   }, token, to);
   const table = '[aria-label="Completed cards over time exact values"]';
   await evaluate((selector) => { document.querySelector(selector).closest("details").open = true; }, table);
   const bins = await evaluate((selector) => Array.from(document.querySelectorAll(`${selector} tbody td`),
     (cell) => Number.parseInt(cell.textContent, 10)), table);
-  assert.deepEqual(bins, apiBins);
+  assert.deepEqual(bins, api.delivery_buckets.map((bin) => bin.delivery.completed));
   assert.equal(bins.reduce((sum, count) => sum + count, 0), 274);
+  assert.deepEqual(api.delivery.first_verdicts, { passed: 1, total: 2 });
+  assert.deepEqual(api.delivery.eqv_per_completed_card, { samples: 1, total: 100, median: 100 });
+  const profiles = await evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll(".profile-table tbody tr"),
+    (row) => [row.querySelector("th span").textContent, [...row.querySelectorAll("td")].map((cell) => cell.textContent.trim())])));
+  assert.deepEqual(profiles, {
+    "claude / Unknown model · low effort · fast preset": ["0 / 1", "273", "0 / 273", "Unavailable"],
+    "claude / claude-opus-5-5 · low effort · fast preset": ["1 / 1", "1", "1 / 1", "100"],
+  });
   await screenshot("desktop-run-analysis.png");
+}
+
+async function archiveHistory() {
+  await viewport(1440, 900, false);
+  await navigate("#history?repo=demo");
+  const history = ".done-history";
+  const completed = `${history} button[aria-labelledby="history-card-1-heading"]`;
+  await waitFor("the live History list", async () => (await text(`${history} .shown-count`)) === "Showing 50 of 276 cards");
+  await fill(".run-label-filter input", "run:smoke");
+  await button(".run-label-filter button", "Apply label");
+  await waitFor("the exact run-label filter", async () => (await text(`${history} .shown-count`)) === "Showing 1 of 1 card");
+  await click(completed);
+  await waitFor("the labeled Done detail", async () => (await text("dialog .card-text")) === "Synthetic delivery 1.");
+  await button("dialog button", "Archive card");
+  await waitFor("the archive confirmation", () => visible("dialog #history-action-heading"));
+  await button("dialog button", "Confirm archive");
+  await waitFor("the archived card to leave live History", async () => (await text(history))?.includes("No matching cards."));
+
+  await click(".archive-filter input");
+  await waitFor("the filtered archived History", async () => (await text(`${history} .shown-count`)) === "Showing 1 of 1 card");
+  await click(completed);
+  await waitFor("the archived Done detail", async () => (await text("dialog .card-text")) === "Synthetic delivery 1.");
+  await screenshot("desktop-archived-history.png");
+  await button("dialog button", "Restore card");
+  await waitFor("the restore confirmation", () => visible("dialog #history-action-heading"));
+  await button("dialog button", "Confirm restore");
+  await waitFor("the restored card to leave archived History", async () => (await text(history))?.includes("No matching cards."));
+  await click(".archive-filter input");
+  await waitFor("the restored Done row with the label retained", async () =>
+    (await text(`${history} .shown-count`)) === "Showing 1 of 1 card" &&
+    (await text(completed))?.includes("Completed fixture 1"));
 }
 
 try {
@@ -442,9 +561,17 @@ try {
     pending.delete(reply.id);
     answer?.(reply);
   });
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   const token = (await readFile(tokenFile, "utf8")).trim();
-  if (verificationFile) {
-    const expected = JSON.parse(await readFile(verificationFile, "utf8"));
+  const expected = verificationFile ? JSON.parse(await readFile(verificationFile, "utf8")) : undefined;
+  if (phase === "pause") {
+    await connect(token, "#progress/demo");
+    await waitFor("the selected repository queue controls", () => visible(`${queueSection} button`));
+    await queueChange("Pause", "demo");
+  } else if (phase === "restart") {
+    await pausedRestart(token, expected);
+    console.log("Chromium at both widths: paused Ready queue and historical pass beside unchecked tip; selected demo resumed; 16 refresh reads within the bound of 24.");
+  } else if (phase === "passed") {
     await verification(token, expected);
     console.log("Chromium 1440×900 and 390×844: two recent short passes, full exact SHA " + expected.tip + " passed, and sibling scope unverified.");
   } else {
@@ -452,10 +579,12 @@ try {
     await narrow();
     await repositories();
     await report(token);
-    await progressAndNotifications();
+    await progressAndNotifications(expected);
+    await archiveHistory();
     console.log("Chromium 1440×900 and 390×844: bookmarked Board and History, Ready cancellation, touch reorder, retained modal draft, create and edit, settings save, shared Model defaults, Cleanup plan and cancellation, report, Progress, Notifications and decoded Telegram WebP.");
   }
 } catch (error) {
+  if (socket?.readyState === WebSocket.OPEN) await screenshot(`${phase}-browser-failure.png`).catch(() => {});
   if (chromeErrors) console.error(chromeErrors);
   throw error;
 } finally {

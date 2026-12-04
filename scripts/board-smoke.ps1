@@ -1,18 +1,18 @@
 # Smoke-test a packaged board against an isolated Windows daemon.
 [CmdletBinding(DefaultParameterSetName = 'Packaged')]
 param(
-    [Parameter(ParameterSetName = 'Packaged')][string]$BosundPath,
-    [Parameter(ParameterSetName = 'Packaged')][string]$BosunPath,
-    [Parameter(ParameterSetName = 'Packaged')][string]$McpPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$FakeAgentPath,
-    [Parameter(ParameterSetName = 'Packaged')][string]$WebDist,
     [Parameter(ParameterSetName = 'Packaged')][string]$BrowserPath,
     [Parameter(ParameterSetName = 'Packaged')][string]$EvidenceDirectory,
     [Parameter(ParameterSetName = 'Packaged')][ValidateRange(0, 180)][int]$ViewportSeconds = 0,
     [Parameter(ParameterSetName = 'Packaged')][string]$PackageManifest,
+    [Parameter(ParameterSetName = 'Packaged')][switch]$CheckTests,
     [Parameter(Mandatory, ParameterSetName = 'Fixtures')][switch]$SelfTest,
     [Parameter(ParameterSetName = 'Fixtures', DontShow)]
-    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard', 'SkipBotReply', 'SkipExactBatchAssertion')][string]$FixtureMutant
+    [ValidateSet('TestSelection', 'Restart')][string]$FixtureCase,
+    [Parameter(ParameterSetName = 'Fixtures', DontShow)]
+    [ValidateSet('AcceptEmptyShell', 'SkipBoardComparison', 'SkipMcpCard', 'SkipBotReply', 'SkipExactBatchAssertion',
+        'AcceptZeroTests', 'OmitPauseAfterRestart')][string]$FixtureMutant
 )
 
 Set-StrictMode -Version 3.0
@@ -103,6 +103,83 @@ function Assert-FixtureFails([scriptblock]$Check, [string]$Message) {
         throw
     }
     throw "Fixture should have failed with '$Message'."
+}
+
+function Assert-NamedTest([string]$Name, [string[]]$Output, [int]$ExitCode) {
+    Assert-Smoke ($ExitCode -eq 0) "Selected test $Name failed (exit $ExitCode)."
+    # Mutant (mutant_next_gate_accepts_zero_tests): trust Cargo's exit code for an empty selection.
+    if ($FixtureMutant -ceq 'AcceptZeroTests') { return }
+    $summary = @($Output -cmatch '^test result: ok\. 1 passed; 0 failed; 0 ignored;')
+    Assert-Smoke ($summary.Count -eq 1 -and "test $Name ... ok" -cin $Output) `
+        "Selected test $Name did not execute exactly once."
+    [pscustomobject]@{ test = $Name; passed = 1; result = $summary[0] }
+}
+
+function Assert-PausedFirstTick($Progress, [object[]]$Ready, [string]$Tip, [string]$Base, [bool]$RecipeStarted) {
+    # Mutant (mutant_next_gate_omits_pause_after_restart): proceed without proving the first tick held Ready work.
+    if ($FixtureMutant -ceq 'OmitPauseAfterRestart') { return }
+    Assert-Smoke ($Progress.repo -ceq 'demo' -and $Progress.queue_control.paused -eq $true -and
+        $Progress.queue_control.identity_paused -eq $false -and $Progress.ready_wait.reason -ceq 'manual_pause' -and
+        $null -eq $Progress.ready_wait.candidate -and ($Ready.card -join ',') -ceq '328,329' -and
+        @($Ready | Where-Object { $_.column -cne 'Ready' -or ($_.PSObject.Properties['state'] -and $_.state) }).Count -eq 0 -and
+        $Tip -ceq $Base -and -not $RecipeStarted) 'The first tick after restart did not preserve the paused Ready queue.'
+}
+
+function Test-NextReleaseFixture {
+    if ($FixtureCase -ceq 'TestSelection') {
+        $name = 'fixture::named_test'
+        $green = 'running 1 test', "test $name ... ok", 'test result: ok. 1 passed; 0 failed; 0 ignored; 2 filtered out'
+        $null = Assert-NamedTest $name $green 0
+        Assert-FixtureFails { Assert-NamedTest $name @('running 0 tests',
+            'test result: ok. 0 passed; 0 failed; 0 ignored; 3 filtered out') 0 } 'did not execute exactly once'
+        Assert-FixtureFails { Assert-NamedTest 'fixture::missing' $green 0 } 'did not execute exactly once'
+    } else {
+        $progress = @{ repo = 'demo'; queue_control = @{ paused = $true; identity_paused = $false }
+            ready_wait = @{ reason = 'manual_pause'; candidate = $null } }
+        $ready = @([pscustomobject]@{ card = 328; column = 'Ready' }, [pscustomobject]@{ card = 329; column = 'Ready' })
+        Assert-PausedFirstTick $progress $ready 'base' 'base' $false
+        $progress.queue_control.paused = $false
+        Assert-FixtureFails { Assert-PausedFirstTick $progress $ready 'base' 'base' $false } 'first tick after restart'
+        $progress.queue_control.paused = $true
+        $ready[0].column = 'In progress'
+        Assert-FixtureFails { Assert-PausedFirstTick $progress $ready 'base' 'base' $false } 'first tick after restart'
+    }
+}
+
+function Invoke-SelectedTests([string]$Evidence) {
+    $checks = @(
+        @{ crate = 'xtask'; target = '--bin', 'xtask'; name = 'board_smoke::next_release_smoke_rejects_missing_named_tests' },
+        @{ crate = 'xtask'; target = '--bin', 'xtask'; name = 'board_smoke::next_release_smoke_requires_a_paused_first_tick' },
+        @{ crate = 'xtask'; target = '--bin', 'xtask'; name = 'board_smoke::smoke_fixtures_reject_the_stub_and_mismatched_cards' },
+        @{ crate = 'xtask'; target = '--bin', 'xtask'; name = 'windows_upgrade_readiness::windows_upgrade_readiness_requires_the_exact_package_shim' },
+        @{ crate = 'bosun-mcp'; target = '--bin', 'bosun-mcp'; name = 'board::tests::batch_status::board_batch_status_keeps_a_historical_pass_separate_from_the_tip' },
+        @{ crate = 'bosun-mcp'; target = '--bin', 'bosun-mcp'; name = 'board::tests::summary::board_card_summary_projects_an_exact_card_from_a_large_import' },
+        @{ crate = 'bosund'; target = '--bin', 'bosund', '--features', 'web,synthetic-smoke'; name = 'executor::tests::durable_pause::web_repo_pause_resume_finishes_active_work_and_survives_restart' },
+        @{ crate = 'bosund'; target = '--bin', 'bosund', '--features', 'web,synthetic-smoke'; name = 'web::tests::progress::progress_uses_the_background_tip_observation_and_exact_batch_history' },
+        @{ crate = 'bosund'; target = '--bin', 'bosund', '--features', 'web,synthetic-smoke'; name = 'web::tests::reflect::web_execution_profiles_match_cli_delivery_across_ranges_and_repositories' },
+        @{ crate = 'bosund'; target = '--bin', 'bosund', '--features', 'web,synthetic-smoke'; name = 'web::tests::write::history_restore_preserves_done_card_across_paged_views' },
+        @{ crate = 'bosund'; target = '--bin', 'bosund', '--features', 'web,synthetic-smoke'; name = 'web::tests::notifications::notification_routing_preview_matches_admission_for_each_repo_and_event' },
+        @{ crate = 'bosund'; target = '--bin', 'bosund', '--features', 'web,synthetic-smoke'; name = 'telegram_bot::tests::delivery_report_tests::telegram_delivery_report_matches_reflect_and_sends_inline_webp' }
+    )
+    $previousGlobal = $env:GIT_CONFIG_GLOBAL
+    $previousSystem = $env:GIT_CONFIG_NOSYSTEM
+    Push-Location (Split-Path -Parent $PSScriptRoot)
+    try {
+        $env:GIT_CONFIG_GLOBAL = 'NUL'
+        $env:GIT_CONFIG_NOSYSTEM = '1'
+        $results = @(foreach ($check in $checks) {
+            $argsForCargo = @('test', '--locked', '-p', $check.crate) + $check.target + @('--', $check.name, '--exact')
+            $output = @(& cargo @argsForCargo)
+            $exitCode = $LASTEXITCODE
+            $output | ForEach-Object { Write-Host $_ }
+            Assert-NamedTest $check.name $output $exitCode
+        })
+        [IO.File]::WriteAllText((Join-Path $Evidence 'selected-tests.json'), (ConvertTo-Json -InputObject $results -Depth 3))
+    } finally {
+        Pop-Location
+        $env:GIT_CONFIG_GLOBAL = $previousGlobal
+        $env:GIT_CONFIG_NOSYSTEM = $previousSystem
+    }
 }
 
 function Test-Fixtures {
@@ -595,8 +672,16 @@ function Test-Telegram($Web, $Bot, $Errors) {
     Write-Host 'Fake Telegram: two admitted chats, denied sender, callback ACK and ownership, weekly WebP, single-use Backlog draft, 9 successful replies, 1 failed send and 1 poll rate limit.'
 }
 
-function Test-PackagedBoard($Fixture, $Web) {
-    Assert-PackagedAssets { param($Path) Invoke-BoardHttp $Web $Path } $WebDist
+function Stop-TelegramFixture($Bot, $Errors) {
+    $Bot.StandardInput.WriteLine('finish')
+    $Bot.StandardInput.Close()
+    Assert-Smoke ($Bot.WaitForExit(5000) -and $Errors.Wait(1000)) 'Fake Bot API timed out while finishing.'
+    Assert-Smoke ($Bot.ExitCode -eq 0) "Fake Bot API failed while finishing. $($Errors.Result)"
+    Stop-SmokeProcess $Bot
+}
+
+function Open-BoardWeb($Fixture, $Client, [string]$Origin) {
+    $Web = @{ Origin = $Origin; Client = $Client; Token = $null; Cookie = $null; NextId = 0 }
     $Web.Token = [IO.File]::ReadAllText("$($Fixture.Operator).web-token").Trim()
     Assert-Smoke ($Web.Token -ceq $Fixture.WebToken) 'The published web token differs from the configured one.'
     $cliToken = (Invoke-SmokeCommand $Fixture.Bosun @('--endpoint', $Fixture.Endpoint, 'web-token') $Fixture).Trim()
@@ -609,7 +694,10 @@ function Test-PackagedBoard($Fixture, $Web) {
         "^(bosun-board-session-$port=bosun-session-[0-9a-f]+); Path=/rpc; Max-Age=1800; HttpOnly; SameSite=Strict$") `
         "The browser did not receive an RPC session cookie (HTTP $($session.Status))."
     $Web.Cookie = $Matches[1]
+    $Web
+}
 
+function Test-PackagedBoard($Fixture, $Web) {
     $create = Invoke-BoardRpc $Web 'card.new' @{ identity = 'primary'; repo = 'demo'; title = 'Draft'; body = 'A draft.' }
     $created = Get-RpcResult $create 'Browser create'
     $card = $created.card
@@ -655,8 +743,6 @@ function Test-PackagedBoard($Fixture, $Web) {
             $draftCard.column -ceq 'Backlog' -and $draftCard.title -ceq $draft.title -and $draftCard.body -ceq $draft.body) `
             'The MCP-created draft did not appear in the browser in Backlog.'
         Assert-BoardViews $Fixture $Web $writable $draftCard 329
-        $null = Invoke-SmokeCommand $Fixture.Bosun @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint,
-            '--identity', 'primary', 'pause', '--repo', 'demo') $Fixture
         $promotion = Invoke-BoardRpc $Web 'card.move' @{ identity = 'primary'; card = $created.card; column = 'Ready' }
         Assert-Smoke ((Get-RpcResult $promotion 'Promote MCP draft').card -eq $created.card) 'Web promotion targeted the wrong MCP draft.'
         $readyDraft = Get-BrowserCard $Web $created.card
@@ -705,33 +791,113 @@ function Get-VerificationProgress($Web, [string]$Repo, [string]$Identity = 'prim
     Read-BoardRpc $Web 'status.overview' @{ identity = $Identity; progress_repo = $Repo }
 }
 
-function Test-VerificationActivity($Fixture, $Web) {
-    $null = Invoke-SmokeCommand $Fixture.Bosun @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint,
-        '--identity', 'primary', 'resume', '--repo', 'demo') $Fixture
+function Add-FirstTickWitness($Web) {
+    $blocker = Read-BoardRpc $Web 'card.new' @{ identity = 'primary'; repo = 'sibling'; title = 'First tick blocker'; body = 'Leave in Backlog.' }
+    $body = @('Witness for the restarted scheduler.', '', '```bosun', "verdict = 'true'",
+        "blocked-by = [$($blocker.card)]", '```') -join "`n"
+    $witness = Read-BoardRpc $Web 'card.new' @{ identity = 'primary'; repo = 'sibling'; title = 'First tick witness'; body = $body }
+    $null = Read-BoardRpc $Web 'card.move' @{ identity = 'primary'; card = $witness.card; column = 'Ready' }
+    $witness.card
+}
 
+function Assert-McpBatch($Mcp, $WebBatch, [string]$Commit, [switch]$Exact, [switch]$Unchecked) {
+    $arguments = @{ repo = 'demo' }
+    if ($Exact) { $arguments.commit = $Commit }
+    $tool = Get-RpcResult (Invoke-McpTool $Mcp 'board_batch_status' $arguments) 'MCP batch status'
+    Assert-Smoke ($tool.isError -eq $false) 'MCP refused the synthetic batch status read.'
+    $batch = $tool.structuredContent
+    Assert-Smoke ($batch.repo -ceq 'demo' -and $batch.commit -ceq $Commit -and
+        $batch.last_successful_commit -ceq $WebBatch.last_successful_commit) 'MCP batch scope, commit or last pass differed from Progress.'
+    if ($Unchecked) {
+        Assert-Smoke ($batch.state.type -ceq 'unchecked' -and -not $batch.PSObject.Properties['check']) `
+            'MCP confused the unchecked local tip with the historical pass.'
+    } else {
+        $expected = if ($Exact -and $Commit -cne $WebBatch.current_commit) { $WebBatch.last_attempt } else { $WebBatch.check }
+        Assert-Smoke ($batch.state.type -ceq 'checked' -and $batch.check.state.type -ceq 'passed' -and
+            $batch.check.queued_ms -eq $expected.queued_ms -and $batch.check.started_ms -eq $expected.started_ms -and
+            $batch.check.ended_ms -eq $expected.ended_ms) 'MCP did not report the same exact pass and timing as Progress.'
+    }
+    $batch
+}
+
+function Test-RestartedQueue($Fixture, $Web, [long]$Witness) {
+    # This dependency observation lives in memory and can only come from the new
+    # scheduler. Wait for it rather than sleeping for a guessed first tick.
+    $null = Wait-SmokeObservation 'the restarted scheduler to observe the sibling dependency' {
+        $sibling = (Get-VerificationProgress $Web 'sibling').progress
+        $sibling.ready_wait.reason -ceq 'dependencies' -and $Witness -in $sibling.ready_wait.dependencies
+    }
+    $progress = (Get-VerificationProgress $Web 'demo').progress
+    $ready = @((Get-BrowserCard $Web 328), (Get-BrowserCard $Web 329))
+    $tip = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $Fixture.Repo).Trim()
+    Assert-PausedFirstTick $progress $ready $tip $Fixture.Base (Test-Path -LiteralPath $Fixture.BatchRecord)
+
+    $batch = $progress.batch_verification
+    Assert-Smoke ($batch.enabled -eq $true -and $batch.current_commit -ceq $Fixture.Base -and $null -eq $batch.check -and
+        $batch.last_attempt.commit -ceq $Fixture.Historical -and $batch.last_attempt.state.type -ceq 'passed' -and
+        $batch.last_successful_commit -ceq $Fixture.Historical) 'Progress confused the unchecked local tip with the historical pass.'
+    $mcp = Open-Mcp $Fixture 'primary'
+    try {
+        $current = Assert-McpBatch $mcp $batch $Fixture.Base -Unchecked
+        $historical = Assert-McpBatch $mcp $batch $Fixture.Historical -Exact
+        $compact = (Get-McpBoardResult $mcp 'board_card_summary' @{ card = 'C-328'; repo = 'demo' }).card
+        Assert-BoardState @($ready[0]) @($compact) 'Compact MCP card'
+        Assert-Smoke ($compact.ready_wait.reason -ceq $progress.ready_wait.reason -and $compact.dependencies.Count -eq 0 -and
+            -not $compact.dependencies_truncated -and -not $compact.PSObject.Properties['body'] -and
+            -not $compact.PSObject.Properties['history'] -and -not $compact.PSObject.Properties['last_verdict']) `
+            'The compact MCP card did not report the same paused Ready wait without detail fields.'
+        @{ wait = $progress.ready_wait; ready = @($ready.card); batch = $batch; mcp = $current; historical = $historical; compact = $compact }
+    } finally { Stop-SmokeProcess $mcp.Process }
+}
+
+function Assert-RestoredHistory($Web, $Before, $PageBefore, $ReportBefore) {
+    $restored = Get-BrowserCard $Web 1
+    $page = Read-BoardRpc $Web 'card.page' @{ identity = 'primary'; repo = 'demo'; column = 'Done'; label = 'run:smoke' }
+    Assert-Smoke ($restored.column -ceq 'Done' -and -not $restored.PSObject.Properties['archived_ms'] -and
+        $page.total -eq 1 -and $page.rows[0].card -eq 1 -and $page.rows[0].completed_ms -eq $PageBefore.rows[0].completed_ms -and
+        $restored.run.last_verdict.result -ceq 'pass' -and
+        $restored.run.last_verdict.attempt -eq $Before.run.last_verdict.attempt) 'Archive and restore changed the completed Done record.'
+    $actions = @($restored.history | Where-Object { $_.kind -cin @('archived', 'restored') })
+    Assert-Smoke (($actions.kind -join ',') -ceq 'archived,restored') 'History did not retain both archive and restore actions.'
+    $reportAfter = Read-BoardRpc $Web 'reflect.get' $ReportBefore.params
+    foreach ($key in @('delivery', 'delivery_buckets', 'delivery_groups')) {
+        Assert-Smoke ((ConvertTo-Json -Compress -Depth 9 -InputObject $reportAfter.$key) -ceq
+            (ConvertTo-Json -Compress -Depth 9 -InputObject $ReportBefore.result.$key)) 'Archive and restore changed completion or profile history.'
+    }
+}
+
+function Test-VerificationActivity($Fixture, $Web) {
     $null = Wait-SmokeObservation 'the second short Verify after the first landing' {
         (Get-BrowserCard $Web 328).column -ceq 'Done' -and (Get-BrowserCard $Web 329).column -ceq 'Verify'
     }
     $first = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $Fixture.Repo).Trim()
     $beforeDrain = (Get-VerificationProgress $Web 'demo').progress
     Assert-Smoke ($first -cne $Fixture.Base -and $beforeDrain.repo -ceq 'demo' -and
-        $beforeDrain.recent_verifications.Count -eq 1 -and
         $beforeDrain.recent_verifications[0].item -ceq 'demo#328' -and
         $beforeDrain.recent_verifications[0].result -ceq 'pass' -and
-        $null -eq $beforeDrain.batch_verification.last_attempt -and
+        $beforeDrain.batch_verification.last_attempt.commit -ceq $Fixture.Historical -and
+        $null -eq $beforeDrain.batch_verification.check -and
         -not (Test-Path -LiteralPath $Fixture.BatchRecord)) 'Progress did not show the first short pass and no full check before drain.'
     [IO.File]::WriteAllText($Fixture.VerifyGate, '')
 
-    $running = Wait-SmokeObservation 'the full check to start after both short verifications' {
-        if ((Get-BrowserCard $Web 329).column -ceq 'Done' -and (Test-Path -LiteralPath $Fixture.BatchRecord)) {
-            $batch = (Get-VerificationProgress $Web 'demo').progress.batch_verification
-            if ($null -ne $batch.check -and $batch.check.state.type -ceq 'in_progress') { $batch }
-        }
+    $null = Wait-SmokeObservation 'the second short verification to land' {
+        (Get-BrowserCard $Web 329).column -ceq 'Done'
     }
     $tip = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $Fixture.Repo).Trim()
     $parents = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD^', 'HEAD^^') $Fixture $Fixture.Repo).Trim() -split '\r?\n'
     Assert-Smoke ($tip -cmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' -and $tip -cne $first -and
         ($parents -join ',') -ceq "$first,$($Fixture.Base)") 'The fixture did not land exactly two commits.'
+    # Refresh the daemon's background tip observation through the CLI reingest command,
+    # without waiting for the periodic scan or making Progress do Git work.
+    $null = Read-SmokeCli $Fixture @('reingest')
+    $running = Wait-SmokeObservation 'the full check to start after both short verifications' {
+        $batch = (Get-VerificationProgress $Web 'demo').progress.batch_verification
+        if ($null -ne $batch.check) {
+            Assert-Smoke ($batch.check.state.type -cin @('queued', 'in_progress')) `
+                "The exact full check finished before the gate opened ($($batch.check.state.type))."
+            if ($batch.check.state.type -ceq 'in_progress' -and (Test-Path -LiteralPath $Fixture.BatchRecord)) { $batch }
+        }
+    }
     Assert-ExactBatchResult $running $tip 'in_progress'
     [IO.File]::WriteAllText($Fixture.BatchGate, '')
 
@@ -750,7 +916,7 @@ function Test-VerificationActivity($Fixture, $Web) {
         $batch.last_successful_commit -ceq $tip -and $batch.check.queued_ms -gt 0 -and
         $batch.check.started_ms -ge $batch.check.queued_ms -and $batch.check.ended_ms -ge $batch.check.started_ms) `
         'Progress did not show the latest full pass with recorded timing.'
-    $recent = $progress.recent_verifications
+    $recent = @($progress.recent_verifications | Where-Object { $_.item -cin @('demo#328', 'demo#329') })
     $recentKeys = ($recent | ForEach-Object { "$($_.item)/$($_.attempt)/$($_.run)/$($_.result)" }) -join ', '
     Assert-Smoke ($recentKeys -ceq 'demo#329/1/1/pass, demo#328/1/1/pass') `
         "Progress did not retain the two completed short verifications in order. Observed: $recentKeys."
@@ -773,7 +939,7 @@ function Test-VerificationActivity($Fixture, $Web) {
     } finally { Stop-SmokeProcess $scopedMcp.Process }
 
     Write-Host "Packaged Progress observed two short passes, one running then passed full check at $tip, and empty sibling and foreign scopes."
-    @{ tip = $tip; siblingTip = $Fixture.SiblingTip; recent = $recent; attempt = $batch.last_attempt }
+    @{ tip = $tip; siblingTip = $Fixture.SiblingTip; recent = $progress.recent_verifications; attempt = $batch.last_attempt }
 }
 
 function New-FixtureRepo($Fixture, [string]$Name) {
@@ -789,6 +955,8 @@ function Initialize-Fixture($Fixture) {
     $null = New-Item -ItemType Directory -Path $Fixture.Bin
     $repo = New-FixtureRepo $Fixture 'demo'
     $Fixture.Repo = $repo
+    $Fixture.Historical = (Invoke-SmokeCommand $Fixture.Git @('rev-parse', 'HEAD') $Fixture $repo).Trim()
+    $null = Invoke-SmokeCommand $Fixture.Git @('commit', '--quiet', '--allow-empty', '-m', 'Unchecked fixture tip') $Fixture $repo
     $Fixture.Sibling = New-FixtureRepo $Fixture 'sibling'
     $null = Invoke-SmokeCommand $Fixture.Git @('remote', 'add', 'origin',
         'https://board-smoke.invalid/board-fixture/demo.git') $Fixture $repo
@@ -856,33 +1024,75 @@ function Resolve-SmokeBinary([string]$Path) {
     $file.FullName
 }
 
+function Start-FixtureDaemon($Fixture, [int]$BotPort) {
+    Assert-Smoke ($BotPort -ge 1 -and $BotPort -le 65535) 'Fake Bot API did not bind a valid loopback port.'
+    $process = Start-SmokeProcess $Fixture.Bosund @('--config', $Fixture.Config, '--endpoint', $Fixture.Endpoint,
+        '--operator-file', $Fixture.Operator, '--log-file', $Fixture.Log, '--synthetic-bot-port', [string]$BotPort) $Fixture $Fixture.Repo
+    try {
+        $null = $process.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $origin = Wait-BoardOrigin $process
+        $null = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        @{ Process = $process; Origin = $origin }
+    } catch {
+        Stop-SmokeProcess $process
+        throw
+    }
+}
+
+function Invoke-BrowserPhase($Fixture, $Web, [string]$Phase, $Expected = $null) {
+    $arguments = @((Join-Path $PSScriptRoot 'board-smoke-browser.mjs'), $Fixture.Browser, $Web.Origin,
+        "$($Fixture.Operator).web-token", $Fixture.Evidence, $Phase)
+    if ($null -ne $Expected) {
+        $file = Join-Path $Fixture.Root "$Phase.json"
+        [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $Expected -Depth 9 -Compress))
+        $arguments += $file
+    }
+    Write-Host (Invoke-SmokeCommand $Fixture.Node $arguments $Fixture -Timeout 90000 -Browser).Trim()
+}
+
+function Save-FixtureDiagnostic($Fixture, [string]$Phase, [string]$Failure) {
+    try {
+        $tail = 'The daemon did not create its synthetic log.'
+        if (Test-Path -LiteralPath $Fixture.Log -PathType Leaf) {
+            $log = [IO.File]::Open($Fixture.Log, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+                $bytes = [byte[]]::new([Math]::Min($log.Length, 8192))
+                $null = $log.Seek(-$bytes.Length, [IO.SeekOrigin]::End)
+                $count = $log.Read($bytes, 0, $bytes.Length)
+                $tail = [Text.Encoding]::UTF8.GetString($bytes, 0, $count)
+            } finally { $log.Dispose() }
+        }
+        $message = "Phase: $Phase`n$($Failure.Substring(0, [Math]::Min($Failure.Length, 1024)))`n$tail"
+        $message = $message.Replace($Fixture.WebToken, '<web-token>').Replace($Fixture.Root, '<fixture>')
+        [IO.File]::WriteAllText((Join-Path $Fixture.Evidence 'synthetic-daemon-failure.log'), $message)
+    } catch {
+        Write-Warning "Could not save the bounded fixture diagnostic. $($_.Exception.Message)"
+    }
+}
+
 function Invoke-PackagedSmoke {
     Assert-Smoke ($env:OS -eq 'Windows_NT') 'The packaged smoke uses a Windows named pipe.'
+    Assert-Smoke ($PackageManifest -and $FakeAgentPath -and $BrowserPath -and $EvidenceDirectory) `
+        'Pass -PackageManifest, -FakeAgentPath, -BrowserPath and -EvidenceDirectory.'
     $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
-    if ($PackageManifest) {
-        Assert-Smoke (-not ($BosundPath -or $BosunPath -or $McpPath -or $WebDist)) `
-            'Pass -PackageManifest or explicit package binary and web paths.'
-        & $node (Join-Path $PSScriptRoot 'windows-upgrade-readiness.mjs') --package-only --manifest $PackageManifest
-        Assert-Smoke ($LASTEXITCODE -eq 0) 'Package verification failed.'
-        $package = (Get-Item -LiteralPath $PackageManifest).DirectoryName
-        $BosundPath = Join-Path $package 'bosund.exe'
-        $BosunPath = Join-Path $package 'bosun.exe'
-        $McpPath = Join-Path $package 'bosun-mcp.exe'
-        $WebDist = Join-Path $package 'web'
-    }
-    if (-not $WebDist) { $WebDist = Join-Path $PSScriptRoot '../target/web/dist' }
-    Assert-Smoke ($BosundPath -and $BosunPath -and $McpPath -and $FakeAgentPath) `
-        'Pass -FakeAgentPath and either -PackageManifest or -BosundPath, -BosunPath and -McpPath.'
-    Assert-Smoke ($BrowserPath -and $EvidenceDirectory -or -not ($BrowserPath -or $EvidenceDirectory)) `
-        'Pass -BrowserPath and -EvidenceDirectory together for an automated viewport check.'
+    $manifest = (Get-Item -LiteralPath $PackageManifest).FullName
+    & $node (Join-Path $PSScriptRoot 'windows-upgrade-readiness.mjs') --package-only --manifest $manifest
+    Assert-Smoke ($LASTEXITCODE -eq 0) 'Package verification failed.'
+    $package = Split-Path -Parent $manifest
+    $dist = Join-Path $package 'web'
+    $evidence = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceDirectory)
+    $null = [IO.Directory]::CreateDirectory($evidence)
+    [IO.File]::Copy($manifest, (Join-Path $evidence 'expected-package-manifest.json'), $true)
+    if ($CheckTests) { Invoke-SelectedTests $evidence }
     $id = [guid]::NewGuid().ToString('N')
     $parent = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
     $root = Join-Path $parent "bosun-board-smoke-$id"
     $fixture = @{
         Root = $root; Config = (Join-Path $root 'bosun.toml'); Endpoint = "bosun-board-smoke-$id"
-        Operator = (Join-Path $root 'operator.token'); Bosund = (Resolve-SmokeBinary $BosundPath)
+        Operator = (Join-Path $root 'operator.token'); Bosund = (Resolve-SmokeBinary (Join-Path $package 'bosund.exe'))
         WebToken = [guid]::NewGuid().ToString('N')
-        Bosun = (Resolve-SmokeBinary $BosunPath); Mcp = (Resolve-SmokeBinary $McpPath)
+        Bosun = (Resolve-SmokeBinary (Join-Path $package 'bosun.exe')); Mcp = (Resolve-SmokeBinary (Join-Path $package 'bosun-mcp.exe'))
+        Log = (Join-Path $root 'daemon.log'); Evidence = $evidence; Browser = (Resolve-SmokeBinary $BrowserPath)
         FakeAgent = (Resolve-SmokeBinary $FakeAgentPath); Bin = (Join-Path $root 'bin')
         VerifyGate = (Join-Path $root 'finish-short-verify'); BatchGate = (Join-Path $root 'finish-full-check')
         BatchRecord = (Join-Path $root 'checked-commits')
@@ -894,30 +1104,24 @@ function Invoke-PackagedSmoke {
     $daemon = $null
     $bot = $null
     $client = $null
+    $phase = 'initialize disposable data'
     try {
         Protect-SmokeDirectory $root
         Initialize-Fixture $fixture
         $bot = Start-SmokeProcess $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-telegram.mjs')) $fixture
         $botErrors = $bot.StandardError.ReadToEndAsync()
         $botPort = (Read-TelegramFixture $bot $botErrors).port
-        Assert-Smoke ($botPort -ge 1 -and $botPort -le 65535) 'Fake Bot API did not bind a valid loopback port.'
-        $daemonArgs = @('--config', $fixture.Config, '--endpoint', $fixture.Endpoint, '--operator-file', $fixture.Operator,
-            '--log-file', (Join-Path $root 'daemon.log'), '--synthetic-bot-port', [string]$botPort)
-        $daemon = Start-SmokeProcess $fixture.Bosund $daemonArgs $fixture $fixture.Repo
-        $null = $daemon.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
-        $null = Wait-BoardOrigin $daemon
+        $daemon = (Start-FixtureDaemon $fixture $botPort).Process
         Stop-SmokeProcess $daemon
         $daemon = $null
         $null = Invoke-SmokeCommand $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-seed.mjs'), 'history', $root,
-            [string]$fixture.Now) $fixture
+            [string]$fixture.Now, $fixture.Historical) $fixture
         [IO.File]::AppendAllLines($fixture.Config, [string[]]@('[daemon.telegram_bot]', "identity = 'primary'", "channel = 'fixture-bot'",
             "allowed_user_ids = '101, 102'", 'draft_enabled = true'))
 
-        $daemon = Start-SmokeProcess $fixture.Bosund $daemonArgs $fixture $fixture.Repo
-        $null = $daemon.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
-        $origin = Wait-BoardOrigin $daemon
-        $null = $daemon.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-
+        $phase = 'first board and browser phases'
+        $server = Start-FixtureDaemon $fixture $botPort
+        $daemon = $server.Process
         Add-Type -AssemblyName System.Net.Http
         $handler = [Net.Http.HttpClientHandler]::new()
         $handler.UseProxy = $false
@@ -925,47 +1129,95 @@ function Invoke-PackagedSmoke {
         $handler.AllowAutoRedirect = $false
         $client = [Net.Http.HttpClient]::new($handler)
         $client.Timeout = [TimeSpan]::FromSeconds(5)
-        $web = @{ Origin = $origin; Client = $client; Token = $null; Cookie = $null; NextId = 0 }
+        $web = Open-BoardWeb $fixture $client $server.Origin
+        Assert-PackagedAssets { param($Path) Invoke-BoardHttp $web $Path } $dist
+        Invoke-BrowserPhase $fixture $web 'pause'
+        Assert-Smoke ((Get-VerificationProgress $web 'demo').progress.queue_control.paused -eq $true -and
+            (Get-VerificationProgress $web 'sibling').progress.queue_control.paused -eq $false) 'The dashboard pause escaped its repository scope.'
         Test-PackagedBoard $fixture $web
         Test-Telegram $web $bot $botErrors
-        if ($BrowserPath) {
-            $evidence = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceDirectory)
-            $browser = Resolve-SmokeBinary $BrowserPath
-            $browserOutput = Invoke-SmokeCommand $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-browser.mjs'),
-                $browser, $origin, "$($fixture.Operator).web-token", $evidence) $fixture -Timeout 60000 -Browser
-            Write-Host $browserOutput.Trim()
-            $edited = Get-BrowserCard $web 278
-            $created = Get-BrowserCard $web 331
-            $settings = Read-BoardRpc $web 'repo.settings.get' @{ identity = 'primary'; repo = 'demo' }
-            $quarantine = Join-Path $root 'worktrees/demo-1'
-            Assert-Smoke ($edited.body -ceq 'Edited in Chromium.' -and $edited.column -ceq 'Backlog' -and
-                $created.title -ceq 'Chromium-created draft' -and $created.body -ceq 'Created in Chromium.' -and
-                $created.column -ceq 'Backlog' -and $created.repo -ceq 'demo' -and
-                $settings.effective.priority.value -eq 19 -and (Test-Path -LiteralPath $quarantine -PathType Container) -and
-                (Test-Path -LiteralPath "$quarantine.quarantined" -PathType Leaf)) `
-                'The browser draft, edit, explicit settings save or cleanup cancellation did not persist as expected.'
-            $readOnly = Open-Mcp $fixture 'primary'
-            try { Assert-BoardViews $fixture $web $readOnly $created 331 } finally { Stop-SmokeProcess $readOnly.Process }
-        } elseif ($ViewportSeconds -eq 0) {
-            Write-Host 'Real browser coverage omitted. Pass -BrowserPath and -EvidenceDirectory to run isolated Chromium.'
-        }
+        $before = Get-BrowserCard $web 1
+        $historyPage = Read-BoardRpc $web 'card.page' @{ identity = 'primary'; repo = 'demo'; column = 'Done'; label = 'run:smoke' }
+        Assert-Smoke ($historyPage.total -eq 1 -and $historyPage.rows[0].card -eq 1 -and
+            $historyPage.rows[0].completed_ms -gt 0) 'The exact label did not select the completed history witness.'
+        $reportParams = @{ identity = 'primary'; repo = 'demo'; from_ms = $fixture.Now - 604800000; to_ms = $fixture.Now }
+        $historyReport = @{ params = $reportParams; result = (Read-BoardRpc $web 'reflect.get' $reportParams) }
+        $unchecked = @{ base = $fixture.Base; historical = $fixture.Historical }
+        Invoke-BrowserPhase $fixture $web 'board' $unchecked
+        Assert-RestoredHistory $web $before $historyPage $historyReport
+        $edited = Get-BrowserCard $web 278
+        $created = Get-BrowserCard $web 331
+        $settings = Read-BoardRpc $web 'repo.settings.get' @{ identity = 'primary'; repo = 'demo' }
+        $quarantine = Join-Path $root 'worktrees/demo-1'
+        Assert-Smoke ($edited.body -ceq 'Edited in Chromium.' -and $edited.column -ceq 'Backlog' -and
+            $created.title -ceq 'Chromium-created draft' -and $created.body -ceq 'Created in Chromium.' -and
+            $created.column -ceq 'Backlog' -and $created.repo -ceq 'demo' -and
+            $settings.effective.priority.value -eq 19 -and (Test-Path -LiteralPath $quarantine -PathType Container) -and
+            (Test-Path -LiteralPath "$quarantine.quarantined" -PathType Leaf)) `
+            'The browser draft, edit, explicit settings save or cleanup cancellation did not persist as expected.'
+        $readOnly = Open-Mcp $fixture 'primary'
+        try {
+            Assert-BoardViews $fixture $web $readOnly $created 331
+            $page = Get-McpBoardResult $readOnly 'board_page_cards' @{ repo = 'demo'; column = 'Done'; label = 'run:smoke' }
+            Assert-Smoke ($page.total -eq 1 -and $page.rows[0].card -eq 1 -and
+                $page.rows[0].completed_ms -eq $historyPage.rows[0].completed_ms) 'MCP label filtering disagreed with the restored Done history.'
+        } finally { Stop-SmokeProcess $readOnly.Process }
+
+        $phase = 'paused first tick after restart'
+        $witness = Add-FirstTickWitness $web
+        Stop-TelegramFixture $bot $botErrors
+        $bot = $null
+        Stop-SmokeProcess $daemon
+        $daemon = $null
+        $bot = Start-SmokeProcess $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-telegram.mjs'), 'verification') $fixture
+        $botErrors = $bot.StandardError.ReadToEndAsync()
+        $server = Start-FixtureDaemon $fixture (Read-TelegramFixture $bot $botErrors).port
+        $daemon = $server.Process
+        $web = Open-BoardWeb $fixture $client $server.Origin
+        $observed = Test-RestartedQueue $fixture $web $witness
+        $bot.StandardInput.WriteLine('unchecked')
+        $reply = Read-TelegramFixture $bot $botErrors
+        Assert-Smoke ($reply.stage -ceq 'unchecked') 'Fake Telegram did not report its unchecked stage.'
+        Assert-TelegramReply $reply.batch 102 "\ABatch check for demo \($($fixture.Base.Substring(0, 8))\) - unchecked\z"
+        $observed.telegram = $reply.batch.text
+        Invoke-BrowserPhase $fixture $web 'restart' $unchecked
+        Assert-Smoke ((Get-VerificationProgress $web 'demo').progress.queue_control.paused -eq $false -and
+            (Get-VerificationProgress $web 'sibling').progress.queue_control.paused -eq $true) 'Dashboard resume cleared the wrong repository pause.'
+
+        $phase = 'exact tip after resume'
         $verification = Test-VerificationActivity $fixture $web
-        if ($BrowserPath) {
-            $expected = Join-Path $root 'verification.json'
-            [IO.File]::WriteAllText($expected, (ConvertTo-Json -InputObject $verification -Depth 8 -Compress))
-            $browserOutput = Invoke-SmokeCommand $fixture.Node @((Join-Path $PSScriptRoot 'board-smoke-browser.mjs'),
-                $browser, $origin, "$($fixture.Operator).web-token", $evidence, $expected) $fixture -Timeout 60000 -Browser
-            Write-Host $browserOutput.Trim()
-        }
+        $batch = (Get-VerificationProgress $web 'demo').progress.batch_verification
+        $mcp = Open-Mcp $fixture 'primary'
+        try {
+            $verification.mcp = Assert-McpBatch $mcp $batch $verification.tip
+            $null = Assert-McpBatch $mcp $batch $verification.tip -Exact
+        } finally { Stop-SmokeProcess $mcp.Process }
+        $bot.StandardInput.WriteLine('passed')
+        $reply = Read-TelegramFixture $bot $botErrors
+        Assert-Smoke ($reply.stage -ceq 'passed') 'Fake Telegram did not report its passed stage.'
+        Assert-TelegramReply $reply.batch 102 "\ABatch check for demo \($($verification.tip.Substring(0, 8))\) - passed\nQueued [0-9]+s ago\nStarted [0-9]+s ago\nFinished [0-9]+s ago\z"
+        $verification.telegram = $reply.batch.text
+        $history = Read-BoardRpc $web 'notify.history' @{ identity = 'primary'; repo = 'demo' }
+        $siblingHistory = Read-BoardRpc $web 'notify.history' @{ identity = 'primary'; repo = 'sibling' }
+        Assert-Smoke ($history.entries.Count -eq 1 -and $history.entries[0].event -ceq 'repo_batch_result' -and
+            $history.entries[0].outcome -ceq 'pending' -and $history.entries[0].reference.type -ceq 'commit' -and
+            $history.entries[0].reference.sha -ceq $verification.tip -and $siblingHistory.entries.Count -eq 0) `
+            'Routing did not retain exactly one pending notification for the verified commit in demo.'
+        Invoke-BrowserPhase $fixture $web 'passed' $verification
+        [IO.File]::Copy((Join-Path $root 'telegram-delivery.webp'), (Join-Path $evidence 'telegram-delivery.webp'), $true)
+        [IO.File]::WriteAllText((Join-Path $evidence 'verification-results.json'), (ConvertTo-Json -Depth 9 -InputObject @{
+            restarted = $observed; passed = $verification; notification = $history.entries[0]
+        }))
         if ($ViewportSeconds -gt 0) {
-            Write-Host "Viewport check available for $ViewportSeconds seconds at $origin/ (identity primary)."
+            Write-Host "Viewport check available for $ViewportSeconds seconds at $($web.Origin)/ (identity primary)."
             Write-Host "Open $($fixture.Operator).web-token locally to enter the web token."
             Start-Sleep -Seconds $ViewportSeconds
         }
-        $bot.StandardInput.WriteLine('finish')
-        $bot.StandardInput.Close()
-        Assert-Smoke ($bot.WaitForExit(5000) -and $botErrors.Wait(1000)) 'Fake Bot API timed out while finishing.'
-        Assert-Smoke ($bot.ExitCode -eq 0) "Fake Bot API failed while finishing. $($botErrors.Result)"
+        Stop-TelegramFixture $bot $botErrors
+        $bot = $null
+    } catch {
+        Save-FixtureDiagnostic $fixture $phase $_.Exception.Message
+        throw
     } finally {
         try {
             if ($client) { $client.Dispose() }
@@ -991,7 +1243,9 @@ function Invoke-PackagedSmoke {
 }
 
 try {
-    if ($SelfTest) { Test-Fixtures } else { Invoke-PackagedSmoke }
+    if ($SelfTest -and $FixtureCase) { Test-NextReleaseFixture }
+    elseif ($SelfTest) { Test-Fixtures }
+    else { Invoke-PackagedSmoke }
 } catch {
     [Console]::Error.WriteLine("Board smoke failed. $($_.Exception.Message)")
     exit 1

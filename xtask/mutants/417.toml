@@ -1,0 +1,13 @@
+[[mutant]]
+name = "mutant_next_gate_accepts_zero_tests"
+breaks = "The packaged gate accepts a successful Cargo exit with no matching executed test"
+package = "xtask"
+test = "board_smoke::next_release_smoke_rejects_missing_named_tests"
+platform = "windows"
+
+[[mutant]]
+name = "mutant_next_gate_omits_pause_after_restart"
+breaks = "The packaged gate continues after restart without checking the persisted pause and untouched Ready cards"
+package = "xtask"
+test = "board_smoke::next_release_smoke_requires_a_paused_first_tick"
+platform = "windows"

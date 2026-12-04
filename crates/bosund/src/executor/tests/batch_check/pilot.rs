@@ -4,7 +4,10 @@ use std::fs;
 use std::process::Stdio;
 
 use bosun_api::rpc::code;
-use bosun_api::{BatchCheckParams, BatchCheckState as CheckState, method};
+use bosun_api::{
+    BatchCheckParams, BatchCheckState as CheckState, CurrentBatchCheckParams,
+    CurrentBatchCheckState, method,
+};
 use bosun_client::{Client, Endpoint, framing};
 use bosun_store::{CardActor, CardColumn, CardOrigin, NewCard, WorktreeState, Write};
 use serde_json::Value;
@@ -74,14 +77,116 @@ async fn pilot() -> (Scene, Scene, Arc<Daemon>) {
         })])
         .await
         .unwrap();
-    subscribe(&api, "test", CHANNEL, REPO_BATCH_RESULT, 0).await;
-    subscribe(&api, "other", OTHER_CHANNEL, REPO_BATCH_RESULT, 0).await;
     (a, b, Arc::new(api))
+}
+
+#[tokio::test]
+async fn board_batch_status_agrees_with_the_native_view_of_two_repositories() {
+    let (a, b, api) = pilot().await;
+    let passed = head(&a);
+    a.git(&["commit", "--allow-empty", "-m", "Unchecked fixture tip"]);
+    let tip = head(&a);
+    let sibling_tip = head(&b);
+    let at = now_ms();
+    let writer = a.store.writer();
+    let attempt = writer
+        .queue_batch_check(&a.name, &BatchCheckCommit::parse(&passed).unwrap(), at)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(writer.start_batch_check(&attempt, at + 1).await.unwrap());
+    assert!(
+        writer
+            .finish_batch_check(&attempt, at + 2, BatchCheckOutcome::Passed, "")
+            .await
+            .unwrap()
+    );
+
+    with_pilot_api(&api, &a, async |endpoint| {
+        let replies = mcp_calls(
+            &a,
+            endpoint,
+            "test",
+            "board_batch_status",
+            [
+                json!({"repo": "demo"}),
+                json!({"repo": "demo", "commit": passed.to_ascii_uppercase()}),
+                json!({"repo": "sibling"}),
+                json!({"repo": "sibling", "commit": passed}),
+                json!({"repo": "unconfigured"}),
+                json!({"repo": "demo", "commit": "abc123"}),
+                json!({"repo": "demo", "identity": "other"}),
+            ],
+        )
+        .await;
+        let mut client = Client::connect(endpoint).await.unwrap();
+        for (index, repo, sha, state) in [
+            (0, "demo", &tip, CurrentBatchCheckState::Unchecked),
+            (2, "sibling", &sibling_tip, CurrentBatchCheckState::Disabled),
+        ] {
+            let native = client
+                .call::<method::StatusBatchCheckCurrent>(&CurrentBatchCheckParams {
+                    identity: "test".to_owned(),
+                    repo: repo.to_owned(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(native.current_commit.as_ref(), Some(sha));
+            assert_eq!(native.state, state);
+            assert!(native.check.is_none());
+            let mut expected = json!({"repo": repo, "commit": sha, "state": native.state});
+            if repo == "demo" {
+                let last_pass = native.last_successful_commit.unwrap();
+                assert_eq!(last_pass, passed);
+                expected["last_successful_commit"] = json!(last_pass);
+            } else {
+                assert!(native.last_successful_commit.is_none());
+            }
+            assert_eq!(replies[index]["result"]["structuredContent"], expected);
+        }
+        for (index, repo) in [(1, "demo"), (3, "sibling")] {
+            let native = client
+                .call::<method::StatusBatchCheck>(&BatchCheckParams {
+                    identity: "test".to_owned(),
+                    repo: repo.to_owned(),
+                    commit: passed.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(native.commit, passed);
+            let mut expected = json!({
+                "repo": repo, "commit": native.commit, "state": {"type": "unchecked"}
+            });
+            if repo == "demo" {
+                let check = native.check.unwrap();
+                assert_eq!(check.commit, passed);
+                assert_eq!(check.state, CheckState::Passed);
+                expected["state"] = json!(CurrentBatchCheckState::Checked);
+                expected["check"] = json!({
+                    "state": check.state, "queued_ms": check.queued_ms,
+                    "started_ms": check.started_ms, "ended_ms": check.ended_ms,
+                });
+                expected["last_successful_commit"] = json!(native.last_successful_commit.unwrap());
+            } else {
+                assert!(native.check.is_none() && native.last_successful_commit.is_none());
+            }
+            assert_eq!(replies[index]["result"]["structuredContent"], expected);
+        }
+        assert_eq!(replies[4]["result"]["isError"], true);
+        assert!(replies[4]["result"].get("structuredContent").is_none());
+        for refusal in &replies[5..] {
+            assert_eq!(error_code(refusal), Some(i64::from(code::INVALID_PARAMS)));
+        }
+    })
+    .await;
+    state::shut_down(Arc::try_unwrap(api).unwrap().identities).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_repository_pilot_lands_and_reports_only_in_the_selected_repository() {
     let (a, b, api) = pilot().await;
+    subscribe(&api, "test", CHANNEL, REPO_BATCH_RESULT, 0).await;
+    subscribe(&api, "other", OTHER_CHANNEL, REPO_BATCH_RESULT, 0).await;
     let base_a = head(&a);
     a.git(&["branch", "pilot-rollback", &base_a]);
     let base_b = head(&b);
@@ -262,7 +367,7 @@ async fn verify_web(api: &Arc<Daemon>, a: &Scene, landed: &str, base_b: &str) {
     .await;
 }
 
-async fn verify_local_reads(api: &Arc<Daemon>, a: &Scene, landed: &str, base_b: &str) {
+async fn with_pilot_api(api: &Arc<Daemon>, a: &Scene, read: impl AsyncFnOnce(&Endpoint)) {
     let local = a.path("pilot-api");
     fs::create_dir(&local).unwrap();
     let endpoint = scene_endpoint(&local);
@@ -273,41 +378,55 @@ async fn verify_local_reads(api: &Arc<Daemon>, a: &Scene, landed: &str, base_b: 
             let _ = stopped.await;
         }),
         async {
-            let replies = mcp_pages(
-                a,
-                &endpoint,
-                "test",
-                [
-                    json!({"repo": "demo"}),
-                    json!({"repo": "sibling"}),
-                    json!({}),
-                    json!({"identity": "other"}),
-                ],
-            )
-            .await;
-            for (reply, identity, cards) in [
-                (&replies[0], "test", &[1, 2][..]),
-                (&replies[1], "test", &[3][..]),
-                (&replies[2], "test", &[1, 2, 3][..]),
-            ] {
-                assert_page(reply, identity, cards);
-            }
-            assert_eq!(
-                error_code(&replies[3]),
-                Some(i64::from(code::INVALID_PARAMS))
-            );
-            let other =
-                mcp_pages(a, &endpoint, "other", [json!({}), json!({"repo": "demo"})]).await;
-            assert_page(&other[0], "other", &[90]);
-            assert_eq!(
-                other[0]["result"]["structuredContent"]["rows"][0]["title"],
-                OTHER_TITLE
-            );
-            assert_page(&other[1], "other", &[]);
-            verify_batch_rpc(&endpoint, landed, base_b).await;
+            read(&endpoint).await;
             stop.send(()).unwrap();
         }
     );
+}
+
+async fn verify_local_reads(api: &Arc<Daemon>, a: &Scene, landed: &str, base_b: &str) {
+    with_pilot_api(api, a, async |endpoint| {
+        let replies = mcp_calls(
+            a,
+            endpoint,
+            "test",
+            "board_page_cards",
+            [
+                json!({"repo": "demo"}),
+                json!({"repo": "sibling"}),
+                json!({}),
+                json!({"identity": "other"}),
+            ],
+        )
+        .await;
+        for (reply, identity, cards) in [
+            (&replies[0], "test", &[1, 2][..]),
+            (&replies[1], "test", &[3][..]),
+            (&replies[2], "test", &[1, 2, 3][..]),
+        ] {
+            assert_page(reply, identity, cards);
+        }
+        assert_eq!(
+            error_code(&replies[3]),
+            Some(i64::from(code::INVALID_PARAMS))
+        );
+        let other = mcp_calls(
+            a,
+            endpoint,
+            "other",
+            "board_page_cards",
+            [json!({}), json!({"repo": "demo"})],
+        )
+        .await;
+        assert_page(&other[0], "other", &[90]);
+        assert_eq!(
+            other[0]["result"]["structuredContent"]["rows"][0]["title"],
+            OTHER_TITLE
+        );
+        assert_page(&other[1], "other", &[]);
+        verify_batch_rpc(endpoint, landed, base_b).await;
+    })
+    .await;
 }
 
 async fn verify_batch_rpc(endpoint: &Endpoint, landed: &str, base_b: &str) {
@@ -362,11 +481,12 @@ fn assert_page(reply: &Value, identity: &str, cards: &[u64]) {
     assert_eq!(ids, cards);
 }
 
-async fn mcp_pages(
+async fn mcp_calls(
     scene: &Scene,
     endpoint: &Endpoint,
     identity: &str,
-    pages: impl IntoIterator<Item = Value>,
+    tool: &str,
+    calls: impl IntoIterator<Item = Value>,
 ) -> Vec<Value> {
     let mut command = Command::new(&scene.mcp);
     without_session(&mut command)
@@ -383,12 +503,12 @@ async fn mcp_pages(
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut replies = Vec::new();
-        for (id, arguments) in pages.into_iter().enumerate() {
+        for (id, arguments) in calls.into_iter().enumerate() {
             framing::write_message(
                 &mut input,
                 &json!({
                     "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                    "params": {"name": "board_page_cards", "arguments": arguments},
+                    "params": {"name": tool, "arguments": arguments},
                 }),
             )
             .await

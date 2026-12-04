@@ -277,8 +277,15 @@ as `12` or `C-12`, or text matched against titles without regard to case), optio
 `has_more` false means nothing matched.
 `board_list_cards` reads every visible card, with optional `repo` and `column` filters.
 `board_show_card` takes `card` (for example, `12` or `"C-12"`) and returns the card's details,
-including its `blocked_by` dependencies. All results include the identity selected on the
-command line. Board mode is read-only by default and requires `BOSUN_AGENT_CREDENTIAL`
+including its `blocked_by` dependencies. Card reads include the identity selected on the
+command line.
+
+`board_batch_status` takes a configured `repo` and reads its local landing tip. Pass a full
+40- or 64-digit hexadecimal `commit` to read that exact commit. The result includes `commit`,
+`state`, and the exact check's state and available timestamps under `check`. If the
+repository has a recorded pass, `last_successful_commit` gives its SHA separately.
+
+Board mode is read-only by default and requires `BOSUN_AGENT_CREDENTIAL`
 to be unset, even if its value would be empty. Reads use the daemon's local access checks.
 Each read, including one reconnect after a lost connection, has a 30-second deadline; after a
 timeout the server drops the connection and the next read opens a new one.

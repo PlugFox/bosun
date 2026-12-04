@@ -36,7 +36,7 @@ async fn board_follow_page_is_discoverable_by_older_clients() {
     );
     let listed = request(&mut host, "tools/list", json!({})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     let page = tools.iter().find(|tool| tool["name"] == PAGE).unwrap();
     assert_eq!(page["annotations"]["readOnlyHint"], true);
     let schema = &page["inputSchema"];

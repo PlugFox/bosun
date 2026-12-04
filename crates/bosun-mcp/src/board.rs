@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use bosun_api::rpc::code;
 use bosun_api::{
-    CardLinkRole, CardListParams, CardListRow, CardNewParams, CardPageParams, CardShowParams,
-    Method, method,
+    BatchCheckParams, CardLinkRole, CardListParams, CardListRow, CardNewParams, CardPageParams,
+    CardShowParams, CurrentBatchCheckParams, CurrentBatchCheckState, Method, method,
 };
 use bosun_client::Error;
 use serde_json::{Map, Value, json};
@@ -18,6 +18,7 @@ const SEARCH: &str = "board_search_cards";
 const PAGE: &str = "board_page_cards";
 const LIST: &str = "board_list_cards";
 const SHOW: &str = "board_show_card";
+const BATCH_STATUS: &str = "board_batch_status";
 const CREATE: &str = "board_create_backlog_card";
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 /// One deadline for a read, covering the reconnect after a lost connection.
@@ -111,6 +112,91 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
             }
             Err(Error::Timeout)
         })
+    }
+
+    async fn batch_status(
+        &mut self,
+        identity: String,
+        args: &Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        use CurrentBatchCheckState::{Checked, Unchecked};
+        use ToolError::InvalidArguments;
+
+        let repo = optional_string(args, "repo")?
+            .filter(|repo| !repo.is_empty())
+            .ok_or_else(|| InvalidArguments("`repo` must name a repository".to_owned()))?;
+        let (commit, state, check, last_successful_commit) =
+            if let Some(commit) = optional_string(args, "commit")? {
+                if !matches!(commit.len(), 40 | 64)
+                    || !commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return Err(InvalidArguments(
+                        "`commit` must be a full Git commit ID (40 or 64 hexadecimal digits)"
+                            .to_owned(),
+                    ));
+                }
+                let params = BatchCheckParams {
+                    identity,
+                    repo: repo.clone(),
+                    commit,
+                };
+                let status = self
+                    .read::<method::StatusBatchCheck>(&params)
+                    .await
+                    .map_err(batch_status_error)?;
+                let state = if status.check.is_some() {
+                    Checked
+                } else {
+                    Unchecked
+                };
+                (
+                    Some(status.commit),
+                    state,
+                    status.check,
+                    status.last_successful_commit,
+                )
+            } else {
+                let params = CurrentBatchCheckParams {
+                    identity,
+                    repo: repo.clone(),
+                };
+                let status = self
+                    .read::<method::StatusBatchCheckCurrent>(&params)
+                    .await
+                    .map_err(batch_status_error)?;
+                // Mutant (`mutant_next_mcp_batch_returns_history_for_current`): substitute
+                // the repository's latest attempt for an unchecked tip's check.
+                let (state, check) =
+                    if bosun_mutant::mutant!("mutant_next_mcp_batch_returns_history_for_current")
+                        && status.state == Unchecked
+                        && status.last_attempt.is_some()
+                    {
+                        (Checked, status.last_attempt)
+                    } else {
+                        (status.state, status.check)
+                    };
+                (
+                    status.current_commit,
+                    state,
+                    check,
+                    status.last_successful_commit,
+                )
+            };
+        let mut data = json!({"repo": repo, "commit": commit, "state": state});
+        if let Some(check) = check {
+            let mut attempt = json!({"state": check.state, "queued_ms": check.queued_ms});
+            if let Some(started) = check.started_ms {
+                attempt["started_ms"] = json!(started);
+            }
+            if let Some(ended) = check.ended_ms {
+                attempt["ended_ms"] = json!(ended);
+            }
+            data["check"] = attempt;
+        }
+        if let Some(commit) = last_successful_commit {
+            data["last_successful_commit"] = json!(commit);
+        }
+        Ok(data)
     }
 
     async fn list_rows(
@@ -376,6 +462,19 @@ fn read_error(error: Error) -> ToolError {
     ToolError::Failed(message.to_owned())
 }
 
+fn batch_status_error(error: Error) -> ToolError {
+    let message = match &error {
+        Error::Rpc(error) if error.code == code::NOT_FOUND => {
+            "There is no repository with that name for the configured identity."
+        }
+        Error::Rpc(error) if error.code == code::INVALID_PARAMS => {
+            "The daemon rejected the batch status read. Check repo and commit."
+        }
+        _ => return read_error(error),
+    };
+    ToolError::Failed(message.to_owned())
+}
+
 fn optional_string(args: &Map<String, Value>, key: &str) -> Result<Option<String>, ToolError> {
     match args.get(key) {
         None => Ok(None),
@@ -400,6 +499,26 @@ fn card_id(value: Option<&Value>) -> Option<u64> {
             .flatten();
     }
     value.as_u64()
+}
+
+fn batch_status_tool() -> Value {
+    json!({
+        "name": BATCH_STATUS,
+        "description": "Read the post-batch status of one repository's local landing tip or one exact commit. \
+            Returns commit, state, and the exact check's state and timestamps when available. \
+            last_successful_commit, when present, is the repository's latest pass in queue order.",
+        "annotations": {"readOnlyHint": true},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "minLength": 1, "description": "Configured repository name."},
+                "commit": {"type": "string", "pattern": "^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$",
+                    "description": "Full Git object ID. Omit to read the local landing tip."}
+            },
+            "required": ["repo"],
+            "additionalProperties": false
+        }
+    })
 }
 
 impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
@@ -480,6 +599,7 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
                     "additionalProperties": false
                 }
             }),
+            batch_status_tool(),
         ];
         // Mutant (`mutant_board_mcp_lists_session_tool`): advertise a session tool in board mode.
         if bosun_mutant::mutant!("mutant_board_mcp_lists_session_tool") {
@@ -516,14 +636,19 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
             PAGE => &["repo", "column", "archived", "search", "limit", "cursor"],
             LIST => &["repo", "column"],
             SHOW => &["card"],
+            BATCH_STATUS => &["repo", "commit"],
             CREATE => return self.create(args).await,
             other => return Err(InvalidArguments(format!("no tool named {other:?}"))),
         };
         // Mutant (`mutant_board_mcp_identity_override`): take the identity from tool arguments.
         // Mutant (`mutant_follow_mcp_page_exposes_other_identity`): allow an override on page reads.
-        let identity_override = if bosun_mutant::mutant!("mutant_board_mcp_identity_override")
+        // Mutant (`mutant_next_mcp_batch_allows_identity_override`): allow one on batch reads.
+        let identity_override = if (name != BATCH_STATUS
+            && bosun_mutant::mutant!("mutant_board_mcp_identity_override"))
             || (name == PAGE
                 && bosun_mutant::mutant!("mutant_follow_mcp_page_exposes_other_identity"))
+            || (name == BATCH_STATUS
+                && bosun_mutant::mutant!("mutant_next_mcp_batch_allows_identity_override"))
         {
             args.get("identity").and_then(Value::as_str)
         } else {
@@ -543,6 +668,8 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
             self.search(identity, args).await?
         } else if name == PAGE {
             self.page(identity, args).await?
+        } else if name == BATCH_STATUS {
+            self.batch_status(identity, args).await?
         } else if name == LIST {
             let (identity, cards) = self.list_rows(identity, args).await?;
             json!({"identity": identity, "cards": cards})

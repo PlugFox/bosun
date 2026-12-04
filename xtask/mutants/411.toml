@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_mcp_batch_allows_identity_override"
+breaks = "a batch status call can read as an identity supplied in its arguments"
+package = "bosun-mcp"
+test = "board::tests::batch_status::board_batch_status_rejects_an_identity_override"
+
+[[mutant]]
+name = "mutant_next_mcp_batch_returns_history_for_current"
+breaks = "an unchecked tip is reported with a historical attempt from another commit"
+package = "bosun-mcp"
+test = "board::tests::batch_status::board_batch_status_keeps_a_historical_pass_separate_from_the_tip"

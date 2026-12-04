@@ -219,7 +219,11 @@ async fn a_pause_lets_the_attempt_finish_and_starts_nothing_until_resume() {
     assert!(!scene.control.killed());
 
     // The operator pauses the repository during the attempt.
-    scene.control.pause("test", Some("demo"));
+    scene
+        .control
+        .persist_pause(scene.store.writer(), "test", Some("demo"), true)
+        .await
+        .unwrap();
     std::fs::write(scene.path("release1"), "").unwrap();
     let one = ended(&scene, 1, Duration::from_secs(60)).await;
     assert_eq!(one, State::Done(Outcome::Pass), "the attempt finished");
@@ -229,7 +233,9 @@ async fn a_pause_lets_the_attempt_finish_and_starts_nothing_until_resume() {
 
     scene
         .control
-        .resume("test", Some("demo"), scene.clock.wall_ms());
+        .persist_pause(scene.store.writer(), "test", Some("demo"), false)
+        .await
+        .unwrap();
     let two = ended(&scene, 2, Duration::from_secs(60)).await;
     task.abort();
     watcher.abort();

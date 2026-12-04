@@ -35,6 +35,8 @@
 //! WAL with `synchronous=NORMAL`: a commit is atomic and survives a crash of the process; a
 //! power loss may lose the last commits, never corrupt the file. The writer checkpoints the WAL
 //! on a timer ([`Options::checkpoint_interval`]) and truncates it on [`Store::close`].
+//! Manual pause and resume use `synchronous=FULL` for their commit, which syncs the WAL before
+//! the operator gets a reply.
 //!
 //! # File permissions
 //!
@@ -60,6 +62,7 @@ mod limit;
 mod link;
 mod notify;
 mod open;
+mod operator_pause;
 mod proposal;
 mod read;
 mod report;

@@ -91,7 +91,7 @@ mod slots;
 mod state;
 #[cfg(test)]
 mod stream_tests;
-#[cfg(feature = "synthetic-smoke")]
+#[cfg(any(test, feature = "synthetic-smoke"))]
 mod synthetic_smoke;
 mod telegram_bot;
 mod thermal;

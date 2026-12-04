@@ -281,6 +281,10 @@ impl Visibility {
 /// The visibility of `repo`, asked through its identity's `gh` for the repository its
 /// `origin` names.
 fn visibility(identity: &Identity, repo: &Repo) -> Visibility {
+    #[cfg(test)]
+    if crate::synthetic_smoke::port().is_some() {
+        return Visibility::fixed(true);
+    }
     let (name, identity, path) = (repo.identity.clone(), identity.clone(), repo.path.clone());
     Visibility::new(Box::new(move || {
         let transport = gh(&name, &identity, &path).map_err(|e| e.to_string())?;

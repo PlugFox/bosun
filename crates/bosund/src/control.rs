@@ -1,9 +1,10 @@
 //! Control (#7, #67): pauses, the kill switch, the daily cap's hold, the window limit's hold, the
 //! reserve's hold, the fast-death breaker's trips and the operator token.
 //!
-//! All of it is in memory: a pause by hand and a trip of the breaker (a repository paused
-//! because its sessions keep dying at once, `executor::breaker`) do not survive a daemon
-//! restart, which lifts them.
+//! Manual pauses are committed to the identity's store and restored before its loops start.
+//! A repository pause and an identity-wide pause are independent. Resuming one scope only
+//! lifts the manual pause of that scope. Breaker trips and interactive auto-pauses are kept
+//! in memory.
 //!
 //! [`Control`] is daemon-wide and shared by the API and every repository's loop. The API
 //! changes it (`control.*`, under the operator token); each loop reads its hold at every step
@@ -53,7 +54,7 @@ use bosun_api::{ControlStatus, EventBody, KillResult, Method, RepoControl, metho
 use bosun_core::{Gates, Hold};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, RwLock, watch};
 
 use crate::api::call;
 use crate::executor::DEFAULT_PROVIDER;
@@ -179,12 +180,40 @@ pub(crate) struct Reported {
 }
 
 #[derive(Debug, Default)]
+struct ManualPauses {
+    all: bool,
+    repos: BTreeSet<String>,
+}
+
+impl ManualPauses {
+    fn set(&mut self, repo: Option<&str>, paused: bool) {
+        match repo {
+            Some(repo) if paused => {
+                self.repos.insert(repo.to_owned());
+            }
+            Some(repo) => {
+                self.repos.remove(repo);
+            }
+            None => self.all = paused,
+        }
+    }
+}
+
+fn pause_identity(identity: &str) -> &str {
+    // Mutant (`mutant_next_pause_shares_identity`): all identities use the same manual pauses.
+    if bosun_mutant::mutant!("mutant_next_pause_shares_identity") {
+        ""
+    } else {
+        identity
+    }
+}
+
+#[derive(Debug, Default)]
 struct Flags {
     killed: bool,
-    /// Identities paused by hand, every repository of each.
-    paused: BTreeSet<String>,
-    /// Repositories paused by hand.
-    paused_repos: BTreeSet<String>,
+    manual: BTreeMap<String, ManualPauses>,
+    /// Only used by `mutant_next_pause_restores_after_claim`.
+    deferred_pauses: BTreeMap<String, ManualPauses>,
     /// Repositories paused automatically, until when.
     auto: BTreeMap<String, i64>,
     /// When each repository was last resumed by hand: interactive activity before it no longer
@@ -220,6 +249,9 @@ struct Trip {
 #[derive(Debug)]
 struct Inner {
     flags: Mutex<Flags>,
+    /// Admission for new claims shares a read lock. Manual changes take the write lock
+    /// through the DB commit and the in-memory update.
+    admission: Mutex<BTreeMap<String, Arc<RwLock<()>>>>,
     /// Serializes a repository's new claim with a board import.
     claim_locks: Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>>,
     /// The identities' session slots (#9, #10, [`crate::slots`]). Not in [`Flags`], and a
@@ -274,6 +306,7 @@ impl Control {
         Self {
             inner: Arc::new(Inner {
                 flags: Mutex::new(Flags::default()),
+                admission: Mutex::default(),
                 claim_locks: Mutex::default(),
                 slots: Mutex::new(Slots::default()),
                 stopped: AtomicBool::new(false),
@@ -311,10 +344,50 @@ impl Control {
         lock.lock_owned().await
     }
 
-    /// The operator's pause, which lasts until a resume or daemon restart.
+    pub(crate) fn admission(&self, identity: &str) -> Arc<RwLock<()>> {
+        self.inner
+            .admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(identity.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// Restores the identity's manual pauses before any of its repositories run.
+    pub(crate) async fn restore_pauses(&self, served: &Served) -> Result<(), bosun_store::Error> {
+        let scopes = served.store.reader().operator_pauses().await?;
+        let mut flags = self.flags();
+        // Mutant (`mutant_next_pause_restores_after_claim`): restore after the first claim.
+        let pauses = if bosun_mutant::mutant!("mutant_next_pause_restores_after_claim") {
+            &mut flags.deferred_pauses
+        } else {
+            &mut flags.manual
+        };
+        let manual = pauses
+            .entry(pause_identity(&served.name).to_owned())
+            .or_default();
+        for scope in scopes {
+            manual.set(scope.as_deref(), true);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn after_claim(&self, identity: &str) {
+        if bosun_mutant::mutant!("mutant_next_pause_restores_after_claim") {
+            let mut flags = self.flags();
+            if let Some(pauses) = flags.deferred_pauses.remove(identity) {
+                flags.manual.insert(identity.to_owned(), pauses);
+            }
+        }
+    }
+
+    /// The operator's pause, which lasts until a resume of its scope.
     pub(crate) fn manually_paused(&self, identity: &str, repo: &str) -> bool {
-        let flags = self.flags();
-        flags.paused.contains(identity) || flags.paused_repos.contains(repo)
+        self.flags()
+            .manual
+            .get(pause_identity(identity))
+            .is_some_and(|pauses| pauses.all || pauses.repos.contains(repo))
     }
 
     /// Seats repository `repo`'s loop in `identity`'s session slots, unknown until its first
@@ -375,34 +448,50 @@ impl Control {
         self.inner.stopped.load(Ordering::SeqCst)
     }
 
-    /// Pauses `repo`, or every repository of `identity`.
-    pub(crate) fn pause(&self, identity: &str, repo: Option<&str>) {
+    /// Commits a pause or resume before changing the live gates or waking the loops.
+    pub(crate) async fn persist_pause(
+        &self,
+        writer: &bosun_store::Writer,
+        identity: &str,
+        repo: Option<&str>,
+        paused: bool,
+    ) -> Result<(), bosun_store::Error> {
+        let admission = self.admission(identity);
+        let _guard = admission.write().await;
+        writer.set_operator_pause(repo, paused).await?;
+        self.apply_pause(identity, repo, paused, now_ms());
+        Ok(())
+    }
+
+    fn apply_pause(&self, identity: &str, repo: Option<&str>, paused: bool, at_ms: i64) {
         {
             let mut flags = self.flags();
-            match repo {
-                Some(repo) => flags.paused_repos.insert(repo.to_owned()),
-                None => flags.paused.insert(identity.to_owned()),
-            };
+            flags
+                .manual
+                .entry(pause_identity(identity).to_owned())
+                .or_default()
+                .set(repo, paused);
+            if !paused {
+                if let Some(repo) = repo {
+                    flags.auto.remove(repo);
+                    flags.tripped.remove(repo);
+                    flags.resumed.insert(repo.to_owned(), at_ms);
+                } else {
+                    flags.tripped.retain(|_, trip| trip.identity != identity);
+                }
+            }
         }
         self.bump();
     }
 
-    /// Lifts the pause by hand of `repo` (and its automatic pause, until the next interactive
-    /// activity after `now_ms`), or of `identity`.
-    pub(crate) fn resume(&self, identity: &str, repo: Option<&str>, now_ms: i64) {
-        {
-            let mut flags = self.flags();
-            if let Some(repo) = repo {
-                flags.paused_repos.remove(repo);
-                flags.auto.remove(repo);
-                flags.tripped.remove(repo);
-                flags.resumed.insert(repo.to_owned(), now_ms);
-            } else {
-                flags.paused.remove(identity);
-                flags.tripped.retain(|_, trip| trip.identity != identity);
-            }
-        }
-        self.bump();
+    #[cfg(test)]
+    pub(crate) fn pause(&self, identity: &str, repo: Option<&str>) {
+        self.apply_pause(identity, repo, true, 0);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resume(&self, identity: &str, repo: Option<&str>, at_ms: i64) {
+        self.apply_pause(identity, repo, false, at_ms);
     }
 
     /// Pauses `repo` of `identity` for the fast-death breaker (#7), with `reason`, until a
@@ -594,14 +683,18 @@ impl Control {
         now_ms: i64,
     ) -> Gates {
         let auto = flags.auto.get(repo).is_some_and(|&until| now_ms < until);
+        let manual = flags.manual.get(pause_identity(identity));
         let mut paused_repos = BTreeSet::new();
-        if flags.paused_repos.contains(repo) || auto || flags.tripped.contains_key(repo) {
+        if manual.is_some_and(|pauses| pauses.repos.contains(repo))
+            || auto
+            || flags.tripped.contains_key(repo)
+        {
             paused_repos.insert(repo.to_owned());
         }
         let (limit_until_ms, reserve) = account_gates(flags, identity, providers, now_ms);
         Gates {
             killed: flags.killed,
-            paused: flags.paused.contains(identity),
+            paused: manual.is_some_and(|pauses| pauses.all),
             paused_repos,
             daily_cap_until_ms: flags.daily.get(identity).copied(),
             limit_until_ms,
@@ -629,25 +722,27 @@ impl Control {
 
     /// The control state of `identity` and its repositories (by name).
     pub(crate) fn status(&self, identity: &str, repos: &[String], now_ms: i64) -> ControlStatus {
+        let flags = self.flags();
+        let manual = flags.manual.get(pause_identity(identity));
         let rows = repos
             .iter()
             .map(|repo| {
-                let hold = self.hold(identity, repo, now_ms);
-                let flags = self.flags();
+                let providers = flags.providers.get(repo).cloned().unwrap_or_default();
+                let hold =
+                    Self::gates_in(&flags, identity, repo, &providers, now_ms).hold(repo, now_ms);
                 RepoControl {
                     repo: repo.clone(),
-                    paused: flags.paused_repos.contains(repo),
+                    paused: manual.is_some_and(|pauses| pauses.repos.contains(repo)),
                     auto_paused_until_ms: flags.auto.get(repo).copied().filter(|&t| now_ms < t),
                     hold: hold.map(|h| hold_name(h).to_owned()),
                     tripped: flags.tripped.get(repo).map(|trip| trip.reason.clone()),
                 }
             })
             .collect();
-        let flags = self.flags();
         ControlStatus {
             identity: identity.to_owned(),
             killed: flags.killed,
-            paused: flags.paused.contains(identity),
+            paused: manual.is_some_and(|pauses| pauses.all),
             daily_cap_until_ms: flags.daily.get(identity).copied().filter(|&t| now_ms < t),
             repos: rows,
         }
@@ -731,15 +826,28 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 control.authorize(&p.operator)?;
                 let served = state.identity(&p.identity)?;
                 check_repo(served, p.repo.as_deref())?;
-                if pause {
-                    control.pause(&served.name, p.repo.as_deref());
-                } else {
-                    control.resume(&served.name, p.repo.as_deref(), now_ms());
-                }
-                served.events.publish(EventBody::ControlChanged {
-                    state: if pause { "paused" } else { "running" }.to_owned(),
-                    repo: p.repo.clone(),
-                });
+                let control = control.clone();
+                let writer = served.store.writer().clone();
+                let events = served.events.clone();
+                let identity = served.name.clone();
+                // Finish applying a committed change even if its requesting connection ends.
+                tokio::spawn(async move {
+                    control
+                        .persist_pause(&writer, &identity, p.repo.as_deref(), pause)
+                        .await?;
+                    events.publish(EventBody::ControlChanged {
+                        state: if pause { "paused" } else { "running" }.to_owned(),
+                        repo: p.repo,
+                    });
+                    Ok::<_, bosun_store::Error>(())
+                })
+                .await
+                .map_err(|e| {
+                    ErrorObject::new(code::INTERNAL_ERROR, format!("operator pause: {e}"))
+                })?
+                .map_err(|e| {
+                    ErrorObject::new(code::INTERNAL_ERROR, format!("operator pause: {e}"))
+                })?;
                 Ok(status_of(state, served))
             })
             .await
@@ -883,6 +991,95 @@ mod tests {
         assert_eq!(control.hold("other", "z", 0), Some(Hold::Kill));
         control.set_killed(false);
         assert!(!control.board_writes_stopped());
+    }
+
+    #[tokio::test]
+    async fn durable_operator_pause_scopes_and_identities_stay_independent() {
+        use crate::view_tests::{TOKEN, World};
+        use serde_json::json;
+
+        let mut world =
+            World::with_repos("", true, &[("alpha", "a"), ("beta", "b"), ("gamma", "a")]).await;
+        let scoped = json!({"identity": "a", "repo": "alpha", "operator": TOKEN});
+        let all = json!({"identity": "a", "operator": TOKEN});
+        let paused = world.ok("control.pause", scoped.clone()).await;
+        assert_eq!(paused["paused"], false);
+        assert_eq!(paused["repos"][0]["hold"], "pause");
+        assert!(paused["repos"][1]["hold"].is_null());
+
+        world.ok("control.pause", all.clone()).await;
+        let other = world.ok("control.status", json!({"identity": "b"})).await;
+        assert_eq!(other["paused"], false, "another identity was paused");
+        assert!(other["repos"][0]["hold"].is_null());
+        let resumed = world.ok("control.resume", scoped.clone()).await;
+        assert_eq!(resumed["paused"], true);
+        assert_eq!(resumed["repos"][0]["paused"], false);
+        assert_eq!(resumed["repos"][0]["hold"], "pause");
+        world.ok("control.pause", scoped.clone()).await;
+
+        world.state.control.set_auto("beta", Some(i64::MAX));
+        let config = world.config();
+        crate::state::shut_down(std::mem::take(&mut world.state.identities)).await;
+        world.state.control = Control::with_token(TOKEN, None);
+        world.state.identities =
+            crate::state::open_with_pauses(&config, "restart", &world.state.control)
+                .await
+                .unwrap();
+        let restored = world.ok("control.status", json!({"identity": "a"})).await;
+        assert_eq!(restored["paused"], true);
+        assert_eq!(restored["repos"][0]["paused"], true);
+        assert_eq!(restored["repos"][1]["hold"], "pause");
+        let other = world.ok("control.status", json!({"identity": "b"})).await;
+        assert!(
+            other["repos"][0]["hold"].is_null(),
+            "the automatic pause was transient"
+        );
+
+        let resumed = world.ok("control.resume", all).await;
+        assert_eq!(resumed["paused"], false);
+        assert_eq!(resumed["repos"][0]["hold"], "pause");
+        assert!(resumed["repos"][1]["hold"].is_null());
+        world.ok("control.resume", scoped).await;
+        let next_boot = Control::default();
+        next_boot
+            .restore_pauses(&world.state.identities["a"])
+            .await
+            .unwrap();
+        assert!(!next_boot.manually_paused("a", "alpha"));
+        world.close().await;
+    }
+
+    #[tokio::test]
+    async fn durable_operator_pause_refuses_failed_writes_without_changing_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = bosun_store::Store::open(
+            dir.path().join("identity.db"),
+            bosun_store::Options::default(),
+        )
+        .await
+        .unwrap();
+        let writer = store.writer().clone();
+        let control = Control::default();
+        control
+            .persist_pause(&writer, "a", Some("held"), true)
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+
+        assert!(
+            control
+                .persist_pause(&writer, "a", Some("held"), false)
+                .await
+                .is_err()
+        );
+        assert!(control.manually_paused("a", "held"));
+        assert!(
+            control
+                .persist_pause(&writer, "a", None, true)
+                .await
+                .is_err()
+        );
+        assert!(!control.manually_paused("a", "free"));
     }
 
     #[test]

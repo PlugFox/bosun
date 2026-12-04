@@ -432,7 +432,7 @@ pub(crate) async fn run(
 
     // A restart starts a new epoch, so a client's old sequence is never taken for a new one.
     let epoch = format!("{}-{}", now_ms(), std::process::id());
-    let identities = match open(&config, &epoch, events::Options::default()).await {
+    let identities = match open_with_pauses(&config, &epoch, &operator).await {
         Ok(identities) => identities,
         Err((opened, e)) => {
             listeners.close();
@@ -528,6 +528,25 @@ fn operator_token(config: &Config, file: PathBuf) -> Result<(Control, String), S
         config.repos.values().map(|r| r.path.as_path()).collect();
     let token = control::issue(&file, &checkouts)?;
     Ok((Control::with_token(&token, Some(file)), token))
+}
+
+/// Opens the identities and restores admission before the daemon can start any loop.
+pub(crate) async fn open_with_pauses(
+    config: &Config,
+    epoch: &str,
+    control: &Control,
+) -> Result<BTreeMap<String, Served>, (BTreeMap<String, Served>, String)> {
+    let identities = open(config, epoch, events::Options::default()).await?;
+    for served in identities.values() {
+        if let Err(e) = control.restore_pauses(served).await {
+            let error = format!(
+                "identity {}: cannot restore operator pauses: {e}",
+                served.name
+            );
+            return Err((identities, error));
+        }
+    }
+    Ok(identities)
 }
 
 /// Registers every configured repository of `identity` by its name, as one set (#132): a

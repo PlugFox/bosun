@@ -569,6 +569,11 @@ enum Command {
         keep_after_s: i64,
         reply: oneshot::Sender<Result<bool, Error>>,
     },
+    OperatorPause {
+        repo: Option<String>,
+        paused: bool,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
     Shutdown(oneshot::Sender<Result<(), Error>>),
 }
 
@@ -594,6 +599,24 @@ impl Writer {
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(Command::Batch(batch, reply))
+            .await
+            .map_err(|_| Error::Closed)?;
+        answer.await.map_err(|_| Error::Closed)?
+    }
+
+    /// Durably sets or clears one manual pause. `None` selects the identity-wide pause.
+    ///
+    /// # Errors
+    ///
+    /// The write failed or the store is closed.
+    pub async fn set_operator_pause(&self, repo: Option<&str>, paused: bool) -> Result<(), Error> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::OperatorPause {
+                repo: repo.map(str::to_owned),
+                paused,
+                reply,
+            })
             .await
             .map_err(|_| Error::Closed)?;
         answer.await.map_err(|_| Error::Closed)?
@@ -692,6 +715,9 @@ async fn run(mut conn: SqliteConnection, mut inbox: mpsc::Receiver<Command>, eve
                     let _ = reply.send(crate::telegram::acknowledge(
                         &mut conn, bot_id, update_id, now_s, keep_after_s
                     ).await);
+                }
+                Some(Command::OperatorPause { repo, paused, reply }) => {
+                    let _ = reply.send(crate::operator_pause::set(&mut conn, repo.as_deref(), paused).await);
                 }
                 Some(Command::Shutdown(reply)) => {
                     let _ = reply.send(close(conn).await);

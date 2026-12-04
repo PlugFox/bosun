@@ -31,6 +31,7 @@ mod census;
 mod commit_tool;
 mod compaction;
 mod denials;
+mod durable_pause;
 mod effort;
 mod fast_death;
 mod harness;

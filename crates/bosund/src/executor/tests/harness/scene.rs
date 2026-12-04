@@ -324,7 +324,7 @@ impl Scene {
         self.store = SceneStore::handles(store);
     }
 
-    async fn close_owned_store(&mut self) {
+    pub(crate) async fn close_owned_store(&mut self) {
         if let Some(store) = self.store.owner.take() {
             store.close().await.unwrap();
         }

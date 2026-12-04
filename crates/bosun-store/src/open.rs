@@ -1466,6 +1466,42 @@ mod tests {
         store.close().await.unwrap();
     }
 
+    /// A database from before manual pauses opens with its existing repositories and no pauses.
+    #[tokio::test]
+    async fn operator_pause_migration_preserves_existing_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = store_path(&dir);
+        let options = Options::default();
+        let previous = open(&path, &options, &up_to(50)).await.unwrap();
+        previous
+            .writer()
+            .write(vec![crate::Write::Configured(vec![crate::Configured {
+                name: "sample".to_owned(),
+                path: dir.path().join("sample").display().to_string(),
+            }])])
+            .await
+            .unwrap();
+        let repos = previous.reader().repos().await.unwrap();
+        previous.close().await.unwrap();
+
+        let migrated = Store::open(&path, options.clone()).await.unwrap();
+        assert_eq!(migrated.reader().repos().await.unwrap(), repos);
+        assert_eq!(
+            migrated.reader().operator_pauses().await.unwrap(),
+            Vec::<Option<String>>::new()
+        );
+        migrated
+            .writer()
+            .set_operator_pause(None, true)
+            .await
+            .unwrap();
+        migrated.close().await.unwrap();
+
+        let reopened = Store::open(&path, options).await.unwrap();
+        assert_eq!(reopened.reader().operator_pauses().await.unwrap(), [None]);
+        reopened.close().await.unwrap();
+    }
+
     /// #57: a stage-0 database (migrations 1 to 3) migrates to this binary's schema, leaving a
     /// copy of itself, and its bill is unchanged.
     #[tokio::test]

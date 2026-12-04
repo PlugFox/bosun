@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_pause_restores_after_claim"
+breaks = "A restored manual pause blocks the first Ready claim after restarting the daemon"
+package = "bosund"
+test = "executor::tests::durable_pause::durable_operator_pause_survives_restart_before_the_first_eligible_claim"
+
+[[mutant]]
+name = "mutant_next_pause_shares_identity"
+breaks = "Pausing one identity does not hold another identity's repositories"
+package = "bosund"
+test = "control::tests::durable_operator_pause_scopes_and_identities_stay_independent"

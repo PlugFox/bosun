@@ -331,8 +331,10 @@ impl Loop {
         {
             return;
         }
-        let control = &self.shared.deps.control;
+        let control = self.shared.deps.control.clone();
         let _claim_lock = control.lock_claims(&repo_name).await;
+        let admission = control.admission(&repo.identity);
+        let _admission = admission.read().await;
         // A manual pause may have arrived while readiness and probes were being checked.
         if control.manually_paused(&repo.identity, &repo_name) {
             return;
@@ -364,6 +366,7 @@ impl Loop {
         });
         self.claimed_since_drained = Some((next.clone(), now_ms()));
         self.apply(Event::Claim).await;
+        control.after_claim(&repo.identity);
     }
 
     /// Nothing is claimable: queues the `ready_drained` notice (#9) if the loop claimed an item

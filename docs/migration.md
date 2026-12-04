@@ -132,10 +132,10 @@ of the identity.
    reported and copied as written. If interrupted, run the same command with the same source
    board before resuming. It finds the cards already copied and finishes their blocker rewrites.
 4. Set `repo.<name>.queue` to `{ kind = "board" }` and restart the daemon to load the new
-   queue binding. A restart clears manual pauses and the new board can start running
-   Ready cards.
+   queue binding. The repository's pause stays in effect across the restart.
 5. Run `bosun queue --repo <name>` to check that the repository is using its own board and
-   the cards are there, then run `bosun resume --repo <name>`.
+   the cards are there, then run `bosun resume --repo <name>`. If the identity is also paused,
+   run `bosun resume --identity <identity>` before the repository can run Ready cards.
 
 The migration leaves the GitHub project frozen as it was, including drafts that have no
 issue number. Numbered TOML drafts become cards in their existing columns, and the old file

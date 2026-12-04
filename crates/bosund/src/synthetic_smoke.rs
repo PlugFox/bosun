@@ -1,9 +1,10 @@
-//! Process-local fixtures, selected only by the packaged smoke executable's flag.
+//! Process-local fixtures for the packaged smoke test and isolated daemon tests.
 
 use std::num::NonZeroU16;
 use std::sync::{Arc, OnceLock};
 
 use bosun_identity::{Bundle, ProbeError, TokenLogin};
+#[cfg(feature = "synthetic-smoke")]
 use bosun_notify::secret::{MemorySecrets, Secrets};
 
 use crate::executor::{GhLogins, Logins};
@@ -48,6 +49,7 @@ impl TokenLogin for FixtureLogin {
     }
 }
 
+#[cfg(feature = "synthetic-smoke")]
 pub(crate) fn secrets(port: u16) -> Arc<dyn Secrets> {
     let store = MemorySecrets::new();
     // Match the disposable channel seeded by board-smoke-seed.mjs. A port-specific

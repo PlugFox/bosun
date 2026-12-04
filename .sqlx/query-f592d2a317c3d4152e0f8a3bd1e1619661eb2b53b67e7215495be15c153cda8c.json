@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM operator_pause WHERE scope = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f592d2a317c3d4152e0f8a3bd1e1619661eb2b53b67e7215495be15c153cda8c"
+}

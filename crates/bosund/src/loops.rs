@@ -196,9 +196,9 @@ impl Make for Kit {
             spawner: Arc::new(NativeSpawner),
             sessions: Arc::new(executor::ThroughShim),
             power: Arc::new(SystemPower),
-            #[cfg(not(feature = "synthetic-smoke"))]
+            #[cfg(not(any(test, feature = "synthetic-smoke")))]
             logins: Arc::new(executor::GhLogins),
-            #[cfg(feature = "synthetic-smoke")]
+            #[cfg(any(test, feature = "synthetic-smoke"))]
             logins: crate::synthetic_smoke::logins(),
             credentials: self.credentials.clone(),
             clock: Arc::new(executor::SystemClock::new()),

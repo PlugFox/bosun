@@ -3179,6 +3179,140 @@
       ],
       "type": "object"
     },
+    "CurrentBatchCheckParams": {
+      "description": "Observe the local landing tip of an explicitly selected repository.",
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "CurrentBatchCheckState": {
+      "description": "How to interpret the exact tip and its check.",
+      "oneOf": [
+        {
+          "description": "No full check recipe is configured. The tip and any recorded history are still visible.",
+          "properties": {
+            "type": {
+              "const": "disabled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The configured local target or HEAD could not be resolved to a commit.",
+          "properties": {
+            "type": {
+              "const": "unknown_tip",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tip has no recorded attempt and was not marked skipped.",
+          "properties": {
+            "type": {
+              "const": "unchecked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tip was skipped when another landing was selected for the batch.",
+          "properties": {
+            "type": {
+              "const": "skipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An exact attempt is available in `check`, with its own lifecycle state.",
+          "properties": {
+            "type": {
+              "const": "checked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CurrentBatchCheckStatus": {
+      "description": "Verification of the local landing tip and the repository's separate batch history.",
+      "properties": {
+        "check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchCheckView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest attempt for that exact commit, if recorded."
+        },
+        "current_commit": {
+          "description": "The full local target commit, using HEAD when no landing target is configured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_attempt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchCheckView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest queued attempt in the repository, regardless of commit."
+        },
+        "last_successful_commit": {
+          "description": "The newest commit in queue order whose full check published a pass.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/CurrentBatchCheckState"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
     "CurrentItem": {
       "description": "The item a repository is working on.",
       "properties": {
@@ -11559,6 +11693,15 @@
       },
       "result": {
         "$ref": "#/$defs/BatchCheckStatus"
+      }
+    },
+    "status.batch_check_current": {
+      "description": "The local landing tip and its exact full check, with the latest attempt and historical pass.",
+      "params": {
+        "$ref": "#/$defs/CurrentBatchCheckParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CurrentBatchCheckStatus"
       }
     },
     "status.daemon": {

@@ -3,14 +3,19 @@
 //! identity's accounts with their limit windows ahead and the limit hold (#10), only its own
 //! (#2).
 
+use std::process::Stdio;
+use std::time::Duration;
+
 use bosun_api::rpc::{ErrorObject, code};
 use bosun_api::{
-    AccountLimit, BatchCheckParams, BatchCheckState, BatchCheckStatus, BatchCheckView, CurrentItem,
-    LastVerdict, LimitWindowView, Method, Overview, RepoOverview, ReportedReserve, ReserveView,
-    SessionSlots, StreamStatus, Wide, method,
+    AccountLimit, BatchCheckParams, BatchCheckState, BatchCheckStatus, BatchCheckView,
+    CurrentBatchCheckState, CurrentBatchCheckStatus, CurrentItem, LastVerdict, LimitWindowView,
+    Method, Overview, RepoOverview, ReportedReserve, ReserveView, SessionSlots, StreamStatus, Wide,
+    method,
 };
-use bosun_config::Queue;
-use bosun_store::{BatchCheckCommit, BatchCheckHistory, StoredItem};
+use bosun_config::{Queue, Repo};
+use bosun_git::Git;
+use bosun_store::{BatchCheckCommit, StoredItem};
 use serde_json::Value;
 
 use crate::api::{call, failed};
@@ -61,6 +66,13 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
             })
             .await
         }
+        method::StatusBatchCheckCurrent::NAME => {
+            call::<method::StatusBatchCheckCurrent, _, _>(p, |p| async move {
+                let served = state.identity(&p.identity)?;
+                current_batch_check(served, &served.repos.snapshot(), &p.repo).await
+            })
+            .await
+        }
         _ => Err(ErrorObject::new(
             code::METHOD_NOT_FOUND,
             format!("no method {name}"),
@@ -81,7 +93,12 @@ async fn batch_check(
     }
     let commit = BatchCheckCommit::parse(&p.commit)
         .ok_or_else(|| ErrorObject::new(code::INVALID_PARAMS, "expected a full Git commit ID"))?;
-    let history = batch_check_history(served, &snapshot, &p.repo, Some(&commit)).await?;
+    let history = served
+        .store
+        .reader()
+        .batch_checks(batch_history_repo(&snapshot, &p.repo), &commit)
+        .await
+        .map_err(failed)?;
     // Mutant (`mutant_follow_batch_stable_wrong_commit`): present the last successful commit's
     // check as the requested commit's check, even if the commit IDs differ.
     let exact = if bosun_mutant::mutant!("mutant_follow_batch_stable_wrong_commit")
@@ -106,28 +123,120 @@ async fn batch_check(
     })
 }
 
-pub(crate) async fn batch_check_history(
+/// The same local tip projection used by native status and dashboard Progress.
+pub(crate) async fn current_batch_check(
     served: &Served,
     repos: &Snapshot,
     repo: &str,
-    commit: Option<&BatchCheckCommit>,
-) -> Result<BatchCheckHistory, ErrorObject> {
+) -> Result<CurrentBatchCheckStatus, ErrorObject> {
+    let selected = repos
+        .list
+        .iter()
+        .find(|(name, _)| name == repo)
+        .ok_or_else(|| ErrorObject::new(code::NOT_FOUND, "no such repository for this identity"))?;
+    // Mutant (`mutant_next_batch_current_defaults_to_first_repo`): observe the first
+    // repository instead of the explicitly selected one.
+    let (repo, config) =
+        if bosun_mutant::mutant!("mutant_next_batch_current_defaults_to_first_repo") {
+            repos.list.first().unwrap_or(selected)
+        } else {
+            selected
+        };
+    // Recipe changes can take effect while the execution binding remains in the repo set.
+    let active = served.config_snapshot();
+    let config = active
+        .repos
+        .get(repo)
+        .filter(|active| active.identity == served.name && active.key == config.key)
+        .unwrap_or(config);
+    let tip = local_tip(config).await;
+    let history_error = |_| ErrorObject::new(code::FAILED, "could not read batch check history");
+    let reader = served.store.reader();
+    let repo = batch_history_repo(repos, repo);
+    let (history, skipped) = reader
+        .batch_check_history_with_skip(repo, tip.as_ref())
+        .await
+        .map_err(history_error)?;
+    // Mutant (`mutant_next_batch_current_uses_old_pass`): fill an unchecked tip's result with
+    // the last historical pass.
+    let check = if bosun_mutant::mutant!("mutant_next_batch_current_uses_old_pass")
+        && history.check.is_none()
+        && let Some(previous) = &history.last_successful_commit
+        && let Some(previous) = BatchCheckCommit::parse(previous)
+    {
+        reader
+            .batch_checks(repo, &previous)
+            .await
+            .map_err(history_error)?
+            .check
+    } else {
+        history.check
+    };
+    let state = if config.post_batch.is_none() {
+        CurrentBatchCheckState::Disabled
+    } else if tip.is_none() {
+        CurrentBatchCheckState::UnknownTip
+    } else if check.is_some() {
+        CurrentBatchCheckState::Checked
+    } else if skipped {
+        CurrentBatchCheckState::Skipped
+    } else {
+        CurrentBatchCheckState::Unchecked
+    };
+    Ok(CurrentBatchCheckStatus {
+        state,
+        current_commit: tip.map(|tip| tip.as_str().to_owned()),
+        check: check.map(batch_check_view),
+        last_attempt: history.last_attempt.map(batch_check_view),
+        last_successful_commit: history.last_successful_commit,
+    })
+}
+
+async fn local_tip(repo: &Repo) -> Option<BatchCheckCommit> {
+    let reference = repo.landing.target.as_ref().map_or_else(
+        || "HEAD".to_owned(),
+        |branch| format!("refs/heads/{branch}"),
+    );
+    let git = Git::new(&repo.path);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        // Exact ref lookup avoids Git's revision name fallback when the local branch is absent.
+        let sha =
+            local_git_output(&git, &["show-ref", "--verify", "--hash", "--", &reference]).await?;
+        let tip = BatchCheckCommit::parse(sha.trim())?;
+        let kind = local_git_output(&git, &["cat-file", "-t", tip.as_str()]).await?;
+        (kind.trim() == "commit").then_some(tip)
+    })
+    .await
+    .ok()?
+}
+
+async fn local_git_output(git: &Git, args: &[&str]) -> Option<String> {
+    let mut command = tokio::process::Command::from(git.command_with_args(args));
+    // A partial checkout must not turn an observation into a fetch or resolve replaced objects.
+    command
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = command.output().await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+fn batch_history_repo<'a>(repos: &'a Snapshot, repo: &'a str) -> &'a str {
     // Mutant (`mutant_next_pilot_batch_reads_wrong_repository`): read the first repository's
     // batch history when the operator explicitly selects a sibling in the same identity.
-    let name = if bosun_mutant::mutant!("mutant_next_pilot_batch_reads_wrong_repository") {
+    if bosun_mutant::mutant!("mutant_next_pilot_batch_reads_wrong_repository") {
         repos.list.first().map_or(repo, |(name, _)| name.as_str())
     } else {
         repo
-    };
-    served
-        .store
-        .reader()
-        .batch_check_history(name, commit)
-        .await
-        .map_err(failed)
+    }
 }
 
-pub(crate) fn batch_check_view(row: bosun_store::BatchCheckRow) -> BatchCheckView {
+fn batch_check_view(row: bosun_store::BatchCheckRow) -> BatchCheckView {
     use bosun_store::BatchCheckState as Stored;
     BatchCheckView {
         commit: row.commit,

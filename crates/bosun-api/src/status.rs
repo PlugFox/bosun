@@ -30,6 +30,43 @@ pub struct BatchCheckStatus {
     pub last_successful_commit: Option<String>,
 }
 
+/// Observe the local landing tip of an explicitly selected repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CurrentBatchCheckParams {
+    pub identity: String,
+    pub repo: String,
+}
+
+/// Verification of the local landing tip and the repository's separate batch history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CurrentBatchCheckStatus {
+    pub state: CurrentBatchCheckState,
+    /// The full local target commit, using HEAD when no landing target is configured.
+    pub current_commit: Option<String>,
+    /// The latest attempt for that exact commit, if recorded.
+    pub check: Option<BatchCheckView>,
+    /// The latest queued attempt in the repository, regardless of commit.
+    pub last_attempt: Option<BatchCheckView>,
+    /// The newest commit in queue order whose full check published a pass.
+    pub last_successful_commit: Option<String>,
+}
+
+/// How to interpret the exact tip and its check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CurrentBatchCheckState {
+    /// No full check recipe is configured. The tip and any recorded history are still visible.
+    Disabled,
+    /// The configured local target or HEAD could not be resolved to a commit.
+    UnknownTip,
+    /// The tip has no recorded attempt and was not marked skipped.
+    Unchecked,
+    /// The tip was skipped when another landing was selected for the batch.
+    Skipped,
+    /// An exact attempt is available in `check`, with its own lifecycle state.
+    Checked,
+}
+
 /// One full post-batch check attempt with its lifecycle and timestamps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BatchCheckView {

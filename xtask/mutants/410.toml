@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_batch_current_uses_old_pass"
+breaks = "current batch status presents a historical pass as the result for an unchecked tip"
+package = "bosund"
+test = "view_tests::batch_check::shared_current_batch_status_keeps_history_separate_from_the_local_target"
+
+[[mutant]]
+name = "mutant_next_batch_current_defaults_to_first_repo"
+breaks = "current batch status observes the first repository of the identity instead of the selected repository"
+package = "bosund"
+test = "view_tests::batch_check::shared_current_batch_status_requires_the_selected_repository_and_identity"

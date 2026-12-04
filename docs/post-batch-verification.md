@@ -64,6 +64,13 @@ interrupted. Skipped predecessors acquire no check result. A batch result applie
 tested commit, so a failure cannot identify which landing introduced the problem. Failures
 report a bounded diagnostic such as the exit code or timeout. The daemon discards recipe output.
 
+Use the local RPC method `status.batch_check_current` with a required `identity` and `repo`
+to observe the full commit ID of the repository's local landing tip. The result has a typed
+`state` of `disabled`, `unknown_tip`, `unchecked`, `skipped` or `checked`. A checked tip
+has an exact `check` with its lifecycle state, including `interrupted` when the attempt
+could not finish. The latest attempt and the last successful commit remain visible as
+history, including when the local tip is unavailable.
+
 In the dashboard, select a repository in Progress and open **Full post-batch check**. The panel
 shows whether a recipe is configured, the local landing tip and its exact result, and the latest
 attempt with its timestamps and duration when recorded. The local tip comes from `landing.target`

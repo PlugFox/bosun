@@ -471,6 +471,48 @@ impl Reader {
         repo: &str,
         commit: Option<&BatchCheckCommit>,
     ) -> Result<BatchCheckHistory, Error> {
+        let mut conn = self.pool.acquire().await?;
+        Self::read_batch_check_history(&mut conn, repo, commit).await
+    }
+
+    /// Read the history and whether the exact commit was skipped, from the same snapshot.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn batch_check_history_with_skip(
+        &self,
+        repo: &str,
+        commit: Option<&BatchCheckCommit>,
+    ) -> Result<(BatchCheckHistory, bool), Error> {
+        let mut tx = self.pool.begin().await?;
+        let history = Self::read_batch_check_history(&mut tx, repo, commit).await?;
+        let skipped = if history.check.is_none()
+            && let Some(commit) = commit
+        {
+            let sha = commit.as_str();
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM repo r JOIN batch_check_candidate c ON c.repo_id = r.id
+                       WHERE r.name = ?1 AND c.commit_sha = ?2 AND c.skipped
+                   ) AS "skipped!: bool""#,
+                repo,
+                sha,
+            )
+            .fetch_one(&mut *tx)
+            .await?
+        } else {
+            false
+        };
+        tx.commit().await?;
+        Ok((history, skipped))
+    }
+
+    async fn read_batch_check_history(
+        conn: &mut SqliteConnection,
+        repo: &str,
+        commit: Option<&BatchCheckCommit>,
+    ) -> Result<BatchCheckHistory, Error> {
         let sha = commit.map(BatchCheckCommit::as_str);
         let rows = sqlx::query!(
             r#"WITH selected (kind, id) AS (
@@ -492,7 +534,7 @@ impl Reader {
             repo,
             sha,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(conn)
         .await?;
         let mut history = BatchCheckHistory::default();
         for row in rows {

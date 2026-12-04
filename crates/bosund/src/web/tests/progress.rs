@@ -1,5 +1,6 @@
 //! A selected web overview reports scheduler, model and verification observations.
 
+use bosun_api::CurrentBatchCheckState;
 use bosun_core::{Ctx, Event, Exit, Item, ItemId, RunResult, SpawnMode, step};
 use bosun_git::Git;
 use bosun_store::{
@@ -7,6 +8,7 @@ use bosun_store::{
 };
 
 use super::*;
+use crate::view_tests::batch_check::fixture_commit;
 
 async fn seed_running_attempt(world: &World) {
     let start = 1_700_000_000_000;
@@ -136,56 +138,12 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
 
 const VERIFICATION_TIME: i64 = 1_700_000_001_000;
 
-fn fixture_commit(git: &Git, subject: &str) -> String {
-    git.run(
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.test",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            subject,
-        ],
-        None,
-    )
-    .unwrap();
-    git.run(&["rev-parse", "HEAD"], None)
-        .unwrap()
-        .trim()
-        .to_owned()
-}
-
-#[tokio::test]
-async fn progress_batch_checks_use_the_local_target_and_scoped_history() {
-    let worktrees = tempfile::tempdir().unwrap();
-    let world = World::with_repos(
-        &format!(
-            "[repo.alpha.post_batch]\ncommand = 'private fixture command'\n\
-             [repo.alpha.worktree]\nroot = '{}'\n[repo.alpha.landing]\ntarget = 'checked'\n",
-            worktrees.path().display(),
-        ),
-        true,
-        &[("alpha", "a"), ("gamma", "a"), ("beta", "b")],
-    )
-    .await;
-    let git = Git::new(&world.config().repos["alpha"].path);
-    git.run(
-        &["init", "--quiet", "--template=", "--initial-branch=main"],
-        None,
-    )
-    .unwrap();
-    let old = fixture_commit(&git, "Old pass");
-    let failed = fixture_commit(&git, "Failed target");
-    let unchecked = fixture_commit(&git, "Unchecked checkout HEAD");
-    git.run(&["branch", "checked", &failed], None).unwrap();
+async fn seed_batch_attempts(world: &World, old: &str, failed: &str) {
     let writer = world.state.identities["a"].store.writer();
     for (sha, outcome, at) in [
-        (&old, BatchCheckOutcome::Passed, VERIFICATION_TIME),
+        (old, BatchCheckOutcome::Passed, VERIFICATION_TIME),
         (
-            &failed,
+            failed,
             BatchCheckOutcome::Failed { exit_code: Some(3) },
             VERIFICATION_TIME + 10_000,
         ),
@@ -209,6 +167,32 @@ async fn progress_batch_checks_use_the_local_target_and_scoped_history() {
                 .unwrap()
         );
     }
+}
+
+#[tokio::test]
+async fn shared_current_batch_status_agrees_with_progress_on_the_local_target_and_history() {
+    let worktrees = tempfile::tempdir().unwrap();
+    let world = World::with_repos(
+        &format!(
+            "[repo.alpha.post_batch]\ncommand = 'private fixture command'\n\
+             [repo.alpha.worktree]\nroot = '{}'\n[repo.alpha.landing]\ntarget = 'checked'\n",
+            worktrees.path().display(),
+        ),
+        true,
+        &[("alpha", "a"), ("gamma", "a"), ("beta", "b")],
+    )
+    .await;
+    let git = Git::new(&world.config().repos["alpha"].path);
+    git.run(
+        &["init", "--quiet", "--template=", "--initial-branch=main"],
+        None,
+    )
+    .unwrap();
+    let old = fixture_commit(&git, "Old pass");
+    let failed = fixture_commit(&git, "Failed target");
+    let unchecked = fixture_commit(&git, "Unchecked checkout HEAD");
+    git.run(&["branch", "checked", &failed], None).unwrap();
+    seed_batch_attempts(&world, &old, &failed).await;
 
     let mut disabled = world.config();
     disabled.repos.get_mut("alpha").unwrap().post_batch = None;
@@ -221,9 +205,18 @@ async fn progress_batch_checks_use_the_local_target_and_scoped_history() {
     .await
     .unwrap();
     assert_eq!(result["progress"]["batch_verification"]["enabled"], false);
+    let native = world
+        .ok(
+            method::StatusBatchCheckCurrent::NAME,
+            json!({"identity": "a", "repo": "alpha"}),
+        )
+        .await;
+    assert_eq!(native["state"], json!(CurrentBatchCheckState::Disabled));
     world.reload(world.config()).await;
 
-    with_server(world, async |addr, token| {
+    let config = world.config();
+    let state = Arc::new(world.state);
+    with_rpc_server(&state, config, async |addr, token| {
         let headers = auth(addr, token);
         let read = async |identity, repo| {
             let request = call("status.overview", json!({"identity": identity, "progress_repo": repo}));
@@ -232,6 +225,19 @@ async fn progress_batch_checks_use_the_local_target_and_scoped_history() {
             assert!(!reply.to_string().contains("private fixture"));
             reply["result"]["progress"]["batch_verification"].clone()
         };
+        let compare_native = async |progress: &Value, expected_state: CurrentBatchCheckState| {
+            let native = crate::api::dispatch(
+                &state,
+                method::StatusBatchCheckCurrent::NAME,
+                json!({"identity": "a", "repo": "alpha"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(native["state"], json!(expected_state));
+            for field in ["current_commit", "check", "last_attempt", "last_successful_commit"] {
+                assert_eq!(native[field], progress[field], "{field}");
+            }
+        };
 
         let expected_failure = json!({"commit": failed, "state": {"type": "failed"},
             "queued_ms": VERIFICATION_TIME + 10_000, "started_ms": VERIFICATION_TIME + 11_000,
@@ -239,6 +245,7 @@ async fn progress_batch_checks_use_the_local_target_and_scoped_history() {
         let status = read("a", "alpha").await;
         assert_eq!(status, json!({"enabled": true, "current_commit": failed,
             "check": expected_failure, "last_attempt": expected_failure, "last_successful_commit": old}));
+        compare_native(&status, CurrentBatchCheckState::Checked).await;
 
         git.run(&["branch", "--force", "checked", &unchecked], None).unwrap();
         let status = read("a", "alpha").await;
@@ -246,16 +253,19 @@ async fn progress_batch_checks_use_the_local_target_and_scoped_history() {
         assert_eq!(status["check"], Value::Null);
         assert_eq!(status["last_attempt"], expected_failure);
         assert_eq!(status["last_successful_commit"], old);
+        compare_native(&status, CurrentBatchCheckState::Unchecked).await;
 
         git.run(&["branch", "--delete", "checked"], None).unwrap();
         let status = read("a", "alpha").await;
         assert_eq!(status["current_commit"], Value::Null);
         assert_eq!(status["check"], Value::Null);
         assert_eq!(status["last_attempt"], expected_failure);
+        compare_native(&status, CurrentBatchCheckState::UnknownTip).await;
         assert_eq!(read("b", "alpha").await, Value::Null);
         assert_eq!(read("a", "gamma").await["last_attempt"], Value::Null);
     })
     .await;
+    crate::state::shut_down(Arc::try_unwrap(state).unwrap().identities).await;
 }
 
 async fn seed_verdicts(world: &World, identity: &str, name: &str, offset: i64) {

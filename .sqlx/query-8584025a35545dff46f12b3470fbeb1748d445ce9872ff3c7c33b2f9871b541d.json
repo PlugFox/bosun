@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(\n                       SELECT 1 FROM repo r JOIN batch_check_candidate c ON c.repo_id = r.id\n                       WHERE r.name = ?1 AND c.commit_sha = ?2 AND c.skipped\n                   ) AS \"skipped!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "skipped!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8584025a35545dff46f12b3470fbeb1748d445ce9872ff3c7c33b2f9871b541d"
+}

@@ -1,7 +1,11 @@
 //! Persisted full checks through the narrow read, using only synthetic completions.
 
-use bosun_api::{BatchCheckState, BatchCheckStatus};
-use bosun_store::{BatchCheckAttempt, BatchCheckCommit, BatchCheckOutcome, Writer};
+use bosun_api::{
+    BatchCheckState, BatchCheckStatus, CurrentBatchCheckState, CurrentBatchCheckStatus, Method,
+    method,
+};
+use bosun_git::Git;
+use bosun_store::{BatchCheckAttempt, BatchCheckCommit, BatchCheckOutcome, Write, Writer};
 use serde_json::{Value, json};
 
 use super::{T0, World, code, state};
@@ -27,6 +31,200 @@ async fn status(world: &World, commit: &str) -> BatchCheckStatus {
         .ok("status.batch_check", params("a", "alpha", commit))
         .await;
     serde_json::from_value(value).unwrap()
+}
+
+pub(crate) fn fixture_commit(git: &Git, subject: &str) -> String {
+    git.run(
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            subject,
+        ],
+        None,
+    )
+    .unwrap();
+    git.run(&["rev-parse", "HEAD"], None)
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+fn local_repo(world: &World, name: &str) -> Git {
+    let git = Git::new(&world.config().repos[name].path);
+    git.run(
+        &["init", "--quiet", "--template=", "--initial-branch=main"],
+        None,
+    )
+    .unwrap();
+    git
+}
+
+async fn current(world: &World, identity: &str, repo: &str) -> CurrentBatchCheckStatus {
+    let value = world
+        .ok(
+            method::StatusBatchCheckCurrent::NAME,
+            json!({ "identity": identity, "repo": repo }),
+        )
+        .await;
+    serde_json::from_value(value).unwrap()
+}
+
+async fn record_pass(writer: &Writer, repo: &str, sha: &str) {
+    let commit = BatchCheckCommit::parse(sha).unwrap();
+    let attempt = writer
+        .queue_batch_check(repo, &commit, T0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(writer.start_batch_check(&attempt, T0 + 1).await.unwrap());
+    assert!(
+        writer
+            .finish_batch_check(&attempt, T0 + 2, BatchCheckOutcome::Passed, "")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn shared_current_batch_status_keeps_history_separate_from_the_local_target() {
+    let worktrees = tempfile::tempdir().unwrap();
+    let world = World::with_repos(
+        &format!(
+            "[repo.alpha.post_batch]\ncommand = 'synthetic command'\n\
+             [repo.alpha.worktree]\nroot = '{}'\n[repo.alpha.landing]\ntarget = 'checked'\n",
+            worktrees.path().display(),
+        ),
+        true,
+        &[("alpha", "a")],
+    )
+    .await;
+    let git = local_repo(&world, "alpha");
+    let old = fixture_commit(&git, "Passed before the new landing");
+    let unchecked = fixture_commit(&git, "Unchecked landing");
+    let newer = fixture_commit(&git, "Next landing");
+    git.run(&["branch", "checked", &unchecked], None).unwrap();
+    let writer = world.state.identities["a"].store.writer();
+    record_pass(writer, "alpha", &old).await;
+    let passed = status(&world, &old).await.check.unwrap();
+    assert_eq!(passed.state, BatchCheckState::Passed);
+
+    let tip = current(&world, "a", "alpha").await;
+    assert_eq!(tip.current_commit.as_deref(), Some(unchecked.as_str()));
+    assert!(
+        tip.check.is_none(),
+        "the historical pass belongs to another commit"
+    );
+    assert_eq!(tip.state, CurrentBatchCheckState::Unchecked);
+    assert_eq!(tip.last_attempt.as_ref(), Some(&passed));
+    assert_eq!(tip.last_successful_commit.as_deref(), Some(old.as_str()));
+    assert!(status(&world, &unchecked).await.check.is_none());
+
+    let path = world.config().repos["alpha"].key.clone();
+    writer
+        .write(
+            [&unchecked, &newer]
+                .into_iter()
+                .map(|sha| Write::BatchCheckCandidate {
+                    repo: "alpha".to_owned(),
+                    path: path.clone(),
+                    commit: BatchCheckCommit::parse(sha).unwrap(),
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    let (admitted, attempt) = writer
+        .admit_batch_check("alpha", &path, T0 + 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(admitted.as_str(), newer);
+    assert!(writer.start_batch_check(&attempt, T0 + 4).await.unwrap());
+    assert!(
+        writer
+            .finish_batch_check(
+                &attempt,
+                T0 + 5,
+                BatchCheckOutcome::Interrupted,
+                "private fixture output",
+            )
+            .await
+            .unwrap()
+    );
+    let skipped = current(&world, "a", "alpha").await;
+    assert_eq!(skipped.state, CurrentBatchCheckState::Skipped);
+    assert_eq!(skipped.current_commit.as_deref(), Some(unchecked.as_str()));
+    assert!(skipped.check.is_none());
+    assert_eq!(
+        skipped.last_successful_commit.as_deref(),
+        Some(old.as_str())
+    );
+    let interrupted = skipped.last_attempt.unwrap();
+    assert_eq!(interrupted.commit, newer);
+    assert_eq!(interrupted.state, BatchCheckState::Interrupted);
+    assert_eq!(
+        interrupted.diagnostic.as_deref(),
+        Some("Full check interrupted")
+    );
+    assert!(status(&world, &unchecked).await.check.is_none());
+
+    git.run(&["branch", "--force", "checked", &newer], None)
+        .unwrap();
+    let checked = current(&world, "a", "alpha").await;
+    assert_eq!(checked.state, CurrentBatchCheckState::Checked);
+    assert_eq!(checked.current_commit.as_deref(), Some(newer.as_str()));
+    assert_eq!(checked.check.as_ref(), Some(&interrupted));
+
+    git.run(&["branch", "--delete", "checked"], None).unwrap();
+    git.run(&["tag", "refs/heads/checked", &old], None).unwrap();
+    let unknown = current(&world, "a", "alpha").await;
+    assert_eq!(unknown.state, CurrentBatchCheckState::UnknownTip);
+    assert!(unknown.current_commit.is_none());
+    assert!(unknown.check.is_none());
+    assert_eq!(unknown.last_attempt, Some(interrupted));
+    assert_eq!(unknown.last_successful_commit, Some(old));
+    world.close().await;
+}
+
+#[tokio::test]
+async fn shared_current_batch_status_requires_the_selected_repository_and_identity() {
+    let world = World::with_repos("", true, &[("alpha", "a"), ("gamma", "a"), ("beta", "b")]).await;
+    let mut tips = Vec::new();
+    for (identity, repo) in [("a", "alpha"), ("a", "gamma"), ("b", "beta")] {
+        let git = local_repo(&world, repo);
+        let old = fixture_commit(&git, &format!("{repo} passed"));
+        let tip = fixture_commit(&git, &format!("{repo} current"));
+        record_pass(world.state.identities[identity].store.writer(), repo, &old).await;
+        tips.push((identity, repo, old, tip));
+    }
+    for (identity, repo, old, tip) in tips {
+        let disabled = current(&world, identity, repo).await;
+        assert_eq!(disabled.state, CurrentBatchCheckState::Disabled);
+        assert_eq!(disabled.current_commit.as_deref(), Some(tip.as_str()));
+        assert!(disabled.check.is_none());
+        assert_eq!(disabled.last_attempt.unwrap().commit, old);
+        assert_eq!(disabled.last_successful_commit, Some(old));
+    }
+    let method = method::StatusBatchCheckCurrent::NAME;
+    for (identity, repo) in [("b", "gamma"), ("a", "beta"), ("a", "")] {
+        assert_eq!(
+            world
+                .refused(method, json!({ "identity": identity, "repo": repo }))
+                .await,
+            i64::from(code::NOT_FOUND)
+        );
+    }
+    assert_eq!(
+        world.refused(method, json!({ "identity": "a" })).await,
+        i64::from(code::INVALID_PARAMS)
+    );
+    world.close().await;
 }
 
 /// An older commit's pass stays historical as another commit is queued, running or absent.

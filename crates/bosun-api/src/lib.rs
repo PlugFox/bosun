@@ -53,6 +53,7 @@
 //! | `control.kill` | [`KillParams`] | [`KillResult`] |
 //! | `status.overview` | [`IdentityParams`] | [`Overview`] |
 //! | `status.batch_check` | [`BatchCheckParams`] | [`BatchCheckStatus`] |
+//! | `status.batch_check_current` | [`CurrentBatchCheckParams`] | [`CurrentBatchCheckStatus`] |
 //! | `queue.get` | [`QueueParams`] | [`QueueView`] |
 //! | `queue.lint` | [`LintParams`] | [`LintResult`] |
 //! | `queue.explain` | [`LintParams`] | [`ExplainResult`] |
@@ -211,7 +212,8 @@ pub use report::{
     ScanState, SessionAgreement, Trend, Undercount, VersionRow, WindowCurve,
 };
 pub use status::{
-    AccountLimit, BatchCheckParams, BatchCheckState, BatchCheckStatus, BatchCheckView, CurrentItem,
+    AccountLimit, BatchCheckParams, BatchCheckState, BatchCheckStatus, BatchCheckView,
+    CurrentBatchCheckParams, CurrentBatchCheckState, CurrentBatchCheckStatus, CurrentItem,
     LastVerdict, LimitWindowView, OpenBlocker, Overview, RepoOverview, ReportedReserve,
     ReserveView, SessionSlots, StreamStatus, UnhealthyResource, WaitingCard,
 };
@@ -495,6 +497,13 @@ pub mod method {
         crate::BatchCheckParams,
         crate::BatchCheckStatus,
         "The full check of one exact commit and the repository's latest attempt and successful commit."
+    );
+    method!(
+        StatusBatchCheckCurrent,
+        "status.batch_check_current",
+        crate::CurrentBatchCheckParams,
+        crate::CurrentBatchCheckStatus,
+        "The local landing tip and its exact full check, with the latest attempt and historical pass."
     );
     method!(
         QueueGet,
@@ -856,6 +865,7 @@ pub const METHODS: &[&str] = &[
     method::ControlKill::NAME,
     method::StatusOverview::NAME,
     method::StatusBatchCheck::NAME,
+    method::StatusBatchCheckCurrent::NAME,
     method::QueueGet::NAME,
     method::QueueLint::NAME,
     method::QueueExplain::NAME,
@@ -1270,6 +1280,7 @@ pub fn schema() -> Value {
     add_method::<method::ControlKill>(&mut generator, &mut methods);
     add_method::<method::StatusOverview>(&mut generator, &mut methods);
     add_method::<method::StatusBatchCheck>(&mut generator, &mut methods);
+    add_method::<method::StatusBatchCheckCurrent>(&mut generator, &mut methods);
     add_method::<method::QueueGet>(&mut generator, &mut methods);
     add_method::<method::QueueLint>(&mut generator, &mut methods);
     add_method::<method::QueueExplain>(&mut generator, &mut methods);

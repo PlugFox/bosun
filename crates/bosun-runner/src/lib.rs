@@ -31,6 +31,9 @@ pub mod codex;
 pub mod prompt;
 pub mod verdict;
 
+#[cfg(all(test, feature = "claude", feature = "codex"))]
+mod launch_context;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt::{self, Write as _};

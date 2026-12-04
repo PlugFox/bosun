@@ -34,7 +34,7 @@ fn classify(runner: &CodexRunner, name: &str, code: i32) -> Exit {
 }
 
 /// A context whose system prompt and MCP configuration files are written in `dir`.
-fn ctx(dir: &Path) -> SessionContext {
+pub(crate) fn ctx(dir: &Path) -> SessionContext {
     let system_prompt_file = dir.join("system.md");
     std::fs::write(&system_prompt_file, "The \"rules\".\nC:\\fixture").unwrap();
     let mcp_config_file = dir.join("mcp.json");

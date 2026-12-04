@@ -1000,4 +1000,4 @@ fn epoch(value: u64) -> SystemTime {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -27,7 +27,7 @@ fn is_crash(exit: &Exit) -> bool {
     matches!(exit, Exit::Crash { .. })
 }
 
-fn ctx() -> SessionContext {
+pub(crate) fn ctx() -> SessionContext {
     SessionContext {
         cwd: PathBuf::from("/fixture/repo-a"),
         writable_dirs: Vec::new(),

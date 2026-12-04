@@ -217,6 +217,42 @@ prompt. With matching bodies, the fixture checks that the only prompt change is 
 of the second copy. The acceptance criteria, verdict instructions, linked issue reference and
 title, and allowed comments are present in both arms. Each arm passes the same verdict.
 
+## Initial launch footprint fixture
+
+Run the runner fixture from the repository root with Cargo's dependencies already cached.
+
+```sh
+cargo test --offline --locked -q -p bosun-runner -- launch_context_footprint_ --nocapture
+```
+
+The fixture emits a JSON object with `repeated` and `deduplicated` arms for each provider.
+It follows the linked-issue fixture above from the snapshot onward and builds both commands
+using the existing Claude and Codex runner fixtures. The commands are inspected before spawn,
+with synthetic context and session files in a temporary directory. Each provider keeps the
+same model and effort settings, permissions, tool selectors, and MCP configuration in both arms.
+
+| Field | Count and UTF-8 bytes |
+| --- | --- |
+| `card` | One user message without the linked issue section, including the verdict and attempt instructions. |
+| `rules` | One Bosun system instruction text, read from Claude's prompt file or decoded from Codex's developer instructions. |
+| `linked_issue` | The rendered linked issue entry and its allowed comment. Bytes include the section and comment formatting. |
+| `tool_metadata` | Built-in tool names, MCP server names, named Bosun MCP tools, and explicit allow and deny selectors wherever the launch supplies them. Bytes sum individual entries without CLI delimiters and transport escaping. A named MCP tool uses its server-qualified name. |
+
+In both providers the linked issue entries total 250 bytes with the repeated body and 186 bytes
+after deduplication. The drop is 64 UTF-8 bytes, including the two newlines before the body.
+All other fields match within each provider. The report contains counts and field names only.
+Read the tool metadata fields individually because their entries can overlap.
+
+`null` marks unavailable data, including Codex's built-in tool list and allow and deny selector
+lists, provider-hidden prefixes, and server-side cache accounting. Tool descriptions and schemas
+from provider discovery and provider serialization are outside the fixture's view.
+
+Use this check before a live paired run to confirm the changed field and the fixed launch
+settings. For a live comparison, hold the controls fixed within each provider, collect two
+independent repeated-body baselines, and compare the deduplicated candidate with each baseline
+using the paired-run procedure above. Use recorded provider usage for billed tokens, cache
+usage, and eqv, and use recorded verdicts for accuracy.
+
 ## Tool-output fixture
 
 Run `cargo xtask tool-output-fixture compare` to compare both presentations of the same

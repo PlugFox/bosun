@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_prompt_counts_duplicate_issue"
+breaks = "count the linked issue body even when the expanded launch omits it as a duplicate"
+package = "bosun-runner"
+test = "launch_context::launch_context_footprint_changes_only_linked_issue_bytes"
+
+[[mutant]]
+name = "mutant_expand_prompt_emits_source_string"
+breaks = "include raw launch text in the fixture summary"
+package = "bosun-runner"
+test = "launch_context::launch_context_footprint_emits_only_bounded_counts"

@@ -1820,7 +1820,7 @@
     },
     "CardPlaceParams": {
       "additionalProperties": false,
-      "description": "Params of `card.place`. Read both guards from `card.show` on this identity.",
+      "description": "Params of `card.place`. Read the card and anchor guards from `card.show` on this identity.",
       "properties": {
         "card": {
           "format": "uint64",
@@ -1836,6 +1836,13 @@
         "operator": {
           "default": "",
           "type": "string"
+        },
+        "ready_preview_guard": {
+          "description": "The scoped Ready preview guard. Browser placements into Ready require it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "source": {
           "$ref": "#/$defs/CardPlaceSource"
@@ -2052,6 +2059,128 @@
         "after"
       ],
       "type": "string"
+    },
+    "CardReadyPreview": {
+      "description": "Configured admission for one observed placement into Ready.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/LintFinding"
+          },
+          "type": "array"
+        },
+        "guard": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preset": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasons_truncated": {
+          "description": "Some findings or dependencies fell outside the preview's limits.",
+          "type": "boolean"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "token_eqv": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unresolved_dependencies": {
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "wall_seconds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Wide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "card",
+        "title",
+        "repo",
+        "guard",
+        "findings",
+        "unresolved_dependencies",
+        "reasons_truncated"
+      ],
+      "type": "object"
+    },
+    "CardReadyPreviewParams": {
+      "additionalProperties": false,
+      "description": "Params of `card.ready_preview`. Use the same observations for the preview and the place.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/CardPlaceSource"
+        },
+        "source_guard": {
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/CardPlaceTarget"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "source",
+        "source_guard",
+        "target"
+      ],
+      "type": "object"
     },
     "CardReadyWait": {
       "description": "A Ready card's observed wait, or the status of the observation.",
@@ -11573,6 +11702,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.ready_preview": {
+      "description": "Reads configured settings and known reasons for an observed placement into Ready. Does not move the card.",
+      "params": {
+        "$ref": "#/$defs/CardReadyPreviewParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardReadyPreview"
       }
     },
     "card.restore": {

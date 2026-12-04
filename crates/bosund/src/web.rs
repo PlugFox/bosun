@@ -336,6 +336,16 @@ impl Access {
                 .await
         } else if !read_origin {
             return refused(StatusCode::FORBIDDEN);
+        } else if request.method == method::CardReadyPreview::NAME {
+            placement = true;
+            api::call::<method::CardReadyPreview, _, _>(request.params, |p| async move {
+                let revision = match &self.settings {
+                    Some(file) => Some(file.ready_preview_revision().await?),
+                    None => None,
+                };
+                crate::cards::ready_preview::read(state, p, revision.as_deref()).await
+            })
+            .await
         } else if request.method == method::IdentityModelDefaultGet::NAME {
             repo_settings::identity_default::get(state, self.settings.as_ref(), request.params)
                 .await

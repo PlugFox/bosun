@@ -88,6 +88,45 @@ fn target() -> Value {
     json!({"identity": "a", "repo": "alpha"})
 }
 
+#[tokio::test]
+async fn ready_admission_preview_rejects_a_settings_edit_on_disk() {
+    let world = World::with_queue("", true).await;
+    let card = world
+        .ok(
+            "card.new",
+            json!({
+                "identity": "a", "repo": "alpha", "operator": TOKEN, "title": "Draft",
+                "body": "Synthetic task.\n\n```bosun\nverdict = 'true'\n```",
+            }),
+        )
+        .await["card"]
+        .clone();
+    with_settings(world, async |addr, token, path, _, _| {
+        let browser = browser_headers(addr, token);
+        let cookie = sign_in(addr, token).await;
+        let headers = format!("{browser}Cookie: {cookie}\r\n");
+        let card_params = json!({"identity": "a", "card": card});
+        let before = browser_rpc(addr, &browser, "card.show", card_params.clone()).await;
+        let params = json!({
+            "identity": "a", "card": card, "source": "Backlog",
+            "source_guard": before["result"]["placement_guard"], "target": {"type": "top"},
+        });
+        let preview = browser_rpc(addr, &browser, "card.ready_preview", params.clone()).await;
+        assert!(preview["result"]["guard"].is_string(), "{preview}");
+
+        let config = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{config}\n[budget]\nitem_eqv = 500_000\n")).unwrap();
+        let mut place = params;
+        place["column"] = json!("Ready");
+        place["ready_preview_guard"] = preview["result"]["guard"].clone();
+        let error = browser_rpc(addr, &headers, "card.place", place).await;
+        assert_eq!(error["error"]["code"], code::CONFLICT, "{error}");
+        let after = browser_rpc(addr, &browser, "card.show", card_params).await;
+        assert_eq!(after["result"], before["result"]);
+    })
+    .await;
+}
+
 async fn read_settings(addr: SocketAddr, headers: &str) -> Value {
     let reply = browser_rpc(addr, headers, GET, target()).await;
     assert!(reply.get("error").is_none(), "{reply}");

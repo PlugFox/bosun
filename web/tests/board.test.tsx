@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
 import type {
-  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, ChannelStatus, CleanupEntry, IdentityModelDefaultEditParams,
+  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CardReadyPreview, ChannelStatus, CleanupEntry, IdentityModelDefaultEditParams,
   IdentityModelDefaultPreview, IdentityModelDefaultView, LintFinding, Overview, Pace, ProgressBatchVerification, Reflect,
   RepoOverview, RepoSettingsView, TelegramHealth, UsageReport,
 } from "../src/wire";
@@ -1004,6 +1004,22 @@ function placementGuard(index: number, row: CardPageRow, state?: string, guard =
   return request;
 }
 
+async function readyPreview(index: number, row: CardPageRow,
+  target: BoardRpc["card.ready_preview"]["params"]["target"] = { type: "top" },
+  fields: Partial<CardReadyPreview> = {},
+) {
+  await settle();
+  const request = call(index, "card.ready_preview", {
+    identity: "alpha", card: row.card, source: "Backlog", source_guard: `guard-${row.card}`, target,
+  });
+  request.respond({
+    card: row.card, repo: row.repo!, title: row.title, guard: "preview-guard",
+    provider: "claude", model: "sonnet", findings: [], unresolved_dependencies: [], reasons_truncated: false,
+    ...fields,
+  });
+  await settle();
+}
+
 function selectStatus(column: string) {
   const status = find<HTMLSelectElement>(".status-picker select");
   status.value = column;
@@ -1133,15 +1149,19 @@ test.each(["mouse", "keyboard"] as const)("places at the paginated mobile tail w
     else press("Enter");
     expect(dialog().textContent).toContain("Ready, after #152 Fixture 52.");
     expect(sessions).toHaveLength(0);
-    expect(calls).toHaveLength(next);
-    button("Confirm move to Ready").click();
+    expect(button("Confirm move to Ready").disabled).toBe(true);
     placementGuard(next++, tail);
-    await settle();
+    const target = { type: "after", anchor: tail.card, guard: "guard-152" } as const;
+    await readyPreview(next++, source, target, { preset: "medium", effort: "medium", wall_seconds: "1020", token_eqv: "600000" });
+    expect(dialog().textContent).toContain("Primary presetmedium");
+    expect(dialog().textContent).toContain("600000 eqv");
+    expect(dialog().textContent).toContain("1020 s");
+    button("Confirm move to Ready").click();
     sessions[0].respond();
     await settle();
     call(next++, "card.place", {
       identity: "alpha", card: source.card, source: "Backlog", source_guard: "guard-1", column: "Ready",
-      target: { type: "after", anchor: tail.card, guard: "guard-152" },
+      target, ready_preview_guard: "preview-guard",
     }).respond({ card: source.card, warnings: [] });
     await settle();
     const placed = [...ready, { ...source, column: "Ready", rank: 53 }];
@@ -1172,14 +1192,15 @@ test("recovers a paginated drop conflict when the source moves out of view", asy
   await settle();
   press("End");
   press("Enter");
-  button("Confirm move to Ready").click();
   placementGuard(next++, ready[51]);
-  await settle();
+  const target = { type: "after", anchor: 152, guard: "guard-152" } as const;
+  await readyPreview(next++, source, target);
+  button("Confirm move to Ready").click();
   sessions[0].respond();
   await settle();
   call(next++, "card.place", {
     identity: "alpha", card: source.card, source: "Backlog", source_guard: "guard-1", column: "Ready",
-    target: { type: "after", anchor: 152, guard: "guard-152" },
+    target, ready_preview_guard: "preview-guard",
   }).refuse(-32007);
   await settle();
   call(next + 1, "card.page", readyPage);
@@ -1242,9 +1263,9 @@ test("recovers a paginated drop conflict when its observed anchor disappears bef
   button("Refresh board").click();
   next = calls.length;
   press("Enter");
-  button("Confirm move to Ready").click();
   placementGuard(next++, ready[49]);
-  await settle();
+  await readyPreview(next++, source, { type: "after", anchor: 150, guard: "guard-150" });
+  button("Confirm move to Ready").click();
   expect(sessions).toHaveLength(1);
 
   const refreshed = fixture.filter(({ card }) => card !== 150);
@@ -1398,37 +1419,40 @@ test("confirms pointer entry into Ready and sends no mutation when declined", as
       pointer.move(anchor);
       expect(find(".drop-before").dataset.dropCard).toBe("3");
       pointer.up(anchor);
-      expect(dialog().textContent).toContain("eligible to run");
+      expect(dialog().textContent).toContain("Ready, before #3 Ready last.");
       expect(document.activeElement).toBe(button("Cancel"));
     }
+    const target = { type: "before", anchor: 3, guard: "guard-3" } as const;
     drop();
     placementGuard(1, source);
+    placementGuard(2, last);
+    await readyPreview(3, source, target);
     button("Cancel").click();
     await settle();
     expect(document.activeElement).toBe(trigger);
     expect(host.querySelector("dialog, .drop-before")).toBeNull();
     expect(sessions).toHaveLength(0);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(4);
 
     drop();
-    placementGuard(2, source);
+    placementGuard(4, source);
+    placementGuard(5, last);
+    await readyPreview(6, source, target);
     button("Confirm move to Ready").click();
-    placementGuard(3, last);
-    await settle();
     sessions[0].respond();
     await settle();
-    call(4, "card.place", {
+    call(7, "card.place", {
       identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", column: "Ready",
-      target: { type: "before", anchor: 3, guard: "guard-3" },
+      target, ready_preview_guard: "preview-guard",
     }).respond({ card: 1, warnings: [{ severity: "warning", message: "Review the reference" }] });
     await settle();
-    call(5, "board", { identity: "alpha" }).respond([first, { ...source, column: "Ready", rank: 2 }, { ...last, rank: 3 }]);
+    call(8, "board", { identity: "alpha" }).respond([first, { ...source, column: "Ready", rank: 2 }, { ...last, rank: 3 }]);
     await settle();
     expect(columnCards("Ready")).toEqual(["#2 Ready first", "#1 Draft card", "#3 Ready last"]);
     expect(find(".write-feedback").textContent).toContain("warning Review the reference");
     expect(document.activeElement).toBe(placementCard(1));
     placementCard(1).click();
-    call(6, "card.show", { identity: "alpha", card: 1 }).respond(detail({ ...source, column: "Ready" }, "Card body"));
+    call(9, "card.show", { identity: "alpha", card: 1 }).respond(detail({ ...source, column: "Ready" }, "Card body"));
     await settle();
     expect(dialog().textContent).toContain("Edit card");
     expect(dialog().textContent).not.toContain("Move to Backlog");
@@ -1451,7 +1475,11 @@ test("places into an empty column with the keyboard after confirming Ready inten
   expect(find(".drag-announcement").textContent).toBe("Ready, at the top.");
   press(" ");
   expect(dialog().textContent).toContain("Move to Ready?");
-  const declined = placementGuard(1, source);
+  placementGuard(1, source);
+  await settle();
+  const declined = call(2, "card.ready_preview", {
+    identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", target: { type: "top" },
+  });
   press("Escape");
   await settle();
   expect(declined.init.signal?.aborted).toBe(true);
@@ -1461,19 +1489,61 @@ test("places into an empty column with the keyboard after confirming Ready inten
   press(" ");
   press("ArrowRight");
   press("Enter");
-  placementGuard(2, source);
+  placementGuard(3, source);
+  await readyPreview(4, source, { type: "top" }, {
+    findings: [{ severity: "warning", message: "Review the reference." }], unresolved_dependencies: [9],
+  });
+  expect(dialog().textContent).toContain("C-1 Draft card · sample");
+  expect(dialog().textContent).toContain("EffortUnavailable");
+  expect(dialog().textContent).toContain("Wall capUnavailable");
+  expect(dialog().textContent).toContain("Token capUnavailable");
+  expect(dialog().textContent).toContain("Warning · Review the reference.");
+  expect(dialog().textContent).toContain("Unresolved dependency C-9");
   button("Confirm move to Ready").click();
-  await settle();
   sessions[0].respond();
   await settle();
-  call(3, "card.place", {
+  call(5, "card.place", {
     identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", column: "Ready", target: { type: "top" },
+    ready_preview_guard: "preview-guard",
   }).respond({ card: 1, warnings: [] });
   await settle();
-  call(4, "board", { identity: "alpha" }).respond([{ ...source, column: "Ready" }]);
+  call(6, "board", { identity: "alpha" }).respond([{ ...source, column: "Ready" }]);
   await settle();
   expect(find(".column.selected-column h2").textContent).toBe("Ready");
   expect(document.activeElement).toBe(placementCard(1));
+});
+
+test("cancels a compact Ready preview by tapping the backdrop and restores the source focus", async () => {
+  const source = row(1, "Draft card", "Backlog", 1, "sample");
+  const pointer = pointerGesture("touch");
+  try {
+    connect("alpha");
+    call(0, "board", { identity: "alpha" }).respond([source]);
+    await settle();
+    resizeBoard(false);
+    const trigger = placementCard(1);
+    const scope = location.hash;
+    pointer.down(find('[data-drop-card="1"] .drag-grip'));
+    pointer.move(trigger);
+    const ready = find('[data-drag-tab="Ready"]');
+    pointer.move(ready);
+    pointer.up(ready);
+    placementGuard(1, source);
+    await readyPreview(2, source);
+    const backdrop = dialog();
+    pointer.down(backdrop);
+    pointer.up(backdrop);
+    backdrop.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await settle();
+    expect(host.querySelector("dialog, .drag-controls")).toBeNull();
+    expect(location.hash).toBe(scope);
+    expect(find(".column.selected-column h2").textContent).toBe("Backlog");
+    expect(document.activeElement).toBe(trigger);
+    expect(sessions).toHaveLength(0);
+    expect(calls).toHaveLength(3);
+  } finally {
+    pointer.restore();
+  }
 });
 
 test("preserves touch taps and scrolling and moves an Attention card through compact drop tabs", async () => {
@@ -1625,16 +1695,17 @@ test.each([
     }
     expect(dialog().textContent).toContain("Move to Ready?");
     placementGuard(1, source);
+    await readyPreview(2, source);
     expect(sessions).toHaveLength(0);
     button("Confirm move to Ready").click();
-    await settle();
     sessions[0].respond();
     await settle();
-    call(2, "card.place", {
+    call(3, "card.place", {
       identity: "alpha", card: 1, source: "Backlog", source_guard: "guard-1", column: "Ready", target: { type: "top" },
+      ready_preview_guard: "preview-guard",
     }).fail(status);
     await settle();
-    call(3, "board", { identity: "alpha" }).respond([source]);
+    call(4, "board", { identity: "alpha" }).respond([source]);
     await settle();
     expect(find(".write-feedback[role=alert]").textContent).toContain(message);
     expect(host.querySelector("dialog, .drag-controls")).toBeNull();
@@ -1642,7 +1713,7 @@ test.each([
     expect(columnCards("Backlog")).toEqual(["#1 Draft to review"]);
 
     placementCard(1).click();
-    call(4, "card.show", { identity: "alpha", card: 1 }).respond(detail(source, "Saved text"));
+    call(5, "card.show", { identity: "alpha", card: 1 }).respond(detail(source, "Saved text"));
     await settle();
     button("Edit card").click();
     const body = input(".editor textarea", "Unsaved draft after refusal");
@@ -1652,7 +1723,7 @@ test.each([
     button("Keep editing").click();
     expect(body.value).toBe("Unsaved draft after refusal");
     expect(document.activeElement).toBe(body);
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(6);
     expect(sessions).toHaveLength(1);
   } finally {
     pointer.restore();
@@ -1695,16 +1766,16 @@ test("does not send a confirmed Ready drop after its context changes during sess
   press("ArrowRight");
   press("Enter");
   placementGuard(1, source);
+  await readyPreview(2, source);
   button("Confirm move to Ready").click();
-  await settle();
   expect(sessions).toHaveLength(1);
   const search = input("input[type=search]", "other");
   search.focus();
-  call(2, "board", { identity: "alpha", search: "other" }).respond([]);
+  call(3, "board", { identity: "alpha", search: "other" }).respond([]);
   expect(sessions[0].init.signal?.aborted).toBe(true);
   sessions[0].respond();
   await settle();
-  expect(calls).toHaveLength(3);
+  expect(calls).toHaveLength(4);
   expect(host.querySelector(".drag-controls, .drop-empty, dialog, .write-feedback")).toBeNull();
   expect(document.activeElement).toBe(search);
 });

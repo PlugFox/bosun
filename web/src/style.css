@@ -1397,6 +1397,10 @@ a {
   gap: 0.65rem;
 }
 
+.ready-preview-reasons {
+  padding-inline-start: 1.25rem;
+}
+
 .drop-before::before, .drop-after::after {
   content: "";
   position: absolute;

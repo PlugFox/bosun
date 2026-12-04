@@ -1,6 +1,6 @@
 import { batch, createEffect, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import { isDragPickupKey, passedDragThreshold, scrollDragViewport, startsPointerDrag, verticalDragStep, verticalDropSide } from "./drag";
-import type { BoardRpc, CardPageRow, CardPlaceSource, CardRankColumn } from "./wire";
+import type { BoardRpc, CardPageRow, CardPlaceSource, CardRankColumn, CardReadyPreview } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 const PLANNING = ["Backlog", "Ready"] as const;
@@ -18,6 +18,7 @@ type Placement = { column: CardRankColumn } & (
   { type: "top" } | { type: "before" | "after"; anchor: CardPageRow }
 );
 type Request = Omit<BoardRpc["card.place"]["params"], "identity">;
+type PreviewRequest = Omit<BoardRpc["card.ready_preview"]["params"], "identity">;
 interface Operation {
   source: Source;
   trigger: HTMLButtonElement;
@@ -37,6 +38,7 @@ interface BoardDragOptions {
   hasMore: (column: CardRankColumn) => boolean;
   loadMore: (column: CardRankColumn) => boolean;
   observe: (row: CardPageRow, signal: AbortSignal) => Promise<string>;
+  preview: (request: PreviewRequest, signal: AbortSignal) => Promise<CardReadyPreview>;
   readFailed: (failure: unknown, source: Source, trigger: HTMLButtonElement) => void;
   save: (request: Request, signal: AbortSignal, trigger: HTMLButtonElement, prepare: () => boolean) => Promise<boolean>;
   recover: (card: number, column: string, trigger: HTMLButtonElement) => void;
@@ -62,6 +64,7 @@ export function createBoardDrag(options: BoardDragOptions) {
   const [target, setTarget] = createSignal<Placement>();
   const [hovered, setHovered] = createSignal<string>();
   const [confirmation, setConfirmation] = createSignal<Placement>();
+  const [preview, setPreview] = createSignal<{ details: CardReadyPreview; request: Request }>();
   const [pending, setPending] = createSignal<Placement>();
   const [announcement, announce] = createSignal("");
   let operation: Operation | undefined;
@@ -102,6 +105,7 @@ export function createBoardDrag(options: BoardDragOptions) {
     batch(() => {
       stopGesture();
       setConfirmation(undefined);
+      setPreview(undefined);
       setPending(undefined);
       options.setStatus();
       announce(message);
@@ -382,26 +386,50 @@ export function createBoardDrag(options: BoardDragOptions) {
       && TEST_MUTANT !== "mutant_run_drag_bypasses_ready_intent") {
       setConfirmation(placement);
       announce("");
+      void loadPreview(drag, placement);
     } else void submit(drag, placement);
   }
 
-  async function submit(drag: Operation, placement: Placement) {
+  async function observePlacement(drag: Operation, placement: Placement): Promise<Request | undefined> {
+    const anchor = "anchor" in placement ? placement.anchor : undefined;
+    const [sourceGuard, anchorGuard] = await Promise.all([
+      drag.guard, anchor && options.observe(anchor, drag.controller.signal),
+    ]);
+    if (drag.controller.signal.aborted || !sourceGuard) return;
+    return {
+      card: drag.source.card, source: drag.source.column, source_guard: sourceGuard, column: placement.column,
+      // Mutant (`mutant_run_drag_uses_column_end`): replace a visible anchor with the end of the full column.
+      target: TEST_MUTANT === "mutant_run_drag_uses_column_end" ? { type: "bottom" }
+        : placement.type === "top" ? { type: "top" }
+        : { type: placement.type, anchor: placement.anchor.card, guard: anchorGuard! },
+    };
+  }
+
+  async function loadPreview(drag: Operation, placement: Placement) {
+    try {
+      const request = await observePlacement(drag, placement);
+      if (!request) return;
+      const signal = drag.controller.signal;
+      const { card, source, source_guard, target } = request;
+      const details = await options.preview({ card, source, source_guard, target }, signal);
+      if (signal.aborted) return;
+      if (details.card !== card || details.repo !== drag.source.repo || !details.guard) {
+        throw new Error("The Ready preview does not match the selected card.");
+      }
+      setPreview({ details, request: { ...request, ready_preview_guard: details.guard } });
+    } catch (failure) {
+      failed(drag, failure);
+    }
+  }
+
+  async function submit(drag: Operation, placement: Placement, prepared?: Request) {
     const { source, controller, trigger } = drag;
     setConfirmation(undefined);
     announce(`Placing #${source.card} in ${options.label(placement.column)}.`);
     try {
-      const anchor = "anchor" in placement ? placement.anchor : undefined;
-      const [sourceGuard, anchorGuard] = await Promise.all([
-        drag.guard, anchor && options.observe(anchor, controller.signal),
-      ]);
-      if (controller.signal.aborted || !sourceGuard) return;
-      const saved = await options.save({
-        card: source.card, source: source.column, source_guard: sourceGuard, column: placement.column,
-        // Mutant (`mutant_run_drag_uses_column_end`): replace a visible anchor with the end of the full column.
-        target: TEST_MUTANT === "mutant_run_drag_uses_column_end" ? { type: "bottom" }
-          : placement.type === "top" ? { type: "top" }
-          : { type: placement.type, anchor: placement.anchor.card, guard: anchorGuard! },
-      }, controller.signal, trigger, () => {
+      const request = prepared ?? await observePlacement(drag, placement);
+      if (!request || controller.signal.aborted) return;
+      const saved = await options.save(request, controller.signal, trigger, () => {
         if (!current(drag, placement)) {
           changed(drag);
           return false;
@@ -441,13 +469,14 @@ export function createBoardDrag(options: BoardDragOptions) {
   });
 
   return {
-    active, target, hovered, confirmation, announcement, announce, describe, permits, pointerDown,
+    active, target, hovered, confirmation, preview: () => preview()?.details, announcement, announce, describe, permits, pointerDown,
     lostCapture: (event: PointerEvent) => { if (event.target === surface) pointerCancel(event); },
     pickUpKey, surface: (element: HTMLElement) => { surface = element; },
     controls: (element: HTMLElement) => { controls = element; },
     confirm: () => {
       const placement = confirmation();
-      if (operation && placement) void submit(operation, placement);
+      const prepared = preview()?.request;
+      if (operation && placement && prepared) void submit(operation, placement, prepared);
     },
     cancel: () => finish("Move canceled.", true),
   };

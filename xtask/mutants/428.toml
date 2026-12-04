@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_ready_preview_ignores_card_budget"
+breaks = "Ready preview resolves the wall and token caps without the card budget"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "executor::tests::own_board::ready_admission_preview_matches_explain_and_the_claim_snapshot"]
+
+[[mutant]]
+name = "mutant_more_ready_preview_confirms_stale_input"
+breaks = "Ready placement accepts a preview from an older settings revision"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "cards_tests::place::ready_admission_preview_rejects_stale_card_anchor_and_settings"]

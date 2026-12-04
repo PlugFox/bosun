@@ -11,6 +11,109 @@ use crate::view_tests::card_of;
 use crate::{board as board_api, state as daemon_state};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ready_admission_preview_matches_explain_and_the_claim_snapshot() {
+    let mut scene = Scene::on_own_board().await;
+    scene.identity_more = "default_preset = 'medium'".into();
+    scene.config_more = "\n[identity.test.preset.medium]\nprovider = 'claude'\nmodel = 'sonnet'\neffort = 'medium'\n\n\
+                         [budget]\nitem_eqv = 5_000_000\nitem_wall_clock = '1h'\n"
+        .into();
+    let config = scene
+        .config_text("'docs/frozen'")
+        .replace("model = 'opus'\n", "");
+    std::fs::write(&scene.config_path, config).unwrap();
+    let mut api = scene.open_api().await;
+    let operator = crate::view_tests::TOKEN;
+    api.control = crate::control::Control::with_token(operator, None);
+    let mut draft = card(1, "Ready review", "test -f one.txt", "See #42 for context.");
+    draft.column = Column::Backlog;
+    draft.body = draft.body.replace(
+        "verdict = ",
+        "budget = { eqv = 600000, wall = '17m' }\nverdict = ",
+    );
+    scene.write_board(&[draft]);
+    let show = crate::cards::dispatch(&api, "card.show", json!({"identity": "test", "card": 1}))
+        .await
+        .unwrap();
+    let mut request = json!({
+        "identity": "test", "card": 1, "source": "Backlog",
+        "source_guard": show["placement_guard"], "target": {"type": "top"},
+    });
+    let preview = crate::cards::dispatch(&api, "card.ready_preview", request.clone())
+        .await
+        .unwrap();
+    assert_eq!(preview["card"], 1);
+    assert_eq!(preview["title"], "Ready review");
+    assert_eq!(preview["repo"], "demo");
+    assert_eq!(preview["findings"][0]["severity"], "warning");
+    assert_eq!(preview["token_eqv"], "600000");
+    assert_eq!(preview["wall_seconds"], "1020");
+    let explain = board_api::dispatch(
+        &api,
+        "queue.explain",
+        json!({"identity": "test", "repo": "demo", "card": 1}),
+    )
+    .await
+    .unwrap();
+    let setting = |key: &str| {
+        &explain["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == key)
+            .unwrap()["value"]
+    };
+    for key in ["preset", "provider", "model", "effort"] {
+        assert_eq!(&preview[key], setting(key));
+    }
+    assert_eq!(preview["preset"], "medium");
+    assert_eq!(preview["token_eqv"], *setting("budget.eqv"));
+    assert_eq!(setting("budget.wall"), "17m");
+    assert_eq!(preview["findings"], explain["findings"]);
+    assert_eq!(
+        scene.store.reader().card(1).await.unwrap().unwrap().column,
+        CardColumn::Backlog
+    );
+
+    request["column"] = json!("Ready");
+    request["operator"] = json!(operator);
+    request["ready_preview_guard"] = preview["guard"].clone();
+    crate::cards::dispatch(&api, "card.place", request)
+        .await
+        .unwrap();
+    scene.script(1, &["commit one.txt one".to_owned()]);
+    let queue = board_api::board_of(&api.identities["test"], "demo").unwrap();
+    let (task, watcher) = scene.start_with(None, queue);
+    assert_eq!(
+        ended(&scene, 1, Duration::from_secs(120)).await,
+        State::Done(Outcome::Pass)
+    );
+    drained(&scene).await;
+    task.abort();
+    watcher.abort();
+    let snapshot = scene
+        .store
+        .reader()
+        .snapshot(&bosun_core::ItemId::new("demo#1"))
+        .await
+        .unwrap()
+        .unwrap();
+    let claimed: Value = serde_json::from_str(&snapshot.contract_json).unwrap();
+    for (field, key) in [
+        ("preset", "preset"),
+        ("provider", "session_provider"),
+        ("model", "session_model"),
+        ("effort", "session_effort"),
+    ] {
+        assert_eq!(preview[field], claimed[key]);
+    }
+    for (field, key) in [("token_eqv", "eqv"), ("wall_seconds", "wall_s")] {
+        let cap = claimed["budget"][key].as_u64().unwrap();
+        assert_eq!(preview[field], cap.to_string());
+    }
+    daemon_state::shut_down(api.identities).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_card_on_the_own_board_runs_to_done() {
     let scene = Scene::on_own_board().await;
     let release = scene.path("verdict-release");

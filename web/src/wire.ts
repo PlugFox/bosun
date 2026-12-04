@@ -16,6 +16,34 @@ export type CardList =
  */
 export type CardLinkRole = "refs" | "closes";
 /**
+ * The observed source column, using its board name.
+ */
+export type CardPlaceSource = "Backlog" | "Ready" | "Needs you";
+/**
+ * A position within the destination column.
+ */
+export type CardPlaceTarget =
+  | {
+      anchor: number;
+      guard: string;
+      type: "before";
+    }
+  | {
+      anchor: number;
+      guard: string;
+      type: "after";
+    }
+  | {
+      type: "top";
+    }
+  | {
+      type: "bottom";
+    };
+/**
+ * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
+ */
+export type Wide = string;
+/**
  * Where the reference pace came from.
  */
 export type PaceReference = {
@@ -37,10 +65,6 @@ export type PaceReference = {
   reserve_eqv: string;
   type: "configured";
 };
-/**
- * A 64-bit unsigned count that may exceed 2^53, as a decimal string.
- */
-export type Wide = string;
 /**
  * Only a completed full check can publish a pass.
  */
@@ -208,30 +232,6 @@ export type CardRankColumn = "Backlog" | "Ready";
  * Placement relative to the anchor.
  */
 export type CardRankPosition = "before" | "after";
-/**
- * The observed source column, using its board name.
- */
-export type CardPlaceSource = "Backlog" | "Ready" | "Needs you";
-/**
- * A position within the destination column.
- */
-export type CardPlaceTarget =
-  | {
-      anchor: number;
-      guard: string;
-      type: "before";
-    }
-  | {
-      anchor: number;
-      guard: string;
-      type: "after";
-    }
-  | {
-      type: "top";
-    }
-  | {
-      type: "bottom";
-    };
 
 export interface BoardRpc {
   hello: {
@@ -249,6 +249,10 @@ export interface BoardRpc {
   "card.show": {
     params: CardShowParams;
     result: CardDetail;
+  };
+  "card.ready_preview": {
+    params: CardReadyPreviewParams;
+    result: CardReadyPreview;
   };
   "tokens.by_model": {
     params: TokensParams;
@@ -371,6 +375,10 @@ export interface BoardRpc {
       source_guard: string;
       column: CardRankColumn;
       target: CardPlaceTarget;
+      /**
+       * The scoped Ready preview guard. Browser placements into Ready require it.
+       */
+      ready_preview_guard?: string | null;
     };
     result: CardPlacement;
   };
@@ -662,6 +670,47 @@ export interface CardVerdictSummary {
    * "running" until the verdict has a result.
    */
   result: string;
+}
+/**
+ * Params of `card.ready_preview`. Use the same observations for the preview and the place.
+ */
+export interface CardReadyPreviewParams {
+  card: number;
+  identity: string;
+  source: CardPlaceSource;
+  source_guard: string;
+  target: CardPlaceTarget;
+}
+/**
+ * Configured admission for one observed placement into Ready.
+ */
+export interface CardReadyPreview {
+  card: number;
+  effort?: string | null;
+  findings: LintFinding[];
+  guard: string;
+  model?: string | null;
+  preset?: string | null;
+  provider?: string | null;
+  /**
+   * Some findings or dependencies fell outside the preview's limits.
+   */
+  reasons_truncated: boolean;
+  repo: string;
+  title: string;
+  token_eqv?: Wide | null;
+  unresolved_dependencies: number[];
+  wall_seconds?: Wide | null;
+}
+/**
+ * One lint finding.
+ */
+export interface LintFinding {
+  message: string;
+  /**
+   * `error` or `warning`.
+   */
+  severity: string;
 }
 /**
  * Params of `tokens.*`: an identity and a half-open time range of message timestamps.
@@ -2048,16 +2097,6 @@ export interface CardPlacement {
    * findings, including errors.
    */
   warnings: LintFinding[];
-}
-/**
- * One lint finding.
- */
-export interface LintFinding {
-  message: string;
-  /**
-   * `error` or `warning`.
-   */
-  severity: string;
 }
 /**
  * Result of `card.edit`.

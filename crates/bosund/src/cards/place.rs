@@ -21,17 +21,30 @@ pub(super) async fn observe(served: &Served, card: u64) -> Result<(CardRow, Stri
         .ok_or_else(|| not_found(card))
 }
 
-pub(super) async fn place(
-    state: &State,
-    served: &Served,
-    p: CardPlaceParams,
-) -> Result<CardPlacement, ErrorObject> {
-    let (row, validated_guard) = observe(served, p.card).await?;
-    let source = match p.source {
+pub(super) fn source_column(source: CardPlaceSource) -> CardColumn {
+    match source {
         CardPlaceSource::Backlog => CardColumn::Backlog,
         CardPlaceSource::Ready => CardColumn::Ready,
         CardPlaceSource::NeedsYou => CardColumn::NeedsYou,
+    }
+}
+
+pub(crate) async fn place(
+    state: &State,
+    served: &Served,
+    p: CardPlaceParams,
+    file_revision: Option<&str>,
+) -> Result<CardPlacement, ErrorObject> {
+    // Order settings publication with the guarded write, including the lint it relies on.
+    let _settings = if let Some(guard) = &p.ready_preview_guard {
+        let revision = served.settings_revision.read().await;
+        super::ready_preview::confirm(state, served, &p, guard, *revision, file_revision)?;
+        Some(revision)
+    } else {
+        None
     };
+    let (row, validated_guard) = observe(served, p.card).await?;
+    let source = source_column(p.source);
     let destination = match p.column {
         CardRankColumn::Backlog => CardColumn::Backlog,
         CardRankColumn::Ready => CardColumn::Ready,

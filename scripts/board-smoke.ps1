@@ -405,10 +405,14 @@ function Test-BoardPlacement($Web, $Source, $Anchor) {
         @($ids | Sort-Object -Unique).Count -eq 52) 'Backlog continuation omitted or repeated cards.'
 
     $placement = @{
-        identity = 'primary'; card = $Source.card; source = 'Backlog'; column = 'Ready'
+        identity = 'primary'; card = $Source.card; source = 'Backlog'
         source_guard = $Source.placement_guard
         target = @{ type = 'before'; anchor = $Anchor.card; guard = $Anchor.placement_guard }
     }
+    $preview = Read-BoardRpc $Web 'card.ready_preview' $placement
+    Assert-Smoke ($preview.card -eq $Source.card -and $preview.repo -eq 'demo') 'Ready preview returned the wrong card or repository.'
+    $placement.column = 'Ready'
+    $placement.ready_preview_guard = $preview.guard
     Test-RejectedPlacement $Web $placement $Source
     $placed = Read-BoardRpc $Web 'card.place' $placement
     Assert-Smoke ($placed.card -eq $Source.card) 'Placement returned the wrong card.'

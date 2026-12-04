@@ -57,6 +57,8 @@ pub(crate) struct Served {
     pub(crate) resources: std::collections::BTreeSet<String>,
     /// The configuration in force for card lint and budget reads.
     config: LiveConfig,
+    /// Keeps a confirmed Ready placement and a live settings publication ordered.
+    pub(crate) settings_revision: tokio::sync::RwLock<u64>,
     pub(crate) store: Store,
     pub(crate) ingest: Handle,
     pub(crate) codex_ingest: Option<Handle>,
@@ -226,6 +228,7 @@ pub(super) async fn follow_config(state: &State, mut config: watch::Receiver<Arc
     while config.changed().await.is_ok() {
         let current = config.borrow_and_update().clone();
         for served in state.identities.values() {
+            let mut revision = served.settings_revision.write().await;
             let mut config = served
                 .config
                 .settings
@@ -240,6 +243,7 @@ pub(super) async fn follow_config(state: &State, mut config: watch::Receiver<Arc
                 }
                 config.identity = identity;
             }
+            *revision += 1;
         }
     }
 }
@@ -762,6 +766,7 @@ pub(crate) async fn open(
                 issue_github: None,
                 resources: config.resources.keys().cloned().collect(),
                 config: settings,
+                settings_revision: tokio::sync::RwLock::new(0),
                 store,
                 ingest: bosun_ingest::spawn(ingest),
                 codex_ingest,

@@ -455,10 +455,15 @@ async fn board_place_http_requires_the_browser_write_credentials() {
                 json!({"identity": "a", "card": card}),
             )
             .await;
-            json!({
-                "identity": "a", "card": card, "source": "Backlog", "column": "Ready",
+            let mut request = json!({
+                "identity": "a", "card": card, "source": "Backlog",
                 "source_guard": detail["result"]["placement_guard"], "target": {"type": "top"},
-            })
+            });
+            let preview = browser_rpc(addr, &browser, "card.ready_preview", request.clone()).await;
+            assert_eq!(preview["result"]["card"], card, "{preview}");
+            request["column"] = json!("Ready");
+            request["ready_preview_guard"] = preview["result"]["guard"].clone();
+            request
         };
         let request = request_for(card).await;
         let body = call("card.place", request.clone());
@@ -475,6 +480,13 @@ async fn board_place_http_requires_the_browser_write_credentials() {
         supplied_operator["operator"] = json!(TOKEN);
         let denied = browser_rpc(addr, &headers, "card.place", supplied_operator).await;
         assert_eq!(denied["error"]["code"], code::INVALID_PARAMS);
+        let mut without_preview = request.clone();
+        without_preview
+            .as_object_mut()
+            .unwrap()
+            .remove("ready_preview_guard");
+        let denied = browser_rpc(addr, &headers, "card.place", without_preview).await;
+        assert_eq!(denied["error"]["code"], code::CONFLICT);
         assert_eq!(rank_board(addr, &headers, "a").await, before);
 
         let lint = browser_rpc(addr, &headers, "card.place", request_for(unlinted).await).await;

@@ -60,7 +60,7 @@ impl Watch {
 
 /// Whether a Done blocker in state `state`, whose pull request is `open` (its `landing` row
 /// says so), still holds its dependants: a verdict that passed, a pull request not merged.
-pub(super) fn waits_for_merge(state: State, open: bool) -> bool {
+pub(crate) fn waits_for_merge(state: State, open: bool) -> bool {
     open && matches!(state, State::Done(Outcome::Pass | Outcome::Flaky))
 }
 

@@ -858,6 +858,7 @@ async fn place_on_board(
     };
     let result = client
         .call::<method::CardPlace>(&CardPlaceParams {
+            ready_preview_guard: None,
             identity,
             operator,
             card: args.card.0,

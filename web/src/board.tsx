@@ -897,10 +897,12 @@ function Board(props: ConnectionActions & RoutedFilters & {
       }
       return detail.placement_guard;
     },
+    preview: (request, intent) => boardRpc(token, "card.ready_preview", { identity, ...request },
+      AbortSignal.any([intent, writeSignal()])),
     readFailed: (failure, source, trigger) => {
       if (failure instanceof RpcFailure && failure.unauthorized) rejectToken(failure.message);
       else {
-        const reason = failure instanceof Error && !(failure instanceof RpcFailure) && failure.name === "Error"
+        const reason = failure instanceof Error && failure.name === "Error"
           ? failure.message : "Could not verify the card or anchor.";
         setFeedback({ error: `${reason} Wait for the board to refresh, then start the move again.`, findings: [] });
         recoverPlacement(source.card, source.column, trigger);
@@ -1250,10 +1252,35 @@ function Board(props: ConnectionActions & RoutedFilters & {
           initialFocus={() => cancelPlacement.focus()}>
           <div class="placement-confirmation">
             <h2 id="placement-heading">Move to Ready?</h2>
-            <p id="placement-description">{drag.describe(drag.confirmation()!)} Moving this card to Ready makes it eligible to run.</p>
+            <p id="placement-description">{drag.describe(drag.confirmation()!)}</p>
+            <Show when={drag.preview()} fallback={<p role="status">Loading Ready preview…</p>}>
+              {(preview) => <>
+                <p><strong>C-{preview().card} {preview().title}</strong> · {preview().repo}</p>
+                <dl class="run-facts">
+                  <dt>Primary preset</dt><dd>{preview().preset ?? "Unavailable"}</dd>
+                  <dt>Provider</dt><dd>{preview().provider ?? "Unavailable"}</dd>
+                  <dt>Model</dt><dd>{preview().model ?? "Unavailable"}</dd>
+                  <dt>Effort</dt><dd>{preview().effort ?? "Unavailable"}</dd>
+                  <dt>Wall cap</dt><dd>{preview().wall_seconds == null ? "Unavailable" : `${preview().wall_seconds} s`}</dd>
+                  <dt>Token cap</dt><dd>{preview().token_eqv == null ? "Unavailable" : `${preview().token_eqv} eqv`}</dd>
+                </dl>
+                <p>The primary preset is the configured choice. The run may use a fallback, and turn settings may differ.</p>
+                <Show when={preview().findings.length || preview().unresolved_dependencies.length}>
+                  <ul class="ready-preview-reasons" aria-label="Known admission reasons">
+                    <For each={preview().findings}>{(finding) =>
+                      <li><strong>{finding.severity === "warning" ? "Warning" : "Error"}</strong> · {finding.message}</li>
+                    }</For>
+                    <For each={preview().unresolved_dependencies}>{(card) =>
+                      <li>Unresolved dependency C-{card}</li>
+                    }</For>
+                  </ul>
+                </Show>
+                <Show when={preview().reasons_truncated}><p>Some reasons were shortened or omitted.</p></Show>
+              </>}
+            </Show>
             <div class="card-actions">
               <button ref={cancelPlacement} type="button" onClick={drag.cancel}>Cancel</button>
-              <button class="primary-action" type="button" onClick={drag.confirm}>Confirm move to Ready</button>
+              <button class="primary-action" type="button" disabled={!drag.preview()} onClick={drag.confirm}>Confirm move to Ready</button>
             </div>
           </div>
         </CardDialog>

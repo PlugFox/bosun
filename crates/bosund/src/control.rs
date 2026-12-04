@@ -424,6 +424,21 @@ impl Control {
         }
     }
 
+    pub(crate) fn sign_ready_preview(&self, scope: &[u8]) -> String {
+        use hmac::{Hmac, KeyInit as _, Mac as _};
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.inner.operator)
+            .expect("HMAC accepts a 32-byte key");
+        mac.update(b"bosun Ready placement preview\0");
+        mac.update(scope);
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .fold(String::with_capacity(64), |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            })
+    }
+
     /// Wakes on every change.
     pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
         self.inner.changed.subscribe()

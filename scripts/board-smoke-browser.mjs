@@ -135,7 +135,7 @@ async function desktop(token) {
   await mouse("mousePressed", source, true);
   await mouse("mouseMoved", target, true);
   await mouse("mouseReleased", target, false);
-  await waitFor("mouse Ready confirmation", () => visible("dialog .placement-confirmation"));
+  await waitFor("mouse Ready preview", () => visible("dialog .placement-confirmation .primary-action:enabled"));
   await screenshot("desktop-ready-confirmation.png");
   await key("Escape", "Escape", 27);
   await waitFor("the canceled mouse drop", async () => !(await visible("dialog")));
@@ -190,7 +190,8 @@ async function narrow() {
   await key(" ", "Space", 32);
   await key("ArrowRight", "ArrowRight", 39);
   await key("Enter", "Enter", 13);
-  await waitFor("keyboard Ready confirmation", () => visible("dialog .placement-confirmation"));
+  await waitFor("keyboard Ready preview", () => visible("dialog .placement-confirmation .primary-action:enabled"));
+  assert((await text("dialog .placement-confirmation")).includes("C-278"));
   await key("Escape", "Escape", 27);
   await waitFor("the canceled keyboard drop", async () => !(await visible("dialog")));
   assert(await visible(`[data-column="backlog"] ${card(278)}`));

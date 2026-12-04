@@ -203,7 +203,7 @@ pub(crate) use own_board::{queue_card, queue_column, store_column};
 mod park;
 mod planner;
 pub(crate) mod provider;
-mod pulls;
+pub(crate) mod pulls;
 mod quarantine;
 mod recover;
 mod reserve;

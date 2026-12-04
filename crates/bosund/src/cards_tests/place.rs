@@ -15,6 +15,87 @@ fn anchor(view: &Value, position: &str) -> Value {
     json!({"type": position, "anchor": view["card"], "guard": view["placement_guard"]})
 }
 
+async fn preview(world: &World, view: &Value, target: Value) -> Value {
+    world
+        .ok(
+            "card.ready_preview",
+            json!({
+                "identity": "a", "card": view["card"], "source": view["column"],
+                "source_guard": view["placement_guard"], "target": target,
+            }),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn ready_admission_preview_rejects_stale_card_anchor_and_settings() {
+    let world = world().await;
+    let blocker = new_card(&world, Some("alpha"), VALID_BODY).await;
+    let target_card = new_card(&world, Some("alpha"), VALID_BODY).await;
+    world
+        .ok(
+            "card.move",
+            user(json!({"card": target_card, "column": "Ready"})),
+        )
+        .await;
+    let body =
+        format!("Review as in #42.\n\n```bosun\nverdict = 'true'\nblocked-by = [{blocker}]\n```\n");
+    let card = new_card(&world, Some("alpha"), &body).await;
+    let original = show(&world, card).await;
+    let target = anchor(&show(&world, target_card).await, "before");
+    let observed = preview(&world, &original, target.clone()).await;
+    assert!(observed["preset"].is_null());
+    assert!(observed["effort"].is_null());
+    assert!(observed["wall_seconds"].is_null());
+    assert!(observed["token_eqv"].is_null());
+    assert_eq!(observed["findings"][0]["severity"], "warning");
+    assert_eq!(observed["unresolved_dependencies"], json!([blocker]));
+
+    world
+        .ok("card.edit", user(json!({"card": card, "title": "Updated"})))
+        .await;
+    let edited = show(&world, card).await;
+    let mut request = params(&original, "Ready", target.clone());
+    request["ready_preview_guard"] = observed["guard"].clone();
+    assert_eq!(
+        world.call("card.place", request).await.unwrap_err()["code"],
+        code::CONFLICT
+    );
+    let fresh = preview(&world, &edited, target.clone()).await;
+    let mut request = params(&edited, "Ready", target);
+    request["ready_preview_guard"] = fresh["guard"].clone();
+    world
+        .ok(
+            "card.edit",
+            user(json!({"card": target_card, "title": "Updated anchor"})),
+        )
+        .await;
+    assert_eq!(
+        world.call("card.place", request).await.unwrap_err()["code"],
+        code::CONFLICT
+    );
+
+    let target = anchor(&show(&world, target_card).await, "before");
+    let fresh = preview(&world, &edited, target.clone()).await;
+    let mut request = params(&edited, "Ready", target.clone());
+    request["ready_preview_guard"] = fresh["guard"].clone();
+    let mut config = world.config();
+    config.budget.item_eqv = Some(500_000);
+    world.reload(config).await;
+    let error = world.call("card.place", request.clone()).await.unwrap_err();
+    assert_eq!(error["code"], code::CONFLICT);
+    assert!(error["message"].as_str().unwrap().contains("preview"));
+    assert_eq!(show(&world, card).await, edited);
+    assert_eq!(ready_order(&world).await, [target_card]);
+
+    let latest = preview(&world, &edited, target).await;
+    assert_eq!(latest["token_eqv"], "500000");
+    request["ready_preview_guard"] = latest["guard"].clone();
+    world.ok("card.place", request).await;
+    assert_eq!(ready_order(&world).await, [card, target_card]);
+    world.close().await;
+}
+
 async fn ready_order(world: &World) -> Vec<u64> {
     let board = board_of(&world.state.identities["a"], "alpha").unwrap();
     blocking(move || {

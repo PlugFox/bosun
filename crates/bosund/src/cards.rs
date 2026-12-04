@@ -6,7 +6,8 @@ mod export;
 mod link;
 mod migrate;
 mod page;
-mod place;
+pub(crate) mod place;
+pub(crate) mod ready_preview;
 mod summary;
 
 use std::fmt::Write as _;
@@ -18,6 +19,7 @@ use bosun_api::{
     CardNewParams, CardPlacement, CardRankColumn, CardRankParams, CardRankPosition, CardRunSummary,
     CardVerdictSummary, LintFinding, Method, method,
 };
+use bosun_config::Repo;
 use bosun_queue::{Card, Column, Contract, marker};
 use bosun_store::{CardActor, CardColumn, CardOrigin, CardRow, NewCard, Write};
 use serde_json::Value;
@@ -59,9 +61,12 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::CardPlace::NAME => {
             call::<method::CardPlace, _, _>(p, |p| async move {
                 state.control.authorize(&p.operator)?;
-                place::place(state, state.identity(&p.identity)?, p).await
+                place::place(state, state.identity(&p.identity)?, p, None).await
             })
             .await
+        }
+        method::CardReadyPreview::NAME => {
+            call::<method::CardReadyPreview, _, _>(p, |p| ready_preview::read(state, p, None)).await
         }
         method::CardComment::NAME => {
             call::<method::CardComment, _, _>(p, |p| async move {
@@ -409,13 +414,11 @@ async fn move_card(
 }
 
 /// Check the proposed Ready card and carry its blocker checks into the writer transaction.
-async fn ready(
+fn ready_board(
     state: &State,
     served: &Served,
     repo: &str,
-    candidate: Card,
-    batch: &mut Vec<Write>,
-) -> Result<Vec<LintFinding>, ErrorObject> {
+) -> Result<(String, Repo, crate::executor::board::Shared), ErrorObject> {
     if repo.is_empty() {
         return Err(failed("the card has no repository"));
     }
@@ -425,7 +428,17 @@ async fn ready(
             "repository {repo:?} needs a queue of kind board"
         )));
     }
-    let board = board_of(served, repo).map_err(failed)?;
+    Ok((name, config, board_of(served, repo).map_err(failed)?))
+}
+
+async fn ready(
+    state: &State,
+    served: &Served,
+    repo: &str,
+    candidate: Card,
+    batch: &mut Vec<Write>,
+) -> Result<Vec<LintFinding>, ErrorObject> {
+    let (name, config, board) = ready_board(state, served, repo)?;
     let on_board = blocking(move || {
         board
             .poll(None)

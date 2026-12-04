@@ -195,7 +195,7 @@ pub enum CardRankPosition {
     After,
 }
 
-/// Params of `card.place`. Read both guards from `card.show` on this identity.
+/// Params of `card.place`. Read the card and anchor guards from `card.show` on this identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CardPlaceParams {
@@ -207,6 +207,39 @@ pub struct CardPlaceParams {
     pub source_guard: String,
     pub column: CardRankColumn,
     pub target: CardPlaceTarget,
+    /// The scoped Ready preview guard. Browser placements into Ready require it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_preview_guard: Option<String>,
+}
+
+/// Params of `card.ready_preview`. Use the same observations for the preview and the place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CardReadyPreviewParams {
+    pub identity: String,
+    pub card: u64,
+    pub source: CardPlaceSource,
+    pub source_guard: String,
+    pub target: CardPlaceTarget,
+}
+
+/// Configured admission for one observed placement into Ready.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardReadyPreview {
+    pub card: u64,
+    pub title: String,
+    pub repo: String,
+    pub guard: String,
+    pub preset: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub wall_seconds: Option<crate::Wide>,
+    pub token_eqv: Option<crate::Wide>,
+    pub findings: Vec<LintFinding>,
+    pub unresolved_dependencies: Vec<u64>,
+    /// Some findings or dependencies fell outside the preview's limits.
+    pub reasons_truncated: bool,
 }
 
 /// The observed source column, using its board name.

@@ -11,11 +11,11 @@ const writeFields = {
   "card.edit": ["identity", "card", "title", "body"],
   "card.move": ["identity", "card", "column"],
   "card.rank": ["identity", "card", "guard"],
-  "card.place": ["identity", "card", "source", "source_guard", "column", "target"],
+  "card.place": ["identity", "card", "source", "source_guard", "column", "target", "ready_preview_guard"],
   "card.archive": ["identity", "card", "archived", "guard"],
 };
 const methods = [
-  "hello", "card.list", "card.page", "card.show", "tokens.by_model", "tokens.usage", "tokens.pace", "status.overview", "reflect.get",
+  "hello", "card.list", "card.page", "card.show", "card.ready_preview", "tokens.by_model", "tokens.usage", "tokens.pace", "status.overview", "reflect.get",
   "cleanup.inventory", "cleanup.apply",
   "notify.channel.status", "notify.telegram.health", "notify.routing.preview",
   "repo.settings.get", "repo.settings.preview", "repo.settings.apply",

@@ -251,7 +251,7 @@ async fn read_card_lint(state: &State, p: &LintParams) -> Result<provider::CardL
     .await
 }
 
-fn lint_place<'a>(
+pub(crate) fn lint_place<'a>(
     name: &'a str,
     repo: &'a Repo,
     identity: &'a Identity,

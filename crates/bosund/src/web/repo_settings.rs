@@ -62,6 +62,16 @@ impl SettingsFile {
         (self.live.borrow().clone(), outcome.observation)
     }
 
+    /// Observe disk edits even while they are waiting for the live settings watcher.
+    pub(super) async fn ready_preview_revision(self: &Arc<Self>) -> Result<String, ErrorObject> {
+        let file = self.clone();
+        blocking(move || {
+            let bytes = edit::read(&file.path).map_err(|_| unavailable())?;
+            Ok(file.scoped_revision(&["bosun Ready preview"], digest(&bytes)))
+        })
+        .await
+    }
+
     fn parsed(&self, bytes: &[u8]) -> Result<Config, ErrorObject> {
         let text = std::str::from_utf8(bytes).map_err(|_| config_invalid())?;
         bosun_config::parse(text, self.probe.as_ref()).map_err(|_| config_invalid())

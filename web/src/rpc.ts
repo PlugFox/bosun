@@ -148,6 +148,9 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
         : subject === "model defaults" ? "Model defaults are unavailable for this identity." : "The requested card could not be found.");
     }
     if (method === "repo.settings.preview") checkRepoSettingsError(reply.error?.code);
+    if (method === "card.ready_preview" && reply.error?.code === -32007) {
+      throw new RpcFailure("The card, anchor or settings changed.");
+    }
     if (!reply.error && reply.result != null) {
       // Telegram health is scoped by the request and does not echo identity in its projection.
       if (subject !== "board" && method !== "notify.telegram.health" && "identity" in params) {
@@ -257,7 +260,9 @@ export async function boardWrite<Method extends WriteMethod>(
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }
     if (method === "card.place" && reply.error.code === -32007) {
-      throw new WriteFailure("The card or anchor changed. Wait for the board to refresh, then start the move again.");
+      const reason = "ready_preview_guard" in params && params.ready_preview_guard
+        ? "The card, anchor or settings changed." : "The card or anchor changed.";
+      throw new WriteFailure(`${reason} Wait for the board to refresh, then start the move again.`);
     }
     if (method === "card.archive" && reply.error.code === -32007) throw new HistoryConflict();
     if (queue && reply.error.code === -32007) {

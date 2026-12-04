@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use bosun_api::{
     CardArchiveParams, CardEditParams, CardLinkRole, CardMoveParams, CardNewParams,
-    CardPlaceParams, CardRankGuard, CardRankParams, CleanupApplyOutcome, CleanupRefusal,
-    Method as _, method,
+    CardPlaceParams, CardPlaceSource, CardRankColumn, CardRankGuard, CardRankParams,
+    CleanupApplyOutcome, CleanupRefusal, Method as _, method,
 };
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -261,14 +261,7 @@ impl Write {
                     })?,
                 )
             }
-            Self::Place => {
-                if params.get("operator").is_some() {
-                    return Err(ErrorObject::new(code::INVALID_PARAMS, ""));
-                }
-                let mut p: CardPlaceParams = parse(params)?;
-                operator.clone_into(&mut p.operator);
-                (method::CardPlace::NAME, api::result(&p)?)
-            }
+            Self::Place => return place(state, operator, settings, params).await,
             Self::Archive => {
                 let p: Archive = parse(params)?;
                 (
@@ -285,6 +278,34 @@ impl Write {
         };
         crate::cards::dispatch(state, method, params).await
     }
+}
+
+async fn place(
+    state: &State,
+    operator: &str,
+    settings: Option<&Arc<super::SettingsFile>>,
+    params: Value,
+) -> Result<Value, ErrorObject> {
+    if params.get("operator").is_some() {
+        return Err(ErrorObject::new(code::INVALID_PARAMS, ""));
+    }
+    let p: CardPlaceParams = parse(params)?;
+    state.control.authorize(operator)?;
+    let served = state.identity(&p.identity)?;
+    if p.column == CardRankColumn::Ready
+        && p.source != CardPlaceSource::Ready
+        && p.ready_preview_guard.is_none()
+    {
+        return Err(ErrorObject::new(
+            code::CONFLICT,
+            "Preview the move into Ready before confirming.",
+        ));
+    }
+    let revision = match settings.filter(|_| p.ready_preview_guard.is_some()) {
+        Some(file) => Some(file.ready_preview_revision().await?),
+        None => None,
+    };
+    api::result(&crate::cards::place::place(state, served, p, revision.as_deref()).await?)
 }
 
 async fn create(state: &State, operator: &str, params: Value) -> Result<Value, ErrorObject> {

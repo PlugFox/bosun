@@ -62,6 +62,7 @@
 //! | `card.move` | [`CardMoveParams`] | [`CardPlacement`] |
 //! | `card.rank` | [`CardRankParams`] | [`CardChanged`] |
 //! | `card.place` | [`CardPlaceParams`] | [`CardPlacement`] |
+//! | `card.ready_preview` | [`CardReadyPreviewParams`] | [`CardReadyPreview`] |
 //! | `card.comment` | [`CardCommentParams`] | [`CardChanged`] |
 //! | `card.close` | [`CardCloseParams`] | [`CardChanged`] |
 //! | `card.archive` | [`CardArchiveParams`] | [`CardChanged`] |
@@ -148,10 +149,10 @@ pub use card::{
     CardLinkParams, CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams,
     CardMigration, CardMoveParams, CardNewParams, CardPage, CardPageParams, CardPageRow,
     CardPlaceParams, CardPlaceSource, CardPlaceTarget, CardPlacement, CardRankColumn,
-    CardRankGuard, CardRankParams, CardRankPosition, CardReadyWait, CardRestore, CardRestoreParams,
-    CardRunSummary, CardShowParams, CardSummary, CardSummaryDependency, CardSummaryParams,
-    CardSync, CardSyncParams, CardSyncStatus, CardUnlinkParams, CardVerdictSummary, IssueLocator,
-    ReadyWaitReason,
+    CardRankGuard, CardRankParams, CardRankPosition, CardReadyPreview, CardReadyPreviewParams,
+    CardReadyWait, CardRestore, CardRestoreParams, CardRunSummary, CardShowParams, CardSummary,
+    CardSummaryDependency, CardSummaryParams, CardSync, CardSyncParams, CardSyncStatus,
+    CardUnlinkParams, CardVerdictSummary, IssueLocator, ReadyWaitReason,
 };
 pub use cleanup::{
     CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind,
@@ -575,6 +576,13 @@ pub mod method {
         "Places an observed card at a live anchor or edge in Backlog or Ready, atomically moving and ranking it. Takes the operator token."
     );
     method!(
+        CardReadyPreview,
+        "card.ready_preview",
+        crate::CardReadyPreviewParams,
+        crate::CardReadyPreview,
+        "Reads configured settings and known reasons for an observed placement into Ready. Does not move the card."
+    );
+    method!(
         CardComment,
         "card.comment",
         crate::CardCommentParams,
@@ -912,6 +920,7 @@ pub const METHODS: &[&str] = &[
     method::CardMove::NAME,
     method::CardRank::NAME,
     method::CardPlace::NAME,
+    method::CardReadyPreview::NAME,
     method::CardComment::NAME,
     method::CardClose::NAME,
     method::CardArchive::NAME,
@@ -1342,6 +1351,7 @@ pub fn schema() -> Value {
     add_method::<method::CardMove>(&mut generator, &mut methods);
     add_method::<method::CardRank>(&mut generator, &mut methods);
     add_method::<method::CardPlace>(&mut generator, &mut methods);
+    add_method::<method::CardReadyPreview>(&mut generator, &mut methods);
     add_method::<method::CardComment>(&mut generator, &mut methods);
     add_method::<method::CardClose>(&mut generator, &mut methods);
     add_method::<method::CardArchive>(&mut generator, &mut methods);

@@ -18,6 +18,7 @@ use crate::{CREDENTIAL_VAR, Startup, startup};
 
 mod batch_status;
 mod page;
+mod summary;
 
 const IDENTITY: &str = "planning";
 const OPERATOR: &str = "bosun-operator-synthetic-mcp-test";
@@ -237,7 +238,10 @@ async fn board_mcp_create_is_pinned_to_backlog() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, [SEARCH, PAGE, LIST, SHOW, BATCH_STATUS, CREATE]);
+    assert_eq!(
+        names,
+        [SEARCH, PAGE, LIST, SHOW, SUMMARY, BATCH_STATUS, CREATE]
+    );
     let schema = &tools.last().unwrap()["inputSchema"];
     let properties = schema["properties"].as_object().unwrap();
     assert_eq!(properties.len(), 4);
@@ -376,7 +380,7 @@ async fn board_mcp_discovers_only_board_tools_and_maps_reads() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, [SEARCH, PAGE, LIST, SHOW, BATCH_STATUS]);
+    assert_eq!(names, [SEARCH, PAGE, LIST, SHOW, SUMMARY, BATCH_STATUS]);
     for tool in tools {
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(tool["annotations"]["readOnlyHint"], true);

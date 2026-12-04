@@ -7,6 +7,7 @@ mod link;
 mod migrate;
 mod page;
 mod place;
+mod summary;
 
 use std::fmt::Write as _;
 
@@ -117,6 +118,9 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
                 show(served, row, guard).await
             })
             .await
+        }
+        method::CardSummary::NAME => {
+            call::<method::CardSummary, _, _>(p, |p| summary::read(state, p)).await
         }
         method::CardList::NAME => {
             call::<method::CardList, _, _>(p, |p| async move {
@@ -526,6 +530,13 @@ fn list_row(row: &CardRow, issue: Option<String>) -> CardListRow {
     }
 }
 
+fn direct_dependencies(body: &str) -> impl Iterator<Item = u64> {
+    Contract::parse(body)
+        .map_or_default(|contract| contract.blocked_by)
+        .into_iter()
+        .map(|id| id.0)
+}
+
 async fn show(served: &Served, row: CardRow, guard: String) -> Result<CardDetail, ErrorObject> {
     let reader = served.store.reader();
     let item = repo_of(&row.repo).map(|repo| item_id(repo, row.id));
@@ -580,8 +591,7 @@ async fn show(served: &Served, row: CardRow, guard: String) -> Result<CardDetail
             at_ms: e.at_ms,
         })
         .collect();
-    let blocked_by = Contract::parse(&row.body)
-        .map_or_default(|contract| contract.blocked_by.into_iter().map(|id| id.0).collect());
+    let blocked_by = direct_dependencies(&row.body).collect();
     let link = link::detail(served, row.id).await?;
     let summary = list_row(&row, link.as_ref().map(|link| link.issue.clone()));
     let mut journal = Vec::new();

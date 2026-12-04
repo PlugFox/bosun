@@ -13,7 +13,6 @@ impl Loop {
     /// loop wanting one.
     pub(super) async fn schedule(&mut self) {
         self.slot_wanted = false;
-        #[cfg(feature = "web")]
         self.shared
             .deps
             .blockers
@@ -98,7 +97,6 @@ impl Loop {
         let Some((repo, identity)) = lookup(&config, &repo_name) else {
             return;
         };
-        #[cfg(feature = "web")]
         let observation = self.ready_poll(&config, repo).await;
         self.known = Some((repo.clone(), identity.clone()));
         let Some(commands::Synced { changes, stored }) = self.sync_board().await else {
@@ -251,7 +249,6 @@ impl Loop {
             if held.is_empty() && self.gates(now).hold(&repo_name, now).is_none() {
                 self.ready_drained().await;
             }
-            #[cfg(feature = "web")]
             self.observe_ready(observation, &plan.blocked, None);
             return;
         };
@@ -351,7 +348,6 @@ impl Loop {
         // The session slots of the identity (#9, #10): refused, the card stays in Ready with
         // nothing written, and the loop wants the next free slot.
         if !self.take_slot(repo, identity, card) {
-            #[cfg(feature = "web")]
             self.observe_ready(observation, &plan.blocked, Some(card.id.0));
             return;
         }
@@ -380,7 +376,6 @@ impl Loop {
         control.after_claim(&repo.identity);
     }
 
-    #[cfg(feature = "web")]
     async fn ready_poll(
         &self,
         config: &Arc<Config>,
@@ -413,7 +408,6 @@ impl Loop {
         })
     }
 
-    #[cfg(feature = "web")]
     fn observe_ready(
         &self,
         poll: Option<crate::blockers::ReadyPoll>,

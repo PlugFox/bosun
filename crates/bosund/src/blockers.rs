@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use bosun_api::rpc::ErrorObject;
-use bosun_api::{OpenBlocker, UnhealthyResource, WaitingCard};
+use bosun_api::{ControlStatus, OpenBlocker, ReadyWaitReason, UnhealthyResource, WaitingCard};
 use bosun_core::{Blocked, ItemId};
 use bosun_store::StoredItem;
 
@@ -26,12 +26,10 @@ pub(crate) struct Blockers {
     inner: Mutex<BTreeMap<String, Vec<Blocked>>>,
     /// The cards that wait on a failing probe, by repository.
     probing: Mutex<BTreeMap<String, Vec<ProbeWait>>>,
-    #[cfg(feature = "web")]
     ready: Mutex<BTreeMap<String, Option<ReadyPoll>>>,
 }
 
 /// A completed idle poll's Ready outcomes, valid only for its observed inputs.
-#[cfg(feature = "web")]
 #[derive(Debug, Clone)]
 pub(crate) struct ReadyPoll {
     pub(crate) config: std::sync::Arc<bosun_config::Config>,
@@ -42,12 +40,85 @@ pub(crate) struct ReadyPoll {
     pub(crate) dependencies: Vec<u64>,
 }
 
-#[cfg(feature = "web")]
+impl ReadyPoll {
+    pub(crate) fn candidate_wait(
+        &self,
+        state: &State,
+        served: &Served,
+        repo: &str,
+        card: u64,
+    ) -> Option<ReadyWaitReason> {
+        let limit = self.config.identities.get(&served.name)?.sessions;
+        state
+            .control
+            .slots()
+            .slot_available_for(&served.name, repo, card, limit)
+            .map(|available| {
+                if available {
+                    ReadyWaitReason::NextTick
+                } else {
+                    ReadyWaitReason::Slot
+                }
+            })
+    }
+}
+
 #[derive(Debug)]
-pub(crate) enum ReadyObservation {
+enum ReadyObservation {
     Unavailable,
     Stale,
     Observed(ReadyPoll),
+}
+
+/// A wait reported directly by the live control state for the requested repository.
+pub(crate) fn ready_control_wait(control: &ControlStatus) -> Option<ReadyWaitReason> {
+    let repo = &control.repos[0];
+    if control.killed {
+        Some(ReadyWaitReason::Hold)
+    } else if control.paused || repo.paused {
+        // Mutant (`mutant_expand_wait_labels_paused_as_claimable`): call a manual pause eligible.
+        Some(
+            if bosun_mutant::mutant!("mutant_expand_wait_labels_paused_as_claimable") {
+                ReadyWaitReason::NextTick
+            } else {
+                ReadyWaitReason::ManualPause
+            },
+        )
+    } else if repo.hold.is_some() || repo.tripped.is_some() {
+        Some(ReadyWaitReason::Hold)
+    } else {
+        None
+    }
+}
+
+/// A completed Ready poll whose lifetime and observed inputs still match this read.
+pub(crate) fn observed_ready(
+    state: &State,
+    served: &Served,
+    repo: &str,
+    board_revision: Option<i64>,
+    control_revision: u64,
+) -> Result<(ReadyPoll, u64), ReadyWaitReason> {
+    let poll = match state.blockers.ready(repo) {
+        ReadyObservation::Observed(poll) => poll,
+        ReadyObservation::Unavailable => return Err(ReadyWaitReason::Unavailable),
+        ReadyObservation::Stale => return Err(ReadyWaitReason::Stale),
+    };
+    let remaining = u64::try_from(
+        poll.expires
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX);
+    if remaining == 0
+        || poll.board_revision != board_revision
+        || poll.control_revision != control_revision
+        || control_revision != state.control.revision()
+        || poll.config != served.config_snapshot()
+    {
+        return Err(ReadyWaitReason::Stale);
+    }
+    Ok((poll, remaining))
 }
 
 /// A Ready card that waits on a failing resource probe (#8): not claimed, no session spent.
@@ -61,7 +132,6 @@ pub(crate) struct ProbeWait {
 }
 
 impl Blockers {
-    #[cfg(feature = "web")]
     pub(crate) fn set_ready(&self, repo: &str, poll: Option<ReadyPoll>) {
         self.ready
             .lock()
@@ -70,8 +140,7 @@ impl Blockers {
     }
 
     /// An absent entry has never been observed. An empty entry is being refreshed or invalid.
-    #[cfg(feature = "web")]
-    pub(crate) fn ready(&self, repo: &str) -> ReadyObservation {
+    fn ready(&self, repo: &str) -> ReadyObservation {
         let ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
         match ready.get(repo) {
             None => ReadyObservation::Unavailable,
@@ -94,7 +163,6 @@ impl Blockers {
 
     /// Forgets the observations for `repo`, no longer served (#10).
     pub(crate) fn forget(&self, repo: &str) {
-        #[cfg(feature = "web")]
         self.ready
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

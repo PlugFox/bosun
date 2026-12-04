@@ -630,15 +630,39 @@ impl Reader {
         &self,
         item: &ItemId,
     ) -> Result<Option<(u32, Option<RunResult>)>, Error> {
+        self.verdict_result(item, false).await
+    }
+
+    /// The attempt and result of the latest completed verdict, without command output.
+    ///
+    /// # Errors
+    ///
+    /// The query failed or a stored field is invalid.
+    pub async fn latest_completed_verdict_result(
+        &self,
+        item: &ItemId,
+    ) -> Result<Option<(u32, RunResult)>, Error> {
+        Ok(self
+            .verdict_result(item, true)
+            .await?
+            .and_then(|(attempt, result)| Some((attempt, result?))))
+    }
+
+    async fn verdict_result(
+        &self,
+        item: &ItemId,
+        completed_only: bool,
+    ) -> Result<Option<(u32, Option<RunResult>)>, Error> {
         sqlx::query_as::<_, (i64, Option<String>)>(
             "SELECT a.number, v.result
              FROM verdict_run v
              JOIN attempt a ON a.id = v.attempt_id
              JOIN item i ON i.id = a.item_id
-             WHERE i.item_key = ?
+             WHERE i.item_key = ? AND (NOT ? OR v.result IS NOT NULL)
              ORDER BY a.number DESC, v.run DESC LIMIT 1",
         )
         .bind(&item.0)
+        .bind(completed_only)
         .fetch_optional(&self.pool)
         .await?
         .map(|(attempt, result)| {

@@ -5,6 +5,7 @@ mod link;
 mod migrate;
 mod page;
 mod place;
+mod summary;
 
 use std::sync::Arc;
 

@@ -1,14 +1,14 @@
 //! Extra observations for one repository on the dashboard's `status.overview` read.
 
 use bosun_api::rpc::{ErrorObject, code};
-use bosun_api::{CurrentBatchCheckState, RepoOverview, method};
+use bosun_api::{CurrentBatchCheckState, ReadyWaitReason as Reason, RepoOverview, method};
 use bosun_core::ItemId;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
     api,
-    blockers::ReadyObservation,
+    blockers::{observed_ready, ready_control_wait},
     overview::now_ms,
     state::{Served, State},
 };
@@ -89,20 +89,6 @@ pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, 
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Reason {
-    ManualPause,
-    Hold,
-    Active,
-    Slot,
-    Dependencies,
-    NextTick,
-    NoCandidate,
-    Stale,
-    Unavailable,
-}
-
-#[derive(Serialize)]
 struct ReadyWait {
     reason: Reason,
     candidate: Option<u64>,
@@ -137,22 +123,8 @@ async fn ready_wait(state: &State, served: &Served, repo: &RepoOverview) -> Read
     let control = state
         .control
         .status(&served.name, std::slice::from_ref(name), now_ms());
-    let held = &control.repos[0];
-    if control.killed {
-        return ReadyWait::reason(Reason::Hold);
-    }
-    if control.paused || held.paused {
-        // Mutant (`mutant_expand_wait_labels_paused_as_claimable`): call a manual pause eligible.
-        return ReadyWait::reason(
-            if bosun_mutant::mutant!("mutant_expand_wait_labels_paused_as_claimable") {
-                Reason::NextTick
-            } else {
-                Reason::ManualPause
-            },
-        );
-    }
-    if held.hold.is_some() || held.tripped.is_some() {
-        return ReadyWait::reason(Reason::Hold);
+    if let Some(reason) = ready_control_wait(&control) {
+        return ReadyWait::reason(reason);
     }
     if repo.current.is_some() {
         return ReadyWait::reason(Reason::Active);
@@ -160,43 +132,23 @@ async fn ready_wait(state: &State, served: &Served, repo: &RepoOverview) -> Read
     let Ok(board_revision) = board_revision else {
         return ReadyWait::reason(Reason::Unavailable);
     };
-    let poll = match state.blockers.ready(name) {
-        ReadyObservation::Observed(poll) => poll,
-        ReadyObservation::Unavailable => return ReadyWait::reason(Reason::Unavailable),
-        ReadyObservation::Stale => return ReadyWait::reason(Reason::Stale),
-    };
-    let remaining = poll
-        .expires
-        .saturating_duration_since(std::time::Instant::now());
-    if remaining.is_zero()
-        || poll.board_revision != board_revision
-        || poll.control_revision != control_revision
-        || control_revision != state.control.revision()
-        || poll.config != served.config_snapshot()
-    {
-        return ReadyWait::reason(Reason::Stale);
-    }
+    let (poll, remaining) =
+        match observed_ready(state, served, name, board_revision, control_revision) {
+            Ok(observation) => observation,
+            Err(reason) => return ReadyWait::reason(reason),
+        };
     let (reason, candidate) = match poll.candidate {
         Some(card) => {
-            let Some(identity) = poll.config.identities.get(&served.name) else {
-                return ReadyWait::reason(Reason::Stale);
-            };
-            match state.control.slots().slot_available_for(
-                &served.name,
-                name,
-                card,
-                identity.sessions,
-            ) {
+            match poll.candidate_wait(state, served, name, card) {
                 // Mutant (`mutant_expand_wait_hides_later_claimable`): report only the earlier
                 // dependency wait even after the later candidate has a slot available.
-                Some(true)
+                Some(Reason::NextTick)
                     if !poll.dependencies.is_empty()
                         && bosun_mutant::mutant!("mutant_expand_wait_hides_later_claimable") =>
                 {
                     (Reason::Dependencies, None)
                 }
-                Some(true) => (Reason::NextTick, Some(card)),
-                Some(false) => (Reason::Slot, Some(card)),
+                Some(reason) => (reason, Some(card)),
                 None => return ReadyWait::reason(Reason::Stale),
             }
         }
@@ -207,6 +159,6 @@ async fn ready_wait(state: &State, served: &Served, repo: &RepoOverview) -> Read
         reason,
         candidate,
         dependencies: poll.dependencies,
-        valid_for_ms: u64::try_from(remaining.as_millis()).ok(),
+        valid_for_ms: Some(remaining),
     }
 }

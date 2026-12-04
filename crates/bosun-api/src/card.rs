@@ -265,6 +265,16 @@ pub struct CardShowParams {
     pub card: u64,
 }
 
+/// Params of `card.summary`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardSummaryParams {
+    pub identity: String,
+    pub card: u64,
+    /// When supplied, the exact card must belong to this repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
 /// Params of `card.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardListParams {
@@ -653,6 +663,61 @@ pub struct CardVerdictSummary {
     pub attempt: u32,
     /// "running" until the verdict has a result.
     pub result: String,
+}
+
+/// The maximum number of direct dependencies in a card summary.
+pub const CARD_SUMMARY_DEPENDENCY_LIMIT: usize = 10;
+
+/// An exact card's local board status, without full card details.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardSummary {
+    pub card: u64,
+    pub repo: Option<String>,
+    pub title: String,
+    pub column: String,
+    /// The latest completed verdict, when a current Ready wait is unavailable or inapplicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_verdict: Option<CardVerdictSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_wait: Option<CardReadyWait>,
+    /// Direct dependencies in contract order, scoped to the card's board.
+    #[schemars(length(max = 10))]
+    pub dependencies: Vec<CardSummaryDependency>,
+    pub dependencies_truncated: bool,
+}
+
+/// A direct dependency. An absent column means the reference did not resolve on this board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardSummaryDependency {
+    pub card: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+
+/// A Ready card's observed wait, or the status of the observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardReadyWait {
+    pub reason: ReadyWaitReason,
+    /// Remaining lifetime at the time of the read, for poll-based observations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_for_ms: Option<u64>,
+}
+
+/// Safe Ready status labels shared with the Progress read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadyWaitReason {
+    ManualPause,
+    Hold,
+    Active,
+    Slot,
+    Dependencies,
+    NextTick,
+    NoCandidate,
+    Stale,
+    Unavailable,
 }
 
 /// One entry in the card's journal.

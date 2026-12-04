@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use bosun_api::rpc::code;
 use bosun_api::{
-    BatchCheckParams, CardLinkRole, CardListParams, CardListRow, CardNewParams, CardPageParams,
-    CardShowParams, CurrentBatchCheckParams, CurrentBatchCheckState, Method, method,
+    BatchCheckParams, CARD_SUMMARY_DEPENDENCY_LIMIT, CardLinkRole, CardListParams, CardListRow,
+    CardNewParams, CardPageParams, CardShowParams, CardSummaryParams, CurrentBatchCheckParams,
+    CurrentBatchCheckState, Method, method,
 };
 use bosun_client::Error;
 use serde_json::{Map, Value, json};
@@ -18,6 +19,7 @@ const SEARCH: &str = "board_search_cards";
 const PAGE: &str = "board_page_cards";
 const LIST: &str = "board_list_cards";
 const SHOW: &str = "board_show_card";
+const SUMMARY: &str = "board_card_summary";
 const BATCH_STATUS: &str = "board_batch_status";
 const CREATE: &str = "board_create_backlog_card";
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -197,6 +199,49 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
             data["last_successful_commit"] = json!(commit);
         }
         Ok(data)
+    }
+
+    async fn card_summary(
+        &mut self,
+        identity: String,
+        card: u64,
+        args: &Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        let repo = optional_string(args, "repo")?;
+        if repo.as_ref().is_some_and(String::is_empty) {
+            return Err(ToolError::InvalidArguments(
+                "`repo` must name a repository".to_owned(),
+            ));
+        }
+        let params = CardSummaryParams {
+            identity,
+            card,
+            // Mutant (`mutant_expand_mcp_summary_ignores_repo`): drop the repository assertion.
+            repo: if bosun_mutant::mutant!("mutant_expand_mcp_summary_ignores_repo") {
+                None
+            } else {
+                repo
+            },
+        };
+        let summary = self
+            .read::<method::CardSummary>(&params)
+            .await
+            .map_err(|error| match &error {
+                Error::Rpc(error) if error.code == code::METHOD_NOT_FOUND => ToolError::Failed(
+                    "This daemon does not support card summaries. Upgrade the daemon or use board_show_card for details."
+                        .to_owned(),
+                ),
+                Error::Rpc(error) if error.code == code::NOT_FOUND && params.repo.is_some() => {
+                    ToolError::Failed("There is no card with that id in this identity and repository.".to_owned())
+                }
+                _ => read_error(error),
+            })?;
+        if summary.dependencies.len() > CARD_SUMMARY_DEPENDENCY_LIMIT {
+            return Err(ToolError::Failed(
+                "The daemon returned more dependencies than the summary limit.".to_owned(),
+            ));
+        }
+        Ok(json!({"identity": params.identity, "card": summary}))
     }
 
     async fn list_rows(
@@ -501,6 +546,34 @@ fn card_id(value: Option<&Value>) -> Option<u64> {
     value.as_u64()
 }
 
+fn card_id_schema() -> Value {
+    json!({
+        "description": "Exact card id, for example 12 or C-12.",
+        "anyOf": [
+            {"type": "integer", "minimum": 0},
+            {"type": "string", "pattern": "^(?:[Cc]-)?[0-9]+$"}
+        ]
+    })
+}
+
+fn card_summary_tool() -> Value {
+    json!({
+        "name": SUMMARY,
+        "description": "Read one exact local card's title and column, latest completed verdict or Ready wait when available, \
+            and up to ten direct dependencies in contract order with a truncation flag.",
+        "annotations": {"readOnlyHint": true},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card": card_id_schema(),
+                "repo": {"type": "string", "minLength": 1, "description": "Optional assertion of the card's configured repository name."}
+            },
+            "required": ["card"],
+            "additionalProperties": false
+        }
+    })
+}
+
 fn batch_status_tool() -> Value {
     json!({
         "name": BATCH_STATUS,
@@ -525,7 +598,8 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
     const INSTRUCTIONS: &str = "Read cards from the local board of the configured identity. \
         Use board_page_cards to browse visible or archived cards, including older Done cards. \
         Continue with next_cursor and the same filters and limit. If the cursor is rejected, \
-        discard earlier pages and start without a cursor. Use board_show_card for details and dependencies. \
+        discard earlier pages and start without a cursor. Use board_card_summary for one exact card's \
+        status and up to ten direct dependencies. Use board_show_card for full details. \
         board_list_cards returns every visible card and can be large.";
 
     fn list(&self) -> Vec<Value> {
@@ -587,18 +661,13 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "card": {
-                            "description": "Card id, for example 12 or C-12.",
-                            "anyOf": [
-                                {"type": "integer", "minimum": 0},
-                                {"type": "string", "pattern": "^(?:[Cc]-)?[0-9]+$"}
-                            ]
-                        }
+                        "card": card_id_schema()
                     },
                     "required": ["card"],
                     "additionalProperties": false
                 }
             }),
+            card_summary_tool(),
             batch_status_tool(),
         ];
         // Mutant (`mutant_board_mcp_lists_session_tool`): advertise a session tool in board mode.
@@ -636,6 +705,7 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
             PAGE => &["repo", "column", "archived", "search", "limit", "cursor"],
             LIST => &["repo", "column"],
             SHOW => &["card"],
+            SUMMARY => &["card", "repo"],
             BATCH_STATUS => &["repo", "commit"],
             CREATE => return self.create(args).await,
             other => return Err(InvalidArguments(format!("no tool named {other:?}"))),
@@ -677,6 +747,12 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
             let card = card_id(args.get("card")).ok_or_else(|| {
                 InvalidArguments("`card` must be a card id such as 12 or C-12".to_owned())
             })?;
+            // Mutant (`mutant_expand_mcp_summary_includes_body`): return the full card detail.
+            if name == SUMMARY && !bosun_mutant::mutant!("mutant_expand_mcp_summary_includes_body")
+            {
+                let data = self.card_summary(identity, card, args).await?;
+                return Ok(structured_result(&data));
+            }
             let params = CardShowParams { identity, card };
             let detail = self
                 .read::<method::CardShow>(&params)

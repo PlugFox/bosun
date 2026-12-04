@@ -427,7 +427,6 @@ impl Control {
         self.inner.changed.subscribe()
     }
 
-    #[cfg(feature = "web")]
     pub(crate) fn revision(&self) -> u64 {
         *self.inner.changed.borrow()
     }

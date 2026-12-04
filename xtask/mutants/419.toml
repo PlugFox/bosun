@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_mcp_summary_includes_body"
+breaks = "the compact card read returns the full card including its body and history"
+package = "bosun-mcp"
+test = "board::tests::summary::board_card_summary_projects_an_exact_card_from_a_large_import"
+
+[[mutant]]
+name = "mutant_expand_mcp_summary_ignores_repo"
+breaks = "an exact card read drops the caller's repository assertion"
+package = "bosun-mcp"
+test = "board::tests::summary::board_card_summary_asserts_repository_and_pins_identity"

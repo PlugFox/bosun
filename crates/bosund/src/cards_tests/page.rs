@@ -8,7 +8,7 @@ use bosun_store::{
 
 use super::*;
 
-fn image(id: u64, rank: i64, repo: &str, column: CardColumn, title: &str) -> CardImage {
+pub(super) fn image(id: u64, rank: i64, repo: &str, column: CardColumn, title: &str) -> CardImage {
     CardImage {
         card: CardRow {
             id,
@@ -52,7 +52,7 @@ fn ids(page: &CardPage) -> Vec<u64> {
     page.rows.iter().map(|row| row.row.card).collect()
 }
 
-async fn link_issue(world: &World, cards: [u64; 2]) -> String {
+pub(super) async fn link_issue(world: &World, cards: [u64; 2]) -> String {
     let issue = IssueRef {
         host: "github.com".into(),
         owner: "synthetic-owner".into(),

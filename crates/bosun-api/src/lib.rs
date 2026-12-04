@@ -66,6 +66,7 @@
 //! | `card.close` | [`CardCloseParams`] | [`CardChanged`] |
 //! | `card.archive` | [`CardArchiveParams`] | [`CardChanged`] |
 //! | `card.show` | [`CardShowParams`] | [`CardDetail`] |
+//! | `card.summary` | [`CardSummaryParams`] | [`CardSummary`] |
 //! | `card.list` | [`CardListParams`] | [`CardList`] |
 //! | `card.page` | [`CardPageParams`] | [`CardPage`] |
 //! | `card.link` | [`CardLinkParams`] | [`CardChanged`] |
@@ -139,14 +140,16 @@ pub use agent::{
     AskQuestionParams, NoteParams, SubmitSummaryParams,
 };
 pub use card::{
-    CardArchiveParams, CardBackupFile, CardChanged, CardCloseParams, CardCommentParams,
-    CardDaemonComment, CardDetail, CardEditParams, CardEdited, CardExport, CardExportParams,
-    CardHistoryEntry, CardIssueSync, CardJournalEntry, CardLinkDetail, CardLinkParams,
-    CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams, CardMigration,
-    CardMoveParams, CardNewParams, CardPage, CardPageParams, CardPageRow, CardPlaceParams,
-    CardPlaceSource, CardPlaceTarget, CardPlacement, CardRankColumn, CardRankGuard, CardRankParams,
-    CardRankPosition, CardRestore, CardRestoreParams, CardRunSummary, CardShowParams, CardSync,
-    CardSyncParams, CardSyncStatus, CardUnlinkParams, CardVerdictSummary, IssueLocator,
+    CARD_SUMMARY_DEPENDENCY_LIMIT, CardArchiveParams, CardBackupFile, CardChanged, CardCloseParams,
+    CardCommentParams, CardDaemonComment, CardDetail, CardEditParams, CardEdited, CardExport,
+    CardExportParams, CardHistoryEntry, CardIssueSync, CardJournalEntry, CardLinkDetail,
+    CardLinkParams, CardLinkRole, CardList, CardListParams, CardListRow, CardMigrateParams,
+    CardMigration, CardMoveParams, CardNewParams, CardPage, CardPageParams, CardPageRow,
+    CardPlaceParams, CardPlaceSource, CardPlaceTarget, CardPlacement, CardRankColumn,
+    CardRankGuard, CardRankParams, CardRankPosition, CardReadyWait, CardRestore, CardRestoreParams,
+    CardRunSummary, CardShowParams, CardSummary, CardSummaryDependency, CardSummaryParams,
+    CardSync, CardSyncParams, CardSyncStatus, CardUnlinkParams, CardVerdictSummary, IssueLocator,
+    ReadyWaitReason,
 };
 pub use cleanup::{
     CleanupApplyOutcome, CleanupApplyParams, CleanupEntry, CleanupInventory, CleanupKind,
@@ -594,6 +597,13 @@ pub mod method {
         "Shows a card, its state, journal, daemon comments, history, blockers and linked issue metadata."
     );
     method!(
+        CardSummary,
+        "card.summary",
+        crate::CardSummaryParams,
+        crate::CardSummary,
+        "Reads compact local status and bounded direct dependencies for one exact card."
+    );
+    method!(
         CardList,
         "card.list",
         crate::CardListParams,
@@ -878,6 +888,7 @@ pub const METHODS: &[&str] = &[
     method::CardClose::NAME,
     method::CardArchive::NAME,
     method::CardShow::NAME,
+    method::CardSummary::NAME,
     method::CardList::NAME,
     method::CardPage::NAME,
     method::CardLink::NAME,
@@ -1293,6 +1304,7 @@ pub fn schema() -> Value {
     add_method::<method::CardClose>(&mut generator, &mut methods);
     add_method::<method::CardArchive>(&mut generator, &mut methods);
     add_method::<method::CardShow>(&mut generator, &mut methods);
+    add_method::<method::CardSummary>(&mut generator, &mut methods);
     add_method::<method::CardList>(&mut generator, &mut methods);
     add_method::<method::CardPage>(&mut generator, &mut methods);
     add_method::<method::CardLink>(&mut generator, &mut methods);

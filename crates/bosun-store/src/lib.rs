@@ -81,6 +81,7 @@ pub use cards::links::{
 };
 pub use cards::page::{BoardPage, BoardPagePosition, BoardPageQuery, BoardPageRow, MAX_BOARD_PAGE};
 pub use cards::placement::{CardPlaceMove, CardPlaceTarget};
+pub use cards::summary::CardSummarySource;
 pub use cards::{
     CardActor, CardColumn, CardCommentRow, CardEventKind, CardEventRow, CardImage, CardOrigin,
     CardRankGuard, CardRow, ImportedCard, ImportedComment, NewCard,

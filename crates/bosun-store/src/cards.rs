@@ -68,6 +68,7 @@ macro_rules! card_enum {
 pub(crate) mod links;
 pub(crate) mod page;
 pub(crate) mod placement;
+pub(crate) mod summary;
 
 card_enum! {
     /// The six columns of the identity's board.

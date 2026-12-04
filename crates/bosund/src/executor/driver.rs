@@ -141,7 +141,6 @@ impl Loop {
                 Ok(()) = self.control.changed() => self.on_control().await,
             }
         }
-        #[cfg(feature = "web")]
         self.shared
             .deps
             .blockers

@@ -271,7 +271,6 @@ impl Slots {
     }
 
     /// A read of current arbitration for the same candidate, without reserving a slot.
-    #[cfg(feature = "web")]
     pub(crate) fn slot_available_for(
         &self,
         identity: &str,

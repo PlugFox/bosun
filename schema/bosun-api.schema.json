@@ -2039,6 +2039,27 @@
       ],
       "type": "string"
     },
+    "CardReadyWait": {
+      "description": "A Ready card's observed wait, or the status of the observation.",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/ReadyWaitReason"
+        },
+        "valid_for_ms": {
+          "description": "Remaining lifetime at the time of the read, for poll-based observations.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
     "CardRestore": {
       "description": "Result of `card.restore`. A dry run reports the cards it would restore.",
       "properties": {
@@ -2132,6 +2153,119 @@
         },
         "identity": {
           "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "card"
+      ],
+      "type": "object"
+    },
+    "CardSummary": {
+      "description": "An exact card's local board status, without full card details.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "type": "string"
+        },
+        "dependencies": {
+          "description": "Direct dependencies in contract order, scoped to the card's board.",
+          "items": {
+            "$ref": "#/$defs/CardSummaryDependency"
+          },
+          "maxItems": 10,
+          "type": "array"
+        },
+        "dependencies_truncated": {
+          "type": "boolean"
+        },
+        "last_verdict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardVerdictSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest completed verdict, when a current Ready wait is unavailable or inapplicable."
+        },
+        "ready_wait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardReadyWait"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "card",
+        "title",
+        "column",
+        "dependencies",
+        "dependencies_truncated"
+      ],
+      "type": "object"
+    },
+    "CardSummaryDependency": {
+      "description": "A direct dependency. An absent column means the reference did not resolve on this board.",
+      "properties": {
+        "archived": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "column": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "card"
+      ],
+      "type": "object"
+    },
+    "CardSummaryParams": {
+      "description": "Params of `card.summary`.",
+      "properties": {
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "description": "When supplied, the exact card must belong to this repository.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -7217,6 +7351,21 @@
       ],
       "type": "object"
     },
+    "ReadyWaitReason": {
+      "description": "Safe Ready status labels shared with the Progress read.",
+      "enum": [
+        "manual_pause",
+        "hold",
+        "active",
+        "slot",
+        "dependencies",
+        "next_tick",
+        "no_candidate",
+        "stale",
+        "unavailable"
+      ],
+      "type": "string"
+    },
     "Reflect": {
       "description": "Result of `reflect.get` ([`crate::ReportParams`]). Attempts are selected by start time.",
       "properties": {
@@ -11279,6 +11428,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardDetail"
+      }
+    },
+    "card.summary": {
+      "description": "Reads compact local status and bounded direct dependencies for one exact card.",
+      "params": {
+        "$ref": "#/$defs/CardSummaryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardSummary"
       }
     },
     "card.sync": {

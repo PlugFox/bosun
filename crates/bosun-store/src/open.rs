@@ -1311,6 +1311,7 @@ mod tests {
                 repo: Some("alpha"),
                 archived: false,
                 search: Some("STRASSE"),
+                label: None,
                 limit: 100,
                 after: None,
             })

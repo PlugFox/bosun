@@ -41,7 +41,8 @@ async fn board_follow_page_is_discoverable_by_older_clients() {
     assert_eq!(page["annotations"]["readOnlyHint"], true);
     let schema = &page["inputSchema"];
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(schema["properties"].as_object().unwrap().len(), 6);
+    assert_eq!(schema["properties"].as_object().unwrap().len(), 7);
+    assert_eq!(schema["properties"]["label"]["type"], "string");
     assert_eq!(schema["properties"]["limit"]["default"], 50);
     assert_eq!(schema["properties"]["limit"]["maximum"], 100);
     assert_eq!(schema["properties"]["archived"]["default"], false);
@@ -89,7 +90,9 @@ async fn board_follow_page_preserves_cursor_and_filters() {
         Reply::Value(archived_page.clone()),
     ]]);
     let (mut host, task) = host(&fake);
-    let mut query = json!({"repo": "demo", "column": "Done", "search": " COMPLETED fixture "});
+    let mut query = json!({
+        "repo": "demo", "column": "Done", "search": " COMPLETED fixture ", "label": "run:pilot"
+    });
     let first = call(&mut host, PAGE, query.clone()).await;
     let first_data = structured(&first);
     query["cursor"] = first_data["next_cursor"].clone();
@@ -113,7 +116,7 @@ async fn board_follow_page_preserves_cursor_and_filters() {
 
     let first_params = json!({
         "identity": IDENTITY, "include_repositories": false, "repo": "demo", "column": "Done",
-        "archived": false, "search": " COMPLETED fixture ", "limit": 50
+        "archived": false, "search": " COMPLETED fixture ", "label": "run:pilot", "limit": 50
     });
     let mut second_params = first_params.clone();
     second_params["cursor"] = json!("opaque-fixture");

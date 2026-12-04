@@ -168,6 +168,7 @@ impl BoardReports {
                     repo,
                     archived,
                     search: Some(&search),
+                    label: None,
                     limit: 1,
                     after: None,
                 })
@@ -201,6 +202,7 @@ impl BoardReports {
             repo,
             archived: false,
             search: None,
+            label: None,
             limit: CARDS,
             after,
         };

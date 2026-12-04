@@ -1719,6 +1719,13 @@
           "description": "Include the identity's card repository names on the first page, independent of filters.",
           "type": "boolean"
         },
+        "label": {
+          "description": "An exact, case-sensitive card label. Omit to include cards with any labels.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "limit": {
           "default": 50,
           "description": "Rows per page, from 1 to 100. Defaults to 50.",

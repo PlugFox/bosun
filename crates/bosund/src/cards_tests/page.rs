@@ -182,6 +182,117 @@ async fn board_page_applies_filters_and_resumes_after_the_rank_and_id() {
 }
 
 #[tokio::test]
+async fn board_page_matches_exact_labels_before_counting_and_paging() {
+    let world = World::with_repos("", true, &[("alpha", "a"), ("gamma", "a")]).await;
+    let label = "run:pilot";
+    let mut visible = Vec::new();
+    let mut archived = Vec::new();
+    let writes = (1..=480)
+        .map(|id| {
+            let repo = if id % 7 == 0 { "gamma" } else { "alpha" };
+            let title = if id % 5 == 0 { "Draft" } else { "Review" };
+            let stored_label = match id % 4 {
+                0 => "run:Pilot",
+                1 => label,
+                2 => "run:pilot-next",
+                _ => "run:other",
+            };
+            let mut fixture = image(id, 1, repo, CardColumn::Backlog, title);
+            fixture.card.labels.push(stored_label.into());
+            if id % 11 == 0 {
+                fixture.card.archived_ms = Some(200);
+            }
+            if stored_label == label && repo == "alpha" && title == "Review" {
+                if fixture.card.archived_ms.is_some() {
+                    archived.push(id);
+                } else {
+                    visible.push(id);
+                }
+            }
+            Write::CardRestored(fixture)
+        })
+        .collect();
+    write(&world, writes).await;
+    assert!(visible.len() > 50 && archived.len() > 5);
+
+    for (is_archived, expected, limit) in [(false, &visible, 25), (true, &archived, 5)] {
+        let mut params = json!({
+            "identity": "a", "column": "Backlog", "repo": "alpha", "search": " ReViEw ",
+            "label": label, "archived": is_archived, "limit": limit,
+        });
+        for chunk in expected.chunks(limit) {
+            let result = page(&world, params.clone()).await;
+            assert_eq!(result.total, u64::try_from(expected.len()).unwrap());
+            assert_eq!(ids(&result), chunk);
+            params["cursor"] = json!(result.next_cursor);
+        }
+        assert!(params["cursor"].is_null());
+    }
+
+    let exact = page(
+        &world,
+        json!({"identity": "a", "repo": "alpha", "search": "c-13", "label": label}),
+    )
+    .await;
+    assert_eq!((exact.total, ids(&exact)), (1, vec![13]));
+    let wrong_label = page(
+        &world,
+        json!({"identity": "a", "repo": "alpha", "search": "13", "label": "run:pilot-next"}),
+    )
+    .await;
+    assert_eq!((wrong_label.total, ids(&wrong_label)), (0, vec![]));
+    world.close().await;
+}
+
+#[tokio::test]
+async fn board_page_binds_the_cursor_to_the_label_and_detects_label_edits() {
+    let world = world().await;
+    write(
+        &world,
+        (1..=3)
+            .map(|id| {
+                let mut fixture = image(id, 1, "alpha", CardColumn::Backlog, "Synthetic");
+                fixture
+                    .card
+                    .labels
+                    .push(if id < 3 { "run:one" } else { "run:two" }.into());
+                Write::CardRestored(fixture)
+            })
+            .collect(),
+    )
+    .await;
+
+    let params = json!({"identity": "a", "repo": "alpha", "label": "run:one", "limit": 1});
+    let first = page(&world, params.clone()).await;
+    assert_eq!(ids(&first), [1]);
+    let mut continuation = params.clone();
+    continuation["cursor"] = json!(first.next_cursor.unwrap());
+    assert_eq!(ids(&page(&world, continuation.clone()).await), [2]);
+    for label in [json!("run:two"), Value::Null] {
+        let mut switched = continuation.clone();
+        switched["label"] = label;
+        refused(&world, switched, code::INVALID_PARAMS).await;
+    }
+
+    write(
+        &world,
+        vec![Write::CardLabelChanged {
+            card: 2,
+            label: "run:one".into(),
+            present: false,
+            actor: CardActor::Bosun,
+            at_ms: 200,
+        }],
+    )
+    .await;
+    refused(&world, continuation, code::BOARD_PAGE_CHANGED).await;
+    let restarted = page(&world, params).await;
+    assert_eq!((restarted.total, ids(&restarted)), (1, vec![1]));
+    assert!(restarted.next_cursor.is_none());
+    world.close().await;
+}
+
+#[tokio::test]
 async fn board_page_limits_are_enforced_by_the_store() {
     let world = world().await;
     write(
@@ -197,6 +308,7 @@ async fn board_page_limits_are_enforced_by_the_store() {
         repo: None,
         archived: false,
         search: None,
+        label: None,
         limit,
         after: None,
     };

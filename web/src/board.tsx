@@ -103,8 +103,8 @@ type VisitedViews = Partial<Record<FilterView, ViewFilters>>;
 
 function rememberView(views: VisitedViews, route: FilterRoute | undefined): VisitedViews {
   if (!route) return views;
-  const { view, repo, column, archived, range, provider } = route;
-  const updated = { ...views, [view]: { repo, column, archived, range, provider } };
+  const { view, repo, column, archived, label, range, provider } = route;
+  const updated = { ...views, [view]: { repo, column, archived, label, range, provider } };
   // The two reports share their repository and date scope.
   if (view === "usage") updated["run-analysis"] = { repo, range };
   if (view === "run-analysis") updated.usage = { repo, range, provider: views.usage?.provider };
@@ -417,12 +417,21 @@ function Board(props: ConnectionActions & RoutedFilters & {
   const [revision, setRevision] = createSignal(0);
   const refresh = () => setRevision((value) => value + 1);
   const [repositories, setRepositories] = createSignal<string[]>();
+  const routeRepo = createMemo(() => props.scopedRoute()?.repo);
   const repo = createMemo(() => {
-    const name = props.scopedRoute()?.repo;
+    const name = routeRepo();
     return props.active() && name && repositories()?.includes(name) ? name : "";
   });
   const [query, setQuery] = createSignal("");
   const [historyQuery, setHistoryQuery] = createSignal("");
+  const label = createMemo(() => props.scopedRoute()?.label);
+  // A bookmarked run read uses its repository while the catalog is still loading.
+  const pageRepo = () => label() ? routeRepo() : repo() || undefined;
+  const [labelInput, setLabelInput] = createSignal(label() ?? "");
+  createEffect(() => {
+    props.history();
+    setLabelInput(label() ?? "");
+  });
   const archived = createMemo(() => !!props.scopedRoute()?.archived);
   const columnChoice = createMemo(() => props.scopedRoute()?.column);
   const returnHash = () => props.progressReturnHash ?? filterHash({ ...props.scopedRoute()!, card: undefined });
@@ -471,6 +480,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
   let filter!: HTMLSelectElement;
   let search!: HTMLInputElement;
   let historySearch!: HTMLInputElement;
+  let runLabelField!: HTMLInputElement;
   let statusControl: HTMLSelectElement | undefined;
   const columnHeadings = new Map<string, HTMLHeadingElement>();
   onMount(() => { if (props.active() && !dialogOpen()) filter.focus(); });
@@ -619,18 +629,20 @@ function Board(props: ConnectionActions & RoutedFilters & {
     history.retry();
   }
 
-  function changeBoardFilters(filters: ViewFilters, resetSearch = false) {
+  function changeBoardFilters(filters: ViewFilters, resetSearch = false, focus?: HTMLElement) {
     requestLeave(() => batch(() => {
       if (selected() !== undefined) props.setRouteHash(returnHash(), "replace");
       closeDialog();
       setFeedback(undefined);
       setDragColumn(undefined);
+      const inHistory = props.history();
       if (resetSearch) {
-        const inHistory = props.history();
         (inHistory ? setHistoryQuery : setQuery)("");
-        queueMicrotask(() => (inHistory ? historySearch : search).focus());
+        setLabelInput("");
       }
       props.updateFilters(filters);
+      const control = resetSearch ? (inHistory ? historySearch : search) : focus;
+      if (control) queueMicrotask(() => control.focus());
     }));
   }
 
@@ -757,12 +769,12 @@ function Board(props: ConnectionActions & RoutedFilters & {
   const partialId = createMemo(() => TEST_MUTANT === "mutant_web_search_partial_id"
     ? /^(?:c-)?(\d+)$/i.exec(term())?.[1] : undefined);
   const boardQueries = createMemo(() => {
-    const filters = { identity, repo: repo() || undefined, search: partialId() ? undefined : term() || undefined };
+    const filters = { identity, repo: pageRepo(), search: partialId() ? undefined : term() || undefined, label: label() };
     const queries: PageQuery[] = COLUMNS.map((column) => column === "Done"
-      ? { key: column, params: { identity, column, limit: RECENT_DONE, include_repositories: true }, paged: false }
+      ? { key: column, params: { ...(filters.label ? filters : { identity }), column, limit: RECENT_DONE, include_repositories: true }, paged: false }
       : { key: column, params: { ...filters, column, limit: PAGE_SIZE } });
-    // The server matches the filters, then the board intersects them with the recent window.
-    if (filters.repo || filters.search) {
+    // The usual Done column intersects repository and search matches with the recent window.
+    if (!filters.label && (filters.repo || filters.search)) {
       queries.push({ key: MATCHING_DONE, params: { ...filters, column: "Done", limit: RECENT_DONE }, paged: false });
     }
     return queries;
@@ -771,7 +783,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
   const historyQueries = createMemo(() => [{
     key: "history", params: {
       identity, column: archived() ? undefined : "Done", archived: archived() || undefined,
-      repo: repo() || undefined, search: historyTerm() || undefined, limit: PAGE_SIZE, include_repositories: true,
+      repo: pageRepo(), search: historyTerm() || undefined, label: label(), limit: PAGE_SIZE, include_repositories: true,
     },
   }]);
   const history = createBoardPages({ ...scope, visible: () => scope.visible() && props.history() }, historyQueries);
@@ -937,7 +949,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
     setDragColumn(undefined);
   });
   createEffect(() => {
-    if (!repo() && !term() && list.data()) setAllCards(cards());
+    if (!repo() && !term() && !label() && list.data()) setAllCards(cards());
   });
 
   function dependencyRow(card: number) {
@@ -988,11 +1000,26 @@ function Board(props: ConnectionActions & RoutedFilters & {
               Archived
             </label>
           </Show>
+          <form class="run-label-filter" onSubmit={(event) => {
+            event.preventDefault();
+            changeBoardFilters({ label: labelInput() || undefined }, false, runLabelField);
+          }}>
+            <label>
+              Run label
+              <input ref={runLabelField} type="text" value={labelInput()} disabled={busy()}
+                onInput={(event) => setLabelInput(event.currentTarget.value)} />
+            </label>
+            <button type="submit" disabled={busy()}>Apply label</button>
+            <Show when={label()}>
+              <button type="button" disabled={busy()}
+                onClick={() => changeBoardFilters({ label: undefined }, false, runLabelField)}>Clear label</button>
+            </Show>
+          </form>
         </div>
         <div class="board-actions">
-          <Show when={props.scopedRoute()?.repo || columnChoice() || (props.history() ? archived() || historyQuery() : query())}>
+          <Show when={props.scopedRoute()?.repo || columnChoice() || label() || (props.history() ? archived() || historyQuery() : query())}>
             <button type="button" disabled={busy()}
-              onClick={() => changeBoardFilters({ repo: undefined, column: undefined, archived: undefined }, true)}>
+              onClick={() => changeBoardFilters({ repo: undefined, column: undefined, archived: undefined, label: undefined }, true)}>
               {props.history() ? "Reset history filters" : "Reset filters"}
             </button>
           </Show>
@@ -1094,7 +1121,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
           }>
             <Show when={shown() === 0 && !drag.active()}>
               <div class="empty-results">
-                <p>{term() ? "No matching cards." : "No cards to show."}</p>
+                <p>{term() || label() ? "No matching cards." : "No cards to show."}</p>
                 <Show when={term()}><button type="button" onClick={clearSearch}>Clear search</button></Show>
                 <a href={props.viewHref("history")} onClick={props.followRoute}>Search history</a>
               </div>
@@ -1189,7 +1216,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
           }>
             <Show when={historyIds().length} fallback={
               <div class="empty-results">
-                <p>{historyTerm() ? "No matching cards." : archived() ? "No archived cards." : "No completed cards."}</p>
+                <p>{historyTerm() || label() ? "No matching cards." : archived() ? "No archived cards." : "No completed cards."}</p>
                 <a href={props.viewHref("board")} onClick={props.followRoute}>Back to board</a>
               </div>
             }>

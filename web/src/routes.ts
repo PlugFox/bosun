@@ -8,6 +8,7 @@ export interface ViewFilters {
   repo?: string;
   column?: string;
   archived?: boolean;
+  label?: string;
   range?: AnalyticsRange;
   provider?: string;
 }
@@ -34,24 +35,26 @@ export function parseFilterHash(hash: string, columns: readonly string[]): Filte
     : cardMatch || path === "#board" || !path ? "board" : undefined;
   if (!view) return;
   const repo = scopeName(params.get("repo"));
+  const label = params.get("label") || undefined;
   if (view === "board") {
     const column = params.get("column") ?? "";
-    return { view, card, repo, column: columns.includes(column) ? column : undefined };
+    return { view, card, repo, label, column: columns.includes(column) ? column : undefined };
   }
-  if (view === "history") return { view, card, repo, archived: params.get("archived") === "1" };
+  if (view === "history") return { view, card, repo, label, archived: params.get("archived") === "1" };
   return {
     view, repo, range: params.get("range") === "7d" ? "7d" : "24h",
     provider: view === "usage" ? scopeName(params.get("provider")) : undefined,
   };
 }
 
-export function filterHash({ view, card, repo, column, archived, range, provider }: FilterRoute) {
+export function filterHash({ view, card, repo, column, archived, label, range, provider }: FilterRoute) {
   const params = new URLSearchParams();
   const repositoryName = scopeName(repo);
   const providerName = scopeName(provider);
   if (repositoryName) params.set("repo", repositoryName);
   if (view === "board" && column) params.set("column", column);
   if (view === "history" && archived) params.set("archived", "1");
+  if ((view === "board" || view === "history") && label) params.set("label", label);
   if ((view === "usage" || view === "run-analysis") && range === "7d") params.set("range", range);
   if (view === "usage" && providerName) params.set("provider", providerName);
   const path = card === undefined ? `#${view}` : `#${view === "history" ? "history/" : ""}card-${card}`;

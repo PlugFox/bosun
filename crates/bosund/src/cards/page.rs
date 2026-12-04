@@ -33,12 +33,20 @@ pub(super) async fn read(served: &Served, p: &CardPageParams) -> Result<CardPage
         })
         .transpose()?;
     let search = p.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let label = p.label.as_deref();
+    // Mutant (`mutant_expand_board_label_reuses_wrong_cursor`): sign every label with the same scope.
+    let cursor_label = if bosun_mutant::mutant!("mutant_expand_board_label_reuses_wrong_cursor") {
+        None
+    } else {
+        label
+    };
     let scope = serde_json::to_vec(&(
         &served.name,
         column.map(bosun_store::CardColumn::as_str),
         &p.repo,
         p.archived,
         search,
+        cursor_label,
         p.limit,
     ))
     .map_err(failed)?;
@@ -69,6 +77,7 @@ pub(super) async fn read(served: &Served, p: &CardPageParams) -> Result<CardPage
             repo: p.repo.as_deref(),
             archived: p.archived,
             search,
+            label,
             limit: p.limit,
             after,
         })

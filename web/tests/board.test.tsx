@@ -557,10 +557,11 @@ function columnCards(column: string) {
 function answerPages(from: number, rows: CardPageRow[]) {
   for (const request of calls.slice(from)) {
     if (request.body.method !== "card.page") continue;
-    const { archived, column, cursor, include_repositories, limit = 50, repo, search } = request.body.params;
+    const { archived, column, cursor, include_repositories, label, limit = 50, repo, search } = request.body.params;
     const offset = cursor ? Number(cursor.split("-").at(-1)) : 0;
     const matching = rows.filter((row) => !!archived === (row.archived_ms != null)
-      && (!column || row.column === column) && (!repo || row.repo === repo) && matchesSearch(row, search));
+      && (!column || row.column === column) && (!repo || row.repo === repo)
+      && (label == null || row.labels.includes(label)) && matchesSearch(row, search));
     matching.sort((a, b) => {
       if (a.column === "Done" && b.column === "Done") {
         return (b.completed_ms ?? -1) - (a.completed_ms ?? -1) || b.card - a.card;
@@ -1988,6 +1989,67 @@ test("searches imported cards by title or exact ID in board order", async () => 
   expect(location.hash).toBe("#board");
 });
 
+test("keeps an exact run label across paged board reads", async () => {
+  rawPages = true;
+  const label = "run:pilot + review";
+  const bookmark = "#board?repo=sample&column=Ready&label=run%3Apilot+%2B+review";
+  window.history.replaceState(null, "", `/?token=${token}${bookmark}&identity=alpha&cursor=fixture-50&search=local`);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  expect(location.hash).toBe(bookmark);
+  expect(location.search).toBe("");
+  const ready = Array.from({ length: 420 }, (_, index) => {
+    const id = index + 1;
+    return {
+      ...row(id, `${id % 5 ? "Review" : "Draft"} ${id}`, "Ready", id, id % 7 ? "sample" : "other"),
+      labels: ["fixture", ["run:other", label, `${label}-next`][index % 3]],
+      archived_ms: id % 17 ? undefined : 1,
+    };
+  });
+  const completed = Array.from({ length: 70 }, (_, index) => ({
+    ...row(500 + index, `Review completion ${index}`, "Done", index, "sample"),
+    labels: [index === 0 ? label : `${label}-next`], completed_ms: index,
+  }));
+  const fixture = [...ready, ...completed];
+  const expected = ready.filter((card) => card.repo === "sample" && !card.archived_ms
+    && card.title.startsWith("Review") && card.labels.includes(label));
+  expect(expected.length).toBeGreaterThan(50);
+
+  connect("alpha");
+  const labelField = find<HTMLInputElement>(".run-label-filter input");
+  expect(labelField.labels?.[0]?.textContent?.trim()).toBe("Run label");
+  expect(labelField.value).toBe(label);
+  const params = { identity: "alpha", repo: "sample", label, limit: 50 };
+  expect(calls.filter(({ body }) => body.method === "card.page"
+    && body.params.repo === "sample" && body.params.label === label)).toHaveLength(6);
+  answerPages(0, fixture);
+  await settle();
+
+  let next = calls.length;
+  const search = input("input[type=search]", "Review");
+  answerPages(next, fixture);
+  await settle();
+  expect(find(".shown-count").textContent).toBe(`Showing 50 of ${expected.length} cards`);
+  expect(columnCards("Done")).toEqual(["#500 Review completion 0"]);
+
+  next = calls.length;
+  const load = button("Load more Ready");
+  load.focus();
+  load.click();
+  call(next, "card.page", { ...params, column: "Ready", search: "Review", cursor: "fixture-50" });
+  answerPages(next, fixture);
+  await settle();
+  expect(columnCards("Ready")).toEqual(expected.slice(0, 100).map((card) => `#${card.card} ${card.title}`));
+  expect(document.activeElement).toBe(load);
+  expect(location.hash).toBe(bookmark);
+
+  next = calls.length;
+  input("input[type=search]", "c-2");
+  answerPages(next, fixture);
+  await settle();
+  expect(columnCards("Ready")).toEqual(["#2 Review 2"]);
+  expect(search.value).toBe("c-2");
+});
+
 test("keeps the board scope and loaded pages when opening a card", async () => {
   const repo = "team/Plan + notes & review";
   const ready = row(12, "Review plan", "Ready", 1, repo);
@@ -2067,6 +2129,108 @@ test("restores an archived history bookmark across paging and browser navigation
   await settle();
   expect(find<HTMLSelectElement>(".board-filters select").value).toBe(repo);
   expect(location.hash).toBe(historyHash);
+});
+
+test("restores run label history with current totals and keeps the filter focused", async () => {
+  rawPages = true;
+  const scope = "#history?repo=sample&archived=1";
+  const bookmark = `${scope}&label=run%3Afirst`;
+  window.history.replaceState(null, "", bookmark);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  const first = Array.from({ length: 53 }, (_, index) => ({
+    ...row(index + 1, `Review ${index + 1}`, "Done", index, "sample"),
+    labels: ["run:first"], archived_ms: 1, completed_ms: index,
+  }));
+  const second = { ...row(60, "Review other run", "Backlog", 1, "sample"), labels: ["run:second"], archived_ms: 1 };
+  const fixture = [...first, second,
+    { ...second, card: 61, title: "Draft other run" },
+    { ...second, card: 62, repo: "other" },
+    { ...second, card: 63, archived_ms: undefined },
+  ];
+  const params = { identity: "alpha", repo: "sample", archived: true, limit: 50, include_repositories: true };
+  connect("alpha");
+  call(0, "card.page", { ...params, label: "run:first" });
+  answerPages(0, fixture);
+  await settle();
+  expect(find<HTMLInputElement>(".archive-filter input").checked).toBe(true);
+  expect(find<HTMLSelectElement>(".board-filters select").value).toBe("sample");
+
+  let next = calls.length;
+  const search = input(".board-filters label:not([hidden]) input[type=search]", "Review");
+  const scoped = { ...params, search: "Review" };
+  call(next, "card.page", { ...scoped, label: "run:first" });
+  answerPages(next, fixture);
+  await settle();
+  const summary = () => find(".done-history .shown-count").textContent;
+  expect(summary()).toBe("Showing 50 of 53 cards");
+  next = calls.length;
+  button("Load more history").click();
+  const continuation = call(next, "card.page", { ...scoped, label: "run:first", cursor: "fixture-50" });
+
+  function applyLabel(label: string) {
+    const field = input(".run-label-filter input", label) as HTMLInputElement;
+    field.focus();
+    field.form!.requestSubmit();
+    return field;
+  }
+  next = calls.length;
+  const field = applyLabel("run:second");
+  const superseded = call(next, "card.page", { ...scoped, label: "run:second" });
+  next = calls.length;
+  applyLabel("run:missing");
+  call(next, "card.page", { ...scoped, label: "run:missing" });
+  expect(continuation.init.signal?.aborted).toBe(true);
+  expect(superseded.init.signal?.aborted).toBe(true);
+  answerPages(next, fixture);
+  await settle();
+  continuation.respond({ rows: first.slice(0, 3), total: 53 });
+  superseded.respond({ rows: [second], total: 1 });
+  await settle();
+  expect(summary()).toBe("Showing 0 of 0 cards");
+  expect(find(".done-history .empty-results").textContent).toContain("No matching cards.");
+  expect(document.activeElement).toBe(field);
+
+  async function traverse(direction: "back" | "forward", label: string) {
+    const next = calls.length;
+    window.history[direction]();
+    await vi.waitFor(() => expect(location.hash).toBe(`${scope}&label=run%3A${label}`));
+    call(next, "card.page", { ...scoped, label: `run:${label}` });
+    answerPages(next, fixture);
+    await settle();
+    expect(field.value).toBe(`run:${label}`);
+  }
+  await traverse("back", "second");
+  expect(summary()).toBe("Showing 1 of 1 card");
+  expect(document.activeElement).toBe(field);
+  await traverse("forward", "missing");
+  expect(summary()).toBe("Showing 0 of 0 cards");
+  expect(document.activeElement).toBe(field);
+  await traverse("back", "second");
+
+  next = calls.length;
+  button("#60 Review other run").click();
+  call(next, "card.show", { identity: "alpha", card: 60 }).respond(detail(second, "Synthetic body"));
+  await settle();
+  expect(find<HTMLAnchorElement>(".card-link").hash).toBe("#history/card-60?repo=sample&archived=1&label=run%3Asecond");
+  button("Edit card").click();
+  input(".editor textarea", "Draft edit");
+  window.history.back();
+  await vi.waitFor(() => expect(dialog().getAttribute("aria-labelledby")).toBe("discard-heading"));
+  button("Discard changes").click();
+  await vi.waitFor(() => expect(host.querySelector("dialog")).toBeNull());
+
+  next = calls.length;
+  button("Clear label").click();
+  call(next, "card.page", scoped);
+  answerPages(next, fixture);
+  await settle();
+  expect(location.hash).toBe(scope);
+  expect(summary()).toBe("Showing 50 of 54 cards");
+  expect(search.value).toBe("Review");
+  expect(field.value).toBe("");
+  expect(document.activeElement).toBe(field);
+  await traverse("back", "second");
+  expect(host.querySelector("dialog")).toBeNull();
 });
 
 test("ignores invalid columns and drops removed repositories after reading the board catalog", async () => {

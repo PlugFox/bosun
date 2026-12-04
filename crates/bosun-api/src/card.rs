@@ -319,6 +319,9 @@ pub struct CardPageParams {
     /// An exact ID (for example C-12 or 12), or a case-insensitive title substring.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<String>,
+    /// An exact, case-sensitive card label. Omit to include cards with any labels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Rows per page, from 1 to 100. Defaults to 50.
     #[serde(default = "default_card_page_limit")]
     #[schemars(range(min = 1, max = 100))]

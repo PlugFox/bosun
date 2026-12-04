@@ -19,6 +19,7 @@ pub struct BoardPageQuery<'a> {
     pub repo: Option<&'a str>,
     pub archived: bool,
     pub search: Option<&'a str>,
+    pub label: Option<&'a str>,
     pub limit: u16,
     pub after: Option<BoardPagePosition>,
 }
@@ -141,6 +142,14 @@ fn matching(
         }
         None => {}
     }
+    // Mutant (`mutant_expand_board_label_filters_after_paging`): defer the match until rows are loaded.
+    if let Some(label) = query.label
+        && !bosun_mutant::mutant!("mutant_expand_board_label_filters_after_paging")
+    {
+        sql.push(" AND EXISTS (SELECT 1 FROM json_each(card.labels_json) WHERE value = ")
+            .push_bind(label)
+            .push(")");
+    }
     sql
 }
 
@@ -262,13 +271,18 @@ impl Reader {
         };
         let mut issues = page_issues(&mut tx, &rows).await?;
         tx.commit().await?;
-        let rows = rows
+        let mut rows = rows
             .into_iter()
             .map(|row| {
                 let issue = issues.remove(&row.id);
                 row.into_row(issue)
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(label) = query.label
+            && bosun_mutant::mutant!("mutant_expand_board_label_filters_after_paging")
+        {
+            rows.retain(|row| row.labels.iter().any(|stored| stored == label));
+        }
         Ok(BoardPage {
             rows,
             total: from_db(total, "the board page count")?,

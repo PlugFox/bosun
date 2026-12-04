@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_board_label_filters_after_paging"
+breaks = "Exact label results are filtered after counts and page boundaries are decided"
+package = "bosun-store"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "cards_tests::page::board_page_matches_exact_labels_before_counting_and_paging"]
+
+[[mutant]]
+name = "mutant_expand_board_label_reuses_wrong_cursor"
+breaks = "A page cursor can be reused with a different label"
+package = "bosund"
+cargo = ["test", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "cards_tests::page::board_page_binds_the_cursor_to_the_label_and_detects_label_edits"]

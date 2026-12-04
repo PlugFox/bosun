@@ -462,6 +462,10 @@ export interface CardPageParams {
    */
   include_repositories?: boolean;
   /**
+   * An exact, case-sensitive card label. Omit to include cards with any labels.
+   */
+  label?: string | null;
+  /**
    * Rows per page, from 1 to 100. Defaults to 50.
    */
   limit?: number;

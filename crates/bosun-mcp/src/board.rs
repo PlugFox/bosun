@@ -301,6 +301,7 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
             column: optional_string(args, "column")?,
             archived,
             search: optional_string(args, "search")?,
+            label: optional_string(args, "label")?,
             limit,
             // Mutant (`mutant_follow_mcp_page_drops_cursor`): request the first page again.
             cursor: if bosun_mutant::mutant!("mutant_follow_mcp_page_drops_cursor") {
@@ -315,7 +316,7 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Board<C, F> {
                     Failed(format!("The board changed while paging. {PAGE_RESTART}"))
                 }
                 Error::Rpc(error) if error.code == code::INVALID_PARAMS && params.cursor.is_some() => {
-                    Failed(format!("The daemon rejected this cursor or its filters. Check repo and column. {PAGE_RESTART}"))
+                    Failed(format!("The daemon rejected this cursor or its filters. {PAGE_RESTART}"))
                 }
                 Error::Rpc(error) if error.code == code::METHOD_NOT_FOUND => {
                     Failed("This daemon does not support board paging. Upgrade the daemon or use board_list_cards for visible cards.".to_owned())
@@ -634,6 +635,7 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
                         "column": {"type": "string", "description": "Board column name. Omit for every column."},
                         "archived": {"type": "boolean", "default": false, "description": "Select archived cards instead of visible cards."},
                         "search": {"type": "string", "description": "Exact card id such as C-12 or 12, or case-insensitive title substring."},
+                        "label": {"type": "string", "description": "Exact, case-sensitive card label."},
                         "limit": {"type": "integer", "minimum": 1, "maximum": PAGE_MAX, "default": PAGE_LIMIT},
                         "cursor": {"type": "string", "minLength": 1, "maxLength": PAGE_CURSOR_MAX, "description": "Opaque next_cursor from the previous page. Omit on the first page."}
                     },
@@ -702,7 +704,9 @@ impl<C: Connect, F: Fn() -> Result<String, String>> Tools for Board<C, F> {
 
         let known: &[&str] = match name {
             SEARCH => &["query", "repo", "column", "limit"],
-            PAGE => &["repo", "column", "archived", "search", "limit", "cursor"],
+            PAGE => &[
+                "repo", "column", "archived", "search", "label", "limit", "cursor",
+            ],
             LIST => &["repo", "column"],
             SHOW => &["card"],
             SUMMARY => &["card", "repo"],

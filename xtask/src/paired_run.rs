@@ -3,14 +3,17 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod export;
 mod preset_trial;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Arm {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data_origin: Option<DataOrigin>,
     run: String,
     fixed: Covariates,
     variable: String,
@@ -19,7 +22,22 @@ struct Arm {
     cards: Vec<Card>,
 }
 
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DataOrigin {
+    Synthetic,
+    Measured,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AttemptHistory {
+    Complete,
+    Incomplete,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Covariates {
     base: String,
@@ -30,7 +48,7 @@ struct Covariates {
     controls: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Card {
     id: String,
@@ -41,9 +59,11 @@ struct Card {
     first_verdict: Option<preset_trial::FirstVerdict>,
     verified: Option<bool>,
     usage_complete: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt_history: Option<AttemptHistory>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Reflection {
     attempts: u32,
@@ -53,7 +73,7 @@ struct Reflection {
     tokens: Option<ReflectCost>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Session {
     model_ms: u64,
@@ -61,14 +81,14 @@ struct Session {
     untimed_calls: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReflectCost {
     eqv: u64,
     cache_read_eqv: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Attempt {
     number: u32,
@@ -76,7 +96,7 @@ struct Attempt {
     sums: Option<Usage>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
     Spawned,
@@ -101,7 +121,7 @@ impl State {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Usage {
     messages: u64,
@@ -152,19 +172,36 @@ impl Arm {
 }
 
 impl Card {
+    fn has_complete_history(&self) -> bool {
+        matches!(self.attempt_history, None | Some(AttemptHistory::Complete))
+    }
+
     #[allow(clippy::cast_precision_loss, reason = "bound the approximate API eqv")]
     fn validate(&self) -> Result<(), String> {
         if self.id.trim().is_empty() || self.shape.trim().is_empty() {
             return Err("each card needs a nonempty ID and shape".into());
         }
-        if self
-            .attempts
-            .iter()
-            .zip(1..)
-            .any(|(row, n)| row.number != n)
+        if self.has_complete_history()
+            && self
+                .attempts
+                .iter()
+                .zip(1..)
+                .any(|(row, n)| row.number != n)
         {
             return Err(format!(
                 "{}: report attempts must be ordered from 1",
+                self.id
+            ));
+        }
+        if !self.has_complete_history()
+            && (self.attempts.first().is_some_and(|row| row.number == 0)
+                || self
+                    .attempts
+                    .windows(2)
+                    .any(|pair| pair[0].number >= pair[1].number))
+        {
+            return Err(format!(
+                "{}: attempt numbers must be positive and unique",
                 self.id
             ));
         }
@@ -202,25 +239,40 @@ impl Card {
         reason = "ratios and means are display values"
     )]
     fn samples(&self) -> [Option<Sample>; METRICS.len()] {
-        let first = self
-            .attempts
-            .first()
-            .and_then(|row| row.state.as_ref())
-            .and_then(State::first_pass);
+        let normalized = self.attempt_history.is_some();
+        let first = if normalized {
+            match self.first_verdict {
+                Some(preset_trial::FirstVerdict::Pass) => Some(true),
+                Some(preset_trial::FirstVerdict::Fail) => Some(false),
+                Some(preset_trial::FirstVerdict::NotRun) | None => None,
+            }
+        } else {
+            self.attempts
+                .first()
+                .and_then(|row| row.state.as_ref())
+                .and_then(State::first_pass)
+        };
         let reflect = self.reflect.as_ref();
         let attempt_count = self.attempts.len();
-        let wall = reflect
-            .filter(|r| r.attempts as usize == attempt_count && r.timed_attempts == r.attempts);
+        let wall = reflect.filter(|r| {
+            self.has_complete_history()
+                && r.attempts as usize == attempt_count
+                && r.timed_attempts == r.attempts
+        });
         let session = wall
             .and_then(|r| r.session.as_ref())
             .filter(|s| s.untimed_calls == 0);
         let usage: Option<Vec<&Usage>> = self
             .attempts
             .iter()
-            .map(|row| row.sums.as_ref().filter(|s| s.messages > 0))
+            .map(|row| row.sums.as_ref().filter(|s| normalized || s.messages > 0))
             .collect();
         let usage = usage.filter(|rows| {
-            !rows.is_empty() && reflect.is_none_or(|r| r.attempts as usize <= attempt_count)
+            (if normalized {
+                self.has_complete_history() && self.usage_complete == Some(true)
+            } else {
+                !rows.is_empty()
+            }) && reflect.is_none_or(|r| r.attempts as usize <= attempt_count)
         });
         let priced = usage
             .as_ref()
@@ -304,6 +356,9 @@ fn compare(mode: Comparison, mut baseline: Arm, mut comparison: Arm) -> Result<V
     if baseline.run == comparison.run {
         return Err("captures must have distinct run labels".into());
     }
+    if baseline.data_origin != comparison.data_origin {
+        return Err("arms differ in data origin".into());
+    }
     if baseline.variable != comparison.variable
         || (baseline.setting == comparison.setting) != matches!(mode, Comparison::Repeat)
     {
@@ -355,12 +410,20 @@ fn compare(mode: Comparison, mut baseline: Arm, mut comparison: Arm) -> Result<V
             )
         })
         .collect();
-    Ok(json!({
+    let result = json!({
         "variable": baseline.variable,
         "baseline": counts(&baseline, &left),
         "comparison": counts(&comparison, &right),
         "metrics": metrics,
-    }))
+    });
+    Ok(with_data_origin(result, baseline.data_origin))
+}
+
+fn with_data_origin(mut result: Value, origin: Option<DataOrigin>) -> Value {
+    if let Some(origin) = origin {
+        result["data_origin"] = json!(origin);
+    }
+    result
 }
 
 fn summarize_metric(arm: &Arm, samples: impl Iterator<Item = Option<Sample>> + Clone) -> Value {
@@ -408,8 +471,11 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             compare(mode, read(baseline)?, read(comparison)?)?
         }
         [mode, study] if mode == "preset-trial" => preset_trial::compare(read(study)?)?,
+        [mode, manifest, summaries, selection] if mode == "export" => {
+            export::run(manifest, summaries, selection)?
+        }
         _ => {
-            return Err("usage: cargo xtask paired-run <repeat|trial> BASELINE COMPARISON\n       cargo xtask paired-run preset-trial STUDY".into());
+            return Err("usage: cargo xtask paired-run <repeat|trial> BASELINE COMPARISON\n       cargo xtask paired-run preset-trial STUDY\n       cargo xtask paired-run export MANIFEST SUMMARIES <baseline-1|baseline-2|candidate|preset-study>".into());
         }
     };
     println!(

@@ -40,6 +40,8 @@ tasks:
                       compare two sanitized JSON captures offline (docs/paired-run.md)
   paired-run preset-trial STUDY
                       compare a preset candidate with two matched baselines offline
+  paired-run export MANIFEST SUMMARIES <baseline-1|baseline-2|candidate|preset-study>
+                      validate normalized local summaries and export a paired-run input
   sqlx-prepare [--check]
                       regenerate the sqlx offline cache `.sqlx/` against a database built by
                       the store's migrations, or check that it is current (#19)

@@ -1,0 +1,106 @@
+{
+  "samples": [
+    {
+      "run": "syn-output-repeat-b", "card": "syn-settings",
+      "fixture": "sha256:1616161616161616161616161616161616161616161616161616161616161616",
+      "verdict": "sha256:1717171717171717171717171717171717171717171717171717171717171717",
+      "factor": "sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "attempt_history": "complete", "first_verdict": "fail", "verified": true, "usage_complete": true,
+      "reflect": {"attempts":2,"timed_attempts":2,"wall_ms":2400,"session":{"model_ms":1200,"tools_ms":480,"untimed_calls":0},"tokens":{"eqv":170,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":2,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"pass","sums":{"messages":3,"input":60,"cache_write_5m":5,"cache_write_1h":0,"cache_read":21,"eqv":90,"unpriced_messages":0}},
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"fail","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":80,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-candidate", "card": "syn-confirm",
+      "fixture": "sha256:1818181818181818181818181818181818181818181818181818181818181818",
+      "verdict": "sha256:1919191919191919191919191919191919191919191919191919191919191919",
+      "factor": "sha256:1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "attempt_history": "complete", "first_verdict": "pass", "verified": true, "usage_complete": true,
+      "reflect": {"attempts":1,"timed_attempts":1,"wall_ms":600,"session":{"model_ms":300,"tools_ms":120,"untimed_calls":0},"tokens":{"eqv":60,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f","state":"pass","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":60,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-repeat-a", "card": "syn-confirm",
+      "fixture": "sha256:1818181818181818181818181818181818181818181818181818181818181818",
+      "verdict": "sha256:1919191919191919191919191919191919191919191919191919191919191919",
+      "factor": "sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "attempt_history": "complete", "first_verdict": "pass", "verified": true, "usage_complete": true,
+      "reflect": {"attempts":1,"timed_attempts":1,"wall_ms":1000,"session":{"model_ms":500,"tools_ms":200,"untimed_calls":0},"tokens":{"eqv":120,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"pass","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":120,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-repeat-b", "card": "syn-unfinished",
+      "fixture": "sha256:1414141414141414141414141414141414141414141414141414141414141414",
+      "verdict": "sha256:1515151515151515151515151515151515151515151515151515151515151515",
+      "factor": "sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "attempt_history": "complete", "first_verdict": "not_run", "verified": false, "usage_complete": true,
+      "reflect": {"attempts":1,"timed_attempts":1,"wall_ms":1360,"session":{"model_ms":680,"tools_ms":272,"untimed_calls":0},"tokens":{"eqv":45,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"killed","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":45,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-candidate", "card": "syn-settings",
+      "fixture": "sha256:1616161616161616161616161616161616161616161616161616161616161616",
+      "verdict": "sha256:1717171717171717171717171717171717171717171717171717171717171717",
+      "factor": "sha256:1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "attempt_history": "complete", "first_verdict": "fail", "verified": true, "usage_complete": true,
+      "reflect": {"attempts":2,"timed_attempts":2,"wall_ms":1400,"session":{"model_ms":700,"tools_ms":280,"untimed_calls":0},"tokens":{"eqv":90,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":2,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f","state":"pass","sums":{"messages":3,"input":60,"cache_write_5m":5,"cache_write_1h":0,"cache_read":21,"eqv":50,"unpriced_messages":0}},
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f","state":"fail","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":40,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-repeat-a", "card": "syn-unfinished",
+      "fixture": "sha256:1414141414141414141414141414141414141414141414141414141414141414",
+      "verdict": "sha256:1515151515151515151515151515151515151515151515151515151515151515",
+      "factor": "sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "attempt_history": "complete", "first_verdict": "not_run", "verified": false, "usage_complete": true,
+      "reflect": {"attempts":1,"timed_attempts":1,"wall_ms":1300,"session":{"model_ms":650,"tools_ms":260,"untimed_calls":0},"tokens":{"eqv":40,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"killed","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":40,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-repeat-b", "card": "syn-confirm",
+      "fixture": "sha256:1818181818181818181818181818181818181818181818181818181818181818",
+      "verdict": "sha256:1919191919191919191919191919191919191919191919191919191919191919",
+      "factor": "sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "attempt_history": "complete", "first_verdict": "pass", "verified": true, "usage_complete": true,
+      "reflect": {"attempts":1,"timed_attempts":1,"wall_ms":1100,"session":{"model_ms":550,"tools_ms":220,"untimed_calls":0},"tokens":{"eqv":125,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"pass","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":125,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-repeat-a", "card": "syn-settings",
+      "fixture": "sha256:1616161616161616161616161616161616161616161616161616161616161616",
+      "verdict": "sha256:1717171717171717171717171717171717171717171717171717171717171717",
+      "factor": "sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e",
+      "attempt_history": "complete", "first_verdict": "fail", "verified": true, "usage_complete": true,
+      "reflect": {"attempts":2,"timed_attempts":2,"wall_ms":2300,"session":{"model_ms":1150,"tools_ms":460,"untimed_calls":0},"tokens":{"eqv":160,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":2,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"pass","sums":{"messages":3,"input":60,"cache_write_5m":5,"cache_write_1h":0,"cache_read":21,"eqv":90,"unpriced_messages":0}},
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e","state":"fail","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":70,"unpriced_messages":0}}
+      ]
+    },
+    {
+      "run": "syn-output-candidate", "card": "syn-unfinished",
+      "fixture": "sha256:1414141414141414141414141414141414141414141414141414141414141414",
+      "verdict": "sha256:1515151515151515151515151515151515151515151515151515151515151515",
+      "factor": "sha256:1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "attempt_history": "complete", "first_verdict": "not_run", "verified": false, "usage_complete": true,
+      "reflect": {"attempts":1,"timed_attempts":1,"wall_ms":1250,"session":{"model_ms":625,"tools_ms":250,"untimed_calls":0},"tokens":{"eqv":25,"cache_read_eqv":10}},
+      "attempts": [
+        {"number":1,"profiles":["sha256:0202020202020202020202020202020202020202020202020202020202020202"],"factor":"sha256:1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f","state":"killed","sums":{"messages":2,"input":50,"cache_write_5m":5,"cache_write_1h":0,"cache_read":20,"eqv":25,"unpriced_messages":0}}
+      ]
+    }
+  ]
+}

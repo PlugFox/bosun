@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_trial_export_drops_failed_cost"
+breaks = "The paired summary export discards recorded spend on failed and unfinished attempts"
+package = "xtask"
+test = "paired_run::export::tests::paired_summary_export_keeps_failed_and_unfinished_spend"
+
+[[mutant]]
+name = "mutant_next_trial_export_admits_raw_metadata"
+breaks = "The paired summary export accepts arbitrary metadata in the report summary envelope"
+package = "xtask"
+test = "paired_run::export::tests::paired_summary_export_rejects_raw_metadata_without_echoing_it"

@@ -94,6 +94,111 @@ wait and eqv deltas use only `lookup` (−140 ms, −60 ms and −20 eqv). The p
 both cards (+0.5 percentage points). Noise estimates for the single-card deltas require a repeat
 comparison on `lookup`. These fixture numbers illustrate the calculation only.
 
+## Export paired inputs from local summaries
+
+`paired-run export MANIFEST SUMMARIES SELECTION` reads two local JSON files and prints one JSON
+input to stdout. It validates all three runs before emitting any input. This is an opt-in batch
+conversion with no provider, runner, queue or settings connection. Use the synthetic manifests and
+summaries below as templates. Run Cargo with `--offline` once its dependencies are cached.
+
+### Declare the trial before execution
+
+- Give the two independent repeats and the candidate distinct `baseline_runs` and `candidate_run`
+  labels. Predeclare every paired card's `id`, `task_class`, `fixture` fingerprint and `verdict`
+  fingerprint. Include task and starting files in the fixture revision and use the same acceptance
+  checks and executable verdict throughout the trial. These two fingerprints form the pairing
+  shape in the exported card.
+- Use invented aliases for labels such as run, card, model, effort, preset and reference model.
+  Start them with `syn-`, then use lowercase ASCII letters, digits or hyphens, starting with a
+  letter or digit. The whole label can be at most 48 characters. Set `data_origin` to `synthetic`
+  for fabricated numbers or `measured` for observed numbers. Exported inputs and their analyses
+  carry that value. Both variants use the same alias rules.
+- Use `sha256:` followed by 64 lowercase hex digits for fingerprints. Define a stable encoding of
+  the approved settings and revision identifiers before collection. Pin the base, provider,
+  resolved model and effort, reference model and all the declared controls. Include attempt limits,
+  scheduling and setup in the runner control, and pin the reference rate in the prices control.
+  The execution profile fingerprint binds the resolved provider, model, effort, preset and fixed
+  conditions. The changed factor has its own baseline and candidate fingerprints.
+- For `factor.kind` of `tool_output`, keep the execution profile fixed. Pin a single change in
+  response presentation through the two factor fingerprints. For `factor.kind` of `preset`, pick
+  `axis` of `model` or `effort`, with one task class and provider per manifest. Declare a positive
+  `minimum_pairs`, the baseline and candidate presets, candidate setting and candidate execution
+  profile. Pin tool output and the other preset dimension. Baseline model and effort come from
+  `fixed`. The exporter projects only the declared model or effort change into the candidate.
+
+### Collect one normalized summary per run and card
+
+Use one isolated attempt-start window per card and allow usage ingest to settle. Use the local
+Reflect and exact Report numbers from [sanitized captures](#prepare-a-sanitized-capture) and the
+[preset procedure](#opt-in-operator-procedure-for-preset-selection). Prepare a `samples` array
+with one entry for each predeclared run and card, including cards that never reached a verdict.
+The exporter rejects a missing, duplicate or unplanned sample. It sorts cards by alias and
+attempts by attempt number, keeping manifest order for the two baselines.
+
+| Field | Measure or confirm locally |
+| --- | --- |
+| `run`, `card`, `fixture`, `verdict`, `factor` | Match the aliases to the executed card and independently record the observed fixture, verdict and assigned factor fingerprints. |
+| `attempts[].number`, `state`, `profiles`, `factor` | Use one entry per numbered attempt, including failures, retries and unfinished attempts. Record the applied factor fingerprint and the observed execution profile fingerprints for all launches in that attempt, including resumes and fallbacks. Use `profiles: []` for a confirmed attempt without a launch. Check the resolved profile against the recorded launches even for cards outside Reflect's completed cohort. A mixed or mismatched profile makes the export fail. |
+| `attempts[].sums` | Copy the exact Report attempt's message count, input and cache counts, billed `eqv` at the fixed reference rate, and unpriced-message count. Keep the known priced portion on failures, timeouts and non-completions. Use `null` when the sum is unavailable. Retain all known spend when a history or ingest is incomplete. |
+| `attempt_history`, `usage_complete` | Use `complete`, `incomplete` or `unknown` for the attempt roster, independently of usage coverage. Complete histories need consecutive attempt numbers starting at 1. Preserve the recorded numbers and any gaps in partial histories. Set `usage_complete` to `true` only when ingest and reporting cover the whole card. Use `false` for known incomplete coverage and `null` for unknown coverage. A confirmed empty, complete history with complete usage has zero spend. |
+| `reflect` | Copy the isolated group counts and durations for all attempts, and the session timing and cache-read eqv breakdown where available. Use `null` for unavailable observations. |
+| `first_verdict`, `verified` | Record the earliest completed verdict as `pass` or `fail`. Use `not_run` when you have confirmed no verdict completed, and `null` when unavailable. Record final verified completion as `true`, known non-completion as `false`, or `null` when unavailable. |
+
+Keep the source reports local. The normalized format accepts these typed fields and declared
+aliases and fingerprints. Keep transcripts, prompts, tool results, raw paths and credentials
+out of both inputs. Base fingerprints on approved non-secret configuration and revision records.
+Use observed fingerprints for summaries and attempts so a mismatch remains visible. Input
+diagnostics show a location or sample and attempt number without quoting raw input or file paths.
+
+### Synthetic runs
+
+The bounded-output manifest represents two **verbose** repeats and one **compact** candidate,
+modeled on the [tool-output fixture](#tool-output-fixture). The two presentations share a
+verdict, tool limits and an execution profile. The summary numbers are fabricated. The setting
+fingerprints distinguish the two presentations. Run from the repository root in a shell that
+writes UTF-8 redirected stdout. The example uses Git Bash syntax. For PowerShell redirection,
+use PowerShell 7.
+
+```sh
+fixtures=xtask/fixtures/paired-summary
+scratch=$(mktemp -d)
+manifest="$fixtures/synthetic-output-manifest.json"
+summaries="$fixtures/synthetic-output-summaries.json"
+for arm in baseline-1 baseline-2 candidate; do
+  cargo --offline xtask paired-run export "$manifest" "$summaries" "$arm" >"$scratch/$arm.json" || exit
+done
+cargo --offline xtask paired-run repeat "$scratch/baseline-1.json" "$scratch/baseline-2.json"
+cargo --offline xtask paired-run trial "$scratch/baseline-1.json" "$scratch/candidate.json"
+cargo --offline xtask paired-run trial "$scratch/baseline-2.json" "$scratch/candidate.json"
+```
+
+Each comparison uses all three cards for billed eqv and timing, and the same two cards for the
+first-verdict pass rate. `syn-unfinished` incurred spend and never reached a verdict. Its cost
+counts in each arm's spend, and the card stays in the per-card denominator. Unknown or incomplete
+usage makes a whole-card cost unavailable to `repeat` and `trial` even if an attempt has a known
+subtotal.
+
+The preset example projects the same fabricated numbers into a separate model-only trial.
+It spends 320 and 340 eqv in the baselines and 175 in the candidate, including 40 on a failed
+attempt and 25 on an unfinished card. There are two verified completions in each arm. The
+candidate saves 72.5 and 82.5 eqv per verified completion against the two baselines, with a repeat
+floor of 10. The synthetic analysis qualifies `syn-candidate` under the predeclared minimum of
+three fully measured pairs. Missing coverage withholds that recommendation and preserves the
+known priced subtotal. An arm with zero verified completions still reports its spend and has
+no cost-per-completion value.
+
+```sh
+cargo --offline xtask paired-run export "$fixtures/synthetic-preset-manifest.json" \
+  "$fixtures/synthetic-preset-summaries.json" preset-study >"$scratch/preset-study.json"
+cargo --offline xtask paired-run preset-trial "$scratch/preset-study.json"
+```
+
+For a later bounded-output measurement, collect actual report numbers from two fresh verbose
+runs and the compact run. Also record the delivered response byte counts and whether both
+failure diagnostic streams were preserved, using the test procedure below. Use report eqv for
+billed usage and the byte counts for response size. Interpretation of the
+cost, timing and first-verdict deltas requires the real matched coverage and repeat differences.
+
 ## Linked-issue prompt fixture
 
 Run `cargo test --locked -q -p bosund --bin bosund -- linked_prompt_context_ --nocapture`.

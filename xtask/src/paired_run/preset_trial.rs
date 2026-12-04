@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Arm, Card};
+use super::{Arm, Card, with_data_origin};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,7 +14,7 @@ pub(super) enum TaskClass {
     Complex,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum FirstVerdict {
     Pass,
@@ -22,12 +22,12 @@ pub(super) enum FirstVerdict {
     NotRun,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Study {
-    minimum_pairs: usize,
-    baselines: [Arm; 2],
-    candidate: Arm,
+    pub(super) minimum_pairs: usize,
+    pub(super) baselines: [Arm; 2],
+    pub(super) candidate: Arm,
 }
 
 const PINNED_CONTROLS: &[&str] = &[
@@ -78,6 +78,9 @@ fn validate_arm(arm: &mut Arm) -> Result<TaskClass, String> {
 fn validate_pair(baseline: &Arm, other: &Arm, trial: bool) -> Result<(), String> {
     let a = &baseline.fixed;
     let b = &other.fixed;
+    if baseline.data_origin != other.data_origin {
+        return Err("arms differ in data origin".into());
+    }
     if a.provider != b.provider || baseline.cards[0].task_class != other.cards[0].task_class {
         return Err("preset trial arms must share a provider and task class".into());
     }
@@ -154,6 +157,7 @@ struct Summary<'a> {
 
 fn complete_usage(card: &Card) -> bool {
     card.usage_complete == Some(true)
+        && card.has_complete_history()
         && card
             .reflect
             .as_ref()
@@ -285,7 +289,7 @@ pub(super) fn compare(mut study: Study) -> Result<Value, String> {
             "effort": candidate.fixed.effort,
         })
     });
-    Ok(json!({
+    let result = json!({
         "provider": baseline.fixed.provider,
         "task_class": task_class,
         "variable": baseline.variable,
@@ -303,7 +307,8 @@ pub(super) fn compare(mut study: Study) -> Result<Value, String> {
         "decision": { "minimum_met": minimum_met, "full_coverage": full_coverage,
             "stable_baseline": stable_baseline, "no_regression": no_regression, "above_noise": above_noise },
         "recommendation": recommendation,
-    }))
+    });
+    Ok(with_data_origin(result, baseline.data_origin))
 }
 
 #[cfg(test)]

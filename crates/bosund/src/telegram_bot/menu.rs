@@ -25,15 +25,17 @@ pub(super) enum View {
     Attention,
     Status,
     Tokens,
+    Batch,
 }
 
 impl View {
-    pub(super) fn command(self) -> Command<'static> {
+    pub(super) fn command(self, repo: Option<&str>) -> Command<'_> {
         match self {
             Self::Queue => Command::Board(report::Command::Queue(None)),
             Self::Attention => Command::Board(report::Command::Attention(None)),
             Self::Status => Command::Status,
             Self::Tokens => Command::Tokens,
+            Self::Batch => Command::Batch(repo),
         }
     }
 }
@@ -63,6 +65,7 @@ impl Keyboard {
             (Action::Select(View::Attention), "Attention"),
             (Action::Select(View::Status), "Status"),
             (Action::Select(View::Tokens), "Tokens"),
+            (Action::Select(View::Batch), "Batch check"),
             (Action::Refresh, "Refresh"),
             (Action::Next, "Next page"),
         ]
@@ -101,6 +104,7 @@ pub(super) struct Menu {
     expires: Instant,
     pub(super) keyboard: Keyboard,
     pub(super) selected: Option<Selection>,
+    pub(super) repo: Option<String>,
 }
 
 impl Menu {
@@ -142,7 +146,13 @@ impl Menus {
         }
     }
 
-    pub(super) fn insert(&mut self, owner: Owner, message_id: i64, keyboard: Keyboard) {
+    pub(super) fn insert(
+        &mut self,
+        owner: Owner,
+        message_id: i64,
+        keyboard: Keyboard,
+        repo: Option<&str>,
+    ) {
         let now = Instant::now();
         self.entries.retain(|entry| entry.expires > now);
         if self.entries.len() == MAX_MENUS {
@@ -154,6 +164,7 @@ impl Menus {
             expires: now + self.lifetime,
             keyboard,
             selected: None,
+            repo: repo.map(str::to_owned),
         });
     }
 
@@ -173,10 +184,13 @@ impl Menus {
         }
         for (index, entry) in self.entries.iter().enumerate() {
             // Mutant (`mutant_follow_tg_menu_cross_user`): a different admitted user can use the handle.
+            // Mutant (`mutant_next_tg_batch_accepts_other_chat`): admit the batch handle in another chat.
             if entry.message_id == message_id
-                && (entry.owner == owner
-                    || bosun_mutant::mutant!("mutant_follow_tg_menu_cross_user"))
                 && let Some((view, after)) = entry.navigate(data)
+                && (entry.owner == owner
+                    || bosun_mutant::mutant!("mutant_follow_tg_menu_cross_user")
+                    || (matches!(view, View::Batch)
+                        && bosun_mutant::mutant!("mutant_next_tg_batch_accepts_other_chat")))
             {
                 return Some((index, view, after));
             }
@@ -221,7 +235,7 @@ mod tests {
             if id == 1 {
                 callback.data = Some(keyboard.buttons[0].2.clone());
             }
-            menus.insert(owner, id, keyboard);
+            menus.insert(owner, id, keyboard, None);
         }
         assert_eq!(menus.entries.len(), MAX_MENUS);
         assert!(menus.admit(owner, &callback).is_none());

@@ -16,8 +16,9 @@ use tokio::task::JoinHandle;
 
 use crate::executor::blocking;
 use crate::repo_set::RepoSet;
-use crate::state::{Served, State};
+use crate::state::{LiveConfig, Served, State};
 
+mod batch;
 mod chart;
 mod draft;
 mod health;
@@ -35,8 +36,8 @@ const POLL_GAP: Duration = Duration::from_millis(250);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
 const MAX_BACKOFF: Duration = Duration::from_mins(1);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
-const HELP: &str = "/help /menu /status /tokens\n/chart 1h|24h|7d [repo]\n\
-                    /card C-ID [repo]\n/attention [repo]\n/queue [repo]";
+const HELP: &str = "/help /status /tokens\n/chart 1h|24h|7d [repo]\n\
+                    /card C-ID [repo]\n/attention [repo]\n/queue [repo]\n/batch [repo]\n/menu [repo]";
 const CHART_HELP: &str =
     "Usage: /chart 1h, /chart 24h or /chart 7d. Add an optional repository name.";
 
@@ -133,6 +134,7 @@ async fn launch(
             queries: Queries {
                 reader,
                 repos: served.repos.clone(),
+                config: served.live_config(),
                 board: report::BoardReports::new(
                     board_reader,
                     served.repos.clone(),
@@ -355,8 +357,8 @@ impl Poller {
     ) {
         let reply = match command {
             Inbound::Query(query) => self.query(query, report::Pagination::Text).await,
-            Inbound::Menu(owner) => {
-                self.open_menu(owner, stop).await;
+            Inbound::Menu(owner, repo) => {
+                self.open_menu(owner, repo, stop).await;
                 return;
             }
             Inbound::Draft(request, owner) => Reply::Text(match &mut self.drafts {
@@ -395,7 +397,12 @@ impl Poller {
         .unwrap_or_else(|_| Reply::Text(command.unavailable().to_owned()))
     }
 
-    async fn open_menu(&mut self, owner: menu::Owner, stop: &mut watch::Receiver<bool>) {
+    async fn open_menu(
+        &mut self,
+        owner: menu::Owner,
+        repo: Option<&str>,
+        stop: &mut watch::Receiver<bool>,
+    ) {
         let Ok(keyboard) = menu::Keyboard::new() else {
             return;
         };
@@ -406,7 +413,7 @@ impl Poller {
             })
             .await
         {
-            self.menus.insert(owner, message_id, keyboard);
+            self.menus.insert(owner, message_id, keyboard, repo);
         }
     }
 
@@ -443,8 +450,12 @@ impl Poller {
             return;
         };
         self.menus.record_tap(owner);
+        let repo = self.menus.entry(index).repo.clone();
         let (text, page) = match self
-            .query(view.command(), report::Pagination::Menu(after))
+            .query(
+                view.command(repo.as_deref()),
+                report::Pagination::Menu(after),
+            )
             .await
         {
             Reply::Report(report) => (report.text, report.page),
@@ -578,23 +589,26 @@ enum Command<'a> {
     Tokens,
     Chart(chart::Range, Option<&'a str>),
     ChartHelp,
+    Batch(Option<&'a str>),
+    BatchHelp,
 }
 
 impl Command<'_> {
     fn unavailable(self) -> &'static str {
         match self {
-            Self::Help | Self::ChartHelp => "Commands unavailable.",
+            Self::Help | Self::ChartHelp | Self::BatchHelp => "Commands unavailable.",
             Self::Board(query) => query.unavailable(),
             Self::Status => "Status unavailable.",
             Self::Chart(chart::Range::Week, _) => "Delivery unavailable.",
             Self::Tokens | Self::Chart(..) => "Usage unavailable.",
+            Self::Batch(_) => batch::UNAVAILABLE,
         }
     }
 }
 
 enum Inbound<'a> {
     Query(Command<'a>),
-    Menu(menu::Owner),
+    Menu(menu::Owner, Option<&'a str>),
     Draft(draft::Request<'a>, menu::Owner),
 }
 
@@ -648,7 +662,7 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
     let mut words = message.text.split_whitespace();
     let query = match (words.next()?, words.next(), words.next()) {
         ("/help", None, None) => Command::Help,
-        ("/menu", None, None) => return Some((message.chat_id, Inbound::Menu(owner))),
+        ("/menu", repo, None) => return Some((message.chat_id, Inbound::Menu(owner, repo))),
         ("/status", None, None) => Command::Status,
         ("/tokens", None, None) => Command::Tokens,
         ("/chart", Some(range), repo) if words.next().is_none() => match range {
@@ -658,6 +672,8 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
             _ => Command::ChartHelp,
         },
         ("/chart", _, _) => Command::ChartHelp,
+        ("/batch", repo, None) => Command::Batch(repo),
+        ("/batch", _, _) => Command::BatchHelp,
         (name, first, second) => Command::Board(report::Command::parse(
             name,
             first,
@@ -671,6 +687,7 @@ fn command<'a>(config: &TelegramBot, update: &'a Update, now: i64) -> Option<(i6
 struct Queries {
     reader: Reader,
     repos: RepoSet,
+    config: LiveConfig,
     board: report::BoardReports,
     #[cfg(test)]
     count: Arc<std::sync::atomic::AtomicUsize>,
@@ -686,7 +703,10 @@ impl Queries {
         #[cfg(test)]
         if !matches!(
             query,
-            Command::Help | Command::ChartHelp | Command::Board(report::Command::Usage(_))
+            Command::Help
+                | Command::ChartHelp
+                | Command::BatchHelp
+                | Command::Board(report::Command::Usage(_))
         ) {
             self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -716,6 +736,16 @@ impl Queries {
                 help
             }
             Command::ChartHelp => CHART_HELP.to_owned(),
+            Command::Batch(repo) => {
+                batch::answer(
+                    &self.reader,
+                    &self.config.snapshot(),
+                    &self.repos.snapshot(),
+                    repo,
+                )
+                .await
+            }
+            Command::BatchHelp => "Usage: /batch [repo].".to_owned(),
         };
         Reply::Text(text)
     }

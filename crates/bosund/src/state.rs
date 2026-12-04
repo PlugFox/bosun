@@ -56,7 +56,7 @@ pub(crate) struct Served {
     /// in worktree mode admits in `needs`.
     pub(crate) resources: std::collections::BTreeSet<String>,
     /// The configuration in force for card lint and budget reads.
-    config: Mutex<ServedConfig>,
+    config: LiveConfig,
     pub(crate) store: Store,
     pub(crate) ingest: Handle,
     pub(crate) codex_ingest: Option<Handle>,
@@ -85,14 +85,30 @@ struct ServedConfig {
     identity: Identity,
 }
 
-impl Served {
-    /// The configuration in force, including paths reserved by other identities.
-    pub(crate) fn config_snapshot(&self) -> Arc<Config> {
-        self.config
+/// A shared read handle to the configuration in force.
+#[derive(Debug, Clone)]
+pub(crate) struct LiveConfig {
+    settings: Arc<Mutex<ServedConfig>>,
+}
+
+impl LiveConfig {
+    pub(crate) fn snapshot(&self) -> Arc<Config> {
+        self.settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .current
             .clone()
+    }
+}
+
+impl Served {
+    /// The configuration in force, including paths reserved by other identities.
+    pub(crate) fn config_snapshot(&self) -> Arc<Config> {
+        self.config.snapshot()
+    }
+
+    pub(crate) fn live_config(&self) -> LiveConfig {
+        self.config.clone()
     }
 
     pub(crate) fn worktrees(&self, repo: &str) -> Arc<executor::workspace::Registry> {
@@ -113,7 +129,7 @@ impl Served {
         expected_registry: &Arc<executor::workspace::Registry>,
         remove: impl FnOnce() -> T,
     ) -> Option<T> {
-        let config = self.config.lock().ok()?;
+        let config = self.config.settings.lock().ok()?;
         let registries = self.worktrees.lock().ok()?;
         (Arc::ptr_eq(&config.current, expected_config)
             && registries
@@ -159,6 +175,7 @@ impl Served {
     /// `[budget]` as in force now.
     pub(crate) fn budget(&self) -> Budget {
         self.config
+            .settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .current
@@ -168,6 +185,7 @@ impl Served {
 
     pub(crate) fn identity_config(&self) -> Identity {
         self.config
+            .settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .identity
@@ -177,7 +195,11 @@ impl Served {
     /// The live settings of a served repository and identity, read from one configuration.
     /// A repository still served during removal or reassignment uses its admitted settings.
     pub(crate) fn lint_config(&self, name: &str, admitted: &Repo) -> (Repo, Identity, Budget) {
-        let config = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        let config = self
+            .config
+            .settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let repo = config
             .current
             .repos
@@ -204,7 +226,11 @@ pub(super) async fn follow_config(state: &State, mut config: watch::Receiver<Arc
     while config.changed().await.is_ok() {
         let current = config.borrow_and_update().clone();
         for served in state.identities.values() {
-            let mut config = served.config.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut config = served
+                .config
+                .settings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             config.current = current.clone();
             if let Some(identity) = current.identities.get(&served.name) {
                 let mut identity = identity.clone();
@@ -727,10 +753,12 @@ pub(crate) async fn open(
                 #[cfg(test)]
                 issue_github: None,
                 resources: config.resources.keys().cloned().collect(),
-                config: Mutex::new(ServedConfig {
-                    current: current.clone(),
-                    identity,
-                }),
+                config: LiveConfig {
+                    settings: Arc::new(Mutex::new(ServedConfig {
+                        current: current.clone(),
+                        identity,
+                    })),
+                },
                 store,
                 ingest: bosun_ingest::spawn(ingest),
                 codex_ingest,

@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use bosun_store::CardColumn;
+use bosun_git::Git;
+use bosun_store::{BatchCheckCommit, BatchCheckOutcome, CardColumn};
 
 use super::query_tests::{card, seed};
 use super::*;
+use crate::overview::now_ms;
+use crate::view_tests::batch_check::fixture_commit;
 
 const MENU_MESSAGE: i64 = 404;
 
@@ -54,7 +57,7 @@ async fn menu_reply(api: &FakeApi, chat: i64) -> Request {
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
-        ["Attention", "Queue", "Status", "Tokens"],
+        ["Attention", "Batch check", "Queue", "Status", "Tokens"],
     );
     reply
 }
@@ -97,6 +100,237 @@ async fn poll_after_cooldown(api: &FakeApi, offset: i64) -> Request {
     let poll = api.poll(offset).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     poll
+}
+
+async fn batch_world(repos: &[(&str, &[&str])], enabled: &str) -> World {
+    let mut world = World::with(repos).await;
+    let path = world.dir.path().join("config.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap();
+    let worktrees = world.dir.path().join("check-worktrees");
+    let _ = write!(
+        config,
+        "[repo.{enabled}.post_batch]\ncommand = 'synthetic check'\n\
+         [repo.{enabled}.worktree]\nroot = '{}'\n\
+         [repo.{enabled}.landing]\ntarget = 'landed'\n",
+        worktrees.display()
+    );
+    std::fs::write(path, config).unwrap();
+    world.restart().await;
+    add_channel(&world).await;
+    world
+}
+
+fn batch_repo(world: &World, repo: &str) -> Git {
+    let git = Git::new(world.dir.path().join(repo));
+    git.run(
+        &["init", "--quiet", "--template=", "--initial-branch=landed"],
+        None,
+    )
+    .unwrap();
+    git
+}
+
+#[tokio::test]
+async fn telegram_batch_status_command_and_menu_show_only_the_selected_tip() {
+    let world = batch_world(&[("a", &["alpha", "gamma"]), ("b", &["beta"])], "gamma").await;
+    let git = batch_repo(&world, "gamma");
+    let old = fixture_commit(&git, "Previously passed landing");
+    let tip = fixture_commit(&git, "Unchecked landing");
+    git.run(&["checkout", "--quiet", "--detach", &old], None)
+        .unwrap();
+    let writer = world.state.identities["a"].store.writer();
+    let at = now_ms() - 10_000;
+    let previous = writer
+        .queue_batch_check("gamma", &BatchCheckCommit::parse(&old).unwrap(), at)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(writer.start_batch_check(&previous, at + 100).await.unwrap());
+    assert!(
+        writer
+            .finish_batch_check(&previous, at + 200, BatchCheckOutcome::Passed, "")
+            .await
+            .unwrap()
+    );
+
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&config())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![
+            message(1, "/batch gamma"),
+            message(2, "/menu gamma"),
+            message(3, "/batch"),
+            message(4, "/batch beta"),
+            message(5, "/batch alpha"),
+            message(6, "/batch gamma extra"),
+            message(7, "/menu"),
+        ])
+        .await;
+    let expected = format!("Batch check for gamma ({}) - unchecked", &tip[..8]);
+    api.reply(&expected).await;
+    let menu = menu_reply(&api, CHAT).await;
+    let scoped = buttons(&menu.body);
+    delivered(menu, CHAT).await;
+    let choose = "Choose a repository with /batch [repo] or /menu [repo].";
+    api.reply(choose).await;
+    api.reply("Unknown repository. Use its exact configured name or check /queue.")
+        .await;
+    api.reply("Batch check for alpha - disabled for this repository")
+        .await;
+    api.reply("Usage: /batch [repo].").await;
+    let menu = menu_reply(&api, CHAT).await;
+    let unscoped = buttons(&menu.body);
+    delivered(menu, CHAT).await;
+
+    api.poll(8)
+        .await
+        .updates(vec![callback(8, CHAT, SENDER, &scoped["Batch check"])])
+        .await;
+    accepted(&api, 8, None).await;
+    let checked = edit(&api).await;
+    assert_eq!(checked.body["text"], expected);
+    let keyboard = buttons(&checked.body);
+    assert!(!keyboard.contains_key("Next page"));
+    assert!(keyboard.contains_key("Refresh"));
+    delivered(checked, CHAT).await;
+
+    poll_after_cooldown(&api, 9)
+        .await
+        .updates(vec![callback(9, CHAT, SENDER, &unscoped["Batch check"])])
+        .await;
+    accepted(&api, 9, None).await;
+    let unselected = edit(&api).await;
+    assert_eq!(unselected.body["text"], choose);
+    delivered(unselected, CHAT).await;
+    api.poll(10).await.stop(bot).await;
+    world.close().await;
+}
+
+#[tokio::test]
+async fn telegram_batch_status_rejects_other_chats_and_unapproved_commands() {
+    let world = World::new().await;
+    add_channel(&world).await;
+    let api = FakeApi::new().await;
+    let mut config = config();
+    config.access = TelegramAccess::Users([CHAT, SENDER].into_iter().collect());
+    let bot = api.launch(&world, Some(&config)).await.unwrap();
+    let mut open = message(1, "/menu");
+    open["message"]["from"]["id"] = json!(CHAT);
+    api.poll(-32).await.updates(vec![open]).await;
+    let menu = menu_reply(&api, CHAT).await;
+    let batch = buttons(&menu.body)["Batch check"].clone();
+    delivered(menu, CHAT).await;
+
+    let mut unapproved = message(3, "/batch alpha");
+    unapproved["message"]["chat"]["id"] = json!(SENDER + 1);
+    unapproved["message"]["from"]["id"] = json!(SENDER + 1);
+    api.poll(2)
+        .await
+        .updates(vec![
+            message(2, "/batch alpha"), // Sender differs from the allowlisted private chat.
+            unapproved,
+            callback(4, CHAT, SENDER, &batch),
+            callback(5, SENDER, SENDER, &batch),
+        ])
+        .await;
+    accepted(&api, 5, Some(menu::DISMISSED)).await;
+    let poll = api.poll(6).await;
+    assert_eq!(bot.query_count.load(Ordering::SeqCst), 0);
+    poll.updates(vec![callback(6, CHAT, CHAT, &batch)]).await;
+    accepted(&api, 6, None).await;
+    let status = edit(&api).await;
+    assert_eq!(
+        status.body["text"],
+        "Batch check for alpha - disabled for this repository"
+    );
+    delivered(status, CHAT).await;
+    api.poll(7).await.stop(bot).await;
+    world.close().await;
+}
+
+async fn batch_reply(api: &FakeApi, tip: &str, state: &str, timing: &[&str]) {
+    let reply = api.request("sendMessage").await;
+    let text = reply.body["text"].as_str().unwrap();
+    reply.assert_text(text);
+    assert!(text.len() < 240);
+    let mut lines = text.lines();
+    let title = format!("Batch check for alpha ({}) - {state}", &tip[..8]);
+    assert_eq!(lines.next(), Some(title.as_str()));
+    for label in timing {
+        let age = lines
+            .next()
+            .unwrap()
+            .strip_prefix(label)
+            .unwrap()
+            .strip_suffix("s ago")
+            .unwrap();
+        assert!(age.parse::<u64>().is_ok());
+    }
+    assert_eq!(lines.next(), None);
+    reply.send(200, json!({"ok": true})).await;
+}
+
+#[tokio::test]
+async fn telegram_batch_status_reports_lifecycle_and_timing_without_diagnostics() {
+    let world = batch_world(&[("a", &["alpha"])], "alpha").await;
+    let git = batch_repo(&world, "alpha");
+    let writer = world.state.identities["a"].store.writer();
+    let api = FakeApi::new().await;
+    let bot = api.launch(&world, Some(&config())).await.unwrap();
+    api.poll(-32)
+        .await
+        .updates(vec![message(1, "/batch")])
+        .await;
+    api.reply("Batch check for alpha - local tip unavailable")
+        .await;
+
+    for (index, (outcome, state)) in [
+        (BatchCheckOutcome::Failed { exit_code: Some(1) }, "failed"),
+        (BatchCheckOutcome::Passed, "passed"),
+        (BatchCheckOutcome::Interrupted, "interrupted"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 2 + i64::try_from(index).unwrap() * 3;
+        let tip = fixture_commit(&git, state);
+        let at = now_ms() - 10_000;
+        let attempt = writer
+            .queue_batch_check("alpha", &BatchCheckCommit::parse(&tip).unwrap(), at)
+            .await
+            .unwrap()
+            .unwrap();
+        api.poll(id)
+            .await
+            .updates(vec![message(id, "/batch")])
+            .await;
+        batch_reply(&api, &tip, "queued", &["Queued "]).await;
+        assert!(
+            writer
+                .start_batch_check(&attempt, at + 1_000)
+                .await
+                .unwrap()
+        );
+        api.poll(id + 1)
+            .await
+            .updates(vec![message(id + 1, "/batch")])
+            .await;
+        batch_reply(&api, &tip, "running", &["Queued ", "Started "]).await;
+        assert!(
+            writer
+                .finish_batch_check(&attempt, at + 2_000, outcome, "synthetic private output")
+                .await
+                .unwrap()
+        );
+        api.poll(id + 2)
+            .await
+            .updates(vec![message(id + 2, "/batch")])
+            .await;
+        batch_reply(&api, &tip, state, &["Queued ", "Started ", "Finished "]).await;
+    }
+    api.poll(11).await.stop(bot).await;
+    world.close().await;
 }
 
 #[tokio::test]

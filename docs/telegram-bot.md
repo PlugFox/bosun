@@ -38,6 +38,8 @@ and reset at restart. Outbound alert delivery remains available through `bosun n
 | `/card C-ID [repo]` | One local card by its positive ID, for example `/card C-12` |
 | `/attention [repo]` | Local cards in Needs you |
 | `/queue [repo]` | Ready cards on the local board. With no argument, also shows the existing board column counts for up to 20 repositories |
+| `/batch [repo]` | Full check status for the repository's exact local landing tip |
+| `/menu [repo]` | Inline reports. The optional repository scopes the Batch check button |
 | `/status` | Item counts by recorded state and observed provider limits |
 | `/tokens` | Token counts for recorded messages in that database, or usage unavailable |
 | `/chart 1h [repo]` | Recorded token usage over the last hour |
@@ -53,6 +55,10 @@ including case. The local lists count matching unarchived cards and show up to e
 in board order. Truncated replies show how many cards were displayed. Legacy boards still
 contribute column counts to unfiltered `/queue`. Legacy reads share a three-second reply
 budget, after which unfinished reads are shown as unavailable.
+
+`/batch` and the Batch check button select the sole repository when the identity has one.
+For multiple repositories, give its exact name in `/batch [repo]` or `/menu [repo]`.
+The reply shows a short commit ID and the exact tip's check state and timing when available.
 
 Card replies show the ID, column, and relevant recorded run state, attempt and a short
 blocker or next action. Set `report_include_titles = true` in `[daemon.telegram_bot]` to also

@@ -130,7 +130,7 @@ try {
   assert.equal(menu.chat_id, alice);
   assert.equal(menu.text, "Choose a report.");
   const buttons = menu.reply_markup.inline_keyboard.flat();
-  assert.deepEqual(buttons.map((button) => button.text).sort(), ["Attention", "Queue", "Status", "Tokens"]);
+  assert.deepEqual(buttons.map((button) => button.text).sort(), ["Attention", "Batch check", "Queue", "Status", "Tokens"]);
   assert.equal(new Set(buttons.map((button) => button.callback_data)).size, buttons.length);
   for (const button of buttons) assert.match(button.callback_data, /^[0-9a-f]{1,64}$/);
   const attention = buttons.find((button) => button.text === "Attention").callback_data;

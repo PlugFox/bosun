@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_tg_batch_accepts_other_chat"
+breaks = "an allowlisted sender can use another private chat's batch button"
+package = "bosund"
+test = "telegram_bot::tests::menu_tests::telegram_batch_status_rejects_other_chats_and_unapproved_commands"
+
+[[mutant]]
+name = "mutant_next_tg_batch_reports_old_pass"
+breaks = "an unchecked local landing tip is reported as passed because an older tip passed"
+package = "bosund"
+test = "telegram_bot::tests::menu_tests::telegram_batch_status_command_and_menu_show_only_the_selected_tip"

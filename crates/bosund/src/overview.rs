@@ -13,9 +13,9 @@ use bosun_api::{
     Method, Overview, RepoOverview, ReportedReserve, ReserveView, SessionSlots, StreamStatus, Wide,
     method,
 };
-use bosun_config::{Queue, Repo};
+use bosun_config::{Config, Queue, Repo};
 use bosun_git::Git;
-use bosun_store::{BatchCheckCommit, StoredItem};
+use bosun_store::{BatchCheckCommit, Reader, StoredItem};
 use serde_json::Value;
 
 use crate::api::{call, failed};
@@ -69,7 +69,13 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         method::StatusBatchCheckCurrent::NAME => {
             call::<method::StatusBatchCheckCurrent, _, _>(p, |p| async move {
                 let served = state.identity(&p.identity)?;
-                current_batch_check(served, &served.repos.snapshot(), &p.repo).await
+                current_batch_check(
+                    served.store.reader(),
+                    &served.config_snapshot(),
+                    &served.repos.snapshot(),
+                    &p.repo,
+                )
+                .await
             })
             .await
         }
@@ -123,9 +129,10 @@ async fn batch_check(
     })
 }
 
-/// The same local tip projection used by native status and dashboard Progress.
+/// The local tip projection used by native status, dashboard Progress and Telegram.
 pub(crate) async fn current_batch_check(
-    served: &Served,
+    reader: &Reader,
+    active: &Config,
     repos: &Snapshot,
     repo: &str,
 ) -> Result<CurrentBatchCheckStatus, ErrorObject> {
@@ -143,15 +150,13 @@ pub(crate) async fn current_batch_check(
             selected
         };
     // Recipe changes can take effect while the execution binding remains in the repo set.
-    let active = served.config_snapshot();
     let config = active
         .repos
         .get(repo)
-        .filter(|active| active.identity == served.name && active.key == config.key)
+        .filter(|active| active.identity == config.identity && active.key == config.key)
         .unwrap_or(config);
     let tip = local_tip(config).await;
     let history_error = |_| ErrorObject::new(code::FAILED, "could not read batch check history");
-    let reader = served.store.reader();
     let repo = batch_history_repo(repos, repo);
     let (history, skipped) = reader
         .batch_check_history_with_skip(repo, tip.as_ref())

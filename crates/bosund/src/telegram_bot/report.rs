@@ -420,7 +420,7 @@ fn append_next_action(text: &mut String, column: CardColumn) {
     });
 }
 
-fn cap(text: &str, max: usize) -> String {
+pub(super) fn cap(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),

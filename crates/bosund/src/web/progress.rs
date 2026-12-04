@@ -64,7 +64,7 @@ pub(super) async fn overview(state: &State, mut params: Value) -> Result<Value, 
                 })
             })
             .collect::<Vec<_>>();
-        let batch = current_batch_check(served, &repos, name).await?;
+        let batch = current_batch_check(reader, &served.config_snapshot(), &repos, name).await?;
         result["progress"] = json!({
             "repo": repo.repo, "model": model, "next_ready": next_ready,
             "recent_verifications": recent_verifications,

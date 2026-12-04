@@ -264,7 +264,8 @@ a {
   min-width: 0;
 }
 
-.notification-routes {
+.notification-routes,
+.notification-history {
   display: grid;
   gap: 0.6rem;
   padding: 0;

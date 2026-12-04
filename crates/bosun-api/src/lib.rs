@@ -196,9 +196,11 @@ pub use lease::{
 };
 pub use notify::{
     ChannelAddParams, ChannelAdded, ChannelParams, ChannelRemoved, ChannelStatus, ChannelTested,
-    ChannelView, Channels, HookAnswer, HookParams, NotificationDeliveryHold, NotificationRoute,
-    NotificationRouteState, NotificationRoutingParams, NotificationRoutingPreview, NotifyStatus,
-    TelegramHealth, TelegramHealthError, TelegramWorkerState,
+    ChannelView, Channels, HookAnswer, HookParams, NotificationDeliveryHold, NotificationHistory,
+    NotificationHistoryEntry, NotificationHistoryOutcome, NotificationHistoryParams,
+    NotificationHistoryReference, NotificationRoute, NotificationRouteState,
+    NotificationRoutingParams, NotificationRoutingPreview, NotifyStatus, TelegramHealth,
+    TelegramHealthError, TelegramWorkerState,
 };
 pub use pace::{Pace, PaceParams, PaceReference};
 pub use queue::{
@@ -791,6 +793,14 @@ pub mod method {
          repository and event. Reads local state only."
     );
     method!(
+        NotificationHistory,
+        "notify.history",
+        crate::NotificationHistoryParams,
+        crate::NotificationHistory,
+        "Dashboard HTTP only. Reads a bounded history of retained outbound delivery evidence \
+         for one identity and repository."
+    );
+    method!(
         NotifyTelegramHealth,
         "notify.telegram.health",
         crate::IdentityParams,
@@ -956,6 +966,7 @@ pub const METHODS: &[&str] = &[
     method::NotifyChannelList::NAME,
     method::NotifyChannelStatus::NAME,
     method::NotificationRoutingPreview::NAME,
+    method::NotificationHistory::NAME,
     method::NotifyTelegramHealth::NAME,
     method::NotifyChannelRemove::NAME,
     method::NotifyChannelTest::NAME,
@@ -1298,6 +1309,7 @@ fn add_notify_methods(generator: &mut SchemaGenerator, methods: &mut Map<String,
     add_method::<method::NotifyChannelList>(generator, methods);
     add_method::<method::NotifyChannelStatus>(generator, methods);
     add_method::<method::NotificationRoutingPreview>(generator, methods);
+    add_method::<method::NotificationHistory>(generator, methods);
     add_method::<method::NotifyTelegramHealth>(generator, methods);
     add_method::<method::NotifyChannelRemove>(generator, methods);
     add_method::<method::NotifyChannelTest>(generator, methods);

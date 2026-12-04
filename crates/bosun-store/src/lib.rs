@@ -92,7 +92,7 @@ pub use heat::{ERROR_CAP as HEAT_ERROR_CAP, HeatEvaluationRow};
 pub use limit::{KIND_CAP as LIMIT_KIND_CAP, LimitWindow, Spend, WindowSource};
 pub use link::{CommitLink, Link, LinkedSession};
 pub use notify::{
-    ChannelOutbox, ChannelRoute, ChannelRow, NewChannel, NewNotice, NoticeRow,
+    ChannelOutbox, ChannelRoute, ChannelRow, NewChannel, NewNotice, NoticeHistoryRow, NoticeRow,
     valid_name as valid_channel_name,
 };
 pub use proposal::{Guard, NewProposal, ProposalRow, ProposalStep};

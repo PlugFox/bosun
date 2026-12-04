@@ -17,12 +17,16 @@ const writeFields = {
 const methods = [
   "hello", "card.list", "card.page", "card.show", "card.ready_preview", "tokens.by_model", "tokens.usage", "tokens.pace", "status.overview", "reflect.get",
   "cleanup.inventory", "cleanup.apply",
-  "notify.channel.status", "notify.telegram.health", "notify.routing.preview",
+  "notify.channel.status", "notify.telegram.health", "notify.routing.preview", "notify.history",
   "repo.settings.get", "repo.settings.preview", "repo.settings.apply",
   "progress.pause", "progress.resume",
   "identity.model_default.get", "identity.model_default.preview", "identity.model_default.apply",
   ...Object.keys(writeFields),
 ];
+// Export the history cap for runtime checks while keeping the generated array type readable.
+const historyEntries = schema.$defs.NotificationHistory.properties.entries;
+const historyLimit = historyEntries.maxItems;
+delete historyEntries.maxItems;
 // The web reflection uses the same fields as the local API, with a smaller response shape.
 const reflectFields = {
   ReflectGroup: [
@@ -151,7 +155,7 @@ const properties = Object.fromEntries(
     ];
   }),
 );
-const types = await compile(
+const types = (await compile(
   {
     $defs: schema.$defs,
     type: "object",
@@ -166,7 +170,7 @@ const types = await compile(
     unreachableDefinitions: false,
     bannerComment: "// Generated from schema/bosun-api.schema.json by cargo xtask web --gen-wire.",
   },
-);
+)) + `\nexport const NOTIFICATION_HISTORY_LIMIT = ${historyLimit};\n`;
 
 const output = resolve(source, "src/wire.ts");
 if (process.argv.includes("--check")) {

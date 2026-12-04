@@ -157,6 +157,62 @@ pub struct NotificationRoutingParams {
     pub event: String,
 }
 
+/// Maximum number of retained outbox entries returned for a repository.
+pub const NOTIFICATION_HISTORY_LIMIT: u32 = 20;
+
+/// Selects a repository served by the identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationHistoryParams {
+    pub identity: String,
+    pub repo: String,
+}
+
+/// Retained delivery evidence for the selected repository and supported outbound events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationHistory {
+    pub identity: String,
+    pub repo: String,
+    /// One entry per retained notice and channel, newest first with a stable tie break.
+    /// An empty list means there is no retained evidence for this scope.
+    #[schemars(length(max = NOTIFICATION_HISTORY_LIMIT))]
+    pub entries: Vec<NotificationHistoryEntry>,
+}
+
+/// The safe projection of one outbox entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationHistoryEntry {
+    /// One of the supported outbound notification events.
+    pub event: String,
+    /// Time of sending or suppression, or queue time while pending, in Unix milliseconds.
+    pub at_ms: i64,
+    pub outcome: NotificationHistoryOutcome,
+    /// The recorded earliest retry for a pending entry, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<NotificationHistoryReference>,
+}
+
+/// Delivery state recorded on an individual outbox entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationHistoryOutcome {
+    Pending,
+    Sent,
+    Suppressed,
+}
+
+/// A validated reference to the card or exact Git object named by the event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NotificationHistoryReference {
+    Card { card: crate::Wide },
+    Commit { sha: String },
+}
+
 /// Read-only routing projection for a hypothetical event, in channel name order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NotificationRoutingPreview {

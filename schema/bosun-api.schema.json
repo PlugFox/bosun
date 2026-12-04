@@ -6692,6 +6692,139 @@
       ],
       "type": "string"
     },
+    "NotificationHistory": {
+      "additionalProperties": false,
+      "description": "Retained delivery evidence for the selected repository and supported outbound events.",
+      "properties": {
+        "entries": {
+          "description": "One entry per retained notice and channel, newest first with a stable tie break.\nAn empty list means there is no retained evidence for this scope.",
+          "items": {
+            "$ref": "#/$defs/NotificationHistoryEntry"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "NotificationHistoryEntry": {
+      "additionalProperties": false,
+      "description": "The safe projection of one outbox entry.",
+      "properties": {
+        "at_ms": {
+          "description": "Time of sending or suppression, or queue time while pending, in Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "event": {
+          "description": "One of the supported outbound notification events.",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/NotificationHistoryOutcome"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationHistoryReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_at_ms": {
+          "description": "The recorded earliest retry for a pending entry, in Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event",
+        "at_ms",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "NotificationHistoryOutcome": {
+      "description": "Delivery state recorded on an individual outbox entry.",
+      "enum": [
+        "pending",
+        "sent",
+        "suppressed"
+      ],
+      "type": "string"
+    },
+    "NotificationHistoryParams": {
+      "additionalProperties": false,
+      "description": "Selects a repository served by the identity.",
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "repo"
+      ],
+      "type": "object"
+    },
+    "NotificationHistoryReference": {
+      "description": "A validated reference to the card or exact Git object named by the event.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "card": {
+              "$ref": "#/$defs/Wide"
+            },
+            "type": {
+              "const": "card",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "card"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "sha": {
+              "type": "string"
+            },
+            "type": {
+              "const": "commit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sha"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "NotificationRoute": {
       "description": "Routing and known delivery conditions of one live channel.",
       "properties": {
@@ -12078,6 +12211,15 @@
       },
       "result": {
         "$ref": "#/$defs/ChannelTested"
+      }
+    },
+    "notify.history": {
+      "description": "Dashboard HTTP only. Reads a bounded history of retained outbound delivery evidence for one identity and repository.",
+      "params": {
+        "$ref": "#/$defs/NotificationHistoryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NotificationHistory"
       }
     },
     "notify.hook": {

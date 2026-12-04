@@ -1,4 +1,4 @@
-import type { BoardRpc, LintFinding } from "./wire";
+import { NOTIFICATION_HISTORY_LIMIT, type BoardRpc, type LintFinding } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
@@ -14,6 +14,7 @@ export function readSubject(method: ReadMethod | "hello") {
   if (method === "identity.model_default.get") return "model defaults";
   if (method === "notify.channel.status") return "outbound notifications";
   if (method === "notify.routing.preview") return "notification routing";
+  if (method === "notify.history") return "notification history";
   if (method === "notify.telegram.health") return "Telegram command health";
   if (method === "tokens.by_model" || method === "tokens.usage" || method === "tokens.pace" || method === "status.overview") return "usage";
   return "board";
@@ -144,7 +145,7 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
       throw new ReportRepositoryUnavailable(params.repo);
     }
     if (reply.error?.code === -32005) {
-      throw new RpcFailure(subject === "repository settings" || method === "notify.routing.preview" ? "The repository is unavailable in this identity."
+      throw new RpcFailure(subject === "repository settings" || method === "notify.routing.preview" || method === "notify.history" ? "The repository is unavailable in this identity."
         : subject === "model defaults" ? "Model defaults are unavailable for this identity." : "The requested card could not be found.");
     }
     if (method === "repo.settings.preview") checkRepoSettingsError(reply.error?.code);
@@ -192,7 +193,7 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
           throw new RpcFailure("The daemon returned settings for a different repository.");
         }
         if (method === "cleanup.inventory" && (!("entries" in result) || !Array.isArray(result.entries)
-          || ("repo" in params && result.entries.some((entry) => entry.repo !== params.repo)))) {
+          || ("repo" in params && result.entries.some((entry) => !("repo" in entry) || entry.repo !== params.repo)))) {
           throw new RpcFailure("The daemon returned inventory outside the selected repository.");
         }
         if (method === "notify.channel.status" && (!("channels" in result) || !Array.isArray(result.channels))) {
@@ -202,6 +203,14 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
           || !("event" in result) || !("event" in params) || result.event !== params.event
           || !("channels" in result) || !Array.isArray(result.channels))) {
           throw new RpcFailure("The daemon returned routing outside the selected repository and event.");
+        }
+        if (method === "notify.history") {
+          if (!("repo" in result) || !("repo" in params) || result.repo !== params.repo) {
+            throw new RpcFailure("The daemon returned notification history for a different repository.");
+          }
+          if (!("entries" in result) || !Array.isArray(result.entries) || result.entries.length > NOTIFICATION_HISTORY_LIMIT) {
+            throw new RpcFailure(failed);
+          }
         }
         if (method === "repo.settings.preview" && (!("revision" in result) || !("revision" in params)
             || result.revision !== params.revision)) {

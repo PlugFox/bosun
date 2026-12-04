@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createBoardRead, type ReadScope } from "./board-read";
 import { dateOf, ObservedTime, progressHash, type ObservedRepository } from "./progress";
-import type { ChannelStatus, NotificationDeliveryHold, NotificationRouteState, TelegramHealth, TelegramHealthError } from "./wire";
+import type { ChannelStatus, NotificationDeliveryHold, NotificationHistoryOutcome, NotificationRouteState, TelegramHealth, TelegramHealthError } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 
@@ -39,6 +39,13 @@ const EVENTS = [
   ["session_needs_you", "Interactive session needs you"],
   ["session_done", "Interactive session done"],
 ] as const;
+const EVENT_LABEL = new Map<string, string>(EVENTS);
+
+const HISTORY_OUTCOME: Record<NotificationHistoryOutcome, string> = {
+  pending: "Pending",
+  sent: "Sent",
+  suppressed: "Suppressed",
+};
 
 const ROUTE_STATE: Record<NotificationRouteState, string> = {
   eligible: "Eligible",
@@ -90,6 +97,9 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
   const routeParams = createMemo(() => ({ identity, repo: repo(), event: event() }));
   const routing = createBoardRead({ ...scope, visible: () => scope.visible() && !!repo() && !!event() },
     "notify.routing.preview", routeParams);
+  const historyParams = createMemo(() => ({ identity, repo: repo() }));
+  const history = createBoardRead({ ...scope, visible: () => scope.visible() && !!repo() },
+    "notify.history", historyParams);
   const channels = () => outbound.data()?.channels ?? [];
   const channelsByName = createMemo(() => new Map(channels().map((channel) => [channel.name, channel])));
   const totals = createMemo(() => channels().reduce((total, channel) => ({
@@ -119,6 +129,7 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
     outbound.retry();
     overview.retry();
     routing.retry();
+    history.retry();
   };
 
   return (
@@ -155,19 +166,49 @@ export function Notifications(props: Pick<ReadScope, "acceptToken" | "rejectToke
           </Show>
         </section>
       </div>
-      <section class="progress-panel" aria-labelledby="notifications-routing">
-        <h2 id="notifications-routing">Routing preview</h2>
+      <div class="notification-filters">
         <Show when={overview.error()}>{(error) => <p class="read-error" role="alert">{error()}</p>}</Show>
         <Show when={repositories().length > 0} fallback={<>
           <Show when={overview.loading()}><p role="status">Loading repositories…</p></Show>
           <Show when={overview.data()}><p role="status">No repositories are served for this identity.</p></Show>
         </>}>
+          <label>Repository
+            <select value={repo()} onChange={(e) => setSelectedRepo(e.currentTarget.value)}>
+              <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
+            </select>
+          </label>
+        </Show>
+      </div>
+      <Show when={repo()}>
+        <section class="progress-panel" aria-labelledby="notifications-history">
+          <h2 id="notifications-history">Delivery history</h2>
+          <ReadStatus read={history} online={online()} />
+          <Show when={history.loading() && !history.data()}><p role="status">Loading delivery history…</p></Show>
+          <Show when={history.data()}>{(view) => (
+            <Show when={view().entries.length} fallback={<p role="status">No retained delivery history for this repository.</p>}>
+              <ol class="notification-history" aria-label="Retained deliveries">
+                <For each={view().entries}>{(entry) => (
+                  <li class="notification-channel">
+                    <strong>{EVENT_LABEL.get(entry.event) ?? "Notification"}</strong> · {HISTORY_OUTCOME[entry.outcome]}
+                    <div><ObservedTime date={dateOf(entry.at_ms)} /></div>
+                    <Show when={dateOf(entry.retry_at_ms)}>{(retry) => (
+                      <div>Retry from <ObservedTime date={retry()} /></div>
+                    )}</Show>
+                    <Show when={entry.reference}>{(reference) => {
+                      const ref = reference();
+                      return ref.type === "card" ? <div>Card #{ref.card}</div> : <div>Commit <code>{ref.sha}</code></div>;
+                    }}</Show>
+                  </li>
+                )}</For>
+              </ol>
+            </Show>
+          )}</Show>
+        </section>
+      </Show>
+      <section class="progress-panel" aria-labelledby="notifications-routing">
+        <h2 id="notifications-routing">Routing preview</h2>
+        <Show when={repo()}>
           <div class="notification-filters">
-            <label>Repository
-              <select value={repo()} onChange={(e) => setSelectedRepo(e.currentTarget.value)}>
-                <For each={repositories()}>{(name) => <option value={name}>{name}</option>}</For>
-              </select>
-            </label>
             <label>Event
               <select value={event()} onChange={(e) => setEvent(e.currentTarget.value)}>
                 <option value="">Select an event</option>

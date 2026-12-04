@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 
 use sqlx::sqlite::SqliteConnection;
 
+use crate::batch_check::BatchCheckCommit;
 use crate::error::{Error, from_db, to_db};
 use crate::read::Reader;
 
@@ -58,6 +59,49 @@ pub struct NoticeRow {
     pub tries: u32,
     pub last_error: Option<String>,
     pub retry_at_ms: Option<i64>,
+}
+
+/// Retained metadata about delivery to one channel, independent of the channel's current state.
+#[derive(Debug, sqlx::FromRow)]
+pub struct NoticeHistoryRow {
+    pub event: String,
+    pub at_ms: i64,
+    pub sent_ms: Option<i64>,
+    pub dropped_ms: Option<i64>,
+    pub retry_at_ms: Option<i64>,
+    item: Option<String>,
+    batch_key: Option<String>,
+    #[doc(hidden)]
+    pub mutant_payload: Option<String>,
+}
+
+impl NoticeHistoryRow {
+    /// A card number from the item key of the same repository.
+    #[must_use]
+    pub fn card(&self, repo: &str) -> Option<u64> {
+        let (item_repo, number) = self.item.as_deref()?.rsplit_once('#')?;
+        if item_repo != repo || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        number.parse().ok().filter(|&number| number > 0)
+    }
+
+    /// The exact commit from a retained post-batch result's dedup key.
+    #[must_use]
+    pub fn commit(&self) -> Option<BatchCheckCommit> {
+        let mut parts = self.batch_key.as_deref()?.split(':');
+        if let (Some(REPO_BATCH_RESULT), Some(repo_id), Some(sha), Some(_), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) && repo_id.parse::<i64>().is_ok_and(|id| id > 0)
+        {
+            return BatchCheckCommit::parse(sha);
+        }
+        None
+    }
 }
 
 /// A channel to add ([`crate::Write::ChannelAdded`]).
@@ -393,6 +437,48 @@ pub(crate) async fn dropped(
 }
 
 impl Reader {
+    /// Recent outbox metadata for `repo` and the allowed `events` in this identity's store.
+    ///
+    /// # Errors
+    ///
+    /// The event filter could not be serialized or the outbox could not be read.
+    pub async fn notification_history(
+        &self,
+        repo: &str,
+        events: &[&str],
+        limit: u32,
+    ) -> Result<Vec<NoticeHistoryRow>, Error> {
+        let events = serde_json::to_string(events).map_err(|error| {
+            Error::Corrupt(format!("notification history event filter: {error}"))
+        })?;
+        let sql = "SELECT event, coalesce(sent_ms, dropped_ms, created_ms) AS at_ms,
+                          sent_ms, dropped_ms, retry_at_ms, item,
+                          CASE WHEN event = 'repo_batch_result' THEN key END AS batch_key,
+                          CASE WHEN ? THEN facts END AS mutant_payload
+                   FROM notify_outbox
+                   WHERE repo = ? AND event IN (SELECT value FROM json_each(?))
+                   ORDER BY at_ms DESC, id DESC
+                   LIMIT ?";
+        // Mutant (`mutant_more_notification_history_ignores_repo`): history spans repositories.
+        let query = if bosun_mutant::mutant!("mutant_more_notification_history_ignores_repo") {
+            sqlx::query_as(sqlx::AssertSqlSafe(
+                sql.replace("repo = ?", "? IS NOT NULL"),
+            ))
+        } else {
+            sqlx::query_as(sql)
+        };
+        // Mutant (`mutant_more_notification_history_exposes_payload`): select the notice facts for the response.
+        let exposes_payload =
+            bosun_mutant::mutant!("mutant_more_notification_history_exposes_payload");
+        Ok(query
+            .bind(exposes_payload)
+            .bind(repo)
+            .bind(events)
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     /// Live routes in the identity's store for `event`, in channel name order.
     ///
     /// # Errors

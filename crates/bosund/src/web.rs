@@ -394,6 +394,7 @@ pub(super) async fn read(state: &State, name: &str, params: Value) -> Result<Val
         | method::NotifyTelegramHealth::NAME
         | method::CleanupInventory::NAME => api::dispatch(state, name, params).await,
         method::NotificationRoutingPreview::NAME => notifications::preview(state, params).await,
+        method::NotificationHistory::NAME => notifications::history(state, params).await,
         method::ReflectGet::NAME => reflect::get(state, params).await,
         method::TokensByModel::NAME => {
             api::call::<method::TokensByModel, _, _>(params, |p| async move {

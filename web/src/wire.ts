@@ -161,6 +161,22 @@ export type NotificationDeliveryHold = "paused" | "pending_mark" | "service_back
  * Successful delivery depends on the destination and current delivery conditions.
  */
 export type NotificationRouteState = "eligible" | "not_subscribed" | "repo_opted_out" | "missing_credential";
+/**
+ * Delivery state recorded on an individual outbox entry.
+ */
+export type NotificationHistoryOutcome = "pending" | "sent" | "suppressed";
+/**
+ * A validated reference to the card or exact Git object named by the event.
+ */
+export type NotificationHistoryReference =
+  | {
+      card: Wide;
+      type: "card";
+    }
+  | {
+      sha: string;
+      type: "commit";
+    };
 export type RepoSettingsLanding =
   | {
       type: "local";
@@ -296,6 +312,10 @@ export interface BoardRpc {
   "notify.routing.preview": {
     params: NotificationRoutingParams;
     result: NotificationRoutingPreview;
+  };
+  "notify.history": {
+    params: NotificationHistoryParams;
+    result: NotificationHistory;
   };
   "repo.settings.get": {
     params: RepoSettingsParams;
@@ -1849,6 +1869,44 @@ export interface NotificationRoute {
   name: string;
   state: NotificationRouteState;
 }
+/**
+ * Selects a repository served by the identity.
+ */
+export interface NotificationHistoryParams {
+  identity: string;
+  repo: string;
+}
+/**
+ * Retained delivery evidence for the selected repository and supported outbound events.
+ */
+export interface NotificationHistory {
+  /**
+   * One entry per retained notice and channel, newest first with a stable tie break.
+   * An empty list means there is no retained evidence for this scope.
+   */
+  entries: NotificationHistoryEntry[];
+  identity: string;
+  repo: string;
+}
+/**
+ * The safe projection of one outbox entry.
+ */
+export interface NotificationHistoryEntry {
+  /**
+   * Time of sending or suppression, or queue time while pending, in Unix milliseconds.
+   */
+  at_ms: number;
+  /**
+   * One of the supported outbound notification events.
+   */
+  event: string;
+  outcome: NotificationHistoryOutcome;
+  reference?: NotificationHistoryReference | null;
+  /**
+   * The recorded earliest retry for a pending entry, in Unix milliseconds.
+   */
+  retry_at_ms?: number | null;
+}
 export interface RepoSettingsParams {
   identity: string;
   repo: string;
@@ -2142,3 +2200,5 @@ export interface CardRankGuard {
 export interface CardChanged {
   card: number;
 }
+
+export const NOTIFICATION_HISTORY_LIMIT = 20;

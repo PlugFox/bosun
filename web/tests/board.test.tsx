@@ -2,10 +2,11 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
+import { NOTIFICATION_HISTORY_LIMIT } from "../src/wire";
 import type {
   BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CardReadyPreview, ChannelStatus, CleanupEntry, IdentityModelDefaultEditParams,
   IdentityModelDefaultPreview, IdentityModelDefaultView, LintFinding, Overview, Pace, ProgressBatchVerification, Reflect,
-  RepoOverview, RepoSettingsView, TelegramHealth, UsageReport,
+  NotificationHistoryEntry, RepoOverview, RepoSettingsView, TelegramHealth, UsageReport,
 } from "../src/wire";
 
 type TestRpc = BoardRpc & {
@@ -5353,12 +5354,12 @@ test("previews only the selected repository and event on the narrow layout", asy
   const previewCall = (repo: string, event: string) => call(methods().lastIndexOf("notify.routing.preview"),
     "notify.routing.preview", { identity: "alpha", repo, event });
   expect(methods()).not.toContain("notify.routing.preview");
-  changeSelect(find(".notification-filters label:nth-child(2) select"), "needs_you");
+  changeSelect(routing().querySelector("select")!, "needs_you");
   const first = previewCall("sample", "needs_you");
   changeSelect(find(".notification-filters label:first-child select"), "standby");
   expect(first.init.signal?.aborted).toBe(true);
   const waiting = previewCall("standby", "needs_you");
-  changeSelect(find(".notification-filters label:nth-child(2) select"), "repo_batch_result");
+  changeSelect(routing().querySelector("select")!, "repo_batch_result");
   expect(waiting.init.signal?.aborted).toBe(true);
   previewCall("standby", "repo_batch_result").respond({
     identity: "alpha", repo: "standby", event: "repo_batch_result", channels: [
@@ -5379,4 +5380,68 @@ test("previews only the selected repository and event on the narrow layout", asy
   expect(routing().textContent).not.toMatch(/previous-repository|previous-event/);
   expect(find<HTMLAnchorElement>('[aria-labelledby="notifications-repository"] a[href^="#progress"]').hash)
     .toBe("#progress/standby");
+});
+
+test("shows bounded delivery evidence and clears it when the notification scope changes", async () => {
+  resizeBoard(false);
+  progressPath("#notifications");
+  connect("alpha");
+  const last = (method: "status.overview" | "notify.history") =>
+    calls.map(({ body }) => body.method).lastIndexOf(method);
+  const historyCall = (repo: string) => call(last("notify.history"), "notify.history", { identity: "alpha", repo });
+  const overview = progressStatus(progressRepo("sample"));
+  call(last("status.overview"), "status.overview", { identity: "alpha" }).respond(overview);
+  await showNotifications(worker("disabled"), []);
+
+  const sha = "a".repeat(40);
+  const entries: NotificationHistoryEntry[] = [
+    { event: "repo_batch_result", at_ms: USAGE_NOW, outcome: "sent", reference: { type: "commit", sha } },
+    { event: "needs_you", at_ms: USAGE_NOW - 1, outcome: "pending", retry_at_ms: USAGE_NOW + 1000,
+      reference: { type: "card", card: "25" } },
+    { event: "repo_paused", at_ms: USAGE_NOW - 2, outcome: "suppressed" },
+    ...Array.from({ length: NOTIFICATION_HISTORY_LIMIT - 3 }, (_, index): NotificationHistoryEntry => ({
+      event: "ready_drained", at_ms: USAGE_NOW - 3 - index, outcome: "pending",
+    })),
+  ];
+  const sample = { identity: "alpha", repo: "sample", entries };
+  const deliveries = () => find('[aria-labelledby="notifications-history"]');
+  historyCall("sample").respond(sample);
+  await settle();
+  const rows = deliveries().querySelectorAll("ol li");
+  expect(rows).toHaveLength(NOTIFICATION_HISTORY_LIMIT);
+  expect(rows[0].textContent).toContain("Full batch outcome · Sent");
+  expect(rows[0].textContent).toContain(sha);
+  expect(rows[0].querySelector("time")?.dateTime).toBe(new Date(USAGE_NOW).toISOString());
+  expect(rows[1].textContent).toContain("Needs you · Pending");
+  expect(rows[1].textContent).toContain("Card #25");
+  expect(rows[1].textContent).toContain("Retry from");
+  expect(rows[1].querySelectorAll("time")[1].dateTime).toBe(new Date(USAGE_NOW + 1000).toISOString());
+  expect(rows[2].textContent).toContain("Repository paused · Suppressed");
+  expect(find('[aria-labelledby="notifications-routing"]').textContent).not.toContain(sha);
+
+  button("Refresh notifications").click();
+  const previous = historyCall("sample");
+  changeSelect(find(".notification-filters select"), "standby");
+  expect(previous.init.signal?.aborted).toBe(true);
+  expect(deliveries().textContent).toContain("Loading delivery history");
+  expect(deliveries().querySelector("ol")).toBeNull();
+  historyCall("standby").respond({ identity: "alpha", repo: "standby", entries: [] });
+  previous.respond(sample);
+  await settle();
+  expect(deliveries().textContent).toContain("No retained delivery history for this repository.");
+  expect(deliveries().textContent).not.toContain(sha);
+
+  button("Refresh notifications").click();
+  historyCall("standby").respond({ ...sample, repo: "standby", entries: [...entries, entries[0]] });
+  await settle();
+  expect(deliveries().querySelector('[role="alert"]')?.textContent).toContain("Could not read notification history");
+  expect(deliveries().querySelector("ol")).toBeNull();
+
+  button("Refresh notifications").click();
+  const hidden = historyCall("standby");
+  find<HTMLAnchorElement>('.dashboard-nav a[href="#progress"]').click();
+  expect(hidden.init.signal?.aborted).toBe(true);
+  hidden.respond({ ...sample, repo: "standby" });
+  await settle();
+  expect(host.querySelector('[aria-labelledby="notifications-history"]')).toBeNull();
 });

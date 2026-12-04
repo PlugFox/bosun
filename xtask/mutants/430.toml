@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_notification_history_ignores_repo"
+breaks = "Reads retained outbox entries across repositories"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::notifications::notification_history_scoped_to_identity_repository_and_supported_events"]
+
+[[mutant]]
+name = "mutant_more_notification_history_exposes_payload"
+breaks = "Returns private notice facts with retained delivery metadata"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "web::tests::notifications::notification_history_scoped_to_safe_retained_delivery_state"]

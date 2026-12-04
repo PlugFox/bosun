@@ -1,4 +1,4 @@
-//! Routing previews read synthetic repositories, channels and delivery state through HTTP.
+//! Notification reads over HTTP backed by synthetic repositories, channels and outbox entries.
 
 use std::collections::BTreeMap;
 
@@ -8,6 +8,7 @@ use bosun_store::{BatchCheckCommit, BatchCheckOutcome, NewChannel, NewNotice, Re
 use super::*;
 
 const PREVIEW: &str = method::NotificationRoutingPreview::NAME;
+const HISTORY: &str = method::NotificationHistory::NAME;
 const NEEDS_YOU: &str = "needs_you";
 
 async fn read_preview(
@@ -255,6 +256,234 @@ async fn notification_routing_preview_is_scoped_sanitized_and_read_only() {
         let summaries = reader.channel_outboxes().await.unwrap();
         assert_eq!((summaries[0].sent, summaries[0].dropped), (1, 0));
         assert_eq!((summaries[1].sent, summaries[1].dropped), (0, 0));
+    })
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), target.accept())
+            .await
+            .is_err()
+    );
+}
+
+fn history_channel(url: &str, now: i64) -> Write {
+    Write::ChannelAdded(NewChannel {
+        name: "history-fixture".to_owned(),
+        kind: "webhook".to_owned(),
+        params: BTreeMap::from([("url".to_owned(), url.to_owned())]),
+        events: [NEEDS_YOU, "repo_paused", REPO_BATCH_RESULT, "private-event"]
+            .map(str::to_owned)
+            .to_vec(),
+        min_gap_ms: 0,
+        secret_entry: "synthetic-private-entry".to_owned(),
+        at_ms: now,
+    })
+}
+
+fn history_notice(repo: &str, event: &str, key: &str, item: Option<&str>, now: i64) -> Write {
+    Write::NoticeQueued(NewNotice {
+        key: key.to_owned(),
+        event: event.to_owned(),
+        repo: repo.to_owned(),
+        item: item.map(str::to_owned),
+        facts: BTreeMap::from([("reason".to_owned(), "synthetic-private-payload".to_owned())]),
+        at_ms: now,
+    })
+}
+
+async fn read_history(addr: SocketAddr, token: &str, identity: &str, repo: &str) -> Value {
+    read_rpc(
+        addr,
+        token,
+        HISTORY,
+        json!({"identity": identity, "repo": repo}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn notification_history_scoped_to_identity_repository_and_supported_events() {
+    let world = World::with_repos(
+        "",
+        true,
+        &[
+            ("alpha", "a"),
+            ("standby", "a"),
+            ("empty", "a"),
+            ("beta", "b"),
+        ],
+    )
+    .await;
+    let a = &world.state.identities["a"];
+    let b = &world.state.identities["b"];
+    a.notify.stop().await;
+    b.notify.stop().await;
+    let now = crate::executor::now_ms();
+    let destination = "http://127.0.0.1:1/synthetic-private-destination";
+    let mut rows = vec![
+        history_channel(destination, now),
+        history_notice("alpha", NEEDS_YOU, "alpha-card", Some("alpha#1"), now),
+    ];
+    for card in 1..=25 {
+        rows.push(history_notice(
+            "standby",
+            NEEDS_YOU,
+            &format!("standby-card-{card}"),
+            Some(&format!("standby#{card}")),
+            now + 1,
+        ));
+        rows.push(history_notice(
+            "standby",
+            "private-event",
+            &format!("private-event-{card}"),
+            None,
+            now + 2,
+        ));
+    }
+    a.store.writer().write(rows).await.unwrap();
+    b.store
+        .writer()
+        .write(vec![
+            history_channel(destination, now),
+            history_notice("beta", NEEDS_YOU, "beta-card", Some("beta#31"), now + 3),
+            history_notice(
+                "alpha",
+                NEEDS_YOU,
+                "foreign-card",
+                Some("alpha#99"),
+                now + 4,
+            ),
+        ])
+        .await
+        .unwrap();
+
+    with_server(world, async |addr, token| {
+        let alpha = read_history(addr, token, "a", "alpha").await;
+        let rows = alpha["result"]["entries"].as_array().unwrap();
+        assert_eq!(
+            rows.len(),
+            1,
+            "only the selected repository's rows belong in history"
+        );
+        assert_eq!(rows[0]["reference"]["card"], "1");
+        let standby = read_history(addr, token, "a", "standby").await;
+        let rows = standby["result"]["entries"].as_array().unwrap();
+        assert_eq!(rows.len(), 20);
+        for (row, card) in rows.iter().zip((6..=25).rev()) {
+            assert_eq!(row["event"], NEEDS_YOU);
+            assert_eq!(row["reference"]["card"], card.to_string());
+        }
+        let beta = read_history(addr, token, "b", "beta").await;
+        assert_eq!(beta["result"]["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(beta["result"]["entries"][0]["reference"]["card"], "31");
+        let empty = read_history(addr, token, "a", "empty").await;
+        assert_eq!(
+            empty["result"],
+            json!({"identity": "a", "repo": "empty", "entries": []})
+        );
+        for (identity, repo, expected) in [
+            ("b", "alpha", code::NOT_FOUND),
+            ("a", "beta", code::NOT_FOUND),
+            ("a", "missing", code::NOT_FOUND),
+            ("missing", "alpha", code::UNKNOWN_IDENTITY),
+        ] {
+            let reply = read_history(addr, token, identity, repo).await;
+            assert_eq!(reply["error"]["code"], expected);
+            assert!(reply.get("result").is_none());
+        }
+        let unscoped = read_rpc(addr, token, HISTORY, json!({"identity": "a"})).await;
+        assert_eq!(unscoped["error"]["code"], code::INVALID_PARAMS);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn notification_history_scoped_to_safe_retained_delivery_state() {
+    let world = World::with_queue("", true).await;
+    let served = &world.state.identities["a"];
+    served.notify.stop().await;
+    let target = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let destination = format!(
+        "http://{}/synthetic-private-destination",
+        target.local_addr().unwrap()
+    );
+    let now = crate::executor::now_ms();
+    let sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let batch_key = format!("{REPO_BATCH_RESULT}:1:{sha}:passed");
+    let short_batch_key = "repo_batch_result:1:abc:failed";
+    let writer = served.store.writer();
+    let reader = served.store.reader().clone();
+    writer
+        .write(vec![
+            history_channel(&destination, now),
+            history_notice(
+                "alpha",
+                NEEDS_YOU,
+                "private-sent-key",
+                Some("alpha#12"),
+                now,
+            ),
+            history_notice("alpha", "repo_paused", "dropped", None, now + 1),
+            history_notice(
+                "alpha",
+                NEEDS_YOU,
+                "delayed",
+                Some("synthetic-private-item#30"),
+                now + 5,
+            ),
+            history_notice("alpha", REPO_BATCH_RESULT, &batch_key, None, now + 4),
+            history_notice("alpha", REPO_BATCH_RESULT, short_batch_key, None, now + 3),
+        ])
+        .await
+        .unwrap();
+    let pending = reader.pending_notices("history-fixture").await.unwrap();
+    let id = |key| pending.iter().find(|row| row.key == key).unwrap().id;
+    writer
+        .write(vec![
+            Write::NoticesFailed {
+                ids: vec![id("private-sent-key"), id("dropped")],
+                error: "synthetic-private-prior-failure".to_owned(),
+                at_ms: now + 2,
+                retry_at_ms: now + 90,
+            },
+            Write::NoticesSent {
+                ids: vec![id("private-sent-key")],
+                at_ms: now + 6,
+            },
+            Write::NoticesDropped {
+                ids: vec![id("dropped")],
+                why: "synthetic-private-terminal-error".to_owned(),
+                at_ms: now + 6,
+            },
+            Write::NoticesFailed {
+                ids: vec![id("delayed")],
+                error: "synthetic-private-remote-error".to_owned(),
+                at_ms: now + 7,
+                retry_at_ms: now + 120,
+            },
+        ])
+        .await
+        .unwrap();
+    let pending = reader.pending_notices("history-fixture").await.unwrap();
+    with_server(world, async |addr, token| {
+        for _ in 0..2 {
+            let reply = read_history(addr, token, "a", "alpha").await;
+            assert!(!reply.to_string().contains("synthetic-private-"), "private notice data escaped the projection");
+            assert_eq!(
+                reply["result"],
+                json!({"identity": "a", "repo": "alpha", "entries": [
+                    {"event": "repo_paused", "at_ms": now + 6, "outcome": "suppressed"},
+                    {"event": NEEDS_YOU, "at_ms": now + 6, "outcome": "sent",
+                     "reference": {"type": "card", "card": "12"}},
+                    {"event": NEEDS_YOU, "at_ms": now + 5, "outcome": "pending", "retry_at_ms": now + 120},
+                    {"event": REPO_BATCH_RESULT, "at_ms": now + 4, "outcome": "pending",
+                     "reference": {"type": "commit", "sha": sha}},
+                    {"event": REPO_BATCH_RESULT, "at_ms": now + 3, "outcome": "pending"}
+                ]})
+            );
+        }
+        assert_eq!(reader.pending_notices("history-fixture").await.unwrap(), pending);
+        let summaries = reader.channel_outboxes().await.unwrap();
+        assert_eq!((summaries[0].pending, summaries[0].sent, summaries[0].dropped), (3, 1, 1));
     })
     .await;
     assert!(

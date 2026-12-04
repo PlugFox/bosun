@@ -37,6 +37,7 @@ function columnLabel(column: string) {
 
 type SubmitWrite = <Method extends WriteMethod>(
   method: Method, params: BoardRpc[Method]["params"], saved?: () => void, intent?: AbortSignal,
+  prepare?: () => boolean,
 ) => Promise<BoardRpc[Method]["result"] | undefined>;
 
 interface Connection {
@@ -655,7 +656,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
   onCleanup(() => viewport.removeEventListener("change", updateViewport));
 
   const writeSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(WRITE_TIMEOUT_MS)]);
-  const write: SubmitWrite = async (method, params, saved, intent) => {
+  const write: SubmitWrite = async (method, params, saved, intent, prepare) => {
     if (busy()) return;
     setBusy(true);
     setFeedback(undefined);
@@ -667,7 +668,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
         if (intent?.aborted) return;
         hasSession = true;
       }
-      if (intent?.aborted) return;
+      if (intent?.aborted || prepare?.() === false) return;
       submitted = true;
       const result = await boardWrite(token, method, params, writeSignal());
       if (lifetime.signal.aborted || intent?.aborted) return;
@@ -696,7 +697,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
       }
     } finally {
       if (!lifetime.signal.aborted) batch(() => {
-        if (submitted && method === "card.place") refresh();
+        if (submitted && method === "card.place") list.retry();
         setBusy(false);
       });
     }
@@ -758,30 +759,53 @@ function Board(props: ConnectionActions & RoutedFilters & {
     card: number;
     column: string;
     trigger: HTMLButtonElement;
+    recovery?: boolean;
   }>();
   let dragSurface!: HTMLDivElement;
   let cancelPlacement!: HTMLButtonElement;
 
-  function focusPlacement(card: number, column: string, trigger: HTMLButtonElement) {
+  function focusPlacement(card: number, column: string, trigger: HTMLButtonElement, recovery = false) {
+    const scope = dragScope();
     queueMicrotask(() => {
-      if (!dragScope()) return;
+      if (!scope || scope !== dragScope()) return;
+      const heading = columnHeadings.get(status() || column);
+      const fallback = compact() && statusControl && !statusControl.disabled ? statusControl : heading ?? filter;
       const focused = document.activeElement;
       if (focused !== document.body && focused !== trigger && focused !== statusControl
-        && focused !== columnHeadings.get(column) && !focused?.closest(".drag-controls, .placement-confirmation")) return;
+        && focused !== heading && !focused?.closest(".drag-controls, .placement-confirmation")) return;
       const button = dragSurface.querySelector<HTMLButtonElement>(
-        `[data-drop-column="${column}"]:not([hidden]) [data-drop-card="${card}"] > .card`,
+        `[data-drop-column]:not([hidden]) [data-drop-card="${card}"] > .card:enabled`,
       );
-      (button ?? (compact() ? statusControl : columnHeadings.get(column)) ?? filter).focus();
+      (button ?? fallback).focus();
+      if (recovery) {
+        if (button) drag.announce("");
+        else {
+          const label = fallback === statusControl ? "the Status filter" : fallback === filter ? "the Repository filter"
+            : `the ${heading?.textContent?.trim()} column heading`;
+          drag.announce(`Focus is on ${label}.`);
+        }
+      }
     });
+  }
+
+  function recoverPlacement(card: number, column: string, trigger: HTMLButtonElement) {
+    // Mutant (`mutant_next_web_drag_loses_focus_after_conflict`): leave focus on the discarded gesture.
+    if (TEST_MUTANT === "mutant_next_web_drag_loses_focus_after_conflict") return;
+    const scope = dragScope();
+    if (!scope) return;
+    setPlacementFocus({ scope, snapshot: list.updatedAt(), card, column, trigger, recovery: true });
+    focusPlacement(card, column, trigger, true);
   }
 
   createEffect(() => {
     const pending = placementFocus();
     if (!pending) return;
     if (pending.scope !== dragScope()) setPlacementFocus(undefined);
-    else if (pending.snapshot !== list.updatedAt() || list.error()) {
+    else if (pending.snapshot !== list.updatedAt()) {
       setPlacementFocus(undefined);
-      focusPlacement(pending.card, pending.column, pending.trigger);
+      focusPlacement(pending.card, pending.column, pending.trigger, pending.recovery);
+    } else if (list.error()) {
+      focusPlacement(pending.card, pending.column, pending.trigger, pending.recovery);
     }
   });
 
@@ -791,6 +815,12 @@ function Board(props: ConnectionActions & RoutedFilters & {
     compact, setStatus: setDragColumn, label: columnLabel,
     row: (card) => cards().get(card),
     rows: (name) => (columns.find((column) => column.name === name)?.ids() ?? []).map((card) => cards().get(card)!),
+    hasMore: (name) => !!list.page(name)?.next_cursor,
+    loadMore: (name) => {
+      if (!list.canLoadMore(name) || list.pageError(name)) return false;
+      void list.loadMore(name);
+      return true;
+    },
     observe: async (row, intent) => {
       const signal = AbortSignal.any([intent, writeSignal()]);
       const detail = await boardRpc(token, "card.show", { identity, card: row.card }, signal);
@@ -798,35 +828,41 @@ function Board(props: ConnectionActions & RoutedFilters & {
       if (!samePlacementRow(row, detail) || !detail.placement_guard || detail.archived_ms != null
         || detail.closed_ms != null || detail.link?.state === "closed"
         || (detail.state && !["ready", "cancelled", "needs_you"].includes(detail.state))) {
-        throw new Error(`C-${row.card} changed or is unavailable for placement. The board is refreshing.`);
+        throw new Error(`C-${row.card} changed or is unavailable for placement.`);
       }
       return detail.placement_guard;
     },
-    readFailed: (failure) => {
+    readFailed: (failure, source, trigger) => {
       if (failure instanceof RpcFailure && failure.unauthorized) rejectToken(failure.message);
       else {
-        setFeedback({ error: failure instanceof Error && failure.name === "Error"
-          ? failure.message : "Could not read the card for placement. The board is refreshing.", findings: [] });
-        refresh();
+        const reason = failure instanceof Error && !(failure instanceof RpcFailure) && failure.name === "Error"
+          ? failure.message : "Could not verify the card or anchor.";
+        setFeedback({ error: `${reason} Wait for the board to refresh, then start the move again.`, findings: [] });
+        recoverPlacement(source.card, source.column, trigger);
+        list.retry();
       }
     },
-    save: async (request, intent, trigger) => {
+    save: async (request, intent, trigger, prepare) => {
       const scope = dragScope();
       if (!scope) return false;
-      const result = await write("card.place", { identity, ...request }, undefined, intent);
-      if (intent.aborted) return false;
-      const column = result ? request.column : request.source;
+      const result = await write("card.place", { identity, ...request }, undefined, intent, prepare);
+      if (!result || intent.aborted) return false;
+      const column = request.column;
       setPlacementFocus({ scope, snapshot: list.updatedAt(), card: request.card, column, trigger });
-      if (!result) return false;
       if (compact() || columnChoice()) props.updateFilters({ column }, "replace");
       focusPlacement(request.card, column, trigger);
       setFeedback({ message: `Placed C-${request.card} in ${request.column}.`, findings: result.warnings });
       return true;
     },
+    recover: recoverPlacement,
     focus: focusPlacement,
   });
   const filteredColumn = () => compact() ? status() : drag.active() ? undefined : columnChoice();
   const columnVisible = (name: string) => !filteredColumn() || name === filteredColumn();
+  const partialDestination = () => {
+    const name = drag.target()?.column;
+    return name && list.page(name)?.next_cursor ? columns.find((column) => column.name === name) : undefined;
+  };
   const shown = createMemo(() => columns.reduce((count, column) =>
     columnVisible(column.name) ? count + column.ids().length : count, 0));
   const available = createMemo(() => columns.reduce((count, column) =>
@@ -950,7 +986,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
         <div class="board-list">
           <span id="placement-instructions" class="sr-only">
             Space picks up the card. Use Up and Down to position it, Left and Right to change columns,
-            Enter or Space to drop, and Escape to cancel.
+            Home and End to reach the first and last loaded slots, Enter or Space to drop, and Escape to cancel.
           </span>
           <label class="status-picker">
             Status
@@ -966,13 +1002,19 @@ function Board(props: ConnectionActions & RoutedFilters & {
               )}</For>
             </select>
           </label>
-          <Show when={drag.active() && (compact() || drag.active()?.keyboard)}>
+          <Show when={drag.active()}>
             <div class="drag-controls" tabindex="-1" ref={drag.controls} aria-label="Card placement">
               <p>
                 <strong>Moving #{drag.active()?.source.card}</strong>
+                <Show when={partialDestination()}>{(column) => (
+                  <span class="drag-count">{" · "}{column().ids().length} of {column().total()} loaded</span>
+                )}</Show>
                 <Show when={drag.active()?.keyboard}>
                   {" · "}Arrow keys to move, Enter to drop, Esc to cancel
                 </Show>
+              </p>
+              <p class="drag-destination" aria-hidden="true">
+                {drag.target() ? drag.describe(drag.target()!) : drag.announcement()}
               </p>
               <Show when={compact()}>
                 <div class="drag-tabs" role="group" aria-label="Drop destinations">
@@ -1017,6 +1059,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
                       "drop-allowed": drag.permits(column.name),
                       "drop-denied": !!drag.active() && !drag.permits(column.name),
                       "drop-hover": drag.hovered() === column.name,
+                      "drop-destination": destination()?.column === column.name,
                     }} hidden={!columnVisible(column.name)}>
                     <div class="column-header">
                       <h2 id={heading} tabindex="-1" ref={(element) => columnHeadings.set(column.name, element)}>
@@ -1037,7 +1080,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
                         const hasGrip = placementSource(column.name);
                         const indicator = () => {
                           const placement = destination();
-                          return placement && "anchor" in placement && placement.anchor.card === card && placement.type;
+                          return placement?.column === column.name && "anchor" in placement && placement.anchor.card === card && placement.type;
                         };
                         return (
                           <li class="card-item" data-drop-card={card} classList={{
@@ -1126,7 +1169,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
           initialFocus={() => cancelPlacement.focus()}>
           <div class="placement-confirmation">
             <h2 id="placement-heading">Move to Ready?</h2>
-            <p id="placement-description">Moving this card to Ready makes it eligible to run.</p>
+            <p id="placement-description">{drag.describe(drag.confirmation()!)} Moving this card to Ready makes it eligible to run.</p>
             <div class="card-actions">
               <button ref={cancelPlacement} type="button" onClick={drag.cancel}>Cancel</button>
               <button class="primary-action" type="button" onClick={drag.confirm}>Confirm move to Ready</button>

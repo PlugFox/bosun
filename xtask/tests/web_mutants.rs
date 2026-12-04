@@ -136,6 +136,26 @@ fn drag_requires_ready_intent() {
 
 #[test]
 #[ignore = "requires the pinned web toolchain"]
+fn drag_rejects_a_removed_anchor_before_dispatch() {
+    check(
+        "recovers a paginated drop conflict when its observed anchor disappears before dispatch",
+        "mutant_next_web_drag_places_against_stale_anchor",
+        bosun_mutant::mutant!("mutant_next_web_drag_places_against_stale_anchor"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
+fn drag_restores_focus_after_conflict() {
+    check(
+        "recovers a paginated drop conflict when the source moves out of view",
+        "mutant_next_web_drag_loses_focus_after_conflict",
+        bosun_mutant::mutant!("mutant_next_web_drag_loses_focus_after_conflict"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
 fn repo_settings_stay_with_the_selected_repository() {
     check(
         "keeps settings and preview scoped to the selected repository",

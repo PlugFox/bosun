@@ -874,9 +874,9 @@ function placementCard(card: number) {
   return find<HTMLButtonElement>(`[data-drop-card="${card}"] > button`);
 }
 
-function placementGuard(index: number, row: CardPageRow, state?: string) {
+function placementGuard(index: number, row: CardPageRow, state?: string, guard = `guard-${row.card}`) {
   const request = call(index, "card.show", { identity: "alpha", card: row.card });
-  request.respond({ ...detail(row, "Synthetic body"), placement_guard: `guard-${row.card}`, state });
+  request.respond({ ...detail(row, "Synthetic body"), placement_guard: guard, state });
   return request;
 }
 
@@ -909,9 +909,259 @@ function pointerGesture(pointerType = "mouse") {
     up: (target: Element, y = 30) => dispatch("pointerup", target, y),
     cancel: (target: Element) => dispatch("pointercancel", target, 30),
     loseCapture: (target: Element) => dispatch("lostpointercapture", target, 30),
+    hit: (target: Element) => { hit = target; },
     restore,
   };
 }
+
+async function paginatedPlacement() {
+  rawPages = true;
+  resizeBoard(false);
+  const source = row(1, "Fixture draft", "Backlog", 1, "sample");
+  const ready = Array.from({ length: 52 }, (_, index) =>
+    row(101 + index, `Fixture ${index + 1}`, "Ready", index + 1, "sample"));
+  const fixture = [source, ...ready];
+  connect("alpha");
+  answerPages(0, fixture);
+  await settle();
+  selectStatus("Backlog");
+  const next = calls.length;
+  const repo = find<HTMLSelectElement>(".board-filters select");
+  repo.value = "sample";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  const search = input("input[type=search]", "fixture");
+  answerPages(next, fixture);
+  await settle();
+  return { source, ready, fixture, search, repo };
+}
+
+const readyPage = { identity: "alpha", column: "Ready", repo: "sample", search: "fixture", limit: 50 };
+
+test.each(["mouse", "keyboard"] as const)("places at the paginated mobile tail with the %s", async (device) => {
+  const { source, ready, fixture } = await paginatedPlacement();
+  const trigger = placementCard(source.card);
+  let next = calls.length;
+  if (device === "mouse") {
+    const touch = pointerGesture("touch");
+    try {
+      touch.down(trigger);
+      expect(touch.move(trigger).defaultPrevented).toBe(false);
+      touch.cancel(trigger);
+      expect(calls).toHaveLength(next);
+      touch.down(find('[data-drop-card="1"] .drag-grip'));
+      touch.move(trigger);
+      touch.cancel(trigger);
+      expect(placementGuard(next++, source).init.signal?.aborted).toBe(true);
+      await settle();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      touch.restore();
+    }
+  }
+
+  const pointer = pointerGesture();
+  let frame: FrameRequestCallback | undefined;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { frame = callback; return 1; });
+  const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+  const tail = ready.at(-1)!;
+  try {
+    trigger.focus();
+    const bottom = window.innerHeight - 2;
+    if (device === "mouse") {
+      pointer.down(trigger);
+      pointer.move(trigger);
+      pointer.move(find('[data-drag-tab="Ready"]'));
+      const dock = find(".drag-controls");
+      vi.spyOn(dock, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ y: 0, height: 120 }));
+      const nearTail = placementCard(149);
+      pointer.move(nearTail, 130);
+      frame?.(0);
+      expect(scrollBy.mock.lastCall?.[1]).toBeLessThan(0);
+      pointer.move(nearTail, bottom);
+      scrollBy.mockImplementationOnce(() => pointer.hit(placementCard(150)));
+      frame?.(0);
+      expect(scrollBy.mock.lastCall?.[1]).toBeGreaterThan(0);
+    } else {
+      press(" ");
+      press("ArrowRight");
+      press("End");
+      expect(find(".drag-announcement").textContent).toContain("Press Down to load more.");
+    }
+    placementGuard(next++, source);
+    expect(find(".drag-destination").textContent).toBe("Ready, after #150 Fixture 50.");
+    expect(find(".drag-count").textContent).toContain("50 of 52 loaded");
+    expect(find(".drop-after").dataset.dropCard).toBe("150");
+
+    if (device === "mouse") pointer.move(button("Load more Ready"), bottom);
+    else press("ArrowDown");
+    call(next, "card.page", { ...readyPage, cursor: "fixture-50" });
+    answerPages(next++, fixture);
+    await settle();
+    if (device === "mouse") pointer.move(placementCard(tail.card), bottom);
+    else press("End");
+    expect(find(".drag-destination").textContent).toBe("Ready, after #152 Fixture 52.");
+    expect(find(".drag-announcement").textContent).toBe("Ready, after #152 Fixture 52.");
+    expect(find(".drop-destination .column-count").textContent).toBe("52 of 52");
+    expect(host.querySelector(".drag-count")).toBeNull();
+    expect(find(".drop-after").dataset.dropCard).toBe("152");
+
+    if (device === "mouse") pointer.up(placementCard(tail.card), bottom);
+    else press("Enter");
+    expect(dialog().textContent).toContain("Ready, after #152 Fixture 52.");
+    expect(sessions).toHaveLength(0);
+    expect(calls).toHaveLength(next);
+    button("Confirm move to Ready").click();
+    placementGuard(next++, tail);
+    await settle();
+    sessions[0].respond();
+    await settle();
+    call(next++, "card.place", {
+      identity: "alpha", card: source.card, source: "Backlog", source_guard: "guard-1", column: "Ready",
+      target: { type: "after", anchor: tail.card, guard: "guard-152" },
+    }).respond({ card: source.card, warnings: [] });
+    await settle();
+    const placed = [...ready, { ...source, column: "Ready", rank: 53 }];
+    const continuation = calls.length;
+    answerPages(next, placed);
+    await settle();
+    answerPages(continuation, placed);
+    await settle();
+    expect(columnCards("Ready").at(-1)).toBe("#1 Fixture draft");
+    expect(document.activeElement).toBe(placementCard(source.card));
+  } finally {
+    pointer.restore();
+  }
+});
+
+test("recovers a paginated drop conflict when the source moves out of view", async () => {
+  const { source, ready, fixture, search, repo } = await paginatedPlacement();
+  const filterHash = location.hash;
+  let next = calls.length;
+  placementCard(source.card).focus();
+  press(" ");
+  press("ArrowRight");
+  press("End");
+  placementGuard(next++, source);
+  press("ArrowDown");
+  call(next, "card.page", { ...readyPage, cursor: "fixture-50" });
+  answerPages(next++, fixture);
+  await settle();
+  press("End");
+  press("Enter");
+  button("Confirm move to Ready").click();
+  placementGuard(next++, ready[51]);
+  await settle();
+  sessions[0].respond();
+  await settle();
+  call(next++, "card.place", {
+    identity: "alpha", card: source.card, source: "Backlog", source_guard: "guard-1", column: "Ready",
+    target: { type: "after", anchor: 152, guard: "guard-152" },
+  }).refuse(-32007);
+  await settle();
+  call(next + 1, "card.page", readyPage);
+  const relocated = { ...source, column: "Ready", rank: 0 };
+  let continuation = calls.length;
+  answerPages(next, [relocated, ...ready]);
+  await settle();
+  call(continuation, "card.page", { ...readyPage, cursor: "fixture-50" });
+  answerPages(continuation, [relocated, ...ready]);
+  await settle();
+  expect(find(".write-feedback[role=alert]").textContent).toContain("start the move again");
+  expect(document.activeElement).toBe(find(".status-picker select"));
+  expect(find(".drag-announcement").textContent).toContain("Focus is on the Status filter.");
+  expect(host.querySelector("dialog, .drag-controls, .drop-after")).toBeNull();
+  expect(location.hash).toBe(filterHash);
+  expect(repo.value).toBe("sample");
+  expect(search.value).toBe("fixture");
+  expect(calls.filter(({ body }) => body.method === "card.place")).toHaveLength(1);
+
+  selectStatus("Ready");
+  expect(columnCards("Ready")).toHaveLength(53);
+  next = calls.length;
+  placementCard(source.card).focus();
+  press(" ");
+  press("ArrowDown");
+  press("Enter");
+  placementGuard(next++, relocated, undefined, "guard-1-relocated");
+  placementGuard(next++, ready[0]);
+  await settle();
+  call(next++, "card.place", {
+    identity: "alpha", card: source.card, source: "Ready", source_guard: "guard-1-relocated", column: "Ready",
+    target: { type: "after", anchor: 101, guard: "guard-101" },
+  }).respond({ card: source.card, warnings: [] });
+  await settle();
+  const reordered = [ready[0], { ...relocated, rank: 2 }, ...ready.slice(1).map((card) => ({ ...card, rank: card.rank + 1 }))];
+  continuation = calls.length;
+  answerPages(next, reordered);
+  await settle();
+  call(continuation, "card.page", { ...readyPage, cursor: "fixture-50" });
+  answerPages(continuation, reordered);
+  await settle();
+  expect(columnCards("Ready").slice(0, 2)).toEqual(["#101 Fixture 1", "#1 Fixture draft"]);
+  expect(document.activeElement).toBe(placementCard(source.card));
+  expect(repo.value).toBe("sample");
+  expect(search.value).toBe("fixture");
+  expect(calls.filter(({ body }) => body.method === "card.place")).toHaveLength(2);
+  expect(sessions).toHaveLength(1);
+});
+
+test("recovers a paginated drop conflict when its observed anchor disappears before dispatch", async () => {
+  const { source, ready, fixture } = await paginatedPlacement();
+  placementCard(source.card).focus();
+  let next = calls.length;
+  press(" ");
+  press("ArrowRight");
+  press("End");
+  placementGuard(next++, source);
+
+  const concurrentRead = calls.length;
+  button("Refresh board").click();
+  next = calls.length;
+  press("Enter");
+  button("Confirm move to Ready").click();
+  placementGuard(next++, ready[49]);
+  await settle();
+  expect(sessions).toHaveLength(1);
+
+  const refreshed = fixture.filter(({ card }) => card !== 150);
+  answerPages(concurrentRead, refreshed);
+  await settle();
+  sessions[0].respond();
+  await settle();
+  expect(calls.filter(({ body }) => body.method === "card.place")).toHaveLength(0);
+  expect(sessions[0].init.signal?.aborted).toBe(true);
+  expect(find(".write-feedback[role=alert]").textContent).toContain("The card or anchor changed.");
+  call(next + 1, "card.page", readyPage);
+  answerPages(next, refreshed);
+  await settle();
+  expect(document.activeElement).toBe(placementCard(source.card));
+  expect(host.querySelector("dialog, .drag-controls, .drop-after")).toBeNull();
+});
+
+test("cancels a pointer release when the insertion slot under it changed", async () => {
+  const source = row(1, "Draft to place", "Ready", 1, "sample");
+  const first = row(2, "First draft", "Backlog", 1, "sample");
+  const last = row(3, "Last draft", "Backlog", 2, "sample");
+  const pointer = pointerGesture();
+  try {
+    connect("alpha");
+    call(0, "board", { identity: "alpha" }).respond([source, first, last]);
+    await settle();
+    const trigger = placementCard(source.card);
+    pointer.down(trigger);
+    pointer.move(placementCard(last.card));
+    expect(find(".drop-after").dataset.dropCard).toBe("3");
+    pointer.up(placementCard(first.card));
+    expect(placementGuard(1, source).init.signal?.aborted).toBe(true);
+    await settle();
+    expect(document.activeElement).toBe(trigger);
+    expect(find(".drag-announcement").textContent).toContain("Move canceled.");
+    expect(calls).toHaveLength(2);
+    expect(sessions).toHaveLength(0);
+  } finally {
+    pointer.restore();
+  }
+});
 
 test.each(["Backlog", "Ready"] as const)("reorders %s with the keyboard and the nearest visible card", async (column) => {
   const first = row(1, "Visible first", column, 1, "sample");
@@ -982,6 +1232,7 @@ test("places after the last loaded card using its guard", async () => {
     pointer.down(placementCard(90));
     pointer.move(section);
     expect(find(".drop-after").dataset.dropCard).toBe("50");
+    expect(find(".drag-destination").textContent).toBe("Backlog, after #50 Draft 50.");
     pointer.up(section);
     placementGuard(1, ready);
     placementGuard(2, backlog[49]);

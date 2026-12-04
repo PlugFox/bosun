@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_next_web_drag_places_against_stale_anchor"
+breaks = "A pending placement dispatches after its observed anchor disappears"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "drag_rejects_a_removed_anchor_before_dispatch"]
+
+[[mutant]]
+name = "mutant_next_web_drag_loses_focus_after_conflict"
+breaks = "A placement conflict leaves focus behind when the source leaves the filtered column"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "drag_restores_focus_after_conflict"]

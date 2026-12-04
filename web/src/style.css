@@ -1212,6 +1212,19 @@ a {
   font-size: 0.85rem;
 }
 
+.drag-destination {
+  min-height: 1lh;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.drag-count {
+  color: var(--muted);
+}
+
 .drag-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -1226,6 +1239,10 @@ a {
 
 .drop-allowed {
   border-color: var(--accent);
+}
+
+.column.drop-destination {
+  box-shadow: inset 0 2px var(--accent);
 }
 
 .drag-tabs .current-destination, .drop-empty, .drag-tabs .drop-hover.drop-allowed {
@@ -1255,8 +1272,10 @@ a {
   content: "";
   position: absolute;
   inset-inline: 0;
-  height: 2px;
+  height: 4px;
+  border-radius: 2px;
   background: var(--accent);
+  pointer-events: none;
 }
 
 .drop-before::before {

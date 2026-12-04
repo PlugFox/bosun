@@ -30,13 +30,16 @@ interface BoardDragOptions {
   scope: () => object | undefined;
   enabled: () => boolean;
   compact: () => boolean;
-  setStatus: (column: string) => void;
+  setStatus: (column?: string) => void;
   label: (column: string) => string;
   row: (card: number) => CardPageRow | undefined;
   rows: (column: CardRankColumn) => CardPageRow[];
+  hasMore: (column: CardRankColumn) => boolean;
+  loadMore: (column: CardRankColumn) => boolean;
   observe: (row: CardPageRow, signal: AbortSignal) => Promise<string>;
-  readFailed: (failure: unknown) => void;
-  save: (request: Request, signal: AbortSignal, trigger: HTMLButtonElement) => Promise<boolean>;
+  readFailed: (failure: unknown, source: Source, trigger: HTMLButtonElement) => void;
+  save: (request: Request, signal: AbortSignal, trigger: HTMLButtonElement, prepare: () => boolean) => Promise<boolean>;
+  recover: (card: number, column: string, trigger: HTMLButtonElement) => void;
   focus: (card: number, column: string, trigger: HTMLButtonElement) => void;
 }
 
@@ -49,11 +52,17 @@ function allowed(source: Source, column: string): column is CardRankColumn {
   return planningColumn(column) && (column !== "Ready" || source.column === "Ready" || !!source.repo);
 }
 
+function sameTarget(first?: Placement, second?: Placement) {
+  if (first?.column !== second?.column || first?.type !== second?.type) return false;
+  return first && "anchor" in first && second && "anchor" in second ? samePlacementRow(first.anchor, second.anchor) : true;
+}
+
 export function createBoardDrag(options: BoardDragOptions) {
   const [active, setActive] = createSignal<Operation>();
   const [target, setTarget] = createSignal<Placement>();
   const [hovered, setHovered] = createSignal<string>();
   const [confirmation, setConfirmation] = createSignal<Placement>();
+  const [pending, setPending] = createSignal<Placement>();
   const [announcement, announce] = createSignal("");
   let operation: Operation | undefined;
   let candidate: { id: number; x: number; y: number; trigger: HTMLButtonElement; source: Source } | undefined;
@@ -61,7 +70,7 @@ export function createBoardDrag(options: BoardDragOptions) {
   let scrollFrame: number | undefined;
   let suppressClick = false;
   let surface: HTMLElement;
-  let controls: HTMLElement;
+  let controls: HTMLElement | undefined;
 
   function canPickUp(row?: CardPageRow) {
     return !!row && placementSource(row.column) && !!options.scope() && options.enabled();
@@ -93,12 +102,11 @@ export function createBoardDrag(options: BoardDragOptions) {
     batch(() => {
       stopGesture();
       setConfirmation(undefined);
+      setPending(undefined);
+      options.setStatus();
       announce(message);
     });
-    if (restore && drag) {
-      if (options.compact()) options.setStatus(drag.source.column);
-      options.focus(drag.source.card, drag.source.column, drag.trigger);
-    }
+    if (restore && drag) options.focus(drag.source.card, drag.source.column, drag.trigger);
   }
 
   createEffect(() => {
@@ -109,9 +117,27 @@ export function createBoardDrag(options: BoardDragOptions) {
 
   function failed(drag: Operation, failure: unknown) {
     if (drag.controller.signal.aborted) return;
-    finish("", true);
-    options.readFailed(failure);
+    finish("", false);
+    options.readFailed(failure, drag.source, drag.trigger);
   }
+
+  function current(drag: Operation, placement?: Placement) {
+    return samePlacementRow(drag.source, options.row(drag.source.card))
+      // Mutant (`mutant_next_web_drag_places_against_stale_anchor`): keep an invalid preview through dispatch.
+      && (TEST_MUTANT === "mutant_next_web_drag_places_against_stale_anchor" || !placement || !("anchor" in placement)
+        || samePlacementRow(placement.anchor, options.row(placement.anchor.card)));
+  }
+
+  function changed(drag: Operation) {
+    failed(drag, new Error("The card or anchor changed."));
+  }
+
+  createEffect(() => {
+    const placement = pending() ?? target();
+    if ((active() || placement) && operation && !current(operation, placement)) {
+      untrack(() => { if (operation) changed(operation); });
+    }
+  });
 
   function pickUp(source: Source, trigger: HTMLButtonElement, keyboard: boolean) {
     const controller = new AbortController();
@@ -125,7 +151,7 @@ export function createBoardDrag(options: BoardDragOptions) {
       setActive(drag);
       announce(`Picked up #${source.card} from ${options.label(source.column)}.`);
     });
-    if (keyboard) controls?.focus({ preventScroll: true });
+    (keyboard ? controls : trigger)?.focus({ preventScroll: true });
   }
 
   function peers(column: CardRankColumn, source: Source) {
@@ -136,65 +162,74 @@ export function createBoardDrag(options: BoardDragOptions) {
     return row ? { column, type, anchor: row } : { column, type: "top" };
   }
 
-  function showTarget(placement?: Placement) {
-    const previous = target();
-    if (placement && previous?.column === placement.column && previous.type === placement.type
-      && (previous && "anchor" in previous ? previous.anchor.card : undefined)
-        === (placement && "anchor" in placement ? placement.anchor.card : undefined)) return;
-    setTarget(placement);
-    if (placement) {
-      announce("anchor" in placement
-        ? `${options.label(placement.column)}, ${placement.type} #${placement.anchor.card} ${placement.anchor.title}.`
-        : `${options.label(placement.column)}, at the top.`);
-    } else {
-      const column = hovered();
-      if (column) announce(`No placement in ${options.label(column)} at this location.`);
+  function describe(placement: Placement) {
+    return "anchor" in placement
+      ? `${options.label(placement.column)}, ${placement.type} #${placement.anchor.card} ${placement.anchor.title}.`
+      : `${options.label(placement.column)}, at the top.`;
+  }
+
+  function showTarget(placement?: Placement, message = "Choose an insertion slot.") {
+    const drag = active();
+    if (!drag) return;
+    if (!sameTarget(target(), placement)) setTarget(placement);
+    if (!placement) announce(message);
+    else {
+      const partialTail = placement.type === "after" && options.hasMore(placement.column)
+        && peers(placement.column, drag.source).at(-1)?.card === placement.anchor.card;
+      announce(describe(placement) + (partialTail ? drag.keyboard
+        ? " More cards are available. Press Down to load more." : " More cards are available." : ""));
     }
   }
 
-  function hitTest(x: number, y: number) {
+  function hitTest(x: number, y: number): { column?: string; placement?: Placement; tab?: boolean; more?: boolean } {
     const source = active()?.source;
-    if (!source) return;
+    if (!source) return {};
     const hit = document.elementFromPoint?.(x, y);
     const tab = hit?.closest<HTMLElement>("[data-drag-tab]");
     const section = hit?.closest<HTMLElement>("[data-drop-column]");
     const area = tab ?? section;
     const column = area && surface.contains(area) && !area.closest("[hidden]")
       ? tab?.dataset.dragTab ?? section?.dataset.dropColumn : undefined;
-    setHovered(column);
-    if (!column || !allowed(source, column)) {
-      showTarget();
-      return;
-    }
+    if (!column || !allowed(source, column)) return { column };
     const rows = peers(column, source);
-    if (!rows.length && column === source.column) {
-      showTarget();
-      return;
-    }
-    if (tab) {
-      options.setStatus(column);
-      showTarget(edge(column, rows.at(-1), "after"));
-      return;
-    }
+    if (tab) return { column, tab: true, placement: rows.length || column !== source.column
+      ? edge(column, rows.at(-1), "after") : undefined };
+    if (options.hasMore(column) && hit?.closest(".page-actions")) return { column, more: true };
+    if (!rows.length && column === source.column) return { column };
     const item = hit?.closest<HTMLElement>("[data-drop-card]");
     if (item) {
       const row = rows.find(({ card }) => card === Number(item.dataset.dropCard));
-      showTarget(row && edge(column, row, verticalDropSide(item, y)));
-      return;
+      return { column, placement: row && edge(column, row, verticalDropSide(item, y)) };
     }
-    // Gaps and column padding use the nearest insertion edge, including below the loaded page.
+    // Gaps and column padding use the nearest loaded insertion edge.
     const next = Array.from(section!.querySelectorAll<HTMLElement>("[data-drop-card]")).find((element) =>
       Number(element.dataset.dropCard) !== source.card && y < element.getBoundingClientRect().top);
-    showTarget(next
+    return { column, placement: next
       ? edge(column, rows.find(({ card }) => card === Number(next.dataset.dropCard)), "before")
-      : edge(column, rows.at(-1), "after"));
+      : edge(column, rows.at(-1), "after") };
+  }
+
+  function previewAt(x: number, y: number) {
+    const { column, placement, tab, more } = hitTest(x, y);
+    setHovered(column);
+    if (tab) options.setStatus(column);
+    if (more && column && planningColumn(column)) options.loadMore(column);
+    showTarget(placement, column
+      ? more ? `More ${options.label(column)} cards below. Choose a card to place beside.`
+        : `No placement in ${options.label(column)} at this location.`
+      : undefined);
+  }
+
+  function dockBottom() {
+    const bounds = controls?.getBoundingClientRect();
+    return bounds && bounds.top <= 1 ? Math.max(0, bounds.bottom) : 0;
   }
 
   function scroll() {
     if (!point) return;
     const { x, y } = point;
-    if (!targetTabAt(x, y) && scrollDragViewport(x, y)) hitTest(x, y);
-    scrollFrame = window.requestAnimationFrame(scroll);
+    if (!targetTabAt(x, y) && scrollDragViewport(x, y, dockBottom())) previewAt(x, y);
+    if (point) scrollFrame = window.requestAnimationFrame(scroll);
   }
 
   function targetTabAt(x: number, y: number) {
@@ -226,15 +261,16 @@ export function createBoardDrag(options: BoardDragOptions) {
     }
     event.preventDefault();
     point = { x: event.clientX, y: event.clientY };
-    hitTest(point.x, point.y);
+    previewAt(point.x, point.y);
   }
 
   function pointerUp(event: PointerEvent) {
     if (candidate?.id !== event.pointerId) return;
     if (active()) {
       event.preventDefault();
-      hitTest(event.clientX, event.clientY);
-      drop();
+      // Commit only the slot already previewed under this pointer.
+      if (sameTarget(target(), hitTest(event.clientX, event.clientY).placement)) drop();
+      else finish("Move canceled. Choose an insertion slot and try again.", true);
     } else stopGesture();
   }
 
@@ -258,7 +294,7 @@ export function createBoardDrag(options: BoardDragOptions) {
 
   function moveKey(event: KeyboardEvent) {
     if (event.defaultPrevented || !operation) return;
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && (active() || pending())) {
       event.preventDefault();
       finish("Move canceled.", true);
       return;
@@ -292,33 +328,55 @@ export function createBoardDrag(options: BoardDragOptions) {
       return;
     }
     const step = verticalDragStep(event.key);
-    if (step && planningColumn(column)) {
+    if ((step || event.key === "Home" || event.key === "End") && planningColumn(column)) {
       event.preventDefault();
       const rows = peers(column, drag.source);
+      if (event.key === "Home" || event.key === "End") {
+        const anchor = event.key === "Home" ? rows[0] : rows.at(-1);
+        if (anchor) moveKeyboardTarget(edge(column, anchor, event.key === "Home" ? "before" : "after"));
+        return;
+      }
       const index = current
         ? current.type === "top" ? 0
           : rows.findIndex(({ card }) => card === current.anchor.card) + (current.type === "after" ? 1 : 0)
         : options.rows(column).findIndex(({ card }) => card === drag.source.card);
       const anchor = rows[step < 0 ? index - 1 : index];
       if (anchor) moveKeyboardTarget(edge(column, anchor, step < 0 ? "before" : "after"));
+      else if (step > 0 && options.loadMore(column)) announce(`Loading more ${options.label(column)} cards.`);
     }
   }
 
   function moveKeyboardTarget(placement: Placement) {
-    showTarget(placement);
+    batch(() => {
+      setHovered(placement.column);
+      showTarget(placement);
+    });
     const selector = "anchor" in placement ? `[data-drop-card="${placement.anchor.card}"]`
       : `[data-drop-column="${placement.column}"]`;
-    surface.querySelector(selector)?.scrollIntoView?.({ block: "nearest" });
+    const element = surface.querySelector(selector);
+    element?.scrollIntoView?.({ block: "nearest" });
+    const bottom = dockBottom();
+    if (element && bottom) {
+      const top = element.getBoundingClientRect().top;
+      if (top <= bottom) window.scrollBy(0, top - bottom - 4);
+    }
   }
 
   function drop() {
     const drag = active();
     const placement = target();
-    stopGesture();
     if (!drag || !placement) {
       finish("Move canceled. Choose a permitted placement.", true);
       return;
     }
+    if (!current(drag, placement)) {
+      changed(drag);
+      return;
+    }
+    batch(() => {
+      setPending(placement);
+      stopGesture();
+    });
     // Mutant (`mutant_run_drag_bypasses_ready_intent`): submit entry into Ready without asking.
     if (placement.column === "Ready" && drag.source.column !== "Ready"
       && TEST_MUTANT !== "mutant_run_drag_bypasses_ready_intent") {
@@ -333,23 +391,27 @@ export function createBoardDrag(options: BoardDragOptions) {
     announce(`Placing #${source.card} in ${options.label(placement.column)}.`);
     try {
       const anchor = "anchor" in placement ? placement.anchor : undefined;
-      const current = () => samePlacementRow(source, options.row(source.card))
-        && (!anchor || samePlacementRow(anchor, options.row(anchor.card)));
-      if (!current()) throw new Error("The card or its destination changed. The board is refreshing.");
       const [sourceGuard, anchorGuard] = await Promise.all([
         drag.guard, anchor && options.observe(anchor, controller.signal),
       ]);
       if (controller.signal.aborted || !sourceGuard) return;
-      if (!current()) throw new Error("The card or its destination changed. The board is refreshing.");
       const saved = await options.save({
         card: source.card, source: source.column, source_guard: sourceGuard, column: placement.column,
         // Mutant (`mutant_run_drag_uses_column_end`): replace a visible anchor with the end of the full column.
         target: TEST_MUTANT === "mutant_run_drag_uses_column_end" ? { type: "bottom" }
           : placement.type === "top" ? { type: "top" }
           : { type: placement.type, anchor: placement.anchor.card, guard: anchorGuard! },
-      }, controller.signal, trigger);
+      }, controller.signal, trigger, () => {
+        if (!current(drag, placement)) {
+          changed(drag);
+          return false;
+        }
+        setPending(undefined);
+        return true;
+      });
       if (controller.signal.aborted) return;
-      finish("", !saved);
+      finish("", false);
+      if (!saved) options.recover(source.card, source.column, trigger);
     } catch (failure) {
       failed(drag, failure);
     }
@@ -379,7 +441,7 @@ export function createBoardDrag(options: BoardDragOptions) {
   });
 
   return {
-    active, target, hovered, confirmation, announcement, permits, pointerDown,
+    active, target, hovered, confirmation, announcement, announce, describe, permits, pointerDown,
     lostCapture: (event: PointerEvent) => { if (event.target === surface) pointerCancel(event); },
     pickUpKey, surface: (element: HTMLElement) => { surface = element; },
     controls: (element: HTMLElement) => { controls = element; },

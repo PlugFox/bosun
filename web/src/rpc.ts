@@ -239,8 +239,7 @@ export async function boardWrite<Method extends WriteMethod>(
       throw new WriteFailure("The card or anchor changed columns or is no longer available. The board is refreshing.");
     }
     if (method === "card.place" && reply.error.code === -32007) {
-      throw new WriteFailure(typeof reply.error.message === "string" ? reply.error.message
-        : "The card or anchor changed or is no longer available. The board is refreshing.");
+      throw new WriteFailure("The card or anchor changed. Wait for the board to refresh, then start the move again.");
     }
     if ((method === "card.move" || method === "card.place") && reply.error.code === -32002 && Array.isArray(data)
         && data.every((finding) => (finding?.severity === "error" || finding?.severity === "warning")

@@ -1,0 +1,13 @@
+cold baseline | 1200 ms | exit 0 | 2 selected (2 passed, 0 failed, 0 ignored) | dependencies: 0 reused, 2 recompiled
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_stale_results: pass
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_unobserved_verdicts: pass
+warm mutant_expand_warm_reuses_wrong_result | 250 ms | exit 101 | 2 selected (1 passed, 1 failed, 0 ignored) | dependencies: 2 reused, 0 recompiled
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_stale_results: red
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_unobserved_verdicts: pass
+warm mutant_expand_warm_counts_unobserved_verdict | 320 ms | exit 101 | 2 selected (1 passed, 1 failed, 0 ignored) | dependencies: 1 reused, 1 recompiled
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_stale_results: pass
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_unobserved_verdicts: red
+warm baseline | 210 ms | exit 0 | 2 selected (2 passed, 0 failed, 0 ignored) | dependency evidence unavailable
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_stale_results: pass
+  mutants::warm_cache::tests::warm_mutant_cache_rejects_unobserved_verdicts: pass
+Verified both green baselines and both named mutant failures.

@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_warm_reuses_wrong_result"
+breaks = "the warm-cache diagnostic accepts a red result from the wrong named check"
+package = "xtask"
+test = "mutants::warm_cache::tests::warm_mutant_cache_rejects_stale_results"
+
+[[mutant]]
+name = "mutant_expand_warm_counts_unobserved_verdict"
+breaks = "the warm-cache diagnostic counts a verdict inferred from a Cargo exit code"
+package = "xtask"
+test = "mutants::warm_cache::tests::warm_mutant_cache_rejects_unobserved_verdicts"

@@ -15,10 +15,8 @@ cargo_metadata.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml_edit.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+toml_edit.workspace = true
 
 [lints]
 workspace = true

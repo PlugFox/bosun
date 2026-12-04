@@ -36,6 +36,9 @@ tasks:
                       print the registry (or the named entries), one line an entry: name,
                       issue, package, platform or -, the check (tab-separated); builds and
                       runs nothing
+  mutants --warm-cache
+                      measure baseline and mutant checks offline in a disposable shared target
+                      (docs/warm-mutant-cache.md)
   paired-run <repeat|trial> BASELINE COMPARISON
                       compare two sanitized JSON captures offline (docs/paired-run.md)
   paired-run preset-trial STUDY

@@ -64,6 +64,8 @@ use std::process::Command;
 
 use toml_edit::{Document, Item};
 
+mod warm_cache;
+
 /// The check that must go red under a mutant.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Check {
@@ -499,15 +501,25 @@ fn cleanup(root: &Path, name: &str, keep: bool) -> Option<String> {
 fn command(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<Command, String> {
     let root = workspace_root();
     let mutants = root.join("target").join("mutants");
-    let git_config = empty_git_config(&mutants)?;
+    command_in(&root, &mutants, &mutant.name, mutated, args)
+}
+
+fn command_in(
+    root: &Path,
+    targets: &Path,
+    name: &str,
+    mutated: bool,
+    args: &[&str],
+) -> Result<Command, String> {
+    let git_config = empty_git_config(targets)?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut command = Command::new(cargo);
     command
         .args(args)
-        .current_dir(&root)
+        .current_dir(root)
         .env("GIT_CONFIG_GLOBAL", git_config)
         .env("GIT_CONFIG_NOSYSTEM", "1");
-    let own = switch(&mutant.name);
+    let own = switch(name);
     if !bosun_mutant::mutant!("mutant_xtask_baseline_inherits_mutant") {
         // Mutant (`mutant_xtask_baseline_inherits_mutant`): the steps keep every mutant's
         // variable inherited from the runner's environment, so the baseline builds with that
@@ -519,25 +531,25 @@ fn command(mutant: &Mutant, mutated: bool, args: &[&str]) -> Result<Command, Str
             }
         }
     }
-    let mut target_dir = mutants.join(SHARED);
+    let mut target_dir = targets.join(SHARED);
     if mutated {
         if bosun_mutant::mutant!("mutant_xtask_runner_bare_cfg") {
             // Mutant (`mutant_xtask_runner_bare_cfg`): the runner sets the variable of the name
             // without its `mutant_` prefix, which no switch reads.
-            command.env(switch(mutant.name.trim_start_matches("mutant_")), "1");
+            command.env(switch(name.trim_start_matches("mutant_")), "1");
         } else {
             command.env(&own, "1");
         }
-        if in_manifest(&root, &mutant.name) {
+        if in_manifest(root, name) {
             // `RUSTFLAGS` is split on spaces and never passes through a shell: the quotes are
             // part of the argument rustc reads. A changed `RUSTFLAGS` rebuilds every crate, so
             // these steps build in a directory of their own and leave the shared one as it is.
             let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
             flags.push_str(" --cfg manifest_mutant=\"");
-            flags.push_str(&mutant.name);
+            flags.push_str(name);
             flags.push('"');
             command.env("RUSTFLAGS", flags.trim());
-            target_dir = mutants.join(&mutant.name);
+            target_dir = targets.join(name);
         }
     }
     command.env("CARGO_TARGET_DIR", target_dir);
@@ -722,6 +734,9 @@ fn select<'a>(all: &'a [Mutant], selection: &Selection, host: Option<Platform>) 
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    if args == ["--warm-cache"] {
+        return warm_cache::run();
+    }
     let selection = parse(args)?;
     let all = load(&registry_dir())?;
     if let Some(unknown) = selection

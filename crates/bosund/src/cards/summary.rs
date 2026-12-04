@@ -87,7 +87,7 @@ async fn completed_verdict(
         }))
 }
 
-async fn card_wait(
+pub(super) async fn card_wait(
     state: &State,
     served: &Served,
     card: u64,

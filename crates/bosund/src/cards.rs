@@ -2,6 +2,7 @@
 //! and record the user as the actor. The loop sees the writes and publishes `queue_changed`
 //! when its next poll detects a board change.
 
+mod blocker_chain;
 mod export;
 mod link;
 mod migrate;
@@ -126,6 +127,9 @@ pub(crate) async fn dispatch(state: &State, name: &str, p: Value) -> Result<Valu
         }
         method::CardSummary::NAME => {
             call::<method::CardSummary, _, _>(p, |p| summary::read(state, p)).await
+        }
+        method::CardBlockerChain::NAME => {
+            call::<method::CardBlockerChain, _, _>(p, |p| blocker_chain::read(state, p)).await
         }
         method::CardList::NAME => {
             call::<method::CardList, _, _>(p, |p| async move {

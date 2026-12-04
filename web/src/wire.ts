@@ -16,6 +16,19 @@ export type CardList =
  */
 export type CardLinkRole = "refs" | "closes";
 /**
+ * Why a reference already encountered in the chain was not expanded again.
+ */
+export type CardBlockerRevisit = "repeated" | "cycle";
+/**
+ * How the dependency reference resolved in the selected identity.
+ */
+export type CardBlockerStatus = "local" | "archived" | "missing" | "cross_repository";
+/**
+ * Safe Ready status labels shared with the Progress read.
+ */
+export type ReadyWaitReason =
+  "manual_pause" | "hold" | "active" | "slot" | "dependencies" | "next_tick" | "no_candidate" | "stale" | "unavailable";
+/**
  * The observed source column, using its board name.
  */
 export type CardPlaceSource = "Backlog" | "Ready" | "Needs you";
@@ -265,6 +278,10 @@ export interface BoardRpc {
   "card.show": {
     params: CardShowParams;
     result: CardDetail;
+  };
+  "card.blocker_chain": {
+    params: CardSummaryParams;
+    result: CardBlockerChain;
   };
   "card.ready_preview": {
     params: CardReadyPreviewParams;
@@ -690,6 +707,57 @@ export interface CardVerdictSummary {
    * "running" until the verdict has a result.
    */
   result: string;
+}
+/**
+ * Exact card read params for `card.summary` and `card.blocker_chain`.
+ */
+export interface CardSummaryParams {
+  card: number;
+  identity: string;
+  /**
+   * When supplied, the exact card must belong to this repository.
+   */
+  repo?: string | null;
+}
+/**
+ * Result of `card.blocker_chain`. Lists follow contract order and omit the selected card.
+ */
+export interface CardBlockerChain {
+  blockers: CardBlockerNode[];
+  card: number;
+  identity: string;
+  repo?: string | null;
+  /**
+   * More references exist beyond the depth or row limit.
+   */
+  truncated: boolean;
+}
+/**
+ * One dependency reference in the selected card's repository.
+ */
+export interface CardBlockerNode {
+  /**
+   * Dependencies of a first-visited, non-archived local card.
+   */
+  blockers: CardBlockerNode[];
+  card: number;
+  revisit?: CardBlockerRevisit | null;
+  status: CardBlockerStatus;
+  /**
+   * Visible details for cards on this board, including archived cards.
+   */
+  target?: CardBlockerTarget | null;
+}
+/**
+ * Compact details for a dependency on the selected card's board.
+ */
+export interface CardBlockerTarget {
+  column: string;
+  title: string;
+  /**
+   * The observed wait at the time of the read, when available for this card.
+   */
+  wait?: ReadyWaitReason | null;
 }
 /**
  * Params of `card.ready_preview`. Use the same observations for the preview and the place.

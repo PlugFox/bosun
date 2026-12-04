@@ -302,7 +302,7 @@ pub struct CardShowParams {
     pub card: u64,
 }
 
-/// Params of `card.summary`.
+/// Exact card read params for `card.summary` and `card.blocker_chain`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CardSummaryParams {
     pub identity: String,
@@ -734,6 +734,65 @@ pub struct CardSummaryDependency {
     pub column: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+}
+
+/// The maximum number of dependency edges followed from the selected card.
+pub const CARD_BLOCKER_CHAIN_DEPTH: u8 = 4;
+/// The maximum number of displayed dependency references, including terminal references.
+pub const CARD_BLOCKER_CHAIN_ROWS: usize = 32;
+
+/// Result of `card.blocker_chain`. Lists follow contract order and omit the selected card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardBlockerChain {
+    pub identity: String,
+    pub card: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub blockers: Vec<CardBlockerNode>,
+    /// More references exist beyond the depth or row limit.
+    pub truncated: bool,
+}
+
+/// One dependency reference in the selected card's repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardBlockerNode {
+    pub card: u64,
+    pub status: CardBlockerStatus,
+    /// Visible details for cards on this board, including archived cards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<CardBlockerTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revisit: Option<CardBlockerRevisit>,
+    /// Dependencies of a first-visited, non-archived local card.
+    pub blockers: Vec<CardBlockerNode>,
+}
+
+/// How the dependency reference resolved in the selected identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CardBlockerStatus {
+    Local,
+    Archived,
+    Missing,
+    CrossRepository,
+}
+
+/// Why a reference already encountered in the chain was not expanded again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CardBlockerRevisit {
+    Repeated,
+    Cycle,
+}
+
+/// Compact details for a dependency on the selected card's board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CardBlockerTarget {
+    pub title: String,
+    pub column: String,
+    /// The observed wait at the time of the read, when available for this card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<ReadyWaitReason>,
 }
 
 /// A Ready card's observed wait, or the status of the observation.

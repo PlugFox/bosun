@@ -8,6 +8,7 @@ export type UsageMethod = "tokens.usage" | "tokens.pace" | "status.overview";
 export type ReadMethod = Exclude<keyof BoardRpc, WriteMethod | "hello">;
 
 export function readSubject(method: ReadMethod | "hello") {
+  if (method === "card.blocker_chain") return "blocking chain";
   if (method === "reflect.get") return "run analysis";
   if (method === "cleanup.inventory") return "workspace cleanup";
   if (method === "repo.settings.get" || method === "repo.settings.preview") return "repository settings";
@@ -165,6 +166,11 @@ export async function boardRpc<Method extends Exclude<keyof BoardRpc, WriteMetho
         if ("summary" in result && "from_ms" in params && "to_ms" in params
             && (result.summary.from_ms !== params.from_ms || result.summary.to_ms !== params.to_ms)) {
           throw new RpcFailure("The daemon returned usage for a different time range.");
+        }
+        if (method === "card.blocker_chain"
+          && (!("blockers" in result) || !Array.isArray(result.blockers) || !("card" in params)
+            || result.card !== params.card || (result.repo ?? undefined) !== (("repo" in params ? params.repo : undefined) ?? undefined))) {
+          throw new RpcFailure("The daemon returned a blocking chain for a different card.");
         }
         if (method === "tokens.usage") {
           if (!("buckets" in result) || !("summary" in result) || !Array.isArray(result.buckets)) throw new RpcFailure(failed);

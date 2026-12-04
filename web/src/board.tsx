@@ -1,17 +1,17 @@
-import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js";
+import { batch, createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, onMount, Show, type Accessor } from "solid-js";
 import { DeliveryTrends, formatEqv, ModelChart, usageEqv, UsageTrends } from "./analytics-charts";
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, type PageQuery, type ReadScope } from "./board-read";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { Notifications } from "./notifications";
-import { parseProgressHash, Progress, progressHash, RECENT_VERIFICATIONS, type ObservedRepository } from "./progress";
+import { parseProgressHash, Progress, progressHash, RECENT_VERIFICATIONS, waitLabel, type ObservedRepository } from "./progress";
 import { cleanupHash, modelDefaultsHash, Repositories, type RequestLeave } from "./repositories";
 import {
   dashboardHash, filterHash, parseFilterHash, scopeName, type AnalyticsRange, type DeferRoute, type FilterRoute, type FilterView, type ViewFilters,
 } from "./routes";
 import { boardRpc, boardWrite, HistoryConflict, openBoardSession, RpcFailure, WriteFailure, type WriteMethod } from "./rpc";
 import type {
-  AccountLimit, BoardRpc, CardDetail, CardListRow, CardPageRow,
+  AccountLimit, BoardRpc, CardBlockerNode, CardDetail, CardListRow, CardPageRow,
   CleanupEntry, CleanupReason, CleanupRefusal, DeliveryBucket, DeliveryProfile, DeliverySample, LintFinding, Overview, Pace,
   ReflectAttempt, ReflectDelivery, ReflectDeliveryGroup, ReflectGroup, TokenSums, UsageReport,
 } from "./wire";
@@ -82,7 +82,7 @@ function rememberConnection(connection?: Connection) {
 
 interface DetailVisit {
   card: number;
-  trigger?: HTMLButtonElement;
+  trigger?: HTMLElement;
 }
 
 type ApplyRoute = (update?: () => void) => void;
@@ -435,12 +435,12 @@ function Board(props: ConnectionActions & RoutedFilters & {
   const archived = createMemo(() => !!props.scopedRoute()?.archived);
   const columnChoice = createMemo(() => props.scopedRoute()?.column);
   const returnHash = () => props.progressReturnHash ?? filterHash({ ...props.scopedRoute()!, card: undefined });
-  const detailHash = (card: number) => {
+  const detailHash = (card: number, omitLabel = false) => {
     if (props.progressReturnHash) return `${props.progressReturnHash}/card-${card}`;
     const view = props.history() ? "history" : "board";
     // Mutant (`mutant_follow_filter_drops_on_card_open`): opening a card loses its view filters.
     if (TEST_MUTANT === "mutant_follow_filter_drops_on_card_open") return filterHash({ view, card });
-    const hash = filterHash({ ...props.scopedRoute(), view, card, repo: repo() || undefined });
+    const hash = filterHash({ ...props.scopedRoute(), view, card, repo: repo() || undefined, label: omitLabel ? undefined : label() });
     // Mutant (`mutant_follow_filter_persists_sensitive_scope`): serialize tab-local text in a card link.
     if (TEST_MUTANT === "mutant_follow_filter_persists_sensitive_scope") {
       const text = props.history() ? historyQuery() : query();
@@ -676,7 +676,8 @@ function Board(props: ConnectionActions & RoutedFilters & {
     queueMicrotask(() => focusDialog(dialog?.querySelector<HTMLElement>(".preview:not([hidden]) .edit-card") ?? undefined));
   }
 
-  function openDependency(card: number, trigger: HTMLButtonElement) {
+  function openDependency(card: number, trigger: HTMLElement) {
+    if (card === selected()) return;
     // Mutant (`mutant_web_dependency_visible_only`): refuse IDs outside the visible list.
     if (TEST_MUTANT === "mutant_web_dependency_visible_only"
       && !columns.some((column) => (!compact() || column.name === status()) && column.ids().includes(card))) return;
@@ -684,7 +685,8 @@ function Board(props: ConnectionActions & RoutedFilters & {
       setDraft(undefined);
       setFeedback(undefined);
       setVisits((previous) => [...previous, { card, trigger }]);
-      props.setRouteHash(detailHash(card), "replace");
+      // Mutant (`mutant_more_blocker_chain_drops_filter`): following a blocker loses the run label.
+      props.setRouteHash(detailHash(card, TEST_MUTANT === "mutant_more_blocker_chain_drops_filter"), "replace");
       finishRejectedConnection();
     }));
   }
@@ -1316,7 +1318,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
               const active = () => visit === activeVisit();
               return (
                 <CardPreview
-                  scope={{ ...scope, visible: () => scope.visible() && active() }}
+                  scope={scope}
                   identity={identity} card={visit.card} href={routeUrl(detailHash(visit.card))} active={active()} busy={busy()}
                   placeFromBoard={props.active() && !props.history() && cards().has(visit.card)}
                   historyArchived={props.active() && props.history() && visits().length === 1 ? archived() : undefined}
@@ -1332,6 +1334,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
                   cancelEdit={() => requestLeave(endEdit)} endEdit={endEdit}
                   close={dismissDialog} back={visit.trigger ? backToPreviousCard : undefined}
                   dependencyRow={dependencyRow} openDependency={openDependency}
+                  dependencyHref={(card) => routeUrl(detailHash(card))}
                 />
               );
             }}</For>
@@ -2504,10 +2507,12 @@ function CardPreview(props: {
   close: () => void;
   back?: () => void;
   dependencyRow: (card: number) => CardListRow | undefined;
-  openDependency: (card: number, trigger: HTMLButtonElement) => void;
+  openDependency: (card: number, trigger: HTMLElement) => void;
+  dependencyHref: (card: number) => string;
 }) {
   const params = { identity: props.identity, card: props.card };
-  const preview = createBoardRead(props.scope, "card.show", () => params);
+  const preview = createBoardRead({ ...props.scope, visible: () => props.scope.visible() && props.active },
+    "card.show", () => params);
   const [confirmReady, setConfirmReady] = createSignal(false);
   let heading!: HTMLHeadingElement;
   onMount(() => heading.focus());
@@ -2607,7 +2612,8 @@ function CardPreview(props: {
               )}
             </Show>
             <CardContent card={detail()} busy={props.busy} dependencyRow={props.dependencyRow}
-              openDependency={props.openDependency} />
+              openDependency={props.openDependency} dependencyHref={props.dependencyHref}
+              scope={props.scope} identity={props.identity} />
           </>
         )}
       </Show>
@@ -2671,11 +2677,85 @@ function CardEditor(props: {
   );
 }
 
+interface BlockerLinks {
+  busy: boolean;
+  href: (card: number) => string;
+  openCard: (card: number, trigger: HTMLElement) => void;
+}
+
+function BlockerChainSection(props: BlockerLinks & { scope: ReadScope; identity: string; card: CardDetail }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const contentId = createUniqueId();
+  const repo = createMemo(() => props.card.repo);
+  const params = createMemo(() => ({ identity: props.identity, card: props.card.card, repo: repo() }));
+  const chain = createBoardRead({
+    ...props.scope, visible: () => expanded() && props.scope.visible(), poll: false,
+  }, "card.blocker_chain", params);
+
+  return (
+    <div class="blocker-chain">
+      <button type="button" aria-expanded={expanded()} aria-controls={contentId}
+        onClick={() => setExpanded(!expanded())}>Blocking chain</button>
+      <div id={contentId} hidden={!expanded()}>
+        <ReadStatus error={chain.error()} updatedAt={chain.error() ? chain.updatedAt() : undefined} retry={chain.retry} />
+        <Show when={chain.data()} fallback={
+          <Show when={expanded() && !chain.error()}><p role="status">Loading blocking chain…</p></Show>
+        }>
+          {(result) => (
+            <>
+              <Show when={result().blockers.length} fallback={<p>No dependencies recorded.</p>}>
+                <BlockerNodes nodes={result().blockers} busy={props.busy} href={props.href} openCard={props.openCard} />
+              </Show>
+              <Show when={result().truncated}><p class="card-meta">More dependencies beyond the display limit.</p></Show>
+            </>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+function BlockerNodes(props: BlockerLinks & { nodes: CardBlockerNode[] }) {
+  return (
+    <ul>
+      <For each={props.nodes}>{(node) => (
+        <li>
+          <Show when={node.target} fallback={`#${node.card} · ${node.status === "missing" ? "Missing" : "Cross-repository"}`}>
+            {(target) => (
+              <>
+                <a href={props.href(node.card)} aria-disabled={props.busy || undefined} onClick={(event) => {
+                  if (props.busy) {
+                    event.preventDefault();
+                    return;
+                  }
+                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  props.openCard(node.card, event.currentTarget);
+                }}>#{node.card} {target().title}</a>
+                {" · "}{columnLabel(target().column)}
+                {node.status === "archived" ? " · Archived" : ""}
+                {target().wait ? ` · ${waitLabel[target().wait!]}` : ""}
+              </>
+            )}
+          </Show>
+          {node.revisit === "cycle" ? " · Cycle" : node.revisit === "repeated" ? " · Repeated" : ""}
+          <Show when={node.blockers.length}>
+            <BlockerNodes nodes={node.blockers} busy={props.busy} href={props.href} openCard={props.openCard} />
+          </Show>
+        </li>
+      )}</For>
+    </ul>
+  );
+}
+
 function CardContent(props: {
   card: CardDetail;
   busy: boolean;
+  scope: ReadScope;
+  identity: string;
   dependencyRow: (card: number) => CardListRow | undefined;
-  openDependency: (card: number, trigger: HTMLButtonElement) => void;
+  openDependency: (card: number, trigger: HTMLElement) => void;
+  dependencyHref: (card: number) => string;
 }) {
   const issue = () => props.card.link?.issue ?? props.card.issue;
   const href = createMemo(() => {
@@ -2719,6 +2799,8 @@ function CardContent(props: {
               );
             }}</For>
           </ul>
+          <BlockerChainSection scope={props.scope} identity={props.identity} card={props.card}
+            busy={props.busy} href={props.dependencyHref} openCard={props.openDependency} />
         </Show>
       </div>
       <p class="card-text">{props.card.body}</p>

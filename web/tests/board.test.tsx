@@ -4,7 +4,7 @@ import { BoardApp } from "../src/board";
 import type { UsageMethod } from "../src/rpc";
 import { NOTIFICATION_HISTORY_LIMIT } from "../src/wire";
 import type {
-  BoardRpc, CardDetail, CardListRow, CardPageParams, CardPageRow, CardReadyPreview, ChannelStatus, CleanupEntry, IdentityModelDefaultEditParams,
+  BoardRpc, CardBlockerNode, CardDetail, CardListRow, CardPageParams, CardPageRow, CardReadyPreview, ChannelStatus, CleanupEntry, IdentityModelDefaultEditParams,
   IdentityModelDefaultPreview, IdentityModelDefaultView, LintFinding, Overview, Pace, ProgressBatchVerification, Reflect,
   NotificationHistoryEntry, RepoOverview, RepoSettingsView, TelegramHealth, UsageReport,
 } from "../src/wire";
@@ -2499,6 +2499,139 @@ test("opens a dependency outside the current filter", async () => {
   expect(host.querySelectorAll(".column:not([hidden]) .card")).toHaveLength(1);
   expect(calls.filter(({ body }) => body.method === "board")).toHaveLength(3);
   expect(location.hash).toBe("#board?repo=sample&column=Verify");
+});
+
+test("opens a bounded blocking chain without losing the board", async () => {
+  rawPages = true;
+  const label = "run:synthetic + review";
+  const scope = "?repo=sample&column=Ready&label=run%3Asynthetic+%2B+review";
+  window.history.replaceState(null, "", `#board${scope}`);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  const blocked = { ...row(12, "Review plan", "Ready", 1, "sample"), labels: [label] };
+  const direct = row(15, "Prepare notes", "Ready", 2, "sample");
+  const deeper = row(21, "Check references", "Backlog", 3, "sample");
+  connect("alpha");
+  answerPages(0, [blocked, direct, deeper]);
+  await settle();
+  expect(columnCards("Ready")).toEqual(["#12 Review plan"]);
+  expect(columnCards("Backlog")).toEqual([]);
+  const trigger = button("#12 Review plan");
+  trigger.focus();
+  trigger.click();
+  call(6, "card.show", { identity: "alpha", card: 12 }).respond({
+    ...detail(blocked, "Synthetic blocked card."), blocked_by: [15, 21, 30, 31, 32],
+  });
+  await settle();
+  const disclosure = button("Blocking chain");
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  expect(calls).toHaveLength(7);
+  disclosure.focus();
+  disclosure.click();
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(find(".blocker-chain [role=status]").textContent).toContain("Loading");
+  const shared: CardBlockerNode = {
+    card: 21, status: "local", target: { title: deeper.title, column: deeper.column }, blockers: [],
+  };
+  call(7, "card.blocker_chain", { identity: "alpha", card: 12, repo: "sample" }).respond({
+    identity: "alpha", card: 12, repo: "sample",
+    blockers: [
+      {
+        card: 15, status: "local", target: { title: direct.title, column: direct.column, wait: "dependencies" },
+        blockers: [{ ...shared, blockers: [{
+          card: 12, status: "local", target: { title: blocked.title, column: blocked.column },
+          revisit: "cycle", blockers: [],
+        }] }],
+      },
+      { ...shared, revisit: "repeated" },
+      { card: 30, status: "archived", target: { title: "Old fixture", column: "Done" }, blockers: [] },
+      { card: 31, status: "missing", blockers: [] },
+      { card: 32, status: "cross_repository", blockers: [] },
+    ],
+    truncated: true,
+  });
+  await settle();
+  const chain = find(".blocker-chain");
+  expect(chain.textContent).toContain("Waiting on dependencies");
+  expect(chain.textContent).toContain("Review plan · Ready · Cycle");
+  expect(chain.textContent).toContain("Check references · Backlog · Repeated");
+  expect(chain.textContent).toContain("Old fixture · Done · Archived");
+  expect(chain.textContent).toContain("#31 · Missing");
+  expect(chain.textContent).toContain("#32 · Cross-repository");
+  expect(chain.textContent).toContain("More dependencies beyond the display limit.");
+  expect(chain.querySelectorAll("a")).toHaveLength(5);
+
+  const link = find<HTMLAnchorElement>('.blocker-chain ul ul a[href*="card-21"]');
+  expect(link.hash).toBe(`#card-21${scope}`);
+  link.focus();
+  // jsdom does not synthesize native link activation from Enter.
+  link.click();
+  expect(location.hash).toBe(`#card-21${scope}`);
+  call(8, "card.show", { identity: "alpha", card: 21 }).respond(detail(deeper, "A deeper prerequisite."));
+  await settle();
+  expect(document.activeElement).toBe(find("#card-dialog-heading"));
+  expect(document.activeElement?.textContent).toContain("Check references");
+
+  button("Back to previous card").click();
+  await settle();
+  expect(location.hash).toBe(`#card-12${scope}`);
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(link);
+  button("Close").click();
+  await settle();
+  expect(location.hash).toBe(`#board${scope}`);
+  expect(document.activeElement).toBe(trigger);
+  expect(find<HTMLInputElement>(".run-label-filter input").value).toBe(label);
+  expect(calls.filter(({ body }) => body.method === "card.page")).toHaveLength(6);
+  expect(sessions).toHaveLength(0);
+});
+
+test("ignores late blocking chains after a repository change and dismissal", async () => {
+  const old = row(12, "Old repo card", "Ready", 1, "sample");
+  const current = row(22, "New repo card", "Ready", 1, "other");
+  const fixture = [old, current];
+  const obsolete = {
+    identity: "alpha",
+    blockers: [{
+      card: 99, status: "local" as const, target: { title: "Obsolete dependency", column: "Ready" }, blockers: [],
+    }],
+    truncated: false,
+  };
+  connect("alpha");
+  call(0, "board", { identity: "alpha" }).respond(fixture);
+  await settle();
+  button("#12 Old repo card").click();
+  call(1, "card.show", { identity: "alpha", card: 12 })
+    .respond({ ...detail(old, "Old fixture"), blocked_by: [99] });
+  await settle();
+  button("Blocking chain").click();
+  const pending = call(2, "card.blocker_chain", { identity: "alpha", card: 12, repo: "sample" });
+
+  const repo = find<HTMLSelectElement>(".board-filters select");
+  repo.value = "other";
+  repo.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(pending.init.signal?.aborted).toBe(true);
+  call(3, "board", { identity: "alpha", repo: "other" }).respond(fixture);
+  await settle();
+  button("#22 New repo card").click();
+  const shown = { ...detail(current, "New fixture"), blocked_by: [100] };
+  call(4, "card.show", { identity: "alpha", card: 22 }).respond(shown);
+  await settle();
+  button("Blocking chain").click();
+  const dismissed = call(5, "card.blocker_chain", { identity: "alpha", card: 22, repo: "other" });
+  pending.respond({ ...obsolete, card: 12, repo: "sample" });
+  await settle();
+  expect(find(".blocker-chain [role=status]").textContent).toContain("Loading");
+  expect(host.textContent).not.toContain("Obsolete dependency");
+
+  button("Close").click();
+  expect(dismissed.init.signal?.aborted).toBe(true);
+  button("#22 New repo card").click();
+  call(6, "card.show", { identity: "alpha", card: 22 }).respond(shown);
+  dismissed.respond({ ...obsolete, card: 22, repo: "other" });
+  await settle();
+  expect(button("Blocking chain").getAttribute("aria-expanded")).toBe("false");
+  expect(host.textContent).not.toContain("Obsolete dependency");
+  expect(calls).toHaveLength(7);
 });
 
 test("opens unlisted dependencies and reports missing and archived cards", async () => {

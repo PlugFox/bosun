@@ -389,6 +389,7 @@ pub(super) async fn read(state: &State, name: &str, params: Value) -> Result<Val
         | method::CardList::NAME
         | method::CardPage::NAME
         | method::CardShow::NAME
+        | method::CardBlockerChain::NAME
         | method::TokensUsage::NAME
         | method::NotifyChannelStatus::NAME
         | method::NotifyTelegramHealth::NAME

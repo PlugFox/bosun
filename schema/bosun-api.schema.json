@@ -782,6 +782,134 @@
       ],
       "type": "object"
     },
+    "CardBlockerChain": {
+      "description": "Result of `card.blocker_chain`. Lists follow contract order and omit the selected card.",
+      "properties": {
+        "blockers": {
+          "items": {
+            "$ref": "#/$defs/CardBlockerNode"
+          },
+          "type": "array"
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identity": {
+          "type": "string"
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "description": "More references exist beyond the depth or row limit.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "identity",
+        "card",
+        "blockers",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "CardBlockerNode": {
+      "description": "One dependency reference in the selected card's repository.",
+      "properties": {
+        "blockers": {
+          "description": "Dependencies of a first-visited, non-archived local card.",
+          "items": {
+            "$ref": "#/$defs/CardBlockerNode"
+          },
+          "type": "array"
+        },
+        "card": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "revisit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardBlockerRevisit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/CardBlockerStatus"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardBlockerTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Visible details for cards on this board, including archived cards."
+        }
+      },
+      "required": [
+        "card",
+        "status",
+        "blockers"
+      ],
+      "type": "object"
+    },
+    "CardBlockerRevisit": {
+      "description": "Why a reference already encountered in the chain was not expanded again.",
+      "enum": [
+        "repeated",
+        "cycle"
+      ],
+      "type": "string"
+    },
+    "CardBlockerStatus": {
+      "description": "How the dependency reference resolved in the selected identity.",
+      "enum": [
+        "local",
+        "archived",
+        "missing",
+        "cross_repository"
+      ],
+      "type": "string"
+    },
+    "CardBlockerTarget": {
+      "description": "Compact details for a dependency on the selected card's board.",
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadyWaitReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The observed wait at the time of the read, when available for this card."
+        }
+      },
+      "required": [
+        "title",
+        "column"
+      ],
+      "type": "object"
+    },
     "CardChanged": {
       "description": "Result of `card.rank`, `card.comment`, `card.close` and `card.archive`.",
       "properties": {
@@ -2393,7 +2521,7 @@
       "type": "object"
     },
     "CardSummaryParams": {
-      "description": "Params of `card.summary`.",
+      "description": "Exact card read params for `card.summary` and `card.blocker_chain`.",
       "properties": {
         "card": {
           "format": "uint64",
@@ -11779,6 +11907,15 @@
       },
       "result": {
         "$ref": "#/$defs/CardChanged"
+      }
+    },
+    "card.blocker_chain": {
+      "description": "Reads a bounded chain of local card dependencies and their status.",
+      "params": {
+        "$ref": "#/$defs/CardSummaryParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CardBlockerChain"
       }
     },
     "card.close": {

@@ -715,6 +715,20 @@ async fn web_http_reads_synthetic_cards_and_serves_the_shell() {
         )
         .await;
         assert_eq!(rpc_response(&show)["result"]["body"], "A synthetic draft.");
+        let chain = post(
+            addr,
+            "/rpc",
+            &headers,
+            &call(
+                "card.blocker_chain",
+                json!({"identity": "a", "card": cards[0]["card"]}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            rpc_response(&chain)["result"],
+            json!({"identity": "a", "card": cards[0]["card"], "blockers": [], "truncated": false})
+        );
         let hello = post(
             addr,
             "/rpc",

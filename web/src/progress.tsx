@@ -14,7 +14,7 @@ const verificationResult: Record<RecentVerification["result"], string> = {
 const batchState: Record<BatchCheckView["state"]["type"], string> = {
   queued: "Queued", in_progress: "Running", passed: "Passed", failed: "Failed", interrupted: "Interrupted",
 };
-const waitLabel: Record<ReadyWait["reason"], string> = {
+export const waitLabel: Record<ReadyWait["reason"], string> = {
   manual_pause: "Manually paused",
   hold: "Held by the daemon",
   active: "Repository already has active work",

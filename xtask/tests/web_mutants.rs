@@ -56,6 +56,16 @@ fn dependencies_open_outside_filters() {
 
 #[test]
 #[ignore = "requires the pinned web toolchain"]
+fn blocking_chain_keeps_the_board_filter() {
+    check(
+        "opens a bounded blocking chain without losing the board",
+        "mutant_more_blocker_chain_drops_filter",
+        bosun_mutant::mutant!("mutant_more_blocker_chain_drops_filter"),
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned web toolchain"]
 fn dashboard_columns_follow_the_display_order() {
     check(
         "shows the dashboard column order on desktop and in the status picker",

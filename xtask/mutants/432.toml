@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_more_blocker_chain_visits_cycle_forever"
+breaks = "the chain follows a cycle until the depth cap instead of marking the back edge"
+package = "bosund"
+test = "cards_tests::blocker_chain::blocking_chain_distinguishes_cycles_from_shared_and_unavailable_cards"
+
+[[mutant]]
+name = "mutant_more_blocker_chain_drops_filter"
+breaks = "following a blocker loses the exact run-label filter"
+package = "xtask"
+cargo = ["test", "-p", "xtask", "--test", "web_mutants", "--", "--ignored", "--exact", "blocking_chain_keeps_the_board_filter"]

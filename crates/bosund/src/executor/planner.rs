@@ -13,6 +13,11 @@ impl Loop {
     /// loop wanting one.
     pub(super) async fn schedule(&mut self) {
         self.slot_wanted = false;
+        #[cfg(feature = "web")]
+        self.shared
+            .deps
+            .blockers
+            .set_ready(&self.shared.options.repo, None);
         self.plan_and_claim().await;
         // Mutant (`mutant_loop_want_forgotten`): a poll the slots refused does not want one,
         // and a lower loop claims the next free slot first.
@@ -93,6 +98,8 @@ impl Loop {
         let Some((repo, identity)) = lookup(&config, &repo_name) else {
             return;
         };
+        #[cfg(feature = "web")]
+        let observation = self.ready_poll(&config, repo).await;
         self.known = Some((repo.clone(), identity.clone()));
         let Some(commands::Synced { changes, stored }) = self.sync_board().await else {
             return;
@@ -244,6 +251,8 @@ impl Loop {
             if held.is_empty() && self.gates(now).hold(&repo_name, now).is_none() {
                 self.ready_drained().await;
             }
+            #[cfg(feature = "web")]
+            self.observe_ready(observation, &plan.blocked, None);
             return;
         };
         let Some(card) = changes
@@ -342,6 +351,8 @@ impl Loop {
         // The session slots of the identity (#9, #10): refused, the card stays in Ready with
         // nothing written, and the loop wants the next free slot.
         if !self.take_slot(repo, identity, card) {
+            #[cfg(feature = "web")]
+            self.observe_ready(observation, &plan.blocked, Some(card.id.0));
             return;
         }
         let next = &next;
@@ -367,6 +378,60 @@ impl Loop {
         self.claimed_since_drained = Some((next.clone(), now_ms()));
         self.apply(Event::Claim).await;
         control.after_claim(&repo.identity);
+    }
+
+    #[cfg(feature = "web")]
+    async fn ready_poll(
+        &self,
+        config: &Arc<Config>,
+        repo: &Repo,
+    ) -> Option<crate::blockers::ReadyPoll> {
+        let control_revision = self.shared.deps.control.revision();
+        // External boards have no local revision to compare. Expire all observations so that
+        // a stalled loop cannot offer a candidate indefinitely.
+        let expires =
+            Instant::now() + (self.shared.options.poll * 3).max(std::time::Duration::from_secs(45));
+        let board_revision = if matches!(repo.queue, Some(bosun_config::Queue::Board)) {
+            Some(
+                self.shared
+                    .deps
+                    .reader
+                    .ready_board_revision(&self.shared.options.repo)
+                    .await
+                    .ok()?,
+            )
+        } else {
+            None
+        };
+        Some(crate::blockers::ReadyPoll {
+            config: config.clone(),
+            control_revision,
+            board_revision,
+            expires,
+            candidate: None,
+            dependencies: Vec::new(),
+        })
+    }
+
+    #[cfg(feature = "web")]
+    fn observe_ready(
+        &self,
+        poll: Option<crate::blockers::ReadyPoll>,
+        blocked: &[bosun_core::Blocked],
+        candidate: Option<u64>,
+    ) {
+        if let Some(mut poll) = poll {
+            poll.dependencies = blocked
+                .iter()
+                .filter_map(|blocked| outbox::card_of(&blocked.item).map(|card| card.0))
+                .take(20)
+                .collect();
+            poll.candidate = candidate;
+            self.shared
+                .deps
+                .blockers
+                .set_ready(&self.shared.options.repo, Some(poll));
+        }
     }
 
     /// Nothing is claimable: queues the `ready_drained` notice (#9) if the loop claimed an item

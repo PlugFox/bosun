@@ -85,12 +85,18 @@ impl Drop for Daemon {
     }
 }
 
-async fn new_card(client: &mut Client, operator: &str, column: &str, extra: &str) -> u64 {
+async fn new_card(
+    client: &mut Client,
+    operator: &str,
+    repo: &str,
+    column: &str,
+    extra: &str,
+) -> u64 {
     client
         .call::<method::CardNew>(&CardNewParams {
             identity: "test".to_owned(),
             operator: operator.to_owned(),
-            repo: Some("demo".to_owned()),
+            repo: Some(repo.to_owned()),
             title: "Synthetic card".to_owned(),
             body: format!(
                 "Do the synthetic work.\n\n```bosun\nverdict = 'test -f result.txt'\n{extra}\n```\n"
@@ -105,8 +111,13 @@ async fn new_card(client: &mut Client, operator: &str, column: &str, extra: &str
         .card
 }
 
-async fn wait_for_planned_blocker(client: &mut Client, card: u64, ready: &CardShowParams) {
-    let item = format!("demo#{card}");
+async fn wait_for_planned_blocker(
+    client: &mut Client,
+    repo: &str,
+    card: u64,
+    ready: &CardShowParams,
+) {
+    let item = format!("{repo}#{card}");
     wait_for(
         "the daemon to plan the Ready card with a blocker",
         PATIENCE,
@@ -122,7 +133,11 @@ async fn wait_for_planned_blocker(client: &mut Client, card: u64, ready: &CardSh
                 })
                 .await
                 .unwrap();
-            status.repos[0]
+            status
+                .repos
+                .iter()
+                .find(|row| row.repo == repo)
+                .unwrap()
                 .waiting
                 .iter()
                 .any(|waiting| waiting.item == item)
@@ -133,7 +148,39 @@ async fn wait_for_planned_blocker(client: &mut Client, card: u64, ready: &CardSh
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn durable_operator_pause_survives_restart_before_the_first_eligible_claim() {
+    restart_with_pause(None).await;
+}
+
+#[cfg(feature = "web")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ready_wait_reason_reports_a_restored_manual_pause_before_any_claim() {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    restart_with_pause(Some(addr)).await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn restart_with_pause(web: Option<std::net::SocketAddr>) {
     let mut scene = Scene::on_own_board().await;
+    let _sibling = if let Some(addr) = web {
+        let mut sibling = Scene::on_own_board().await;
+        sibling.name = "sibling".to_owned();
+        sibling.git(&[
+            "remote",
+            "set-url",
+            "origin",
+            "https://board-smoke.invalid/synthetic-owner/sibling.git",
+        ]);
+        scene.config_more = format!(
+            "{}[daemon]\nweb_port = {}\n",
+            sibling.repo_config_text("'docs/frozen'"),
+            addr.port()
+        );
+        Some(sibling)
+    } else {
+        None
+    };
     scene.git(&[
         "remote",
         "set-url",
@@ -167,11 +214,26 @@ async fn durable_operator_pause_survives_restart_before_the_first_eligible_claim
         .call::<method::ControlPause>(&params(operator.clone()))
         .await
         .unwrap();
-    let ready = new_card(&mut client, &operator, "Ready", "").await;
+    let ready = new_card(&mut client, &operator, "demo", "Ready", "").await;
     scene.script(ready, &["commit result.txt done".to_owned()]);
-    let blocker = new_card(&mut client, &operator, "Backlog", "").await;
+    let blocker = new_card(&mut client, &operator, "demo", "Backlog", "").await;
     let blocked_by = format!("blocked-by = [{blocker}]");
-    let witness = new_card(&mut client, &operator, "Ready", &blocked_by).await;
+    let witness = new_card(&mut client, &operator, "demo", "Ready", &blocked_by).await;
+    let sibling_waiting = if web.is_some() {
+        let blocker = new_card(&mut client, &operator, "sibling", "Backlog", "").await;
+        Some(
+            new_card(
+                &mut client,
+                &operator,
+                "sibling",
+                "Ready",
+                &format!("blocked-by = [{blocker}]"),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
     drop(client);
     drop(first); // No graceful checkpoint between the acknowledged pause and the restart.
 
@@ -180,16 +242,24 @@ async fn durable_operator_pause_survives_restart_before_the_first_eligible_claim
         identity: "test".to_owned(),
         card: ready,
     };
-    wait_for_planned_blocker(&mut client, witness, &card).await;
+    wait_for_planned_blocker(&mut client, "demo", witness, &card).await;
     // A later board plan proves the first eligible plan finished before this assertion.
-    let later = new_card(&mut client, &operator, "Ready", &blocked_by).await;
-    wait_for_planned_blocker(&mut client, later, &card).await;
+    let later = new_card(&mut client, &operator, "demo", "Ready", &blocked_by).await;
+    wait_for_planned_blocker(&mut client, "demo", later, &card).await;
     let before = client.call::<method::CardShow>(&card).await.unwrap();
     assert_eq!(
         before.state, None,
         "the first Ready card was claimed after restart"
     );
     assert_eq!(before.row.column, "Ready");
+
+    if let (Some(addr), Some(waiting)) = (web, sibling_waiting) {
+        wait_for_planned_blocker(&mut client, "sibling", waiting, &card).await;
+        #[cfg(feature = "web")]
+        assert_restored_ready_wait(&scene, addr, waiting).await;
+        #[cfg(not(feature = "web"))]
+        let _ = addr;
+    }
 
     client
         .call::<method::ControlResume>(&params(operator))
@@ -218,5 +288,39 @@ async fn durable_operator_pause_survives_restart_before_the_first_eligible_claim
             .unwrap()
             .is_some_and(|status| status.success())
     })
+    .await;
+}
+
+#[cfg(feature = "web")]
+async fn assert_restored_ready_wait(scene: &Scene, addr: std::net::SocketAddr, waiting: u64) {
+    use serde_json::json;
+
+    let token = std::fs::read_to_string(bosun_client::operator::web_path(
+        &scene.path("operator.token"),
+    ))
+    .unwrap();
+    let read = async |repo| {
+        let reply = crate::web::tests::read_rpc(
+            addr,
+            token.trim(),
+            "status.overview",
+            json!({"identity": "test", "progress_repo": repo}),
+        )
+        .await;
+        let progress = &reply["result"]["progress"];
+        assert_eq!(progress["repo"], repo, "{reply}");
+        progress["ready_wait"].clone()
+    };
+    let paused = read("demo").await;
+    assert_eq!(paused["reason"], "manual_pause", "{paused}");
+    assert!(paused["candidate"].is_null());
+    wait_for(
+        "the sibling's completed dependency observation",
+        PATIENCE,
+        async || {
+            let sibling = read("sibling").await;
+            sibling["reason"] == "dependencies" && sibling["dependencies"] == json!([waiting])
+        },
+    )
     .await;
 }

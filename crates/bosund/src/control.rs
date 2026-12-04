@@ -427,6 +427,11 @@ impl Control {
         self.inner.changed.subscribe()
     }
 
+    #[cfg(feature = "web")]
+    pub(crate) fn revision(&self) -> u64 {
+        *self.inner.changed.borrow()
+    }
+
     /// Throws or releases the kill switch.
     pub(crate) fn set_killed(&self, killed: bool) {
         self.flags().killed = killed;

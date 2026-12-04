@@ -141,6 +141,11 @@ impl Loop {
                 Ok(()) = self.control.changed() => self.on_control().await,
             }
         }
+        #[cfg(feature = "web")]
+        self.shared
+            .deps
+            .blockers
+            .set_ready(&self.shared.options.repo, None);
         self.stop_batch_check().await;
         // A graceful stop detaches (E22): a session under its shim goes on for the next daemon;
         // every other task is killed. A task killed already stays killed, and a loop the store

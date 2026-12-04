@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { createRead, type ReadScope } from "./board-read";
 import { boardRpc, RpcFailure } from "./rpc";
-import type { BatchCheckView, CardPage, CardPageRow, Overview, ProgressBatchVerification, RecentVerification, RepoOverview } from "./wire";
+import type { BatchCheckView, CardPage, CardPageRow, Overview, ProgressBatchVerification, ReadyWait, RecentVerification, RepoOverview } from "./wire";
 
 const TEST_MUTANT = import.meta.env.MODE === "test" ? import.meta.env.VITE_BOSUN_WEB_MUTANT : undefined;
 const READY_LIMIT = 20;
@@ -12,6 +12,17 @@ const verificationResult: Record<RecentVerification["result"], string> = {
 };
 const batchState: Record<BatchCheckView["state"]["type"], string> = {
   queued: "Queued", in_progress: "Running", passed: "Passed", failed: "Failed", interrupted: "Interrupted",
+};
+const waitLabel: Record<ReadyWait["reason"], string> = {
+  manual_pause: "Manually paused",
+  hold: "Held by the daemon",
+  active: "Repository already has active work",
+  slot: "Waiting for a run slot",
+  dependencies: "Waiting on dependencies",
+  next_tick: "Eligible at last check, awaiting a scheduler tick",
+  no_candidate: "No eligible Ready card was observed",
+  stale: "Ready observation is stale",
+  unavailable: "Ready observation is unavailable",
 };
 
 export function progressHash(repo?: string, card?: number) {
@@ -34,6 +45,7 @@ type FollowRoute = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) =>
 
 interface ProgressBoard {
   active?: CardPageRow;
+  candidate?: CardPageRow;
   ready: CardPage;
   attention: CardPage;
   done: CardPage;
@@ -65,6 +77,8 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
   const [online, setOnline] = createSignal(navigator.onLine);
   const [repositories, setRepositories] = createSignal<string[]>([]);
   const [tick, setTick] = createSignal(0);
+  const [waitExpired, setWaitExpired] = createSignal(false);
+  let view!: HTMLDivElement;
   let picker!: HTMLSelectElement;
   const updateOnline = () => setOnline(navigator.onLine);
   window.addEventListener("online", updateOnline);
@@ -102,13 +116,19 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
       page("Ready", READY_LIMIT), page("Needs you", 1), page("Done", 1),
       activeCard === undefined ? undefined : page(undefined, 1, activeCard),
     ]);
-    return { overview, repo, receivedAt, board: { ready, attention, done, active: active?.rows[0] } };
+    const next = overview.progress?.ready_wait?.candidate;
+    let candidate = ready.rows.find(({ card }) => card === next);
+    if (!candidate && next != null && Number.isSafeInteger(next) && next > 0 && ready.total > ready.rows.length) {
+      candidate = (await page("Ready", 1, next)).rows[0];
+    }
+    return { overview, repo, receivedAt, board: { ready, attention, done, candidate, active: active?.rows[0] } };
   }, "progress");
 
   const overview = () => read.data()?.overview;
   const repo = () => read.data()?.repo;
   const board = () => read.data()?.board;
   const current = () => repo()?.current;
+  const waits = createMemo(() => new Map(repo()?.waiting?.map((wait) => [wait.item, wait])));
   const recent = () => overview()?.progress?.recent_verifications;
   const verifications = createMemo(() => {
     // Mutant (`mutant_next_progress_uses_live_verify_only`): lose history when live Verify ends.
@@ -122,6 +142,17 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
     if (now != null && since != null && since > 0 && now >= since && Number.isFinite(now - since)) return now - since;
   });
   const stale = () => !online() || !!read.error();
+  const wait = () => overview()?.progress?.ready_wait;
+  createEffect(() => {
+    const validFor = wait()?.valid_for_ms;
+    const receivedAt = read.data()?.receivedAt;
+    const remaining = validFor != null && receivedAt !== undefined ? validFor - (performance.now() - receivedAt) : undefined;
+    setWaitExpired(remaining !== undefined && remaining <= 0);
+    if (remaining !== undefined && remaining > 0) {
+      const timer = window.setTimeout(() => setWaitExpired(true), remaining);
+      onCleanup(() => window.clearTimeout(timer));
+    }
+  });
 
   createEffect(() => {
     const data = overview();
@@ -156,18 +187,31 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
     return observed === undefined ? undefined : Math.floor((observed + (stale() ? 0 : tick())) / 1000);
   };
   const observedAt = () => dateOf(overview()?.now_ms);
-  const next = () => {
-    const candidate = overview()?.progress?.next_ready;
-    if (candidate == null || !Number.isSafeInteger(candidate) || candidate <= 0) return;
-    const ready = board()?.ready;
-    if (!ready || ready.rows.length < ready.total || ready.rows.some(({ card }) => card === candidate)) return candidate;
+  const waitReason = (): ReadyWait["reason"] => {
+    if (stale() || waitExpired()) return "stale";
+    const observed = wait();
+    if (observed?.reason === "slot" || observed?.reason === "next_tick") {
+      const candidate = observed.candidate;
+      if (candidate == null || !Number.isSafeInteger(candidate) || candidate <= 0
+        || observed.valid_for_ms == null || !Number.isSafeInteger(observed.valid_for_ms)) return "unavailable";
+      if (repo()?.queue === "board" && board()?.candidate?.card !== candidate) return "stale";
+    }
+    return observed?.reason ?? "unavailable";
   };
-  const readyTitle = (card: number) => board()?.ready.rows.find((row) => row.card === card)?.title;
+  const next = () => waitReason() === "slot" || waitReason() === "next_tick" ? wait()?.candidate : undefined;
+  const dependency = (card: number) => waitReason() !== "stale" && wait()?.dependencies?.includes(card);
+  const readyTitle = (card: number) => board()?.candidate?.card === card
+    ? board()?.candidate?.title : board()?.ready.rows.find((row) => row.card === card)?.title;
   const selectedName = () => props.repo ?? "";
+
+  function focusReadyCard(hash: string) {
+    const readyLink = [...view.querySelectorAll<HTMLAnchorElement>("ol a")].find((link) => link.hash === hash);
+    (readyLink ?? picker).focus();
+  }
 
   function BoardCard(props: { card: number; title?: string }) {
     return <CardLink repo={selectedName()} card={props.card} title={props.title ?? readyTitle(props.card)}
-      followRoute={followRoute} fallbackFocus={() => picker.focus()} />;
+      followRoute={followRoute} fallbackFocus={focusReadyCard} />;
   }
 
   function ItemLink(props: { item: string; title?: string }) {
@@ -175,8 +219,21 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
     return <Show when={card()} fallback={props.item}>{(found) => <BoardCard card={found()} title={props.title} />}</Show>;
   }
 
+  function ReportedWait(props: { item: string }) {
+    const wait = () => waits().get(props.item);
+    const blockers = createMemo(() => new Map(wait()?.blockers?.map((blocker) => [blocker.item, blocker])));
+    return <li><ItemLink item={props.item} />
+      <ul>
+        <For each={[...blockers().keys()]}>{(item) => (
+          <li>Waiting on <ItemLink item={item} /> · {label(blockers().get(item)?.state) || UNAVAILABLE}</li>
+        )}</For>
+        <For each={wait()?.unhealthy}>{(probe) => <li>Probe failing for {probe.resource}</li>}</For>
+      </ul>
+    </li>;
+  }
+
   return (
-    <div class="progress-view">
+    <div ref={view} class="progress-view">
       <div class="toolbar progress-toolbar">
         <label>Repository
           <select ref={picker} value={selectedName()} onChange={(event) => props.chooseRepo(event.currentTarget.value)}>
@@ -240,7 +297,8 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
               </Show>
               <dl class="progress-facts">
                 <dt>Repository slot</dt><dd>{repository().slot === "held" ? "Held"
-                  : repository().slot === "waiting" ? "Waiting for a run slot" : UNAVAILABLE}</dd>
+                  : waitReason() === "slot" ? "Waiting for a run slot"
+                  : waitReason() === "next_tick" ? "Available at last observation" : UNAVAILABLE}</dd>
                 <dt>Latest verdict</dt>
                 <dd><Show when={repository().last_verdict} fallback={UNAVAILABLE}>{(verdict) => (
                   <>{label(verdict().result)} · <ItemLink item={verdict().item} /> · attempt {verdict().attempt}, run {verdict().run}</>
@@ -251,25 +309,20 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
             <section class="progress-panel" aria-labelledby="progress-queue">
               <h2 id="progress-queue">Queue</h2>
               <dl class="progress-facts">
-                <dt>Next eligible Ready card</dt>
-                <dd><Show when={next()} fallback={board()?.ready.total === 0 ? "No Ready cards" : UNAVAILABLE}>{(card) => (
-                  <><ItemLink item={`${selectedName()}#${card()}`} /> · Waiting for a run slot</>
-                )}</Show></dd>
+                <dt>Ready status</dt>
+                <dd><For each={next() ? [next()!] : []}>{(card) => (
+                  <><ItemLink item={`${selectedName()}#${card}`} /> · </>
+                )}</For>{waitLabel[waitReason()]}</dd>
                 <dt>Attention</dt><dd>{board()?.attention.total ?? UNAVAILABLE}</dd>
                 <dt>Latest Done card</dt>
                 <dd><Show when={board()?.done.rows[0]} fallback={board() ? "No Done cards" : UNAVAILABLE}>{(card) => (
                   <><BoardCard card={card().card} title={card().title} /> · <ObservedTime date={dateOf(card().completed_ms)} /></>
                 )}</Show></dd>
               </dl>
-              <h3>Dependency and probe waits</h3>
-              <Show when={repository().waiting?.length} fallback={<p>None reported by the scheduler.</p>}>
-                <ul class="progress-list"><For each={repository().waiting}>{(wait) => (
-                  <li><ItemLink item={wait.item} />
-                    <ul>
-                      <For each={wait.blockers}>{(blocker) => <li>Waiting on <ItemLink item={blocker.item} /> · {label(blocker.state) || UNAVAILABLE}</li>}</For>
-                      <For each={wait.unhealthy}>{(probe) => <li>Probe failing for {probe.resource}</li>}</For>
-                    </ul>
-                  </li>
+              <h3>Last reported dependency and probe waits</h3>
+              <Show when={waits().size} fallback={<p>None reported by the scheduler.</p>}>
+                <ul class="progress-list"><For each={[...waits().keys()]}>{(item) => (
+                  <ReportedWait item={item} />
                 )}</For></ul>
               </Show>
               <h3>Ready rank</h3>
@@ -277,7 +330,7 @@ export function Progress(props: Pick<ReadScope, "acceptToken" | "rejectToken" | 
                 <Show when={ready().total > 0} fallback={<p>No Ready cards.</p>}>
                   <p>{ready().rows.length} of {ready().total} in board order</p>
                   <ol class="progress-list"><For each={ready().rows.map(({ card }) => card)}>{(card) => (
-                    <li><BoardCard card={card} /></li>
+                    <li><BoardCard card={card} /><Show when={dependency(card)}> · Waiting on dependencies</Show></li>
                   )}</For></ol>
                 </Show>
               )}</Show>
@@ -306,7 +359,7 @@ function BatchVerification(props: { verification?: ProgressBatchVerification }) 
       <Show when={props.verification} fallback={<p>{UNAVAILABLE}</p>}>{(status) => (
         <dl class="progress-facts">
           <dt>Recipe</dt><dd>{status().enabled ? "Enabled" : "Disabled"}</dd>
-          <dt>Current local tip</dt>
+          <dt>Last observed local tip</dt>
           <dd><span role="status"><Show when={status().current_commit} fallback={UNAVAILABLE}>{(commit) => (
             <><CommitId commit={commit()} /> · {currentState(status())}</>
           )}</Show></span></dd>
@@ -351,11 +404,11 @@ function itemNumber(repo: string, item?: string) {
   if (item === `${repo}#${card}` && Number.isSafeInteger(card) && card > 0) return card;
 }
 
-function CardLink(props: { repo: string; card: number; title?: string; followRoute: FollowRoute; fallbackFocus: () => void }) {
+function CardLink(props: { repo: string; card: number; title?: string; followRoute: FollowRoute; fallbackFocus: (hash: string) => void }) {
   let link!: HTMLAnchorElement;
   onCleanup(() => {
     if (document.activeElement === link) queueMicrotask(() => {
-      if (document.activeElement === document.body) props.fallbackFocus();
+      if (document.activeElement === document.body) props.fallbackFocus(link.hash);
     });
   });
   return <a ref={link} href={progressHash(props.repo, props.card)} onClick={props.followRoute}

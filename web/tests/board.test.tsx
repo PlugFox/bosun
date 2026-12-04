@@ -4292,11 +4292,13 @@ test("follows idle, running, verifying and Done using observed progress", async 
   const idle = progressRepo("sample", {
     slot: "waiting", waiting: [{ item: "sample#10", blockers: [{ item: "sample#8", state: "needs_you" }] }],
   });
-  progressCall("sample").respond(progressStatus(idle, { next_ready: 28 }));
+  progressCall("sample").respond(progressStatus(idle, {
+    ready_wait: { reason: "slot", candidate: 28, dependencies: [10], valid_for_ms: 45_000 },
+  }));
   (await progressPages("sample", [blocked, eligible], 3)).respond();
   await vi.advanceTimersByTimeAsync(0);
   expect(find('[aria-labelledby="progress-current"]').textContent).toContain("Idle");
-  expect(progressFact("Next eligible Ready card").textContent).toContain("#28 Run fixture · Waiting for a run slot");
+  expect(progressFact("Ready status").textContent).toContain("#28 Run fixture · Waiting for a run slot");
   expect(progressFact("Attention").textContent).toBe("3");
   expect(find(".progress-slots").textContent).toContain("0 of 2 in use");
   expect([...host.querySelectorAll(".progress-panel ol a")].map((link) => link.textContent))
@@ -4359,6 +4361,53 @@ test("follows idle, running, verifying and Done using observed progress", async 
   expect(find<HTMLInputElement>(".board-filters input").value).toBe("Run");
 });
 
+test("keeps dependency and candidate links in place as Ready observations refresh", async () => {
+  vi.useFakeTimers();
+  rawPages = true;
+  progressPath("#progress/sample");
+  connect("alpha");
+  const blocked = row(10, "Earlier fixture", "Ready", 1, "sample");
+  const eligible = row(28, "Later fixture", "Ready", 2, "sample");
+  const repo = progressRepo("sample", {
+    waiting: [{ item: "sample#10", blockers: [{ item: "sample#8" }] }],
+  });
+  const ready = { reason: "next_tick" as const, candidate: 28, dependencies: [10], valid_for_ms: 5_000 };
+  async function respond(facts: Partial<NonNullable<Overview["progress"]>>) {
+    progressCall("sample").respond(progressStatus(repo, facts));
+    (await progressPages("sample", [blocked, eligible])).respond();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await respond({ ready_wait: ready });
+  const status = progressFact("Ready status");
+  const candidate = status.querySelector("a")!;
+  const earlier = find<HTMLAnchorElement>('.progress-panel ol a[href="#progress/sample/card-10"]');
+  const later = find<HTMLAnchorElement>('.progress-panel ol a[href="#progress/sample/card-28"]');
+  const blocker = find<HTMLAnchorElement>('a[href="#progress/sample/card-8"]');
+  expect(candidate.hash).toBe("#progress/sample/card-28");
+  expect(status.textContent).toContain("Eligible at last check, awaiting a scheduler tick");
+  expect(progressFact("Repository slot").textContent).toBe("Available at last observation");
+  expect(earlier.parentElement?.textContent).toContain("Waiting on dependencies");
+
+  candidate.focus();
+  button("Refresh progress").click();
+  await respond({ ready_wait: { ...ready, reason: "slot" } });
+  expect(document.activeElement).toBe(candidate);
+  expect(status.querySelector("a")).toBe(candidate);
+  expect(status.textContent).toContain("Waiting for a run slot");
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(status.textContent).toBe("Ready observation is stale");
+  expect(status.querySelector("a")).toBeNull();
+  expect(document.activeElement).toBe(later);
+
+  blocker.focus();
+  button("Refresh progress").click();
+  await respond({ next_ready: 28 });
+  expect(status.textContent).toBe("Ready observation is unavailable");
+  expect(status.querySelector("a")).toBeNull();
+  expect(document.activeElement).toBe(blocker);
+});
+
 test("keeps a full check pass on its exact commit and repository", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(USAGE_NOW);
@@ -4387,8 +4436,8 @@ test("keeps a full check pass on its exact commit and repository", async () => {
   const pendingTip = { enabled: true, current_commit: tip, check: null, last_attempt: passed, last_successful_commit: old };
   await renderStatus(pendingTip);
   expect(fact("Recipe")?.textContent).toBe("Enabled");
-  expect(fact("Current local tip")?.textContent).toBe("bbbbbbbbbbbb · Unverified");
-  expect(fact("Current local tip")?.querySelector("code")?.title).toBe(tip);
+  expect(fact("Last observed local tip")?.textContent).toBe("bbbbbbbbbbbb · Unverified");
+  expect(fact("Last observed local tip")?.querySelector("code")?.title).toBe(tip);
   expect(fact("Latest attempt")?.textContent).toBe("aaaaaaaaaaaa · Passed");
   expect(fact("Last passed commit")?.querySelector("code")?.title).toBe(old);
   expect(progressFact("Latest Done card").textContent).not.toContain("Passed");
@@ -4399,7 +4448,7 @@ test("keeps a full check pass on its exact commit and repository", async () => {
   ] as const) {
     button("Refresh progress").click();
     await renderStatus({ ...pendingTip, check, last_attempt: check });
-    expect(fact("Current local tip")?.textContent).toBe(`bbbbbbbbbbbb · ${state}`);
+    expect(fact("Last observed local tip")?.textContent).toBe(`bbbbbbbbbbbb · ${state}`);
     expect(fact("Latest attempt")?.querySelector("code")?.title).toBe(tip);
     expect(fact("Latest attempt")?.textContent).toBe(`bbbbbbbbbbbb · ${state}`);
     expect(fact("Last passed commit")?.querySelector("code")?.title).toBe(old);
@@ -4429,7 +4478,7 @@ test("keeps a full check pass on its exact commit and repository", async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(document.activeElement).toBe(picker);
   expect(fact("Recipe")?.textContent).toBe("Disabled");
-  expect(fact("Current local tip")?.textContent).toBe("cccccccccccc · Unverified");
+  expect(fact("Last observed local tip")?.textContent).toBe("cccccccccccc · Unverified");
   expect(fact("Latest attempt")?.textContent).toBe("No full check recorded");
   expect(fact("Last passed commit")).toBeUndefined();
 });

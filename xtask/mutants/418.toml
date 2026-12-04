@@ -1,0 +1,11 @@
+[[mutant]]
+name = "mutant_expand_wait_labels_paused_as_claimable"
+breaks = "Progress labels a restored manual pause as a claimable queue"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "executor::tests::durable_pause::ready_wait_reason_reports_a_restored_manual_pause_before_any_claim"]
+
+[[mutant]]
+name = "mutant_expand_wait_hides_later_claimable"
+breaks = "Progress hides the later eligible candidate behind an earlier dependency block"
+package = "bosund"
+cargo = ["test", "--locked", "-p", "bosund", "--bin", "bosund", "--features", "web", "--", "--exact", "executor::tests::ready_wait::ready_wait_reason_keeps_a_later_candidate_after_an_earlier_dependency_block"]

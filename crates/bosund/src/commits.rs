@@ -1,8 +1,8 @@
 //! The commit reader of one identity (#23, #26): the commits of its configured repositories,
 //! read into its store at start, every [`INTERVAL`], and by every reingest.
 //!
-//! Only the report reads commits (eqv per commit), so a scan never runs on a report request:
-//! a request only reads, and says per repository how the last scan went.
+//! Reports read the stored commits and the last scan's outcome. The same background scan
+//! records the last observed local landing tip for the dashboard's batch check panel.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,6 +13,15 @@ use bosun_store::{Reader, Writer};
 use tokio::task::JoinHandle;
 
 use crate::repo_set::RepoSet;
+
+#[cfg(feature = "web")]
+#[derive(Debug)]
+struct Tip {
+    path: std::path::PathBuf,
+    target: Option<String>,
+    at: std::time::Instant,
+    commit: Option<bosun_store::BatchCheckCommit>,
+}
 
 /// How often every repository is scanned.
 const INTERVAL: Duration = Duration::from_secs(300);
@@ -26,10 +35,19 @@ pub(crate) struct Commits {
     repos: RepoSet,
     /// The last scan of each repository, by name.
     states: Arc<Mutex<BTreeMap<String, ScanState>>>,
+    #[cfg(feature = "web")]
+    tips: Arc<Mutex<BTreeMap<String, Tip>>>,
+    #[cfg(feature = "web")]
+    config: crate::state::LiveConfig,
 }
 
 impl Commits {
-    pub(crate) fn new(reader: Reader, writer: Writer, repos: RepoSet) -> Self {
+    pub(crate) fn new(
+        reader: Reader,
+        writer: Writer,
+        repos: RepoSet,
+        #[cfg(feature = "web")] config: crate::state::LiveConfig,
+    ) -> Self {
         let states = repos
             .snapshot()
             .list
@@ -41,6 +59,10 @@ impl Commits {
             writer,
             repos,
             states: Arc::new(Mutex::new(states)),
+            #[cfg(feature = "web")]
+            tips: Arc::default(),
+            #[cfg(feature = "web")]
+            config,
         }
     }
 
@@ -67,6 +89,58 @@ impl Commits {
             },
         };
         self.record(name, &repo.path, state);
+        #[cfg(feature = "web")]
+        self.observe_tip(name, repo).await;
+    }
+
+    /// Records a local tip during the background scan for read-only Progress requests.
+    #[cfg(feature = "web")]
+    pub(crate) async fn observe_tip(&self, name: &str, admitted: &bosun_config::Repo) {
+        let at = std::time::Instant::now();
+        let config = self.config.snapshot();
+        let repo = config
+            .repos
+            .get(name)
+            .filter(|repo| repo.identity == admitted.identity && repo.key == admitted.key)
+            .unwrap_or(admitted);
+        let commit = crate::overview::local_tip(repo).await;
+        let mut tips = self.tips.lock().unwrap_or_else(PoisonError::into_inner);
+        if tips.get(name).is_none_or(|tip| tip.at < at)
+            && self
+                .repos
+                .snapshot()
+                .list
+                .iter()
+                .any(|(n, r)| n == name && r.key == repo.key)
+        {
+            tips.insert(
+                name.to_owned(),
+                Tip {
+                    path: repo.path.clone(),
+                    target: repo.landing.target.clone(),
+                    at,
+                    commit,
+                },
+            );
+        }
+    }
+
+    #[cfg(feature = "web")]
+    pub(crate) fn observed_tip(
+        &self,
+        name: &str,
+        repo: &bosun_config::Repo,
+    ) -> Option<bosun_store::BatchCheckCommit> {
+        let tips = self.tips.lock().unwrap_or_else(PoisonError::into_inner);
+        let tip = tips.get(name)?;
+        if tip.path == repo.path
+            && tip.target == repo.landing.target
+            && tip.at.elapsed() < INTERVAL * 2
+        {
+            tip.commit.clone()
+        } else {
+            None
+        }
     }
 
     /// Records `state`, the outcome of a scan of the repository `name` at `path`, only while
@@ -104,6 +178,11 @@ impl Commits {
     /// Forgets the scans of the repository `name`, no longer served (#10).
     pub(crate) fn forget(&self, name: &str) {
         self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
+        #[cfg(feature = "web")]
+        self.tips
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(name);

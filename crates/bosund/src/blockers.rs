@@ -26,6 +26,28 @@ pub(crate) struct Blockers {
     inner: Mutex<BTreeMap<String, Vec<Blocked>>>,
     /// The cards that wait on a failing probe, by repository.
     probing: Mutex<BTreeMap<String, Vec<ProbeWait>>>,
+    #[cfg(feature = "web")]
+    ready: Mutex<BTreeMap<String, Option<ReadyPoll>>>,
+}
+
+/// A completed idle poll's Ready outcomes, valid only for its observed inputs.
+#[cfg(feature = "web")]
+#[derive(Debug, Clone)]
+pub(crate) struct ReadyPoll {
+    pub(crate) config: std::sync::Arc<bosun_config::Config>,
+    pub(crate) control_revision: u64,
+    pub(crate) board_revision: Option<i64>,
+    pub(crate) expires: std::time::Instant,
+    pub(crate) candidate: Option<u64>,
+    pub(crate) dependencies: Vec<u64>,
+}
+
+#[cfg(feature = "web")]
+#[derive(Debug)]
+pub(crate) enum ReadyObservation {
+    Unavailable,
+    Stale,
+    Observed(ReadyPoll),
 }
 
 /// A Ready card that waits on a failing resource probe (#8): not claimed, no session spent.
@@ -39,6 +61,25 @@ pub(crate) struct ProbeWait {
 }
 
 impl Blockers {
+    #[cfg(feature = "web")]
+    pub(crate) fn set_ready(&self, repo: &str, poll: Option<ReadyPoll>) {
+        self.ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(repo.to_owned(), poll);
+    }
+
+    /// An absent entry has never been observed. An empty entry is being refreshed or invalid.
+    #[cfg(feature = "web")]
+    pub(crate) fn ready(&self, repo: &str) -> ReadyObservation {
+        let ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        match ready.get(repo) {
+            None => ReadyObservation::Unavailable,
+            Some(None) => ReadyObservation::Stale,
+            Some(Some(poll)) => ReadyObservation::Observed(poll.clone()),
+        }
+    }
+
     /// Replaces the list of `repo` (its configured name).
     pub(crate) fn set(&self, repo: &str, list: Vec<Blocked>) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -51,8 +92,13 @@ impl Blockers {
         probing.insert(repo.to_owned(), list);
     }
 
-    /// Forgets both lists of `repo`, no longer served (#10).
+    /// Forgets the observations for `repo`, no longer served (#10).
     pub(crate) fn forget(&self, repo: &str) {
+        #[cfg(feature = "web")]
+        self.ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(repo);
         self.inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

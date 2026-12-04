@@ -313,7 +313,14 @@ async fn assert_cleaned(scene: &Scene, card: u64) {
 
 #[cfg(feature = "web")]
 async fn verify_web(api: &Arc<Daemon>, a: &Scene, landed: &str, base_b: &str) {
-    with_rpc_server(api, a.config(), async |addr, token| {
+    let config = a.config();
+    for repo in ["demo", "sibling"] {
+        api.identities["test"]
+            .commits
+            .observe_tip(repo, &config.repos[repo])
+            .await;
+    }
+    with_rpc_server(api, config, async |addr, token| {
         let progress = async |identity, repo| {
             let reply = read_rpc(
                 addr,

@@ -136,6 +136,40 @@ pub(crate) async fn current_batch_check(
     repos: &Snapshot,
     repo: &str,
 ) -> Result<CurrentBatchCheckStatus, ErrorObject> {
+    batch_check_at_tip(
+        reader,
+        active,
+        repos,
+        repo,
+        #[cfg(feature = "web")]
+        None,
+    )
+    .await
+}
+
+#[cfg(feature = "web")]
+pub(crate) async fn observed_batch_check(
+    served: &Served,
+    repos: &Snapshot,
+    repo: &str,
+) -> Result<CurrentBatchCheckStatus, ErrorObject> {
+    batch_check_at_tip(
+        served.store.reader(),
+        &served.config_snapshot(),
+        repos,
+        repo,
+        Some(&served.commits),
+    )
+    .await
+}
+
+async fn batch_check_at_tip(
+    reader: &Reader,
+    active: &Config,
+    repos: &Snapshot,
+    repo: &str,
+    #[cfg(feature = "web")] observed: Option<&crate::commits::Commits>,
+) -> Result<CurrentBatchCheckStatus, ErrorObject> {
     let selected = repos
         .list
         .iter()
@@ -155,6 +189,12 @@ pub(crate) async fn current_batch_check(
         .get(repo)
         .filter(|active| active.identity == config.identity && active.key == config.key)
         .unwrap_or(config);
+    #[cfg(feature = "web")]
+    let tip = match observed {
+        Some(commits) => commits.observed_tip(repo, config),
+        None => local_tip(config).await,
+    };
+    #[cfg(not(feature = "web"))]
     let tip = local_tip(config).await;
     let history_error = |_| ErrorObject::new(code::FAILED, "could not read batch check history");
     let repo = batch_history_repo(repos, repo);
@@ -197,7 +237,7 @@ pub(crate) async fn current_batch_check(
     })
 }
 
-async fn local_tip(repo: &Repo) -> Option<BatchCheckCommit> {
+pub(crate) async fn local_tip(repo: &Repo) -> Option<BatchCheckCommit> {
     let reference = repo.landing.target.as_ref().map_or_else(
         || "HEAD".to_owned(),
         |branch| format!("refs/heads/{branch}"),

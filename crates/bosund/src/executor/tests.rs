@@ -48,6 +48,8 @@ mod probes;
 mod profile;
 mod providers;
 mod quarantine;
+#[cfg(feature = "web")]
+mod ready_wait;
 mod recovery;
 mod refusals;
 mod reload;

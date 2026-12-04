@@ -176,6 +176,21 @@ impl Reader {
         )
     }
 
+    /// The selected board's revision for Ready observations (zero before its first change).
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub async fn ready_board_revision(&self, repo: &str) -> Result<i64, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT revision FROM ready_board_revision WHERE repo = ?")
+                .bind(repo)
+                .fetch_optional(&self.pool)
+                .await?
+                .unwrap_or(0),
+        )
+    }
+
     /// A bounded page of visible or archived cards. The limit must be between 1 and 100.
     ///
     /// # Errors

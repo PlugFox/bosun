@@ -76,6 +76,24 @@ impl Seats {
             .count();
         u32::try_from(held).unwrap_or(u32::MAX)
     }
+
+    fn can_take(&self, repo: &str, priority: u32, limit: u32) -> bool {
+        // (a) under the limit.
+        // Mutant (`mutant_slots_limit_ignored`): the count never refuses.
+        let full = self.held() >= limit && !bosun_mutant::mutant!("mutant_slots_limit_ignored");
+        let others = || self.repos.iter().filter(|(name, _)| name.as_str() != repo);
+        // (b) every other loop of the identity is known.
+        // Mutant (`mutant_slots_unknown_ignored`): a seat still starting holds nothing back.
+        let unknown = !bosun_mutant::mutant!("mutant_slots_unknown_ignored")
+            && others().any(|(_, e)| e.state == SlotState::Starting);
+        // (c) no loop ordered before this one wants a slot.
+        // Mutant (`mutant_slots_priority_ignored`): the wants of higher loops are ignored.
+        let outranked = !bosun_mutant::mutant!("mutant_slots_priority_ignored")
+            && others().any(|(name, e)| {
+                e.state == SlotState::Wanting && before(e.priority, name, priority, repo)
+            });
+        !full && !unknown && !outranked
+    }
 }
 
 /// What `status` shows of an identity's slots.
@@ -164,21 +182,7 @@ impl Slots {
                 return true;
             }
         }
-        // (a) under the limit.
-        // Mutant (`mutant_slots_limit_ignored`): the count never refuses.
-        let full = seats.held() >= limit && !bosun_mutant::mutant!("mutant_slots_limit_ignored");
-        let others = || seats.repos.iter().filter(|(name, _)| name.as_str() != repo);
-        // (b) every other loop of the identity is known.
-        // Mutant (`mutant_slots_unknown_ignored`): a seat still starting holds nothing back.
-        let unknown = !bosun_mutant::mutant!("mutant_slots_unknown_ignored")
-            && others().any(|(_, e)| e.state == SlotState::Starting);
-        // (c) no loop ordered before this one wants a slot.
-        // Mutant (`mutant_slots_priority_ignored`): the wants of higher loops are ignored.
-        let outranked = !bosun_mutant::mutant!("mutant_slots_priority_ignored")
-            && others().any(|(name, e)| {
-                e.state == SlotState::Wanting && before(e.priority, name, priority, repo)
-            });
-        let granted = !full && !unknown && !outranked;
+        let granted = seats.can_take(repo, priority, limit);
         if let Some(entry) = seats.repos.get_mut(repo) {
             entry.waiting_card = (!granted).then_some(card);
             entry.state = if granted {
@@ -264,6 +268,21 @@ impl Slots {
         } else {
             None
         }
+    }
+
+    /// A read of current arbitration for the same candidate, without reserving a slot.
+    #[cfg(feature = "web")]
+    pub(crate) fn slot_available_for(
+        &self,
+        identity: &str,
+        repo: &str,
+        card: u64,
+        limit: u32,
+    ) -> Option<bool> {
+        let seats = self.identities.get(identity)?;
+        let entry = seats.repos.get(repo)?;
+        (entry.state == SlotState::Wanting && entry.waiting_card == Some(card))
+            .then(|| seats.can_take(repo, entry.priority, limit))
     }
 }
 

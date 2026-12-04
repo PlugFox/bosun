@@ -106,12 +106,14 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
                 json!({"identity": "a", "progress_repo": "alpha"}),
                 Some(
                     json!({"repo": "alpha", "model": "observed-model", "next_ready": null,
+                    "ready_wait": {"reason": "active", "candidate": null, "dependencies": [], "valid_for_ms": null},
                     "recent_verifications": [], "batch_verification": empty_batch}),
                 ),
             ),
             (
                 json!({"identity": "a", "progress_repo": "gamma"}),
                 Some(json!({"repo": "gamma", "model": null, "next_ready": 19,
+                    "ready_wait": {"reason": "unavailable", "candidate": null, "dependencies": [], "valid_for_ms": null},
                     "recent_verifications": [], "batch_verification": empty_batch})),
             ),
         ] {
@@ -130,6 +132,7 @@ async fn progress_observations_stay_with_the_selected_repo_and_identity() {
         assert_eq!(
             reply["result"]["progress"],
             json!({"repo": "gamma", "model": null, "next_ready": null,
+                "ready_wait": {"reason": "manual_pause", "candidate": null, "dependencies": [], "valid_for_ms": null},
                 "recent_verifications": [], "batch_verification": empty_batch})
         );
     })
@@ -170,7 +173,7 @@ async fn seed_batch_attempts(world: &World, old: &str, failed: &str) {
 }
 
 #[tokio::test]
-async fn shared_current_batch_status_agrees_with_progress_on_the_local_target_and_history() {
+async fn progress_uses_the_background_tip_observation_and_exact_batch_history() {
     let worktrees = tempfile::tempdir().unwrap();
     let world = World::with_repos(
         &format!(
@@ -216,7 +219,13 @@ async fn shared_current_batch_status_agrees_with_progress_on_the_local_target_an
 
     let config = world.config();
     let state = Arc::new(world.state);
-    with_rpc_server(&state, config, async |addr, token| {
+    let observe_tip = || {
+        state.identities["a"]
+            .commits
+            .observe_tip("alpha", &config.repos["alpha"])
+    };
+    observe_tip().await;
+    with_rpc_server(&state, config.clone(), async |addr, token| {
         let headers = auth(addr, token);
         let read = async |identity, repo| {
             let request = call("status.overview", json!({"identity": identity, "progress_repo": repo}));
@@ -248,6 +257,8 @@ async fn shared_current_batch_status_agrees_with_progress_on_the_local_target_an
         compare_native(&status, CurrentBatchCheckState::Checked).await;
 
         git.run(&["branch", "--force", "checked", &unchecked], None).unwrap();
+        assert_eq!(read("a", "alpha").await["current_commit"], failed);
+        observe_tip().await;
         let status = read("a", "alpha").await;
         assert_eq!(status["current_commit"], unchecked);
         assert_eq!(status["check"], Value::Null);
@@ -256,6 +267,7 @@ async fn shared_current_batch_status_agrees_with_progress_on_the_local_target_an
         compare_native(&status, CurrentBatchCheckState::Unchecked).await;
 
         git.run(&["branch", "--delete", "checked"], None).unwrap();
+        observe_tip().await;
         let status = read("a", "alpha").await;
         assert_eq!(status["current_commit"], Value::Null);
         assert_eq!(status["check"], Value::Null);

@@ -1243,6 +1243,7 @@ export interface ProgressObservation {
   repo: string;
   model?: string | null;
   next_ready?: number | null;
+  ready_wait?: ReadyWait;
   batch_verification?: ProgressBatchVerification;
   /**
    * The selected repository's completed verdict runs, newest first.
@@ -1258,6 +1259,30 @@ export interface ProgressObservation {
     | [RecentVerification, RecentVerification, RecentVerification, RecentVerification, RecentVerification];
 }
 /**
+ * Ready work observed by the selected repository's scheduler.
+ */
+export interface ReadyWait {
+  reason:
+    | "manual_pause"
+    | "hold"
+    | "active"
+    | "slot"
+    | "dependencies"
+    | "next_tick"
+    | "no_candidate"
+    | "stale"
+    | "unavailable";
+  candidate: number | null;
+  /**
+   * Up to 20 dependency-blocked card numbers, in board order.
+   */
+  dependencies: number[];
+  /**
+   * Remaining freshness of a completed poll when the daemon answered.
+   */
+  valid_for_ms: number | null;
+}
+/**
  * Full post-batch verification for the selected repository.
  */
 export interface ProgressBatchVerification {
@@ -1266,7 +1291,7 @@ export interface ProgressBatchVerification {
    */
   enabled: boolean;
   /**
-   * Local landing tip, or null when unavailable.
+   * Last observed local landing tip, or null when unavailable.
    */
   current_commit: string | null;
   /**

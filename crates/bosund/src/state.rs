@@ -708,10 +708,24 @@ pub(crate) async fn open(
         // One set of the identity's repositories, which the API, the commit reader and heat
         // read at each use (#10).
         let repos = RepoSet::new(repos, boards);
+        let identity = config.identities[&plan.identity].clone();
+        let author_allowlist = identity
+            .author_allowlist
+            .iter()
+            .map(|a| a.to_ascii_lowercase())
+            .collect();
+        let settings = LiveConfig {
+            settings: Arc::new(Mutex::new(ServedConfig {
+                current: current.clone(),
+                identity,
+            })),
+        };
         let commits = Commits::new(
             store.reader().clone(),
             store.writer().clone(),
             repos.clone(),
+            #[cfg(feature = "web")]
+            settings.clone(),
         );
         let commit_task = commits.spawn();
         // Heat publishes a repository's proposals to that repository's board only (#252).
@@ -719,12 +733,6 @@ pub(crate) async fn open(
         let heat_task = heat.spawn(plan.identity.clone());
         // The identity's notification drainer (#9): its own store and credential store only.
         let notify = crate::notify::Handle::started(&plan.identity, &store, &everyone);
-        let identity = config.identities[&plan.identity].clone();
-        let author_allowlist = identity
-            .author_allowlist
-            .iter()
-            .map(|a| a.to_ascii_lowercase())
-            .collect();
         // Mutant (`mutant_state_codex_ingest_not_started`): skip the configured Codex ingest.
         let codex_ingest = if bosun_mutant::mutant!("mutant_state_codex_ingest_not_started") {
             None
@@ -753,12 +761,7 @@ pub(crate) async fn open(
                 #[cfg(test)]
                 issue_github: None,
                 resources: config.resources.keys().cloned().collect(),
-                config: LiveConfig {
-                    settings: Arc::new(Mutex::new(ServedConfig {
-                        current: current.clone(),
-                        identity,
-                    })),
-                },
+                config: settings,
                 store,
                 ingest: bosun_ingest::spawn(ingest),
                 codex_ingest,

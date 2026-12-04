@@ -61,13 +61,25 @@ schema.$defs.ProgressBatchVerification = {
   additionalProperties: false,
   properties: {
     enabled: { type: "boolean", description: "Whether the daemon has a recipe configured." },
-    current_commit: { type: ["string", "null"], description: "Local landing tip, or null when unavailable." },
+    current_commit: { type: ["string", "null"], description: "Last observed local landing tip, or null when unavailable." },
     check: {
       description: "The attempt for the exact current commit, if any.",
       anyOf: [{ $ref: "#/$defs/BatchCheckView" }, { type: "null" }],
     },
     last_attempt: { anyOf: [{ $ref: "#/$defs/BatchCheckView" }, { type: "null" }] },
     last_successful_commit: { type: ["string", "null"] },
+  },
+};
+schema.$defs.ReadyWait = {
+  type: "object",
+  description: "Ready work observed by the selected repository's scheduler.",
+  required: ["reason", "candidate", "dependencies", "valid_for_ms"],
+  additionalProperties: false,
+  properties: {
+    reason: { enum: ["manual_pause", "hold", "active", "slot", "dependencies", "next_tick", "no_candidate", "stale", "unavailable"] },
+    candidate: { type: ["integer", "null"] },
+    dependencies: { type: "array", description: "Up to 20 dependency-blocked card numbers, in board order.", items: { type: "integer" } },
+    valid_for_ms: { type: ["integer", "null"], description: "Remaining freshness of a completed poll when the daemon answered." },
   },
 };
 schema.$defs.Overview.properties.progress = {
@@ -79,6 +91,7 @@ schema.$defs.Overview.properties.progress = {
     repo: { type: "string" },
     model: { type: ["string", "null"] },
     next_ready: { type: ["integer", "null"] },
+    ready_wait: { $ref: "#/$defs/ReadyWait" },
     batch_verification: { $ref: "#/$defs/ProgressBatchVerification" },
     recent_verifications: {
       description: "The selected repository's completed verdict runs, newest first.",

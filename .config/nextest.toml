@@ -25,7 +25,8 @@ slow-timeout = "10m"
 # Builds `bosund`, `bosun-mcp`, `fake-agent` and `recount` once per run for `bosun-cli`'s
 # daemon tests and exports their directory in `BOSUN_TEST_BIN_DIR`, which `bin_dir()` in
 # `crates/bosun-cli/tests/{cli,loop_commands}.rs` takes instead of running `cargo build` in
-# every test process. Always a debug build, as `build-helpers`.
+# every test process. Builds into a dedicated target directory to preserve the daemon variant
+# nextest built for the daemon integration tests.
 command = "cargo xtask test-setup daemon"
 slow-timeout = "10m"
 

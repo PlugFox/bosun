@@ -33,8 +33,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
 /// share one cache. Always a debug build, and `built()` takes the exported paths first: a
 /// `--cargo-profile release` run uses these debug helpers too.
 fn helpers() -> Result<Vec<String>, String> {
-    let mut built = build(&["--package", "fake-agent", "--package", "bosun-mcp"])?;
-    built.extend(build(&["--package", "bosun-proc", "--bin", "bosun-shim"])?);
+    let mut built = build(&["--package", "fake-agent", "--package", "bosun-mcp"], None)?;
+    built.extend(build(
+        &["--package", "bosun-proc", "--bin", "bosun-shim"],
+        None,
+    )?);
     let mut lines = Vec::new();
     for (name, var) in [
         ("fake-agent", "BOSUN_TEST_FAKE_AGENT"),
@@ -50,20 +53,28 @@ fn helpers() -> Result<Vec<String>, String> {
 /// `bosund`, `bosun-mcp`, `fake-agent` and `recount` for `bosun-cli`'s `tests/cli.rs` and
 /// `tests/loop_commands.rs`, whose `bin_dir()` builds the same packages: their directory.
 ///
-/// Without it each test process ran this build itself. Its packages unify features apart from
-/// the workspace build nextest made, so the first test recompiled `sqlx` and `bosund` inside
-/// its own 240 s limit and timed out on CI's Windows runner.
+/// Keep the CLI helpers in their own target directory. Cargo's unqualified `bosund` path is
+/// also used by the daemon integration tests, which may have been built with other features.
 fn daemon() -> Result<Vec<String>, String> {
-    let built = build(&[
-        "--package",
-        "bosund",
-        "--package",
-        "bosun-mcp",
-        "--package",
-        "fake-agent",
-        "--package",
-        "recount",
-    ])?;
+    let target = cargo_metadata::MetadataCommand::new()
+        .no_deps()
+        .exec()
+        .map_err(|e| format!("cargo metadata: {e}"))?
+        .target_directory
+        .join("nextest-cli-helpers");
+    let built = build(
+        &[
+            "--package",
+            "bosund",
+            "--package",
+            "bosun-mcp",
+            "--package",
+            "fake-agent",
+            "--package",
+            "recount",
+        ],
+        Some(target.as_std_path()),
+    )?;
     let path = executable(&built, "bosund")?;
     let dir = path
         .parent()
@@ -72,10 +83,14 @@ fn daemon() -> Result<Vec<String>, String> {
 }
 
 /// Runs `cargo build --locked` with `args`; returns each built executable's target name and path.
-fn build(args: &[&str]) -> Result<Vec<(String, PathBuf)>, String> {
+fn build(args: &[&str], target: Option<&Path>) -> Result<Vec<(String, PathBuf)>, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let output = Command::new(&cargo)
-        .args(["build", "--locked", "--message-format=json"])
+    let mut command = Command::new(&cargo);
+    command.args(["build", "--locked", "--message-format=json"]);
+    if let Some(target) = target {
+        command.arg("--target-dir").arg(target);
+    }
+    let output = command
         .args(args)
         .stderr(std::process::Stdio::inherit())
         .output()

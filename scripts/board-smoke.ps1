@@ -270,7 +270,15 @@ function Start-SmokeProcess([string]$File, [string[]]$Arguments, $Fixture, [stri
     $start.EnvironmentVariables['GIT_ALLOW_PROTOCOL'] = 'file'
     $start.EnvironmentVariables['BOSUN_ENDPOINT'] = $Fixture.Endpoint
     $start.EnvironmentVariables['BOSUN_OPERATOR_FILE'] = $Fixture.Operator
-    [Diagnostics.Process]::Start($start)
+    # Windows PowerShell's redirected writer inherits the console code page. A UTF-8 BOM
+    # before the first JSON-RPC request makes the MCP initialize request invalid.
+    $previousInputEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+        [Diagnostics.Process]::Start($start)
+    } finally {
+        [Console]::InputEncoding = $previousInputEncoding
+    }
 }
 
 function Stop-SmokeProcess([Diagnostics.Process]$Process) {

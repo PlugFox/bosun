@@ -3,15 +3,17 @@
 A per-user daemon that runs coding agents unattended against a queue of fully specified tasks,
 decides for itself whether each task is done, and accounts for every token spent.
 
-**Status: design.** Nothing here runs yet. The design lives in the issues below; code lands
-stage by stage.
+**Status: experimental.** Start with a trusted repository on Windows, a dedicated worktree
+root and a draft pull request for each verified change. The [repository guide](docs/migration.md)
+covers queue setup, protected paths and landing modes. Use `bosun doctor` to check the setup
+and `bosun lint` to check the first card before moving it to Ready.
 
 ## What it does
 
 - Takes tasks from a board (GitHub Projects v2 first). You move a fully specified card to
   *Ready*; bosun moves it forward to *Done* or back to *Needs you* with the reason.
-- Runs the agent headless (Claude Code first; Codex and others behind the same trait), one
-  fresh session per attempt. The loop lives in the daemon, not in the agent.
+- Runs Claude Code or Codex headless, one fresh session per attempt. The loop lives in the
+  daemon.
 - Decides "done" by running the task's own verdict command from a snapshotted definition. The
   agent never grades its own work.
 - Ingests every session transcript, interactive ones included, and reports the real weighted

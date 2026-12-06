@@ -85,6 +85,13 @@ pub(crate) async fn inventory(
     })
 }
 
+#[cfg_attr(
+    not(windows),
+    allow(
+        clippy::unused_async,
+        reason = "the cleanup RPC shares the Windows async entry point"
+    )
+)]
 pub(crate) async fn apply(
     state: &State,
     params: &CleanupApplyParams,

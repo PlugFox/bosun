@@ -1,6 +1,6 @@
 // Shareable dashboard routes contain only view choices and an optional card ID.
 
-export type FilterView = "board" | "history" | "usage" | "run-analysis";
+export type FilterView = "dashboard" | "board" | "history" | "usage" | "run-analysis";
 export type AnalyticsRange = "24h" | "7d";
 export type DeferRoute = (prompt?: () => void) => void;
 
@@ -32,7 +32,8 @@ export function parseFilterHash(hash: string, columns: readonly string[]): Filte
   const card = Number.isSafeInteger(number) ? number : undefined;
   const view = path === "#history" || cardMatch?.[1] ? "history"
     : path === "#usage" ? "usage" : path === "#run-analysis" ? "run-analysis"
-    : cardMatch || path === "#board" || !path ? "board" : undefined;
+    : cardMatch || path === "#board" ? "board"
+    : path === "#dashboard" || !path ? "dashboard" : undefined;
   if (!view) return;
   const repo = scopeName(params.get("repo"));
   const label = params.get("label") || undefined;
@@ -43,7 +44,7 @@ export function parseFilterHash(hash: string, columns: readonly string[]): Filte
   if (view === "history") return { view, card, repo, label, archived: params.get("archived") === "1" };
   return {
     view, repo, range: params.get("range") === "7d" ? "7d" : "24h",
-    provider: view === "usage" ? scopeName(params.get("provider")) : undefined,
+    provider: view === "dashboard" || view === "usage" ? scopeName(params.get("provider")) : undefined,
   };
 }
 
@@ -55,8 +56,8 @@ export function filterHash({ view, card, repo, column, archived, label, range, p
   if (view === "board" && column) params.set("column", column);
   if (view === "history" && archived) params.set("archived", "1");
   if ((view === "board" || view === "history") && label) params.set("label", label);
-  if ((view === "usage" || view === "run-analysis") && range === "7d") params.set("range", range);
-  if (view === "usage" && providerName) params.set("provider", providerName);
+  if ((view === "dashboard" || view === "usage" || view === "run-analysis") && range === "7d") params.set("range", range);
+  if ((view === "dashboard" || view === "usage") && providerName) params.set("provider", providerName);
   const path = card === undefined ? `#${view}` : `#${view === "history" ? "history/" : ""}card-${card}`;
   return params.size ? `${path}?${params}` : path;
 }

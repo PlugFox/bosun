@@ -2,6 +2,7 @@ import { batch, createEffect, createMemo, createSignal, createUniqueId, For, onC
 import { DeliveryTrends, formatEqv, ModelChart, usageEqv, UsageTrends } from "./analytics-charts";
 import { createBoardDrag, placementSource, samePlacementRow } from "./board-drag";
 import { createBoardPages, createBoardRead, createRead, type PageQuery, type ReadScope } from "./board-read";
+import { Dashboard } from "./dashboard";
 import { DashboardDialog as CardDialog, DiscardPrompt, preventUnload } from "./dialog";
 import { Notifications } from "./notifications";
 import { parseProgressHash, Progress, progressHash, RECENT_VERIFICATIONS, waitLabel, type ObservedRepository } from "./progress";
@@ -163,6 +164,7 @@ export function BoardApp() {
     return "board";
   });
   const boardActive = () => route() === "board";
+  const dashboardActive = () => route() === "dashboard";
   const historyActive = () => route() === "history";
   const workspaceActive = () => boardActive() || historyActive();
   const progressCardActive = () => !!progressRoute() && cardFromHash(hash()) !== undefined;
@@ -265,8 +267,9 @@ export function BoardApp() {
         <div class="dashboard-header-inner">
           <span class="wordmark">Bosun</span>
           <Show when={connection()}>
-            <nav class="dashboard-nav" aria-label="Dashboard">
-              <a href={viewHref("board")} data-view="board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Board</a>
+            <nav class="dashboard-nav" aria-label="Main navigation">
+              <a href={viewHref("dashboard")} data-view="dashboard" onClick={followRoute} aria-current={dashboardActive() ? "page" : undefined}>Dashboard</a>
+              <a href={viewHref("board")} data-view="board" onClick={followRoute} aria-current={boardActive() ? "page" : undefined}>Kanban</a>
               <a href={progressHash(lastProgressRepo())} onClick={followRoute} aria-current={progressRoute() ? "page" : undefined}>Progress</a>
               <a href="#notifications" onClick={followRoute} aria-current={route() === "notifications" ? "page" : undefined}>Notifications</a>
               <a href={viewHref("history")} data-view="history" onClick={followRoute} aria-current={historyActive() ? "page" : undefined}>History</a>
@@ -279,7 +282,7 @@ export function BoardApp() {
         </div>
       </header>
       <main>
-        <h1 ref={pageHeading} tabindex="-1">{boardActive() ? "Board" : progressRoute() ? "Progress" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
+        <h1 ref={pageHeading} tabindex="-1">{dashboardActive() ? "Dashboard" : boardActive() ? "Kanban" : progressRoute() ? "Progress" : historyActive() ? "Done history" : route() === "usage" ? "Usage"
           : route() === "notifications" ? "Notifications" : route() === "cleanup" ? "Workspace cleanup"
           : showModelDefaults() ? "Model defaults" : route() === "repositories" ? "Repositories" : "Run analysis"}</h1>
         <Show when={connection()} keyed fallback={
@@ -322,6 +325,9 @@ export function BoardApp() {
             const analytics = createAnalyticsFilters(routeFilters);
             return (
               <>
+                <Show when={dashboardActive()}>
+                  <Dashboard {...actions} visible={visible} route={scopedRoute} updateFilters={updateFilters} />
+                </Show>
                 <div hidden={!workspaceActive() && !progressCardActive()}>
                   <Board {...actions} {...routeFilters} viewHref={viewHref}
                     active={workspaceActive} visible={() => visible() && (workspaceActive() || progressCardActive())} history={historyActive}
@@ -449,6 +455,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
   };
   const viewport = window.matchMedia(WIDE_BOARD);
   const [compact, setCompact] = createSignal(!viewport.matches);
+  const [compactCards, setCompactCards] = createSignal(false);
   const [dragColumn, setDragColumn] = createSignal<string>();
   const status = () => dragColumn() ?? columnChoice() ?? (compact() ? COLUMNS[0] : "");
   const initialCard = props.initialCard;
@@ -971,7 +978,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
 
   return (
     <>
-      <div class="toolbar board-toolbar" hidden={!props.active()}>
+      <div class="toolbar board-toolbar" classList={{ "kanban-toolbar": !props.history() }} hidden={!props.active()}>
         <div class="board-filters">
           <label>
             Repository
@@ -984,7 +991,21 @@ function Board(props: ConnectionActions & RoutedFilters & {
               <For each={repositories()}>{(name) => <option value={name} selected={name === repo()}>{name}</option>}</For>
             </select>
           </label>
-          <label hidden={props.history()}>
+          <label class="status-picker" hidden={props.history()}>
+            Status
+            <select ref={statusControl} value={status()} disabled={busy()} onChange={(event) => {
+              const value = event.currentTarget.value;
+              event.currentTarget.value = status();
+              if (drag.active()) drag.cancel();
+              changeBoardFilters({ column: value || undefined });
+            }}>
+              <Show when={!compact()}><option value="" selected={!status()}>All columns</option></Show>
+              <For each={columns}>{(column) => (
+                <option value={column.name} selected={column.name === status()}>{columnLabel(column.name)}{list.data() ? ` (${column.total()})` : ""}</option>
+              )}</For>
+            </select>
+          </label>
+          <label class="kanban-search-filter" hidden={props.history()}>
             Search cards
             <input ref={search} type="search" placeholder="Title, C-12, or 12" value={query()}
               onInput={(event) => setQuery(event.currentTarget.value)} />
@@ -1064,7 +1085,9 @@ function Board(props: ConnectionActions & RoutedFilters & {
 
       <Show when={props.active() && !dialogOpen()}><WriteFeedback notice={feedback()} /></Show>
 
-      <div class="board-layout" classList={{ compact: compact(), filtered: !!filteredColumn(), dragging: !!drag.active() }} hidden={!props.active() || props.history()}
+      <div class="board-layout" classList={{
+        compact: compact(), filtered: !!filteredColumn(), dragging: !!drag.active(), "compact-cards": compactCards(),
+      }} hidden={!props.active() || props.history()}
         ref={(element) => { dragSurface = element; drag.surface(element); }}
         on:lostpointercapture={drag.lostCapture}>
         <div class="board-list">
@@ -1072,20 +1095,6 @@ function Board(props: ConnectionActions & RoutedFilters & {
             Space picks up the card. Use Up and Down to position it, Left and Right to change columns,
             Home and End to reach the first and last loaded slots, Enter or Space to drop, and Escape to cancel.
           </span>
-          <label class="status-picker">
-            Status
-            <select ref={statusControl} value={status()} disabled={busy()} onChange={(event) => {
-              const value = event.currentTarget.value;
-              event.currentTarget.value = status();
-              if (drag.active()) drag.cancel();
-              changeBoardFilters({ column: value || undefined });
-            }}>
-              <Show when={!compact()}><option value="" selected={!status()}>All columns</option></Show>
-              <For each={columns}>{(column) => (
-                <option value={column.name} selected={column.name === status()}>{columnLabel(column.name)}{list.data() ? ` (${column.total()})` : ""}</option>
-              )}</For>
-            </select>
-          </label>
           <Show when={drag.active()}>
             <div class="drag-controls" tabindex="-1" ref={drag.controls} aria-label="Card placement">
               <p>
@@ -1116,6 +1125,8 @@ function Board(props: ConnectionActions & RoutedFilters & {
           <div class="board-summary">
             <Show when={list.data()}>
               <p class="shown-count" role="status">Showing {shown()} of {available()} {available() === 1 ? "card" : "cards"}</p>
+              <button class="card-density" type="button" aria-pressed={compactCards()} aria-controls="kanban-columns"
+                disabled={busy() || !!drag.active()} onClick={() => setCompactCards(!compactCards())}>Compact cards</button>
             </Show>
             <ReadStatus updatedAt={list.updatedAt()} error={list.error()} retry={list.retry} />
             <PageRestart state={list.restart()} loading={list.loading()} />
@@ -1130,7 +1141,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
                 <a href={props.viewHref("history")} onClick={props.followRoute}>Search history</a>
               </div>
             </Show>
-            <div class="columns" role="region" aria-label="Board columns">
+            <div id="kanban-columns" class="columns" role="region" aria-label="Board columns">
               <For each={columns}>{(column) => {
                 const slug = column.name.toLowerCase().replaceAll(" ", "-");
                 const heading = `column-${slug}`;
@@ -1183,7 +1194,7 @@ function Board(props: ConnectionActions & RoutedFilters & {
                                 <span class="card-id">#{card}</span>{" "}{row()?.title}
                               </span>
                               <span class="card-context" id={`card-${card}-context`}>
-                                {row()?.repo ?? "Inbox"}
+                                <span class="card-repository">{row()?.repo ?? "Inbox"}</span>{" "}
                                 <CardLabels labels={row()?.labels ?? []} />
                               </span>
                               <Show when={hasGrip}><span class="drag-grip" aria-hidden="true" title="Drag to place">⠿</span></Show>

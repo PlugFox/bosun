@@ -351,6 +351,8 @@ fn check(title: &str, mutant: &str, enabled: bool) {
         "src/board-drag.ts",
         "src/board-read.ts",
         "src/board.tsx",
+        "src/dashboard.css",
+        "src/dashboard.tsx",
         "src/dialog.tsx",
         "src/drag.ts",
         "src/fallback-order.tsx",

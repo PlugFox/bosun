@@ -41,9 +41,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "src/board-drag.ts",
         "src/board-read.ts",
         "src/board.tsx",
+        "src/dashboard.css",
+        "src/dashboard.tsx",
         "src/dialog.tsx",
         "src/drag.ts",
         "src/fallback-order.tsx",
+        "src/kanban.css",
         "src/main.tsx",
         "src/model-defaults.tsx",
         "src/notifications.tsx",
@@ -55,6 +58,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         "src/style.css",
         "src/wire.ts",
         "tests/board.test.tsx",
+        "tests/dashboard.test.tsx",
+        "tests/kanban.test.tsx",
     ] {
         stage_file(&source, &stage, name)?;
     }

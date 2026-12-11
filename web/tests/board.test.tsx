@@ -87,6 +87,7 @@ beforeEach(() => {
   });
   host = document.createElement("div");
   document.body.append(host);
+  window.history.replaceState(null, "", "#board");
   unmount = render(() => <BoardApp />, host);
 });
 
@@ -221,6 +222,31 @@ function submitEditor() {
   const form = find<HTMLFormElement>(".editor");
   form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
 }
+
+test("opens Dashboard first and keeps Kanban as the second navigation link", async () => {
+  unmount();
+  window.history.replaceState(null, "", window.location.pathname);
+  unmount = render(() => <BoardApp />, host);
+  connect("alpha");
+
+  const [dashboard, kanban] = host.querySelectorAll<HTMLAnchorElement>(".dashboard-nav > a");
+  expect([dashboard?.textContent, kanban?.textContent]).toEqual(["Dashboard", "Kanban"]);
+  expect(find("h1").textContent).toBe("Dashboard");
+  expect(dashboard.getAttribute("aria-current")).toBe("page");
+  expect(location.hash).toBe("");
+
+  kanban.click();
+  await settle();
+  expect(location.hash).toBe("#board");
+  expect(kanban.getAttribute("aria-current")).toBe("page");
+  expect(find("h1").textContent).toBe("Kanban");
+  expect(document.activeElement).toBe(find("h1"));
+
+  window.history.back();
+  await vi.waitFor(() => expect(dashboard.getAttribute("aria-current")).toBe("page"));
+  expect(location.hash).toBe("");
+  expect(find("h1").textContent).toBe("Dashboard");
+});
 
 test("focuses and contains the keyboard in a clean creation dialog", async () => {
   connect("alpha");
@@ -4836,7 +4862,7 @@ test("keeps a dirty repository form across declined repository and browser navig
   await vi.waitFor(() => expect(host.querySelector("dialog[open]")).not.toBeNull());
   button("Discard changes").click();
   await vi.waitFor(() => expect(location.hash).toBe("#board"));
-  expect(find("h1").textContent).toBe("Board");
+  expect(find("h1").textContent).toBe("Kanban");
   expect(sessions).toHaveLength(0);
 });
 
@@ -4948,7 +4974,7 @@ test("replays delayed Board, Progress and Reports reads with the same renders an
   async function replay(coalesce: boolean) {
     unmount();
     localStorage.clear();
-    window.history.replaceState(null, "", window.location.pathname);
+    window.history.replaceState(null, "", "#board");
     unmount = render(() => <BoardApp />, host);
     calls.length = 0;
     resizeBoard(true);
@@ -5073,7 +5099,7 @@ test("replays delayed Board, Progress and Reports reads with the same renders an
 
   const baseline = await replay(false);
   const coalesced = await replay(true);
-  expect(coalesced.renders.map(({ heading }) => heading)).toEqual(["Board", "Board", "Progress", "Usage", "Run analysis", "Board"]);
+  expect(coalesced.renders.map(({ heading }) => heading)).toEqual(["Kanban", "Kanban", "Progress", "Usage", "Run analysis", "Kanban"]);
   expect(coalesced.renders).toEqual(baseline.renders);
   expect(coalesced.observers).toEqual(baseline.observers);
   expect([baseline.successfulReads, coalesced.successfulReads]).toEqual([31, 24]);
